@@ -146,7 +146,14 @@ fn run_native(
         .env("HOME", home)
         .env_remove("OPENBROWSER_SOCKET")
         .env("OPENBROWSER_CONNECT_TIMEOUT", "0.2")
-        .env("OPENBROWSER_READ_TIMEOUT", "1.0");
+        .env("OPENBROWSER_READ_TIMEOUT", "1.0")
+        .env_remove("OPENBROWSER_DAEMON_START_TIMEOUT")
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTHONSTARTUP")
+        .env_remove("PYTHONEXECUTABLE")
+        .env_remove("PYTHONSAFEPATH")
+        .env_remove("PYTHONUSERBASE");
     if let Some(path) = socket {
         command.env("OPENBROWSER_SOCKET", path);
     }
@@ -447,6 +454,52 @@ fn connection_lost_after_write_is_terminal_and_never_falls_back() {
     );
     let _ = peer.handle.join().unwrap();
     assert_eq!(peer.count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn cold_connect_failure_bootstraps_absolute_python_and_executes_once() {
+    const FAKE_SERVER: &str = r#"#!/bin/sh
+rm -f "$OPENBROWSER_SOCKET"
+printf '%s\n' '{"id":1,"success":true,"output":"bootstrapped"}' | /usr/bin/nc -lU "$OPENBROWSER_SOCKET"
+"#;
+    let temp = TempDir::new("bootstrap-ok");
+    let executable = installed_binary(temp.path());
+    let marker_path = temp.path().join("backend.json");
+    let interpreter = temp.path().join("python3-fake");
+    fs::write(&interpreter, FAKE_SERVER).unwrap();
+    fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o755)).unwrap();
+    let backend = temp.path().join("openbrowser-ai-py");
+    fs::write(&backend, format!("#!{}\n", interpreter.display())).unwrap();
+    fs::set_permissions(&backend, fs::Permissions::from_mode(0o755)).unwrap();
+    let socket = temp.path().join("daemon.sock");
+
+    let output = run_native(
+        &executable,
+        temp.path(),
+        Some(&socket),
+        &args(&["-c", "print(1)"]),
+        None,
+        &[("OB_MARKER", marker_path.to_str().unwrap())],
+    );
+
+    let log = temp.path().join("daemon.log");
+    let log_text = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        output.status.success(),
+        "{output:?} marker={} log={log_text}",
+        marker_path.exists()
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("bootstrapped"),
+        "{output:?} marker={} log={log_text}",
+        marker_path.exists()
+    );
+    assert!(!marker_path.exists(), "native used the Python fallback");
+    assert!(log.exists());
+    assert_eq!(
+        fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[test]
