@@ -13,6 +13,11 @@ download_outcomes() and download_failures() are synchronous. Use print() to retu
 Variables and browser login state persist between calls.
 After a browser error, use MCP `get_status` or CLI `openbrowser-ai daemon status`; `health` is not page readiness.
 
+
+## Start here
+
+Prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()` when a stable CSS selector exists. They avoid a full browser-state summary and usually complete in milliseconds. Use index actions only when no stable selector exists or after one state inspection. Avoid calling `browser.get_browser_state_summary()` before every action.
+
 ## Core Functions
 - `await navigate(url, new_tab=False)` -- Go to URL
 - `await find_element(role=None, name=None, element_id=None, tag=None, timeout=0)` -- Resolve an index from a screenshotless state
@@ -31,7 +36,7 @@ After a browser error, use MCP `get_status` or CLI `openbrowser-ai daemon status
 - `await done(text, success=True)` -- Signal task complete
 
 ## CSS selector fast path
-- Prefer indexed actions when the current browser state provides a valid index. Use CSS helpers when a selector is stable.
+- Use CSS selector helpers when a stable selector exists. Prefer indexed actions only when no stable selector exists or after one state inspection.
 - `await click_selector(selector, timeout=0.0, visible_only=True)`: Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Add `:not([hidden])` only when you want an explicit selector-level filter. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match. For an `<a>` with `target="_blank"` or `download`, the helper uses `click_element(element_id=...)` when the anchor has an id. Otherwise, use `click_element()` or `click(index=...)`.
 - `await click_selector_and_wait_for_new_tab(selector, timeout=5.0)`: Click a visible `<a target="_blank">` with CDP mouse input and return its new page target ID. Set `rel="opener"` when the new page needs `window.opener`. The helper does not switch tabs. Call `switch(tab_id=target_id)` to focus the new tab.
 - `await fill_selector(selector, text, timeout=0.0)`: Set a standard `<input>` or `<textarea>` with the native value setter and dispatch bubbling `input` and `change` events. Use `input_text(index, text)` for rich editors and other controls.
@@ -65,7 +70,7 @@ After a browser error, use MCP `get_status` or CLI `openbrowser-ai daemon status
 - Elements shown as `[i_N]` -- use the integer N for click/input_text, not the label text
 - Indexes belong to the latest browser state. A missing or invalid index raises `ActionReadinessError`; a stale index fails the action with an `element_index_stale` readiness message. Re-read browser state before retrying
 - `evaluate()` can change the DOM without refreshing indexes. Re-read browser state after DOM-changing JavaScript or a navigation
-- Prefer indexed actions whenever an index exists. For no-index targets, `x` and `y` are CSS viewport pixels. If converting screenshot pixels, divide by `window.devicePixelRatio` first.
+- Use CSS selector helpers first when a stable selector exists. Otherwise prefer indexed actions whenever an index exists. For no-index targets, `x` and `y` are CSS viewport pixels. If converting screenshot pixels, divide by `window.devicePixelRatio` first.
 
 ## Libraries
 json, asyncio, Path, csv, re, datetime, requests (pre-imported)
@@ -73,6 +78,24 @@ Optional: numpy/np, pandas/pd, BeautifulSoup, PdfReader
 """
 
 EXECUTE_CODE_DESCRIPTION = """Execute Python code in a persistent namespace with browser automation functions. Most functions are async -- use `await`. The download helpers `download_outcomes()` and `download_failures()` are synchronous. Use print() to return output. Variables and browser login state persist between calls.
+
+
+## Start here: choose the cheapest action
+
+- If a stable CSS selector exists, prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()`. They avoid a full browser-state summary and usually complete in milliseconds.
+- Use index actions such as `click(index)` and `input_text(index, text)` only when no stable selector exists or after one state inspection.
+- Avoid calling `browser.get_browser_state_summary()` before every action. DOM serialization is the largest repeated per-action cost.
+
+## CSS Selectors
+
+- `await get_selector_from_index(index: int)`: Get the CSS selector for an element by its interactive index. Useful for building JS queries targeting specific elements. Returns a CSS selector string.
+- `await click_selector(selector: str, *, timeout: float = 0.0, visible_only: bool = True)`: Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match.
+- `await click_selector_and_wait_for_new_tab(selector: str, *, timeout: float = 5.0) -> str`: Click a visible `<a target="_blank">` with CDP mouse input. Wait for a new page target and return its full target ID. Set `rel="opener"` when the new page needs `window.opener`. The helper does not switch tabs. Call `switch(tab_id=target_id)` to focus the new tab.
+- `await fill_selector(selector: str, text: str, *, timeout: float = 0.0)`: Set a standard `<input>` or `<textarea>` with the native value setter. The helper dispatches bubbling `input` and `change` events. Use `input_text()` for rich editors and other controls.
+- `await wait_for_selector(selector: str, timeout: float = 10.0)`: Wait for a CSS match and return the match count. The timeout must be positive and finite.
+
+For an `<a>` with `target="_blank"` or a `download` attribute, `click_selector()` uses `click_element(element_id=...)` when the anchor has an id. Use `click_selector_and_wait_for_new_tab()` for a visible blank-target link when you need its target ID. The helper supports links without an id. Use `click_element()` or `click()` for download links. Invalid selectors raise `ValueError`. Missing matches raise `LookupError`. Unsupported anchors raise `TypeError`. A timed-out wait raises `TimeoutError`.
+
 
 ## Navigation
 
@@ -91,7 +114,7 @@ EXECUTE_CODE_DESCRIPTION = """Execute Python code in a persistent namespace with
 - `await click_xy(x: float, y: float, button: str = "left", click_count: int = 1)` -- Click a no-index canvas, PDF, embed, or native-rendered target.
 - `await hover_xy(x: float, y: float)` -- Move over a no-index canvas, PDF, embed, or native-rendered target.
 - `await scroll_xy(x: float, y: float, delta_x: int = 0, delta_y: int = 0)` -- Wheel-scroll a no-index surface. Positive `delta_y` scrolls down and positive `delta_x` scrolls right.
-- Prefer indexed actions whenever an index exists. The `*_xy` coordinates are CSS viewport pixels. If `devicePixelRatio` is not 1, divide screenshot coordinates by `window.devicePixelRatio` first.
+- Use CSS selector helpers first when a stable selector exists. Otherwise prefer indexed actions whenever an index exists. The `*_xy` coordinates are CSS viewport pixels. If `devicePixelRatio` is not 1, divide screenshot coordinates by `window.devicePixelRatio` first.
 - `await send_keys(keys: str)` -- Send keyboard keys or shortcuts. Examples: "Escape", "Enter", "PageDown", "Control+o", "Control+a", "ArrowDown".
 - `await upload_file(index: int, path: str)` -- Upload a file to a file input element. index is the file input element index, path is the local file path.
 
@@ -155,16 +178,6 @@ EXECUTE_CODE_DESCRIPTION = """Execute Python code in a persistent namespace with
   Browser fallbacks run one at a time because one browser session has one global agent focus.
   Results keep input order and each item has `ok`, `engine_used`, `content`, `error`, and `duration_ms`.
   One URL failure does not abort the batch.
-
-## CSS Selectors
-
-- `await get_selector_from_index(index: int)`: Get the CSS selector for an element by its interactive index. Useful for building JS queries targeting specific elements. Returns a CSS selector string.
-- `await click_selector(selector: str, *, timeout: float = 0.0, visible_only: bool = True)`: Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match.
-- `await click_selector_and_wait_for_new_tab(selector: str, *, timeout: float = 5.0) -> str`: Click a visible `<a target="_blank">` with CDP mouse input. Wait for a new page target and return its full target ID. Set `rel="opener"` when the new page needs `window.opener`. The helper does not switch tabs. Call `switch(tab_id=target_id)` to focus the new tab.
-- `await fill_selector(selector: str, text: str, *, timeout: float = 0.0)`: Set a standard `<input>` or `<textarea>` with the native value setter. The helper dispatches bubbling `input` and `change` events. Use `input_text()` for rich editors and other controls.
-- `await wait_for_selector(selector: str, timeout: float = 10.0)`: Wait for a CSS match and return the match count. The timeout must be positive and finite.
-
-For an `<a>` with `target="_blank"` or a `download` attribute, `click_selector()` uses `click_element(element_id=...)` when the anchor has an id. Use `click_selector_and_wait_for_new_tab()` for a visible blank-target link when you need its target ID. The helper supports links without an id. Use `click_element()` or `click()` for download links. Invalid selectors raise `ValueError`. Missing matches raise `LookupError`. Unsupported anchors raise `TypeError`. A timed-out wait raises `TimeoutError`.
 
 ## Task Completion
 
