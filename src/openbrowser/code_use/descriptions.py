@@ -32,7 +32,7 @@ After a browser error, use MCP `get_status` or CLI `openbrowser-ai daemon status
 
 ## CSS selector fast path
 - Prefer indexed actions when the current browser state provides a valid index. Use CSS helpers when a selector is stable.
-- `await click_selector(selector, timeout=0.0)`: Click the first CSS match through `evaluate()`. A zero timeout makes one lookup. A positive finite timeout waits for a match. For an `<a>` with `target="_blank"` or `download`, the helper uses `click_element(element_id=...)` when the anchor has an id. Otherwise, use `click_element()` or `click(index=...)`.
+- `await click_selector(selector, timeout=0.0, visible_only=True)`: Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Add `:not([hidden])` only when you want an explicit selector-level filter. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match. For an `<a>` with `target="_blank"` or `download`, the helper uses `click_element(element_id=...)` when the anchor has an id. Otherwise, use `click_element()` or `click(index=...)`.
 - `await click_selector_and_wait_for_new_tab(selector, timeout=5.0)`: Click a visible `<a target="_blank">` with CDP mouse input and return its new page target ID. Set `rel="opener"` when the new page needs `window.opener`. The helper does not switch tabs. Call `switch(tab_id=target_id)` to focus the new tab.
 - `await fill_selector(selector, text, timeout=0.0)`: Set a standard `<input>` or `<textarea>` with the native value setter and dispatch bubbling `input` and `change` events. Use `input_text(index, text)` for rich editors and other controls.
 - `await wait_for_selector(selector, timeout=10.0)`: Wait for a CSS match and return the number of matching elements. The timeout must be positive and finite.
@@ -159,7 +159,7 @@ EXECUTE_CODE_DESCRIPTION = """Execute Python code in a persistent namespace with
 ## CSS Selectors
 
 - `await get_selector_from_index(index: int)`: Get the CSS selector for an element by its interactive index. Useful for building JS queries targeting specific elements. Returns a CSS selector string.
-- `await click_selector(selector: str, *, timeout: float = 0.0)`: Click the first CSS match through `evaluate()`. A zero timeout makes one lookup. A positive finite timeout waits for a match.
+- `await click_selector(selector: str, *, timeout: float = 0.0, visible_only: bool = True)`: Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match.
 - `await click_selector_and_wait_for_new_tab(selector: str, *, timeout: float = 5.0) -> str`: Click a visible `<a target="_blank">` with CDP mouse input. Wait for a new page target and return its full target ID. Set `rel="opener"` when the new page needs `window.opener`. The helper does not switch tabs. Call `switch(tab_id=target_id)` to focus the new tab.
 - `await fill_selector(selector: str, text: str, *, timeout: float = 0.0)`: Set a standard `<input>` or `<textarea>` with the native value setter. The helper dispatches bubbling `input` and `change` events. Use `input_text()` for rich editors and other controls.
 - `await wait_for_selector(selector: str, timeout: float = 10.0)`: Wait for a CSS match and return the match count. The timeout must be positive and finite.

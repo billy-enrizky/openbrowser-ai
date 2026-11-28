@@ -609,24 +609,44 @@ def create_namespace(
 			raise TimeoutError(f'No element matches CSS selector {selector!r} within {timeout:g} seconds')
 		raise LookupError(f'No element matches CSS selector {selector!r} within {timeout:g} seconds')
 
-	async def click_selector(selector: str, *, timeout: float = 0.0) -> Any:  # noqa: ASYNC109 - CSS polling owns the deadline
-		"""Click the first CSS match without reading browser state.
+	async def click_selector(
+		selector: str,
+		*,
+		timeout: float = 0.0,  # noqa: ASYNC109 - CSS polling owns the deadline
+		visible_only: bool = True,
+	) -> Any:
+		"""Click the first visible CSS match without reading browser state.
 
-		Anchors that open a new tab or download a file use click_element() when
-		the anchor has an id. Otherwise, use click_element() or click() directly.
+		By default hidden, disabled, zero-size, and hidden-ancestor matches are
+		skipped. Set visible_only=False to preserve the legacy first-DOM-match
+		behavior. Anchors that open a new tab or download a file use
+		click_element() when the anchor has an id.
 		"""
 		validate_selector_input(selector, 'click_selector')
 		timeout_seconds = validate_selector_timeout(timeout, 'click_selector', allow_zero=True)
 		result = await evaluate_selector_until_match(
 			selector,
 			'''(function(params) {
-				let element;
+				let candidates;
 				try {
-					element = document.querySelector(params.selector);
+					candidates = Array.from(document.querySelectorAll(params.selector));
 				} catch (error) {
 					return {status: 'invalid', message: error.message};
 				}
-				if (!element) return {status: 'missing'};
+				if (!candidates.length) return {status: 'missing'};
+				let element = candidates[0];
+				if (params.visibleOnly) {
+					element = candidates.find(candidate => {
+						if (candidate.hidden || candidate.disabled) return false;
+						if (candidate.closest('[hidden], [aria-hidden="true"]')) return false;
+						const style = getComputedStyle(candidate);
+						if (style.display === 'none' || style.visibility === 'hidden') return false;
+						if (style.visibility === 'collapse') return false;
+						const rect = candidate.getBoundingClientRect();
+						return rect.width > 0 && rect.height > 0;
+					});
+					if (!element) return {status: 'missing'};
+				}
 				if (element instanceof HTMLAnchorElement &&
 					(element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
 					return {status: 'special', element_id: element.id || null};
@@ -636,6 +656,7 @@ def create_namespace(
 			})''',
 			timeout_seconds,
 			'click_selector',
+			variables={'selector': selector, 'visibleOnly': visible_only},
 		)
 		if result.get('status') == 'special':
 			element_id = result.get('element_id')
