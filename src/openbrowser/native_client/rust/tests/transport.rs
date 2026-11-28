@@ -490,6 +490,10 @@ except FileNotFoundError:
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(path)
 server.listen(1)
+prewarm_marker = os.environ.get("OB_PREWARM_MARKER")
+if prewarm_marker:
+    with open(prewarm_marker, "w", encoding="utf-8") as handle:
+        handle.write(os.environ.get("OPENBROWSER_DAEMON_PREWARM", ""))
 conn, _ = server.accept()
 data = b""
 while not data.endswith(b"\n"):
@@ -526,13 +530,17 @@ fn cold_connect_failure_bootstraps_absolute_python_and_executes_once() {
     write_venv_backend(temp.path(), &interpreter, &marker_path);
     let socket = temp.path().join("daemon.sock");
 
+    let prewarm_marker = temp.path().join("prewarm.txt");
     let output = run_native(
         &executable,
         temp.path(),
         Some(&socket),
         &args(&["-c", "print(1)"]),
         None,
-        &[("OB_MARKER", marker_path.to_str().unwrap())],
+        &[
+            ("OB_MARKER", marker_path.to_str().unwrap()),
+            ("OB_PREWARM_MARKER", prewarm_marker.to_str().unwrap()),
+        ],
     );
 
     let log = temp.path().join("daemon.log");
@@ -548,6 +556,11 @@ fn cold_connect_failure_bootstraps_absolute_python_and_executes_once() {
         marker_path.exists()
     );
     assert!(!marker_path.exists(), "native used the Python fallback");
+    assert_eq!(
+        fs::read_to_string(&prewarm_marker).unwrap_or_default(),
+        "1",
+        "bootstrap daemon must run with OPENBROWSER_DAEMON_PREWARM=1"
+    );
     assert!(log.exists());
     assert_eq!(
         fs::metadata(&log).unwrap().permissions().mode() & 0o777,
