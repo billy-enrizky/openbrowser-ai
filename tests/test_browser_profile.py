@@ -20,6 +20,7 @@ from openbrowser.browser.profile import (
     CHROME_DISABLE_SECURITY_ARGS,
     CHROME_DOCKER_ARGS,
     CHROME_HEADLESS_ARGS,
+    CHROME_HEADLESS_DISABLED_FEATURES,
     DOMAIN_OPTIMIZATION_THRESHOLD,
     BrowserChannel,
     BrowserConnectArgs,
@@ -33,12 +34,19 @@ from openbrowser.browser.profile import (
     RecordHarMode,
     ViewportSize,
     get_window_adjustments,
+    headless_disabled_feature_args,
     validate_cli_arg,
     validate_float_range,
     validate_url,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _merged_disable_features(args: list[str]) -> list[str]:
+    values = [arg.split('=', 1)[1] for arg in args if arg.startswith('--disable-features=')]
+    assert len(values) == 1
+    return values[0].split(',')
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +341,24 @@ class TestBrowserProfile:
         args = profile.get_args()
         assert any("--headless" in arg for arg in args)
 
+    def test_headless_uses_native_omnibox_popup(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("OPENBROWSER_HEADLESS_WEBUI_OMNIBOX", raising=False)
+        profile = BrowserProfile(headless=True, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
+        features = _merged_disable_features(profile.get_args())
+        assert features.count("WebUIOmniboxPopup") == 1
+        assert "Translate" in features
+        assert "AutomationControlled" in features
+
+    def test_headed_keeps_webui_omnibox_popup(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("OPENBROWSER_HEADLESS_WEBUI_OMNIBOX", raising=False)
+        profile = BrowserProfile(headless=False, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
+        assert "WebUIOmniboxPopup" not in _merged_disable_features(profile.get_args())
+
+    def test_headless_webui_omnibox_opt_out(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENBROWSER_HEADLESS_WEBUI_OMNIBOX", "1")
+        profile = BrowserProfile(headless=True, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
+        assert "WebUIOmniboxPopup" not in _merged_disable_features(profile.get_args())
+
     def test_macos_adds_mock_keychain(self, tmp_path, monkeypatch):
         monkeypatch.setattr("openbrowser.browser.profile.sys.platform", "darwin")
         profile = BrowserProfile(user_data_dir=str(tmp_path / "data"), enable_default_extensions=False)
@@ -490,6 +516,22 @@ class TestModuleConstants:
 
     def test_chrome_headless_args(self):
         assert "--headless=new" in CHROME_HEADLESS_ARGS
+
+    def test_chrome_headless_disabled_features(self):
+        assert CHROME_HEADLESS_DISABLED_FEATURES == ["WebUIOmniboxPopup"]
+
+    def test_headless_disabled_feature_args_default(self):
+        assert headless_disabled_feature_args({}) == ["--disable-features=WebUIOmniboxPopup"]
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "TRUE", " Yes "])
+    def test_headless_disabled_feature_args_opt_out(self, value):
+        assert headless_disabled_feature_args({"OPENBROWSER_HEADLESS_WEBUI_OMNIBOX": value}) == []
+
+    @pytest.mark.parametrize("value", ["0", "false", "no", "", "banana"])
+    def test_headless_disabled_feature_args_non_opt_out(self, value):
+        assert headless_disabled_feature_args({"OPENBROWSER_HEADLESS_WEBUI_OMNIBOX": value}) == [
+            "--disable-features=WebUIOmniboxPopup"
+        ]
 
     def test_chrome_docker_args(self):
         assert "--no-sandbox" in CHROME_DOCKER_ARGS

@@ -20,9 +20,13 @@ from openbrowser.browser.chrome_args import (
 	CHROME_HEADLESS_ARGS,
 	CHROME_MACOS_ARGS,
 	DOMAIN_OPTIMIZATION_THRESHOLD,
+	headless_disabled_feature_args,
 )
 from openbrowser.browser.chrome_args import (
 	CHROME_DISABLED_COMPONENTS as CHROME_DISABLED_COMPONENTS,
+)
+from openbrowser.browser.chrome_args import (
+	CHROME_HEADLESS_DISABLED_FEATURES as CHROME_HEADLESS_DISABLED_FEATURES,
 )
 from openbrowser.browser.chrome_args import (
 	CHROME_LIGHTWEIGHT_ARGS as CHROME_LIGHTWEIGHT_ARGS,
@@ -777,6 +781,7 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			f'--profile-directory={self.profile_directory}',
 			*(CHROME_DOCKER_ARGS if (CONFIG.IN_DOCKER or not self.chromium_sandbox) else []),
 			*(CHROME_HEADLESS_ARGS if self.headless else []),
+			*(headless_disabled_feature_args() if self.headless else []),
 			*(CHROME_MACOS_ARGS if sys.platform == 'darwin' else []),
 			*(CHROME_DISABLE_SECURITY_ARGS if self.disable_security else []),
 			*(CHROME_DETERMINISTIC_RENDERING_ARGS if self.deterministic_rendering else []),

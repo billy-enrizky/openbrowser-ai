@@ -6,6 +6,9 @@ and ``BrowserProfile.get_args()`` share the exact same flag definitions.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
+
 CHROME_DEBUG_PORT = 9242  # use a non-default port to avoid conflicts with other tools / devs using 9222
 DOMAIN_OPTIMIZATION_THRESHOLD = 100  # Convert domain lists to sets for O(1) lookup when >= this size
 
@@ -58,6 +61,14 @@ CHROME_DISABLED_COMPONENTS = [
 
 CHROME_HEADLESS_ARGS = [
     "--headless=new",
+]
+
+CHROME_HEADLESS_DISABLED_FEATURES = [
+    # Headless sessions do not present the WebUI omnibox popup. Chromium falls
+    # back to the native OmniboxPopupViewViews, so the unused top-chrome WebUI
+    # renderer is not created. Set OPENBROWSER_HEADLESS_WEBUI_OMNIBOX=1 to keep
+    # the WebUI popup in headless launches.
+    "WebUIOmniboxPopup",
 ]
 
 CHROME_MACOS_ARGS = [
@@ -198,3 +209,12 @@ def merge_and_dedupe_chrome_args(pre_conversion_args: list[str]) -> list[str]:
         non_disable_features_args.append(f"--disable-features={','.join(unique_features)}")
 
     return args_as_list(args_as_dict(non_disable_features_args))
+
+
+def headless_disabled_feature_args(env: Mapping[str, str] | None = None) -> list[str]:
+    """Return headless-only --disable-features args, honoring the opt-out."""
+    values = os.environ if env is None else env
+    override = str(values.get("OPENBROWSER_HEADLESS_WEBUI_OMNIBOX", "")).strip().lower()
+    if override in ("1", "true", "yes"):
+        return []
+    return [f"--disable-features={','.join(CHROME_HEADLESS_DISABLED_FEATURES)}"]
