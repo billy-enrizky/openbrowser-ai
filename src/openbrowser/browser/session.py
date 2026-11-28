@@ -7891,7 +7891,8 @@ class BrowserSession(BaseModel):
 		# CDP client avoids waiting on a page session that may be mid-navigation
 		# (e.g. chrome://newtab -> about:blank right after browser start).
 		if (
-			self._cdp_client_root is not None
+			self.is_local is True
+			and self._cdp_client_root is not None
 			and type(self).get_or_create_cdp_session is _ORIGINAL_GET_OR_CREATE_CDP_SESSION
 			and 'get_or_create_cdp_session' not in self.__dict__
 		):
