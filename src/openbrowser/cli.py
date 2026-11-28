@@ -1327,7 +1327,7 @@ def search_compat_command(
 @click.option(
 	'--wait-until',
 	type=click.Choice(['load', 'domcontentloaded', 'networkidle', 'commit']),
-	default='load',
+	default='domcontentloaded',
 	show_default=True,
 	help='Navigation readiness state.',
 )
