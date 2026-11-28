@@ -16,7 +16,7 @@ After a browser error, use MCP `get_status` or CLI `openbrowser-ai daemon status
 
 ## Start here
 
-Prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()` when a stable CSS selector exists. They avoid a full browser-state summary and usually complete in milliseconds. Use index actions only when no stable selector exists or after one state inspection. Avoid calling `browser.get_browser_state_summary()` before every action.
+Complete a known multi-step sequence in one `execute_code` call. A single call keeps page state and avoids extra model turns. Prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()` when a stable CSS selector exists. They avoid a full browser-state summary and usually complete in milliseconds. Use index actions only when no stable selector exists or after one state inspection. Avoid calling `browser.get_browser_state_summary()` before every action.
 
 ## Core Functions
 - `await navigate(url, new_tab=False)` -- Go to URL
@@ -82,6 +82,7 @@ EXECUTE_CODE_DESCRIPTION = """Execute Python code in a persistent namespace with
 
 ## Start here: choose the cheapest action
 
+- Complete a known multi-step sequence in one `execute_code` call. A single call keeps page state and avoids extra model turns.
 - If a stable CSS selector exists, prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()`. They avoid a full browser-state summary and usually complete in milliseconds.
 - Use index actions such as `click(index)` and `input_text(index, text)` only when no stable selector exists or after one state inspection.
 - Avoid calling `browser.get_browser_state_summary()` before every action. DOM serialization is the largest repeated per-action cost.
