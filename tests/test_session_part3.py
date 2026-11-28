@@ -450,6 +450,32 @@ class TestCdpSetCookies:
             await session._cdp_set_cookies(cookies)
             mock_cdp.cdp_client.send.Storage.setCookies.assert_called_once()
 
+    async def test_local_session_uses_root_cookie_client(self):
+        session = _make_browser_session()
+        session.browser_profile.is_local = True
+        session._cdp_client_root.send.Storage.setCookies = AsyncMock()
+
+        cookies = [{"name": "session", "value": "abc", "domain": ".example.com"}]
+        await session._cdp_set_cookies(cookies)
+
+        session._cdp_client_root.send.Storage.setCookies.assert_awaited_once()
+
+    async def test_remote_session_uses_page_cookie_session(self):
+        session = _make_browser_session()
+        session.browser_profile.is_local = False
+        session._cdp_client_root.send.Storage.setCookies = AsyncMock()
+        mock_cdp = _make_cdp_session()
+        mock_cdp.cdp_client.send.Storage.setCookies = AsyncMock()
+
+        with patch.object(
+            BrowserSession, "get_or_create_cdp_session", new_callable=AsyncMock, return_value=mock_cdp
+        ):
+            cookies = [{"name": "session", "value": "abc", "domain": ".example.com"}]
+            await session._cdp_set_cookies(cookies)
+
+        mock_cdp.cdp_client.send.Storage.setCookies.assert_awaited_once()
+        session._cdp_client_root.send.Storage.setCookies.assert_not_called()
+
     async def test_returns_early_when_no_agent_focus(self):
         session = _make_browser_session()
         session.agent_focus = None
