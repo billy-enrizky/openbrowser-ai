@@ -385,6 +385,9 @@ fn try_bootstrap(socket: &Path) -> Option<std::os::unix::net::UnixStream> {
     let mut command = Command::new(&interpreter);
     // Console scripts use their installed directory; -P keeps -m from adding cwd.
     command.arg("-P").arg("-m").arg("openbrowser.daemon.server");
+    // Match both Python spawn paths: a failed cold -c connect starts the daemon
+    // with the early-Chrome prelaunch and deferred config load enabled.
+    command.env("OPENBROWSER_DAEMON_PREWARM", "1");
     command.stdin(Stdio::null());
     command.stdout(Stdio::null());
     command.stderr(Stdio::from(log));
