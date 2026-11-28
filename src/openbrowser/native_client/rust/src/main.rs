@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const DEFAULT_CONNECT_TIMEOUT: f64 = 1.0;
@@ -14,6 +14,16 @@ const DEFAULT_READ_TIMEOUT: f64 = 140.0;
 const MIN_TIMEOUT: f64 = 0.05;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const BACKEND_NAME: &str = "openbrowser-ai-py";
+const BOOTSTRAP_CONNECT_BUDGET: Duration = Duration::from_secs(1);
+const BOOTSTRAP_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const UNSUPPORTED_BOOTSTRAP_ENV: &[&str] = &[
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONEXECUTABLE",
+    "PYTHONSAFEPATH",
+    "PYTHONUSERBASE",
+];
 
 #[derive(Debug)]
 struct Failure {
@@ -153,7 +163,10 @@ fn run_fast_request(request: &[u8], arguments: &[OsString]) -> Result<String, Fa
     };
     let mut stream = match connect(&path, connect_timeout) {
         Ok(stream) => stream,
-        Err(()) => delegate_or_exit(arguments),
+        Err(()) => match try_bootstrap(&path) {
+            Some(stream) => stream,
+            None => delegate_or_exit(arguments),
+        },
     };
     let connect_duration = match duration_from_seconds(connect_timeout) {
         Some(duration) => duration,
@@ -284,6 +297,106 @@ fn backend_path() -> Result<PathBuf, String> {
         }
     }
     Ok(target)
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn setsid() -> i32;
+}
+
+#[cfg(unix)]
+fn unsupported_bootstrap_env() -> bool {
+    if env::var_os("OPENBROWSER_DAEMON_START_TIMEOUT").is_some() {
+        return true;
+    }
+    UNSUPPORTED_BOOTSTRAP_ENV
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+}
+
+#[cfg(unix)]
+fn bootstrap_interpreter(backend: &Path) -> Option<PathBuf> {
+    let contents = fs::read(backend).ok()?;
+    let first_line = contents.split(|byte| *byte == b'\n').next()?;
+    let line = std::str::from_utf8(first_line).ok()?.trim_end_matches('\r');
+    let shebang = line.strip_prefix("#!")?.trim();
+    let mut tokens = shebang.split_whitespace();
+    let interpreter = tokens.next()?;
+    if tokens.next().is_some() || interpreter.starts_with('-') {
+        return None;
+    }
+    let path = Path::new(interpreter);
+    if !path.is_absolute() {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    if name == "env" || !name.starts_with("python") {
+        return None;
+    }
+    Some(path.to_path_buf())
+}
+
+#[cfg(unix)]
+fn bootstrap_log_path(socket: &Path) -> PathBuf {
+    let stem = socket
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("daemon");
+    socket
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{stem}.log"))
+}
+
+#[cfg(unix)]
+fn try_bootstrap(socket: &Path) -> Option<std::os::unix::net::UnixStream> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+
+    if unsupported_bootstrap_env() {
+        return None;
+    }
+    let backend = backend_path().ok()?;
+    let interpreter = bootstrap_interpreter(&backend)?;
+    let log_path = bootstrap_log_path(socket);
+    if let Some(parent) = log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log_path)
+        .ok()?;
+    let mut command = Command::new(&interpreter);
+    command.arg("-m").arg("openbrowser.daemon.server");
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::null());
+    command.stderr(Stdio::from(log));
+    unsafe {
+        command.pre_exec(|| {
+            if setsid() < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut child = command.spawn().ok()?;
+    let deadline = Instant::now() + BOOTSTRAP_CONNECT_BUDGET;
+    loop {
+        if let Ok(stream) = connect(socket, 0.05) {
+            return Some(stream);
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            return None;
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(BOOTSTRAP_POLL_INTERVAL);
+    }
 }
 
 fn encode_request(code: &str) -> Vec<u8> {
@@ -646,6 +759,46 @@ mod tests {
             write_request_loop(&mut writer, b"request", Duration::from_secs(1), 1.0).unwrap_err();
         assert_eq!(failure.code, "daemon_connection_lost");
         assert_eq!(writer.writes, 1);
+    }
+
+    #[test]
+    fn bootstrap_interpreter_accepts_simple_absolute_python_shebang() {
+        let path = std::env::temp_dir().join(format!("ob-bootstrap-{}.py", std::process::id()));
+        std::fs::write(&path, "#!/opt/venv/bin/python3.12\nprint('x')\n").unwrap();
+        let interpreter = super::bootstrap_interpreter(&path).unwrap();
+        assert_eq!(
+            interpreter,
+            std::path::Path::new("/opt/venv/bin/python3.12")
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn bootstrap_interpreter_rejects_unsupported_shebangs() {
+        let cases = [
+            "#!/usr/bin/env python3\n",
+            "#!/bin/sh\n",
+            "#!/opt/venv/bin/python3 -S\n",
+            "#!python3\n",
+            "#!/opt/venv/bin/not-python\n",
+        ];
+        for (index, contents) in cases.iter().enumerate() {
+            let path = std::env::temp_dir().join(format!(
+                "ob-bootstrap-bad-{}-{index}.py",
+                std::process::id()
+            ));
+            std::fs::write(&path, contents).unwrap();
+            assert!(super::bootstrap_interpreter(&path).is_none(), "{contents}");
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn bootstrap_log_path_uses_socket_stem() {
+        assert_eq!(
+            super::bootstrap_log_path(std::path::Path::new("/tmp/ob/daemon.sock")),
+            std::path::Path::new("/tmp/ob/daemon.log")
+        );
     }
 
     #[test]
