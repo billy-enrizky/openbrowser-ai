@@ -1210,7 +1210,10 @@ fn daemon_reset_sends_reset_request_and_prints_output() {
     let request = peer.handle.join().unwrap();
     let value: Value = serde_json::from_slice(&request).unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{expected}\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{expected}\n")
+    );
     assert_eq!(value["action"], "reset");
     assert_eq!(value["id"], 1);
     assert!(!marker_path.exists());
@@ -1246,6 +1249,30 @@ fn daemon_reset_empty_output_prints_default_session_reset() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Session reset\n");
     assert_eq!(value["action"], "reset");
+}
+
+#[test]
+fn cold_daemon_reset_does_not_bootstrap_a_new_daemon() {
+    let temp = TempDir::new("reset-no-bootstrap");
+    let executable = installed_binary(temp.path());
+    let fallback = temp.path().join("backend.json");
+    let interpreter = make_fake_venv(temp.path());
+    write_venv_backend(temp.path(), &interpreter, &fallback);
+    let socket = temp.path().join("daemon.sock");
+
+    let output = run_native(
+        &executable,
+        temp.path(),
+        Some(&socket),
+        &args(&["daemon", "reset"]),
+        None,
+        &[],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(fallback.exists(), "cold reset started a new native daemon");
+    assert!(!socket.exists(), "cold reset created a daemon socket");
+    assert!(!temp.path().join("daemon.log").exists());
 }
 
 #[test]

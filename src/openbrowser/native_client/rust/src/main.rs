@@ -84,7 +84,7 @@ fn main() {
     let arguments: Vec<OsString> = env::args_os().collect();
     match classify(&arguments) {
         Mode::Delegate => delegate_or_exit(&arguments),
-        Mode::Fast(code) => match run_fast_request(&encode_request(&code), &arguments) {
+        Mode::Fast(code) => match run_fast_request(&encode_request(&code), &arguments, true) {
             Ok(output) => {
                 if !output.is_empty() {
                     println!("{output}");
@@ -92,7 +92,7 @@ fn main() {
             }
             Err(failure) => print_failure(&failure),
         },
-        Mode::FastReset => match run_fast_request(&encode_reset_request(), &arguments) {
+        Mode::FastReset => match run_fast_request(&encode_reset_request(), &arguments, false) {
             Ok(output) => {
                 if output.is_empty() {
                     println!("Session reset");
@@ -147,7 +147,11 @@ fn print_failure(failure: &Failure) -> ! {
 }
 
 #[cfg(unix)]
-fn run_fast_request(request: &[u8], arguments: &[OsString]) -> Result<String, Failure> {
+fn run_fast_request(
+    request: &[u8],
+    arguments: &[OsString],
+    allow_bootstrap: bool,
+) -> Result<String, Failure> {
     let connect_timeout =
         match parse_timeout("OPENBROWSER_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT) {
             TimeoutSpec::Delegate => delegate_or_exit(arguments),
@@ -163,10 +167,11 @@ fn run_fast_request(request: &[u8], arguments: &[OsString]) -> Result<String, Fa
     };
     let mut stream = match connect(&path, connect_timeout) {
         Ok(stream) => stream,
-        Err(()) => match try_bootstrap(&path) {
+        Err(()) if allow_bootstrap => match try_bootstrap(&path) {
             Some(stream) => stream,
             None => delegate_or_exit(arguments),
         },
+        Err(()) => delegate_or_exit(arguments),
     };
     let connect_duration = match duration_from_seconds(connect_timeout) {
         Some(duration) => duration,
@@ -181,7 +186,11 @@ fn run_fast_request(request: &[u8], arguments: &[OsString]) -> Result<String, Fa
 }
 
 #[cfg(not(unix))]
-fn run_fast_request(_request: &[u8], arguments: &[OsString]) -> Result<String, Failure> {
+fn run_fast_request(
+    _request: &[u8],
+    arguments: &[OsString],
+    _allow_bootstrap: bool,
+) -> Result<String, Failure> {
     delegate_or_exit(arguments)
 }
 
@@ -431,9 +440,7 @@ fn encode_request(code: &str) -> Vec<u8> {
 }
 
 fn encode_reset_request() -> Vec<u8> {
-    let mut bytes = json!({"id": 1, "action": "reset"})
-        .to_string()
-        .into_bytes();
+    let mut bytes = json!({"id": 1, "action": "reset"}).to_string().into_bytes();
     bytes.push(b'\n');
     bytes
 }
