@@ -1662,9 +1662,8 @@ class DaemonServer:
         finally:
             self._running = False
             try:
-                if self._prelaunched_browser is not None:
-                    if await self._prelaunched_browser.abort():
-                        self._prelaunched_browser = None
+                if self._prelaunched_browser is not None and await self._prelaunched_browser.abort():
+                    self._prelaunched_browser = None
                 if prewarm_task is not None and not prewarm_task.done():
                     prewarm_task.cancel()
                     await asyncio.gather(prewarm_task, return_exceptions=True)
