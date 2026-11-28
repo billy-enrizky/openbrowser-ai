@@ -284,10 +284,18 @@ class LocalBrowserWatchdog(BaseWatchdog):
 	def _resolve_dir_str(path: str | Path | None) -> str | None:
 		return str(Path(path).expanduser().resolve()) if path else None
 
+	async def _abort_prelaunched(self, prelaunched: Any) -> None:
+		from openbrowser.browser.prelaunch import PrelaunchCleanupError
+
+		if not await prelaunched.abort():
+			raise PrelaunchCleanupError('Prelaunched browser cleanup could not be verified')
+
 	async def _try_adopt_prelaunched(
 		self, prelaunched: Any, profile: Any
 	) -> tuple[psutil.Process, str] | None:
 		"""Adopt an early-forked Chrome process if it matches the resolved BrowserProfile."""
+		from openbrowser.browser.prelaunch import PrelaunchCleanupError
+
 		try:
 			resolved_dir = self._resolve_dir_str(profile.user_data_dir)
 			if (
@@ -295,7 +303,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				or profile.executable_path != prelaunched.executable_path
 				or prelaunched.subprocess.returncode is not None
 			):
-				await prelaunched.abort()
+				await self._abort_prelaunched(prelaunched)
 				return None
 
 			expected_args = {
@@ -305,7 +313,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				arg for arg in prelaunched.base_launch_args if not arg.startswith('--openbrowser-instance-id=')
 			}
 			if expected_args != actual_args:
-				await prelaunched.abort()
+				await self._abort_prelaunched(prelaunched)
 				return None
 
 			process = psutil.Process(prelaunched.subprocess.pid)
@@ -329,6 +337,8 @@ class LocalBrowserWatchdog(BaseWatchdog):
 
 			cdp_url = await self._wait_for_cdp_url(prelaunched.debug_port)
 			return process, cdp_url
+		except PrelaunchCleanupError:
+			raise
 		except BaseException:
 			if self._subprocess is not None:
 				await self._cleanup_process(
@@ -342,7 +352,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				self._browser_record = None
 				await self._release_profile_lease()
 			else:
-				await prelaunched.abort()
+				await self._abort_prelaunched(prelaunched)
 			return None
 
 	@observe_debug(ignore_input=True, ignore_output=True, name='launch_browser_process')
