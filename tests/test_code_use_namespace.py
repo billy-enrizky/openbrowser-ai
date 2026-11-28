@@ -899,10 +899,26 @@ class TestInteractiveHelpers:
 
         assert result is True
         expression, kwargs = ns['evaluate'].await_args.args[0], ns['evaluate'].await_args.kwargs
-        assert 'document.querySelector(params.selector)' in expression
+        assert 'document.querySelectorAll(params.selector)' in expression
+        assert 'params.visibleOnly' in expression
+        assert 'getComputedStyle(candidate)' in expression
         assert 'element.click()' in expression
-        assert kwargs['variables'] == {'selector': '#save'}
+        assert kwargs['variables'] == {'selector': '#save', 'visibleOnly': True}
         session.get_browser_state_summary.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_click_selector_can_restore_first_dom_match(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+
+        result = await ns['click_selector']('#save', visible_only=False)
+
+        assert result is True
+        assert ns['evaluate'].await_args.kwargs['variables'] == {
+            'selector': '#save',
+            'visibleOnly': False,
+        }
 
     @pytest.mark.asyncio
     async def test_click_selector_routes_blank_target_through_one_semantic_lookup(self):
