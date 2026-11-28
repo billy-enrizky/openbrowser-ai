@@ -56,7 +56,13 @@ def test_profile_exposes_the_resolved_policy_and_launch_args():
     no_images = _profile(block_images=True)
     assert no_images.blocked_resource_types() == ("Image",)
     assert "--blink-settings=imagesEnabled=false" in no_images.get_args()
-    assert "--disable-gpu" not in no_images.get_args()
+    assert "--disable-gpu" in no_images.get_args()
+
+
+def test_headless_full_gpu_opt_out(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_HEADLESS_GPU", "1")
+    args = _profile(block_images=True).get_args()
+    assert "--disable-gpu" not in args
 
 
 def test_lightweight_launch_args_are_preserved():

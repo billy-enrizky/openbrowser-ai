@@ -34,6 +34,7 @@ from openbrowser.browser.chrome_args import (
     CHROME_HEADLESS_ARGS,
     CHROME_MACOS_ARGS,
     headless_disabled_feature_args,
+    headless_gpu_args,
     merge_and_dedupe_chrome_args,
 )
 from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError, ProfileLease
@@ -308,6 +309,7 @@ def _prepare_prelaunch_handle(
         f"--profile-directory={profile_directory}",
         *CHROME_HEADLESS_ARGS,
         *headless_disabled_feature_args(env),
+        *headless_gpu_args(env),
         *(CHROME_MACOS_ARGS if sys.platform == "darwin" else []),
     ]
     base_launch_args = merge_and_dedupe_chrome_args(pre_conversion_args)

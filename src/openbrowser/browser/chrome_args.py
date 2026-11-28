@@ -218,3 +218,12 @@ def headless_disabled_feature_args(env: Mapping[str, str] | None = None) -> list
     if override in ("1", "true", "yes"):
         return []
     return [f"--disable-features={','.join(CHROME_HEADLESS_DISABLED_FEATURES)}"]
+
+
+def headless_gpu_args(env: Mapping[str, str] | None = None) -> list[str]:
+    """Return headless GPU flags, honoring OPENBROWSER_HEADLESS_GPU=1."""
+    values = os.environ if env is None else env
+    override = str(values.get("OPENBROWSER_HEADLESS_GPU", "")).strip().lower()
+    if override in ("1", "true", "yes", "on"):
+        return []
+    return ["--disable-gpu"]

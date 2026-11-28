@@ -341,6 +341,21 @@ class TestBrowserProfile:
         args = profile.get_args()
         assert any("--headless" in arg for arg in args)
 
+    def test_headless_full_disables_gpu_by_default(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("OPENBROWSER_HEADLESS_GPU", raising=False)
+        profile = BrowserProfile(headless=True, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
+        assert "--disable-gpu" in profile.get_args()
+
+    def test_headless_full_gpu_opt_in(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENBROWSER_HEADLESS_GPU", "1")
+        profile = BrowserProfile(headless=True, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
+        assert "--disable-gpu" not in profile.get_args()
+
+    def test_headed_full_keeps_gpu(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("OPENBROWSER_HEADLESS_GPU", raising=False)
+        profile = BrowserProfile(headless=False, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
+        assert "--disable-gpu" not in profile.get_args()
+
     def test_headless_uses_native_omnibox_popup(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OPENBROWSER_HEADLESS_WEBUI_OMNIBOX", raising=False)
         profile = BrowserProfile(headless=True, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
