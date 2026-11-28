@@ -84,6 +84,10 @@ def _process_group_exists(process_group_id: int) -> bool:
         return True
 
 
+class PrelaunchCleanupError(RuntimeError):
+    """The prelaunched browser could not be retired with confirmed ownership."""
+
+
 @dataclass
 class PrelaunchedBrowser:
     """Ownership handle for a Chrome process forked ahead of BrowserSession."""
