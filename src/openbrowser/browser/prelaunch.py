@@ -18,6 +18,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
 import sys
@@ -84,22 +85,39 @@ class PrelaunchedBrowser:
     instance_id: str
     profile_lease: ProfileLease
     base_launch_args: tuple[str, ...]
+    process_group: bool = False
 
-    async def abort(self) -> None:
-        """Terminate the prelaunched browser and release its lease on fallback/error."""
-        try:
-            if self.subprocess.returncode is None:
-                self.subprocess.terminate()
+    async def abort(self) -> bool:
+        """Terminate the prelaunched browser; release the lease only after confirmed exit."""
+        exited = self.subprocess.returncode is not None
+        if not exited:
+            try:
+                if self.process_group:
+                    os.killpg(self.subprocess.pid, signal.SIGTERM)
+                else:
+                    self.subprocess.terminate()
                 try:
                     await asyncio.wait_for(self.subprocess.wait(), timeout=3.0)
+                    exited = True
                 except TimeoutError:
-                    self.subprocess.kill()
-                    await asyncio.wait_for(self.subprocess.wait(), timeout=3.0)
-        except (ProcessLookupError, OSError):
-            pass
-        finally:
+                    if self.process_group:
+                        with contextlib.suppress(ProcessLookupError, PermissionError):
+                            os.killpg(self.subprocess.pid, signal.SIGKILL)
+                    else:
+                        self.subprocess.kill()
+                    try:
+                        await asyncio.wait_for(self.subprocess.wait(), timeout=3.0)
+                        exited = True
+                    except TimeoutError:
+                        exited = False
+            except ProcessLookupError:
+                exited = True
+            except OSError:
+                exited = False
+        if exited:
             with contextlib.suppress(Exception):
                 self.profile_lease.release()
+        return exited
 
 
 def _find_free_port() -> int:
@@ -326,6 +344,7 @@ async def _prelaunch_with_profile_data(
             *launch_args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
     except BaseException:
         with contextlib.suppress(Exception):
@@ -342,6 +361,7 @@ async def _prelaunch_with_profile_data(
         instance_id=instance_id,
         profile_lease=lease,
         base_launch_args=base_launch_args,
+        process_group=True,
     )
 
 
