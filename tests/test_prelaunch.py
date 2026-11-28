@@ -149,6 +149,69 @@ async def test_try_adopt_prelaunched_aborts_on_arg_mismatch(tmp_path):
     assert lease.acquired is False
 
 
+@pytest.mark.asyncio
+async def test_prelaunch_abort_keeps_lease_when_process_does_not_exit(tmp_path):
+    profile_dir = (tmp_path / "profile").resolve()
+    profile_dir.mkdir()
+    lease = ProfileLease(profile_dir, instance_id="inst-1", owner_pid=1234, owner_start_time=10.0)
+    lease.acquire()
+    fake_subproc = SimpleNamespace(
+        pid=9999,
+        returncode=None,
+        terminate=MagicMock(),
+        kill=MagicMock(),
+        wait=AsyncMock(side_effect=(TimeoutError(), TimeoutError())),
+    )
+    pre = PrelaunchedBrowser(
+        subprocess=fake_subproc,  # type: ignore[arg-type]
+        debug_port=9223,
+        user_data_dir=str(profile_dir),
+        profile_directory="Default",
+        executable_path="/native/chrome",
+        ownership_marker="--openbrowser-instance-id=inst-1",
+        instance_id="inst-1",
+        profile_lease=lease,
+        base_launch_args=(),
+    )
+
+    assert await pre.abort() is False
+    assert lease.acquired is True
+    fake_subproc.terminate.assert_called_once()
+    fake_subproc.kill.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_prelaunch_abort_kills_the_owned_process_group(tmp_path):
+    profile_dir = (tmp_path / "profile").resolve()
+    profile_dir.mkdir()
+    lease = ProfileLease(profile_dir, instance_id="inst-1", owner_pid=1234, owner_start_time=10.0)
+    lease.acquire()
+    fake_subproc = SimpleNamespace(
+        pid=9999,
+        returncode=None,
+        terminate=MagicMock(),
+        kill=MagicMock(),
+        wait=AsyncMock(side_effect=(TimeoutError(), 0)),
+    )
+    pre = PrelaunchedBrowser(
+        subprocess=fake_subproc,  # type: ignore[arg-type]
+        debug_port=9223,
+        user_data_dir=str(profile_dir),
+        profile_directory="Default",
+        executable_path="/native/chrome",
+        ownership_marker="--openbrowser-instance-id=inst-1",
+        instance_id="inst-1",
+        profile_lease=lease,
+        base_launch_args=(),
+        process_group=True,
+    )
+
+    with patch("openbrowser.browser.prelaunch.os.killpg") as killpg:
+        assert await pre.abort() is True
+    assert killpg.call_args_list[0].args[0] == 9999
+    assert lease.acquired is False
+
+
 def test_thin_client_start_and_execute_sync_declines_when_socket_or_pid_exists(tmp_path, monkeypatch):
     from openbrowser.daemon.thin_client import start_and_execute_sync
 
