@@ -917,9 +917,207 @@ def create_namespace(
 			raise RuntimeError('wait_for_selector() received an invalid match count')
 		return count
 
+	async def click_text(
+		text: str,
+		*,
+		exact: bool = True,
+		timeout: float = 0.0,  # noqa: ASYNC109 - text polling owns the deadline
+		role: str | None = None,
+	) -> bool:
+		"""Click the first visible element whose text matches.
+
+		The helper reads the DOM directly. It does not request a browser-state
+		summary, so it is the cheap path for buttons, links, labels, radio
+		labels, checkboxes, and ARIA roles. ``role`` optionally restricts the
+		match to an ARIA role or tag name.
+		"""
+		if not isinstance(text, str) or not text.strip():
+			raise ValueError('click_text() text must be a non-empty string')
+		if not isinstance(exact, bool):
+			raise TypeError('click_text() exact must be a boolean')
+		if role is not None and (not isinstance(role, str) or not role.strip()):
+			raise ValueError('click_text() role must be a non-empty string or None')
+		timeout_seconds = validate_selector_timeout(timeout, 'click_text', allow_zero=True)
+		deadline = time.monotonic() + timeout_seconds
+		first_attempt = True
+		while first_attempt or time.monotonic() < deadline:
+			first_attempt = False
+			result = await namespace['evaluate'](
+				'''(function(params) {
+					const norm = value => String(value || '').replace(/\\s+/g, ' ').trim();
+					const visible = element => {
+						if (!element || element.hidden || element.disabled) return false;
+						if (element.closest('[hidden], [aria-hidden="true"]')) return false;
+						const style = getComputedStyle(element);
+						if (style.display === 'none' || style.visibility === 'hidden' ||
+							style.visibility === 'collapse') return false;
+						const rect = element.getBoundingClientRect();
+						return rect.width > 0 && rect.height > 0;
+					};
+					const target = norm(params.text);
+					const wanted = params.exact ? target : target.toLowerCase();
+					const candidates = Array.from(document.querySelectorAll(
+						'button,a,label,input[type="submit"],input[type="button"],[role="button"],[role="option"],[role="radio"],[role="checkbox"],[role="tab"],[role="link"],[role="menuitem"],li'
+					));
+					const matches = candidates.filter(element => {
+						if (!visible(element)) return false;
+						if (params.role) {
+							const actual = element.getAttribute('role') || element.tagName.toLowerCase();
+							if (actual !== params.role) return false;
+						}
+						const value = norm(
+							element.innerText || element.textContent ||
+							element.value || element.getAttribute('aria-label') || ''
+						);
+						return params.exact ? value === target : value.toLowerCase().includes(wanted);
+					});
+					if (!matches.length) return {status: 'missing'};
+					const element = matches[0];
+					if (element instanceof HTMLAnchorElement &&
+						(element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
+						return {status: 'special', element_id: element.id || null};
+					}
+					element.click();
+					return {status: 'matched'};
+				})''',
+				variables={'text': text, 'exact': exact, 'role': role},
+			)
+			if not isinstance(result, dict):
+				raise RuntimeError('click_text() received an invalid result')
+			status = result.get('status')
+			if status == 'matched':
+				return True
+			if status == 'special':
+				element_id = result.get('element_id')
+				if not isinstance(element_id, str) or not element_id:
+					raise RuntimeError(
+						'click_text() cannot safely handle an anchor that opens a new tab or download without an id. '
+						'Use click_element() or click() so the browser can manage the action.'
+					)
+				click_action = namespace.get('click_element')
+				if not callable(click_action):
+					raise RuntimeError('click_text() needs click_element() for this anchor')
+				semantic_click = cast(Callable[..., Awaitable[Any]], click_action)
+				return await semantic_click(element_id=element_id, timeout=timeout_seconds)
+			if status != 'missing':
+				raise RuntimeError(f'click_text() received an unexpected status: {status!r}')
+			remaining = deadline - time.monotonic()
+			if remaining <= 0:
+				break
+			await asyncio.sleep(min(0.025, remaining))
+		raise LookupError(f'No visible element with text {text!r} within {timeout_seconds:g} seconds')
+
+	async def fill_by_label(
+		label: str,
+		text: str,
+		*,
+		exact: bool = True,
+		timeout: float = 0.0,  # noqa: ASYNC109 - label polling owns the deadline
+	) -> bool:
+		"""Fill a visible standard input or textarea by its label, aria-label, placeholder, name, or id.
+
+		The helper reads the DOM directly and avoids a browser-state summary.
+		It dispatches bubbling input and change events. Use input_text() for
+		rich editors and controls that need indexed interaction.
+		"""
+		if not isinstance(label, str) or not label.strip():
+			raise ValueError('fill_by_label() label must be a non-empty string')
+		if not isinstance(text, str):
+			raise TypeError('fill_by_label() text must be a string')
+		if not isinstance(exact, bool):
+			raise TypeError('fill_by_label() exact must be a boolean')
+		timeout_seconds = validate_selector_timeout(timeout, 'fill_by_label', allow_zero=True)
+		deadline = time.monotonic() + timeout_seconds
+		first_attempt = True
+		while first_attempt or time.monotonic() < deadline:
+			first_attempt = False
+			result = await namespace['evaluate'](
+				'''(function(params) {
+					const norm = value => String(value || '').replace(/\\s+/g, ' ').trim();
+					const matches = (value) => {
+						const actual = norm(value);
+						return params.exact
+							? actual === norm(params.label)
+							: actual.toLowerCase().includes(norm(params.label).toLowerCase());
+					};
+					const visible = element => {
+						if (!element || element.hidden || element.disabled) return false;
+						if (element.closest('[hidden], [aria-hidden="true"]')) return false;
+						const style = getComputedStyle(element);
+						if (style.display === 'none' || style.visibility === 'hidden' ||
+							style.visibility === 'collapse') return false;
+						const rect = element.getBoundingClientRect();
+						return rect.width > 0 && rect.height > 0;
+					};
+					const inputs = Array.from(
+						document.querySelectorAll('input:not([type="hidden"]),textarea')
+					).filter(visible);
+					let element = null;
+					for (const input of inputs) {
+						for (const value of [input.getAttribute('aria-label'), input.getAttribute('placeholder')]) {
+							if (value && matches(value)) { element = input; break; }
+						}
+						if (element) break;
+						let labels = input.labels ? Array.from(input.labels) : [];
+						if (!labels.length && input.id) {
+							labels = Array.from(document.querySelectorAll('label[for="' + CSS.escape(input.id) + '"]'));
+						}
+						if (!labels.length) {
+							const parent = input.closest('label');
+							if (parent) labels = [parent];
+						}
+						if (labels.some(item => matches(item.innerText || item.textContent))) {
+							element = input;
+							break;
+						}
+						if (!element && (matches(input.getAttribute('name')) || matches(input.id))) element = input;
+					}
+					if (!element) return {status: 'missing'};
+					if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) {
+						return {status: 'unsupported', message: 'use a standard input or textarea'};
+					}
+					const nonTextInputTypes = [
+						'button', 'checkbox', 'file', 'hidden', 'image', 'radio', 'reset', 'submit'
+					];
+					if (element instanceof HTMLInputElement && nonTextInputTypes.includes(element.type)) {
+						return {
+							status: 'unsupported',
+							message: 'use click_text() or an indexed helper for this input type'
+						};
+					}
+					const prototype = element instanceof HTMLTextAreaElement
+						? HTMLTextAreaElement.prototype
+						: HTMLInputElement.prototype;
+					const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+					if (!setter) return {status: 'unsupported', message: 'the native value setter is unavailable'};
+					setter.call(element, params.text);
+					element.dispatchEvent(new Event('input', {bubbles: true}));
+					element.dispatchEvent(new Event('change', {bubbles: true}));
+					return {status: 'matched'};
+				})''',
+				variables={'label': label, 'text': text, 'exact': exact},
+			)
+			if not isinstance(result, dict):
+				raise RuntimeError('fill_by_label() received an invalid result')
+			status = result.get('status')
+			if status == 'matched':
+				return True
+			if status == 'unsupported':
+				message = result.get('message') or 'unsupported control'
+				raise TypeError(f'fill_by_label() cannot use {label!r}: {message}')
+			if status != 'missing':
+				raise RuntimeError(f'fill_by_label() received an unexpected status: {status!r}')
+			remaining = deadline - time.monotonic()
+			if remaining <= 0:
+				break
+			await asyncio.sleep(min(0.025, remaining))
+		raise LookupError(f'No visible labeled input {label!r} within {timeout_seconds:g} seconds')
+
 	namespace['click_selector'] = click_selector
 	namespace['click_selector_and_wait_for_new_tab'] = click_selector_and_wait_for_new_tab
+	namespace['click_text'] = click_text
 	namespace['fill_selector'] = fill_selector
+	namespace['fill_by_label'] = fill_by_label
 	namespace['wait_for_selector'] = wait_for_selector
 
 	# Add get_selector_from_index helper for code_use mode

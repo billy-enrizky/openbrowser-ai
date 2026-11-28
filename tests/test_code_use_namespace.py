@@ -859,6 +859,8 @@ class TestInteractiveHelpers:
             assert 'fill_element' in description
             assert 'click_selector' in description
             assert 'click_selector_and_wait_for_new_tab' in description
+            assert 'click_text' in description
+            assert 'fill_by_label' in description
             assert 'fill_selector' in description
             assert 'wait_for_selector' in description
             assert 'get_tabs' in description
@@ -870,6 +872,8 @@ class TestInteractiveHelpers:
         assert '## fill_element' in docs
         assert '## click_selector' in docs
         assert '## click_selector_and_wait_for_new_tab' in docs
+        assert '## click_text' in docs
+        assert '## fill_by_label' in docs
         assert '## fill_selector' in docs
         assert '## wait_for_selector' in docs
         assert '## get_tabs' in docs
@@ -877,6 +881,8 @@ class TestInteractiveHelpers:
         code_use_dir = Path(__file__).parents[1] / 'src' / 'openbrowser' / 'code_use'
         assert 'click_selector' in (code_use_dir / 'README.md').read_text()
         assert 'click_selector_and_wait_for_new_tab' in (code_use_dir / 'README.md').read_text()
+        assert 'click_text' in (code_use_dir / 'README.md').read_text()
+        assert 'fill_by_label' in (code_use_dir / 'README.md').read_text()
         assert 'fill_selector' in (code_use_dir / 'README.md').read_text()
         assert 'wait_for_selector' in (code_use_dir / 'README.md').read_text()
         assert 'map_urls' in (code_use_dir / 'README.md').read_text()
@@ -884,6 +890,8 @@ class TestInteractiveHelpers:
         assert 'only_main_content' in (code_use_dir / 'README.md').read_text()
         assert 'click_selector' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'click_selector_and_wait_for_new_tab' in (code_use_dir / 'system_prompt.md').read_text()
+        assert 'click_text' in (code_use_dir / 'system_prompt.md').read_text()
+        assert 'fill_by_label' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'fill_selector' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'wait_for_selector' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'map_urls' in (code_use_dir / 'system_prompt.md').read_text()
@@ -919,6 +927,72 @@ class TestInteractiveHelpers:
             'selector': '#save',
             'visibleOnly': False,
         }
+
+    @pytest.mark.asyncio
+    async def test_click_text_uses_dom_without_browser_state_summary(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+
+        result = await ns['click_text']('Next')
+
+        assert result is True
+        expression = ns['evaluate'].await_args.args[0]
+        assert 'querySelectorAll' in expression
+        assert ns['evaluate'].await_args.kwargs['variables'] == {
+            'text': 'Next',
+            'exact': True,
+            'role': None,
+        }
+        session.get_browser_state_summary.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_click_text_routes_special_anchor_to_click_element(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'special', 'element_id': 'compare'})
+        ns['click_element'] = AsyncMock(return_value='clicked')
+
+        result = await ns['click_text']('Compare plans')
+
+        assert result == 'clicked'
+        ns['click_element'].assert_awaited_once_with(element_id='compare', timeout=0.0)
+
+    @pytest.mark.asyncio
+    async def test_click_text_missing_element_raises(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'missing'})
+
+        with pytest.raises(LookupError, match='No visible element with text'):
+            await ns['click_text']('Missing')
+
+    @pytest.mark.asyncio
+    async def test_fill_by_label_uses_dom_without_browser_state_summary(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+
+        result = await ns['fill_by_label']('Full name', 'Alice Bench')
+
+        assert result is True
+        expression = ns['evaluate'].await_args.args[0]
+        assert 'querySelectorAll' in expression
+        assert ns['evaluate'].await_args.kwargs['variables'] == {
+            'label': 'Full name',
+            'text': 'Alice Bench',
+            'exact': True,
+        }
+        session.get_browser_state_summary.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_fill_by_label_unsupported_control_raises(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'unsupported', 'message': 'use click_text'})
+
+        with pytest.raises(TypeError, match='use click_text'):
+            await ns['fill_by_label']('Remember me', 'true')
 
     @pytest.mark.asyncio
     async def test_click_selector_routes_blank_target_through_one_semantic_lookup(self):
