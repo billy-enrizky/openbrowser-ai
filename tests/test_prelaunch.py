@@ -14,6 +14,7 @@ from openbrowser.browser.chrome_args import (
     CHROME_HEADLESS_ARGS,
     CHROME_MACOS_ARGS,
     headless_disabled_feature_args,
+    headless_gpu_args,
     merge_and_dedupe_chrome_args,
 )
 from openbrowser.browser.prelaunch import (
@@ -49,6 +50,7 @@ def test_chrome_args_match_browser_profile_headless(tmp_path, monkeypatch):
                 "--profile-directory=Default",
                 *CHROME_HEADLESS_ARGS,
                 *headless_disabled_feature_args({}),
+                *headless_gpu_args({}),
                 *(CHROME_MACOS_ARGS if sys.platform == "darwin" else []),
             ]
         )
