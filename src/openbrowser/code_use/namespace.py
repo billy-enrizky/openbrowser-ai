@@ -1896,6 +1896,27 @@ def create_namespace(
 			'page_results': result['page_results'],
 		}
 
+	async def list_webmcp_tools() -> list[dict[str, Any]]:
+		"""List page WebMCP tools through the current evaluate policy.
+
+		The browser must enable WebMCP at launch, and the page must be a secure
+		context. The returned metadata excludes native Window objects.
+		"""
+		from openbrowser.code_use.webmcp import list_webmcp_tools as discover_tools
+
+		return await discover_tools(namespace['evaluate'])
+
+	async def call_webmcp_tool(name: str, arguments: dict[str, Any] | None = None) -> Any:
+		"""Call one uniquely named page WebMCP tool and return its JSON result.
+
+		The browser must enable WebMCP at launch. Discovery and invocation share
+		one evaluation under the current availability policy. Calls have no retry.
+		Python cancellation can leave the page invocation running.
+		"""
+		from openbrowser.code_use.webmcp import call_webmcp_tool as invoke_tool
+
+		return await invoke_tool(namespace['evaluate'], name, arguments)
+
 	async def map_urls(
 		url: str,
 		*,
@@ -1951,6 +1972,8 @@ def create_namespace(
 	namespace['web_search_and_scrape'] = web_search_and_scrape
 	namespace['search_web'] = web_search
 	namespace['search_and_scrape'] = search_and_scrape
+	namespace['list_webmcp_tools'] = list_webmcp_tools
+	namespace['call_webmcp_tool'] = call_webmcp_tool
 	namespace['map_urls'] = map_urls
 	namespace['crawl_site'] = crawl_site
 	namespace['_close_http_client'] = http_client_owner.close
