@@ -17,10 +17,6 @@ from typing import TYPE_CHECKING, Any, Literal, Self, Union, cast, overload
 from uuid import UUID
 
 from bubus import EventBus
-from cdp_use import CDPClient
-from cdp_use.cdp.fetch import AuthRequiredEvent, RequestPausedEvent
-from cdp_use.cdp.network import Cookie
-from cdp_use.cdp.target import AttachedToTargetEvent, SessionID, TargetID
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from uuid_extensions import uuid7str
 
@@ -113,8 +109,31 @@ from openbrowser.observability import observe_debug
 from openbrowser.utils import _log_pretty_url, is_new_tab_page
 
 if TYPE_CHECKING:
+	from cdp_use import CDPClient as CDPClientType
+	from cdp_use.cdp.fetch import AuthRequiredEvent, RequestPausedEvent
+	from cdp_use.cdp.network import Cookie
+	from cdp_use.cdp.target import AttachedToTargetEvent, SessionID, TargetID
+
 	from openbrowser.actor.page import Page
 	from openbrowser.browser.download_state import PdfDetectionSnapshot
+else:
+	CDPClientType = Any
+	AuthRequiredEvent = Any
+	RequestPausedEvent = Any
+	Cookie = Any
+	AttachedToTargetEvent = Any
+	SessionID = str
+	TargetID = str
+
+# Lazily resolved on first CDP connect so BrowserSession import does not load
+# cdp_use + 308 protocol modules before Chrome is spawned. Keeping the module
+# global preserves patch("openbrowser.browser.session.CDPClient", ...) in tests.
+CDPClient: Any = None
+
+
+def _ensure_dir_exists(path: str | Path) -> None:
+	"""Create a directory synchronously outside async handlers."""
+	Path(path).expanduser().resolve().mkdir(parents=True, exist_ok=True)
 
 _install_asyncio_del_guard()
 
@@ -157,7 +176,7 @@ class CDPSession(BaseModel):
 
 	model_config = ConfigDict(arbitrary_types_allowed=True, revalidate_instances='never')
 
-	cdp_client: CDPClient
+	cdp_client: CDPClientType
 
 	target_id: TargetID
 	session_id: SessionID
@@ -167,7 +186,7 @@ class CDPSession(BaseModel):
 	@classmethod
 	async def for_target(
 		cls,
-		cdp_client: CDPClient,
+		cdp_client: CDPClientType,
 		target_id: TargetID,
 		domains: list[str] | None = None,
 	):
@@ -260,7 +279,7 @@ class _FocusCheckpoint:
 @dataclass(frozen=True)
 class _PolicyRetentionFailure:
 	operation: NavigationOperation
-	root: CDPClient
+	root: CDPClientType
 	failure: LifecycleSnapshot
 	revision: int
 
@@ -490,7 +509,7 @@ class BrowserSession(BaseModel):
 	agent_focus: CDPSession | None = None
 
 	# Mutable private state shared between watchdogs
-	_cdp_client_root: CDPClient | None = PrivateAttr(default=None)
+	_cdp_client_root: CDPClientType | None = PrivateAttr(default=None)
 	_cdp_session_pool: dict[str, CDPSession] = PrivateAttr(default_factory=dict)
 	_session_manager: Any = PrivateAttr(default=None)  # SessionManager instance
 	_cdp_health: CdpConnectionHealthTracker = PrivateAttr(default_factory=CdpConnectionHealthTracker)
@@ -532,6 +551,8 @@ class BrowserSession(BaseModel):
 	_start_cancelled_by_lifecycle: bool = PrivateAttr(default=False)
 	_stop_task: asyncio.Task | None = PrivateAttr(default=None)
 	_watchdogs_attached: bool = PrivateAttr(default=False)
+	_local_browser_watchdog_attached: bool = PrivateAttr(default=False)
+	_prelaunched_browser: Any = PrivateAttr(default=None)
 	_event_bus_retirement_pending: list[_PendingEventBusRetirement] = PrivateAttr(default_factory=list)
 	_core_handlers_attached: bool = PrivateAttr(default=False)
 	_cached_browser_state_summary: Any = PrivateAttr(default=None)
@@ -2610,6 +2631,7 @@ class BrowserSession(BaseModel):
 		self._cdp_session_pool.clear()
 		self._tab_registry.clear()
 		self._watchdogs_attached = False
+		self._local_browser_watchdog_attached = False
 
 		if self._lifecycle.phase in (
 			LifecyclePhase.STARTING,
@@ -2932,6 +2954,7 @@ class BrowserSession(BaseModel):
 			self._health_owned_root_binding = None
 		self._tab_registry.clear()
 		self._watchdogs_attached = False
+		self._local_browser_watchdog_attached = False
 		self.reset_dom_cache(reason='shutdown', purge_metadata=True)
 		self._storage_state_warnings.clear()
 		self.agent_focus = None
@@ -3365,24 +3388,69 @@ class BrowserSession(BaseModel):
 		start_generation = self._lifecycle.generation
 		owner_task = self._start_task
 
-		# Initialize and attach all watchdogs FIRST so LocalBrowserWatchdog can handle BrowserLaunchEvent
-		await self.attach_all_watchdogs()
+		# When launching a local browser from scratch, attach LocalBrowserWatchdog
+		# first so Chrome forks immediately, then attach the remaining 9 watchdogs
+		# (~30 ms of imports/model_rebuild) while Chrome boots (~300 ms).
+		overlap_watchdogs = (
+			not self.cdp_url
+			and self.is_local
+			and not getattr(self, '_watchdogs_attached', False)
+			and type(self).attach_all_watchdogs is _ORIGINAL_ATTACH_ALL_WATCHDOGS
+			and 'attach_all_watchdogs' not in self.__dict__
+		)
+		if overlap_watchdogs:
+			await self._attach_local_browser_watchdog()
+		else:
+			await self.attach_all_watchdogs()
 
 		try:
 			# If no CDP URL, launch local browser
 			if not self.cdp_url:
 				if self.is_local:
-					# Launch local browser using event-driven approach
-					launch_event = self.event_bus.dispatch(BrowserLaunchEvent())
-					await launch_event
+					attach_task: asyncio.Task[None] | None = None
+					spawned_event: asyncio.Event | None = None
+					if overlap_watchdogs and self._local_browser_watchdog is not None:
+						downloads_path = self.browser_profile.downloads_path
+						if downloads_path:
+							_ensure_dir_exists(downloads_path)
+						spawned_event = asyncio.Event()
+						self._local_browser_watchdog._spawned_event = spawned_event
 
-					# Get the CDP URL from LocalBrowserWatchdog handler result
-					launch_result: BrowserLaunchResult = cast(
-						BrowserLaunchResult, await launch_event.event_result(raise_if_none=True, raise_if_any=True)
-					)
-					self.browser_profile.cdp_url = launch_result.cdp_url
+						async def _attach_remaining_after_spawn(ev: asyncio.Event = spawned_event) -> None:
+							await ev.wait()
+							await self.attach_all_watchdogs()
+
+						attach_task = asyncio.create_task(_attach_remaining_after_spawn())
+					try:
+						# Launch local browser using event-driven approach
+						launch_event = self.event_bus.dispatch(BrowserLaunchEvent())
+						await launch_event
+
+						# Get the CDP URL from LocalBrowserWatchdog handler result
+						launch_result: BrowserLaunchResult = cast(
+							BrowserLaunchResult, await launch_event.event_result(raise_if_none=True, raise_if_any=True)
+						)
+						self.browser_profile.cdp_url = launch_result.cdp_url
+					finally:
+						if self._local_browser_watchdog is not None:
+							self._local_browser_watchdog._spawned_event = None
+						if spawned_event is not None:
+							spawned_event.set()
+						if attach_task is not None:
+							if not attach_task.done():
+								try:
+									await attach_task
+								except Exception:
+									pass
+							elif not attach_task.cancelled():
+								exc = attach_task.exception()
+								if exc is not None:
+									raise exc
 				else:
 					raise ValueError('Got BrowserSession(is_local=False) but no cdp_url was provided to connect to!')
+
+			if overlap_watchdogs and not getattr(self, '_watchdogs_attached', False):
+				await self.attach_all_watchdogs()
 
 			assert self.cdp_url and '://' in self.cdp_url
 
@@ -3509,7 +3577,7 @@ class BrowserSession(BaseModel):
 		await self._drain_navigation_policies()
 
 	def _check_navigation_owner(
-		self, operation: NavigationOperation, root: CDPClient, session: CDPSession | None = None
+		self, operation: NavigationOperation, root: CDPClientType, session: CDPSession | None = None
 	) -> None:
 		if operation.deadline is not None and asyncio.get_running_loop().time() >= operation.deadline:
 			raise NavigationTimeoutError('Navigation deadline expired')
@@ -3527,7 +3595,7 @@ class BrowserSession(BaseModel):
 		):
 			raise NavigationError('Navigation CDP session binding changed')
 
-	def _marked_navigation(self, event: Any, root: CDPClient) -> NavigationOperation:
+	def _marked_navigation(self, event: Any, root: CDPClientType) -> NavigationOperation:
 		operation = self._navigation_monitor.active
 		if (
 			operation is None
@@ -3688,7 +3756,7 @@ class BrowserSession(BaseModel):
 			operation.deadline = asyncio.get_running_loop().time() + duration
 		return operation.deadline
 
-	def _policy_owned(self, operation: NavigationOperation, root: CDPClient, session: CDPSession) -> bool:
+	def _policy_owned(self, operation: NavigationOperation, root: CDPClientType, session: CDPSession) -> bool:
 		return (
 			self._navigation_monitor.active is operation
 			and self._cdp_client_root is root
@@ -3699,12 +3767,12 @@ class BrowserSession(BaseModel):
 			and (operation.containment is None or operation.containment.phase is not ContainmentPhase.REVOKED)
 		)
 
-	def _require_policy_owner(self, operation: NavigationOperation, root: CDPClient, session: CDPSession) -> None:
+	def _require_policy_owner(self, operation: NavigationOperation, root: CDPClientType, session: CDPSession) -> None:
 		if not self._policy_owned(operation, root, session):
 			raise NavigationError('Policy document authority changed')
 
 	def _start_navigation_policy(
-		self, operation: NavigationOperation, root: CDPClient, session: CDPSession, policy: Any, event_bus: EventBus
+		self, operation: NavigationOperation, root: CDPClientType, session: CDPSession, policy: Any, event_bus: EventBus
 	) -> None:
 		operation.arm_policy()
 		self._navigation_policies[operation.navigation_id] = operation
@@ -3782,7 +3850,7 @@ class BrowserSession(BaseModel):
 		)
 
 	async def _owned_policy_browser(
-		self, operation: NavigationOperation, root: CDPClient
+		self, operation: NavigationOperation, root: CDPClientType
 	) -> tuple[int, float, str, str] | None:
 		import ipaddress
 		import socket
@@ -3902,7 +3970,7 @@ class BrowserSession(BaseModel):
 			self._retire_navigation(operation)
 
 	async def _run_navigation_policy(
-		self, operation: NavigationOperation, root: CDPClient, session: CDPSession, policy: Any, event_bus: EventBus
+		self, operation: NavigationOperation, root: CDPClientType, session: CDPSession, policy: Any, event_bus: EventBus
 	) -> None:
 		seen = None
 		while True:
@@ -3949,7 +4017,7 @@ class BrowserSession(BaseModel):
 			frame['id'], frame.get('loaderId', ''), frame.get('url', '') + frame.get('urlFragment', '')
 		)
 
-	def _observe_contained_document(self, operation: NavigationOperation, root: CDPClient, session: CDPSession) -> None:
+	def _observe_contained_document(self, operation: NavigationOperation, root: CDPClientType, session: CDPSession) -> None:
 		self._require_policy_owner(operation, root, session)
 		session.url, session.title = 'about:blank', ''
 		record = self._tab_registry.get(operation.target_id)
@@ -3966,7 +4034,7 @@ class BrowserSession(BaseModel):
 			focus.url, focus.title = 'about:blank', ''
 
 	async def _resolve_policy_protocol_error(
-		self, error: BaseException, operation: NavigationOperation, root: CDPClient, session: CDPSession
+		self, error: BaseException, operation: NavigationOperation, root: CDPClientType, session: CDPSession
 	) -> bool:
 		details = error.args[0] if isinstance(error, RuntimeError) and error.args else None
 		if not isinstance(details, dict) or not isinstance(details.get('code'), int):
@@ -3997,7 +4065,7 @@ class BrowserSession(BaseModel):
 		return False
 
 	async def _contain_navigation_document(
-		self, operation: NavigationOperation, root: CDPClient, session: CDPSession
+		self, operation: NavigationOperation, root: CDPClientType, session: CDPSession
 	) -> None:
 		attempt = operation.containment
 		assert attempt is not None
@@ -4414,7 +4482,7 @@ class BrowserSession(BaseModel):
 		self,
 		*,
 		prepare: Callable[
-			[CDPClient, CDPSession], Awaitable[tuple[str, Literal['history', 'reload'], Callable[[], Awaitable[None]]]]
+			[CDPClientType, CDPSession], Awaitable[tuple[str, Literal['history', 'reload'], Callable[[], Awaitable[None]]]]
 		],
 		navigation_id: str | None,
 		event_timeout: float | None,
@@ -4617,7 +4685,7 @@ class BrowserSession(BaseModel):
 			and focus.target_id == operation.target_id
 		)
 
-	async def _confirm_blocked_containment(self, root: CDPClient, focus: CDPSession, timeout: float = 0.5) -> bool:
+	async def _confirm_blocked_containment(self, root: CDPClientType, focus: CDPSession, timeout: float = 0.5) -> bool:
 		"""Wait briefly for the security watchdog to blank a blocked page.
 
 		Returns True only when the live frame is confirmed to be about:blank.
@@ -4639,7 +4707,7 @@ class BrowserSession(BaseModel):
 		return False
 
 	async def _history_target(
-		self, root: CDPClient, focus: CDPSession, delta: int
+		self, root: CDPClientType, focus: CDPSession, delta: int
 	) -> tuple[str, Literal['history'], Callable[[], Awaitable[None]]]:
 		history = await root.send.Page.getNavigationHistory(session_id=focus.session_id)
 		entries = history.get('entries') or []
@@ -4681,7 +4749,7 @@ class BrowserSession(BaseModel):
 		"""Reload the current page and wait for the new document to load."""
 
 		async def prepare(
-			root: CDPClient, focus: CDPSession
+			root: CDPClientType, focus: CDPSession
 		) -> tuple[str, Literal['reload'], Callable[[], Awaitable[None]]]:
 			tree = await root.send.Page.getFrameTree(session_id=focus.session_id)
 			frame = tree['frameTree']['frame']
@@ -5278,7 +5346,7 @@ class BrowserSession(BaseModel):
 
 	# region - ========== CDP-based replacements for browser_context operations ==========
 	@property
-	def cdp_client(self) -> CDPClient:
+	def cdp_client(self) -> CDPClientType:
 		"""Get the cached root CDP cdp_session.cdp_client. The client is created and started in self.connect()."""
 		assert self._cdp_client_root is not None, 'CDP client not initialized - browser may not be connected yet'
 		return self._cdp_client_root
@@ -5729,6 +5797,25 @@ class BrowserSession(BaseModel):
 		dom_state = state.dom_state
 		return dom_state.llm_representation()
 
+	async def _attach_local_browser_watchdog(self) -> None:
+		"""Attach only LocalBrowserWatchdog so local Chrome can fork immediately."""
+		if getattr(self, '_local_browser_watchdog_attached', False) and self._local_browser_watchdog is not None:
+			return
+		from openbrowser.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
+
+		retained_local = (
+			self._local_browser_watchdog
+			if self._watchdog_has_live_resources(self._local_browser_watchdog)
+			else None
+		)
+		LocalBrowserWatchdog.model_rebuild()
+		local_browser_watchdog = LocalBrowserWatchdog(event_bus=self.event_bus, browser_session=self)
+		if retained_local is not None:
+			local_browser_watchdog.adopt_owner(retained_local)
+		self._local_browser_watchdog = local_browser_watchdog
+		self._local_browser_watchdog.attach_to_session()
+		self._local_browser_watchdog_attached = True
+
 	async def attach_all_watchdogs(self) -> None:
 		"""Initialize and attach all watchdogs with explicit handler registration."""
 		# Prevent duplicate watchdog attachment
@@ -5749,27 +5836,9 @@ class BrowserSession(BaseModel):
 		from openbrowser.browser.watchdogs.security_watchdog import SecurityWatchdog
 		from openbrowser.browser.watchdogs.storage_state_watchdog import StorageStateWatchdog
 
-		retained_local = (
-			self._local_browser_watchdog
-			if self._watchdog_has_live_resources(self._local_browser_watchdog)
-			else None
-		)
-
-		# Initialize CrashWatchdog
-		# CrashWatchdog.model_rebuild()
-		# self._crash_watchdog = CrashWatchdog(event_bus=self.event_bus, browser_session=self)
-		# self.event_bus.on(BrowserConnectedEvent, self._crash_watchdog.on_BrowserConnectedEvent)
-		# self.event_bus.on(BrowserStoppedEvent, self._crash_watchdog.on_BrowserStoppedEvent)
-		# self._crash_watchdog.attach_to_session()
-
 		# Initialize DownloadsWatchdog
 		DownloadsWatchdog.model_rebuild()
 		self._downloads_watchdog = DownloadsWatchdog(event_bus=self.event_bus, browser_session=self)
-		# self.event_bus.on(BrowserLaunchEvent, self._downloads_watchdog.on_BrowserLaunchEvent)
-		# self.event_bus.on(TabCreatedEvent, self._downloads_watchdog.on_TabCreatedEvent)
-		# self.event_bus.on(TabClosedEvent, self._downloads_watchdog.on_TabClosedEvent)
-		# self.event_bus.on(BrowserStoppedEvent, self._downloads_watchdog.on_BrowserStoppedEvent)
-		# self.event_bus.on(NavigationCompleteEvent, self._downloads_watchdog.on_NavigationCompleteEvent)
 		self._downloads_watchdog.attach_to_session()
 		if self.browser_profile.auto_download_pdfs:
 			self.logger.debug('📄 PDF auto-download enabled for this session')
@@ -5796,18 +5865,20 @@ class BrowserSession(BaseModel):
 		else:
 			self.logger.debug('🍪 StorageStateWatchdog disabled (no storage_state or user_data_dir configured)')
 
-		# Initialize LocalBrowserWatchdog. A keep_alive stop retains the process
-		# and profile lease, so the replacement watchdog adopts that owner
-		# instead of starting a second browser or abandoning the lease.
-		LocalBrowserWatchdog.model_rebuild()
-		local_browser_watchdog = LocalBrowserWatchdog(event_bus=self.event_bus, browser_session=self)
-		if retained_local is not None:
-			local_browser_watchdog.adopt_owner(retained_local)
-		self._local_browser_watchdog = local_browser_watchdog
-		# self.event_bus.on(BrowserLaunchEvent, self._local_browser_watchdog.on_BrowserLaunchEvent)
-		# self.event_bus.on(BrowserKillEvent, self._local_browser_watchdog.on_BrowserKillEvent)
-		# self.event_bus.on(BrowserStopEvent, self._local_browser_watchdog.on_BrowserStopEvent)
-		self._local_browser_watchdog.attach_to_session()
+		# Initialize LocalBrowserWatchdog unless already attached by the local pre-launch path.
+		if not (getattr(self, '_local_browser_watchdog_attached', False) and self._local_browser_watchdog is not None):
+			retained_local = (
+				self._local_browser_watchdog
+				if self._watchdog_has_live_resources(self._local_browser_watchdog)
+				else None
+			)
+			LocalBrowserWatchdog.model_rebuild()
+			local_browser_watchdog = LocalBrowserWatchdog(event_bus=self.event_bus, browser_session=self)
+			if retained_local is not None:
+				local_browser_watchdog.adopt_owner(retained_local)
+			self._local_browser_watchdog = local_browser_watchdog
+			self._local_browser_watchdog.attach_to_session()
+			self._local_browser_watchdog_attached = True
 
 		# Initialize SecurityWatchdog (hooks NavigationWatchdog and implements allowed_domains restriction)
 		SecurityWatchdog.model_rebuild()
@@ -6014,12 +6085,15 @@ class BrowserSession(BaseModel):
 			)
 			self._health.record_connect_failed(generation)
 			raise
-		attempt_root: CDPClient | None = None
+		attempt_root: CDPClientType | None = None
 		attempt_manager: Any = None
 		try:
 			# Create and store the CDP client for direct CDP communication
 			self._cdp_health.mark_connecting(generation)
-			attempt_root = CDPClient(self.cdp_url)
+			client_cls = CDPClient
+			if client_cls is None:
+				from cdp_use import CDPClient as client_cls
+			attempt_root = client_cls(self.cdp_url)
 			self._cdp_client_root = attempt_root
 			assert self._cdp_client_root is not None
 			await self._cdp_client_root.start()
@@ -6044,20 +6118,21 @@ class BrowserSession(BaseModel):
 			targets = await self._cdp_client_root.send.Target.getTargets()
 
 			# Auto-attach publishes existing related sessions. Attach missing targets
-			# explicitly while retaining page, iframe, worker, and raw-target coverage.
+			# explicitly while overlapping already-attached Target.setAutoAttach
+			# acknowledgements with the initial focus transition.
+			pending_auto_attach: list[tuple[str, str, str]] = []
 			for target in targets['targetInfos']:
 				target_id = target['targetId']
 				target_type = target.get('type', 'unknown')
+				if target_type == 'browser_ui':
+					continue
 
 				try:
 					if target.get('attached') is True:
 						try:
 							existing = await attempt_manager.get_live_session_for_target(target_id)
-							if (
-								existing is not None
-								and existing.cdp_client is attempt_root
-								and await attempt_manager.wait_for_auto_attach(existing.session_id) is True
-							):
+							if existing is not None and existing.cdp_client is attempt_root:
+								pending_auto_attach.append((target_id, target_type, existing.session_id))
 								continue
 						except Exception as lookup_error:
 							self.logger.debug('Initial target session lookup failed: %s', type(lookup_error).__name__)
@@ -6096,25 +6171,6 @@ class BrowserSession(BaseModel):
 				)
 			]
 
-			# Check for chrome://newtab pages and redirect them to about:blank
-			from openbrowser.utils import is_new_tab_page
-
-			for target in page_targets:
-				target_url = target.get('url', '')
-				if is_new_tab_page(target_url) and target_url != 'about:blank':
-					target_id = target['targetId']
-					self.logger.debug(f'🔄 Redirecting {target_url} to about:blank for target {target_id}')
-					try:
-						# Sessions now exist from manual attachment above
-						session = await self._session_manager.get_session_for_target(target_id)
-						if session:
-							await session.cdp_client.send.Page.navigate(
-								params={'url': 'about:blank'}, session_id=session.session_id
-							)
-							target['url'] = 'about:blank'
-					except Exception as e:
-						self.logger.warning(f'Failed to redirect {target_url}: {e}')
-
 			# Ensure we have at least one page
 			if not page_targets:
 				new_target = await self._cdp_client_root.send.Target.createTarget(params={'url': 'about:blank'})
@@ -6134,10 +6190,26 @@ class BrowserSession(BaseModel):
 			)
 			self.logger.debug(f'📄 Agent focus set to {result.session.target_id[:8]}...')
 
+			# Identify chrome://newtab pages to redirect to about:blank after the
+			# initial focus probe and focus-change hooks complete, so neither
+			# Runtime.evaluate nor Page.getFrameTree stalls on the cross-process
+			# WebUI-to-blank renderer swap.
+			from openbrowser.utils import is_new_tab_page
+
+			newtab_targets = [
+				target
+				for target in page_targets
+				if is_new_tab_page(target.get('url', '')) and target.get('url', '') != 'about:blank'
+			]
+			focused_redirected = any(target['targetId'] == result.session.target_id for target in newtab_targets)
+			for target in newtab_targets:
+				target['url'] = 'about:blank'
+
 			# Learn the initial document identity so the first DOM build is stamped.
-			initial_identity = await self._read_document_identity(result.session.target_id)
-			if initial_identity is not None:
-				self._dom_cache.note_identity(result.session.target_id, initial_identity)
+			if not focused_redirected:
+				initial_identity = await self._read_document_identity(result.session.target_id)
+				if initial_identity is not None:
+					self._dom_cache.note_identity(result.session.target_id, initial_identity)
 
 			# Enable proxy authentication handling if configured
 			await self._setup_proxy_auth()
@@ -6164,9 +6236,14 @@ class BrowserSession(BaseModel):
 				self.event_bus.dispatch(TabCreatedEvent(url=target_url, target_id=target['targetId']))
 
 			try:
+				initial_focus_url = (
+					'about:blank'
+					if focused_redirected
+					else (getattr(result.session, 'url', 'about:blank') or 'about:blank')
+				)
 				await self._notify_focus_changed(
 					result.session.target_id,
-					getattr(result.session, 'url', 'about:blank') or 'about:blank',
+					initial_focus_url,
 					FocusChangeReason.INITIAL,
 					budget,
 					result.snapshot,
@@ -6175,6 +6252,37 @@ class BrowserSession(BaseModel):
 				if error.code not in (FocusTargetCode.OBSERVATION_FAILED, FocusTargetCode.TIMEOUT):
 					raise
 				self.logger.warning(f'Initial focus observation failed after commit: {error}')
+
+			for target in newtab_targets:
+				redirect_target_id = target['targetId']
+				self.logger.debug(f'🔄 Redirecting newtab page to about:blank for target {redirect_target_id}')
+				try:
+					session = await self._session_manager.get_session_for_target(redirect_target_id)
+					if session:
+						await session.cdp_client.send.Page.navigate(
+							params={'url': 'about:blank'}, session_id=session.session_id
+						)
+				except Exception as e:
+					self.logger.warning(f'Failed to redirect newtab target {redirect_target_id}: {e}')
+
+			# Verify auto-attach acknowledgements that ran concurrently with focus setup.
+			for pending_target_id, pending_target_type, pending_session_id in pending_auto_attach:
+				try:
+					if await attempt_manager.wait_for_auto_attach(pending_session_id) is True:
+						continue
+					attached = await self._cdp_client_root.send.Target.attachToTarget(
+						params={'targetId': pending_target_id, 'flatten': True}
+					)
+					fallback_sid = attached['sessionId']
+					await self._cdp_client_root.send.Target.setAutoAttach(
+						params={'autoAttach': True, 'waitForDebuggerOnStart': False, 'flatten': True},
+						session_id=fallback_sid,
+					)
+				except Exception as e:
+					self.logger.debug(
+						f'Failed fallback auto-attach for {pending_target_id[:8]}... (type={pending_target_type}): {e}'
+					)
+
 			self.logger.debug(f'Initial agent focus set to tab 0: {getattr(result.session, "url", "about:blank")}')
 			self._raise_if_connect_admission_closed(start_owned=_start_owned)
 
@@ -6214,7 +6322,7 @@ class BrowserSession(BaseModel):
 		self,
 		generation: int,
 		error: BaseException,
-		root: CDPClient | None,
+		root: CDPClientType | None,
 		manager: Any,
 		*,
 		cancelled: bool,
@@ -6254,7 +6362,7 @@ class BrowserSession(BaseModel):
 		self,
 		generation: int,
 		error: BaseException,
-		root: CDPClient | None,
+		root: CDPClientType | None,
 		manager: Any,
 		*,
 		cancelled: bool,
@@ -6278,7 +6386,7 @@ class BrowserSession(BaseModel):
 				continue
 		cleanup_task.result()
 
-	async def _cleanup_failed_cdp_connect(self, root: CDPClient | None, manager: Any) -> BaseException | None:
+	async def _cleanup_failed_cdp_connect(self, root: CDPClientType | None, manager: Any) -> BaseException | None:
 		"""Retire a failed attempt's resources within one shutdown-style budget."""
 		if any(not task.done() for task in self._detached_cleanup_tasks):
 			return TimeoutError('Prior CDP cleanup is still running')
@@ -7779,6 +7887,19 @@ class BrowserSession(BaseModel):
 		if not self.agent_focus or not cookies:
 			return
 
+		# Storage.setCookies is a browser-domain command: sending it on the root
+		# CDP client avoids waiting on a page session that may be mid-navigation
+		# (e.g. chrome://newtab -> about:blank right after browser start).
+		if (
+			self._cdp_client_root is not None
+			and type(self).get_or_create_cdp_session is _ORIGINAL_GET_OR_CREATE_CDP_SESSION
+			and 'get_or_create_cdp_session' not in self.__dict__
+		):
+			await self._cdp_client_root.send.Storage.setCookies(
+				params={'cookies': cookies},  # type: ignore[arg-type]
+			)
+			return
+
 		cdp_session = await self.get_or_create_cdp_session(target_id=None)
 		# Storage.setCookies expects params dict with 'cookies' key
 		await cdp_session.cdp_client.send.Storage.setCookies(
@@ -8542,3 +8663,7 @@ class BrowserSession(BaseModel):
 			'height': max(content[1], content[3], content[5], content[7])
 			- min(content[1], content[3], content[5], content[7]),
 		}
+
+
+_ORIGINAL_ATTACH_ALL_WATCHDOGS = BrowserSession.attach_all_watchdogs
+_ORIGINAL_GET_OR_CREATE_CDP_SESSION = BrowserSession.get_or_create_cdp_session

@@ -3,8 +3,12 @@
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from bubus import BaseEvent
-from cdp_use.cdp.target import TargetID
 from pydantic import PrivateAttr
+
+if TYPE_CHECKING:
+	from cdp_use.cdp.target import TargetID
+else:
+	TargetID = str
 
 from openbrowser.browser.events import (
 	AboutBlankDVDScreensaverShownEvent,

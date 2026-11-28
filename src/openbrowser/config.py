@@ -18,9 +18,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import psutil
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from openbrowser.config_lifecycle import (
 	ConfigFilePhase,
@@ -42,6 +40,8 @@ def is_running_in_docker() -> bool:
 			return True
 	except Exception:
 		pass
+
+	import psutil
 
 	try:
 		# if init proc (PID 1) looks like uvicorn/python/uv/etc. then we're in Docker
@@ -209,57 +209,84 @@ class OldConfig:
 		return _get_env_cached('WIN_FONT_DIR', 'C:\\Windows\\Fonts')
 
 
-class FlatEnvConfig(BaseSettings):
-	"""All environment variables in a flat namespace."""
+_FLAT_ENV_CONFIG_CLS: type[Any] | None = None
 
-	model_config = SettingsConfigDict(env_file='.env', env_file_encoding='utf-8', case_sensitive=True, extra='allow')
 
-	# Logging and telemetry
-	OPENBROWSER_LOGGING_LEVEL: str = Field(default='info')
-	CDP_LOGGING_LEVEL: str = Field(default='WARNING')
-	OPENBROWSER_DEBUG_LOG_FILE: str | None = Field(default=None)
-	OPENBROWSER_INFO_LOG_FILE: str | None = Field(default=None)
-	ANONYMIZED_TELEMETRY: bool = Field(default=True)
+def _get_flat_env_config_cls() -> type[Any]:
+	"""Define FlatEnvConfig lazily so importing openbrowser.config avoids pydantic_settings (~30 ms)."""
+	global _FLAT_ENV_CONFIG_CLS
+	if _FLAT_ENV_CONFIG_CLS is not None:
+		return _FLAT_ENV_CONFIG_CLS
 
-	# Path configuration
-	XDG_CACHE_HOME: str = Field(default='~/.cache')
-	XDG_CONFIG_HOME: str = Field(default='~/.config')
-	OPENBROWSER_CONFIG_DIR: str | None = Field(default=None)
+	from pydantic_settings import BaseSettings, SettingsConfigDict
 
-	# LLM API keys
-	OPENAI_API_KEY: str = Field(default='')
-	ANTHROPIC_API_KEY: str = Field(default='')
-	GOOGLE_API_KEY: str = Field(default='')
-	DEEPSEEK_API_KEY: str = Field(default='')
-	GROK_API_KEY: str = Field(default='')
-	NOVITA_API_KEY: str = Field(default='')
-	AZURE_OPENAI_ENDPOINT: str = Field(default='')
-	AZURE_OPENAI_KEY: str = Field(default='')
-	SKIP_LLM_API_KEY_VERIFICATION: bool = Field(default=False)
-	DEFAULT_LLM: str = Field(default='')
+	class FlatEnvConfig(BaseSettings):
+		"""All environment variables in a flat namespace."""
 
-	# Runtime hints
-	IN_DOCKER: bool | None = Field(default=None)
-	IS_IN_EVALS: bool = Field(default=False)
-	WIN_FONT_DIR: str = Field(default='C:\\Windows\\Fonts')
+		model_config = SettingsConfigDict(
+			env_file='.env',
+			env_file_encoding='utf-8',
+			case_sensitive=True,
+			extra='allow',
+		)
 
-	# MCP-specific env vars
-	OPENBROWSER_CONFIG_PATH: str | None = Field(default=None)
-	OPENBROWSER_HEADLESS: bool | None = Field(default=None)
-	OPENBROWSER_ALLOWED_DOMAINS: str | None = Field(default=None)
-	OPENBROWSER_LLM_MODEL: str | None = Field(default=None)
-	OPENBROWSER_USER_DATA_DIR: str | None = Field(default=None)
-	OPENBROWSER_STORAGE_STATE: str | None = Field(default=None)
+		# Logging and telemetry
+		OPENBROWSER_LOGGING_LEVEL: str = Field(default='info')
+		CDP_LOGGING_LEVEL: str = Field(default='WARNING')
+		OPENBROWSER_DEBUG_LOG_FILE: str | None = Field(default=None)
+		OPENBROWSER_INFO_LOG_FILE: str | None = Field(default=None)
+		ANONYMIZED_TELEMETRY: bool = Field(default=True)
 
-	# Proxy env vars
-	OPENBROWSER_PROXY_URL: str | None = Field(default=None)
-	OPENBROWSER_NO_PROXY: str | None = Field(default=None)
-	OPENBROWSER_PROXY_USERNAME: str | None = Field(default=None)
-	OPENBROWSER_PROXY_PASSWORD: str | None = Field(default=None)
+		# Path configuration
+		XDG_CACHE_HOME: str = Field(default='~/.cache')
+		XDG_CONFIG_HOME: str = Field(default='~/.config')
+		OPENBROWSER_CONFIG_DIR: str | None = Field(default=None)
+
+		# LLM API keys
+		OPENAI_API_KEY: str = Field(default='')
+		ANTHROPIC_API_KEY: str = Field(default='')
+		GOOGLE_API_KEY: str = Field(default='')
+		DEEPSEEK_API_KEY: str = Field(default='')
+		GROK_API_KEY: str = Field(default='')
+		NOVITA_API_KEY: str = Field(default='')
+		AZURE_OPENAI_ENDPOINT: str = Field(default='')
+		AZURE_OPENAI_KEY: str = Field(default='')
+		SKIP_LLM_API_KEY_VERIFICATION: bool = Field(default=False)
+		DEFAULT_LLM: str = Field(default='')
+
+		# Runtime hints
+		IN_DOCKER: bool | None = Field(default=None)
+		IS_IN_EVALS: bool = Field(default=False)
+		WIN_FONT_DIR: str = Field(default='C:\\Windows\\Fonts')
+
+		# MCP-specific env vars
+		OPENBROWSER_CONFIG_PATH: str | None = Field(default=None)
+		OPENBROWSER_HEADLESS: bool | None = Field(default=None)
+		OPENBROWSER_ALLOWED_DOMAINS: str | None = Field(default=None)
+		OPENBROWSER_LLM_MODEL: str | None = Field(default=None)
+		OPENBROWSER_USER_DATA_DIR: str | None = Field(default=None)
+		OPENBROWSER_STORAGE_STATE: str | None = Field(default=None)
+
+		# Proxy env vars
+		OPENBROWSER_PROXY_URL: str | None = Field(default=None)
+		OPENBROWSER_NO_PROXY: str | None = Field(default=None)
+		OPENBROWSER_PROXY_USERNAME: str | None = Field(default=None)
+		OPENBROWSER_PROXY_PASSWORD: str | None = Field(default=None)
+
+	_FLAT_ENV_CONFIG_CLS = FlatEnvConfig
+	return FlatEnvConfig
+
+
+def __getattr__(name: str) -> Any:
+	if name == 'FlatEnvConfig':
+		return _get_flat_env_config_cls()
+	raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
 
 
 class DBStyleEntry(BaseModel):
 	"""Database-style entry with UUID and metadata."""
+
+	model_config = ConfigDict(defer_build=True)
 
 	id: str = Field(default_factory=lambda: str(uuid4()))
 	default: bool = Field(default=False)
@@ -269,7 +296,7 @@ class DBStyleEntry(BaseModel):
 class BrowserProfileEntry(DBStyleEntry):
 	"""Browser profile configuration entry - accepts any BrowserProfile fields."""
 
-	model_config = ConfigDict(extra='allow')
+	model_config = ConfigDict(extra='allow', defer_build=True)
 
 	# Common browser profile fields for reference
 	headless: bool | None = None
@@ -281,6 +308,8 @@ class BrowserProfileEntry(DBStyleEntry):
 class LLMEntry(DBStyleEntry):
 	"""LLM configuration entry."""
 
+	model_config = ConfigDict(defer_build=True)
+
 	api_key: str | None = None
 	model: str | None = None
 	temperature: float | None = None
@@ -290,6 +319,8 @@ class LLMEntry(DBStyleEntry):
 class AgentEntry(DBStyleEntry):
 	"""Agent configuration entry."""
 
+	model_config = ConfigDict(defer_build=True)
+
 	max_steps: int | None = None
 	use_vision: bool | None = None
 	system_prompt: str | None = None
@@ -297,6 +328,8 @@ class AgentEntry(DBStyleEntry):
 
 class DBStyleConfigJSON(BaseModel):
 	"""New database-style configuration format."""
+
+	model_config = ConfigDict(defer_build=True)
 
 	browser_profile: dict[str, BrowserProfileEntry] = Field(default_factory=dict)
 	llm: dict[str, LLMEntry] = Field(default_factory=dict)
@@ -647,7 +680,7 @@ class Config:
 		self._dirs_created = False
 		# Lazy-initialized config instances
 		self._old_config: OldConfig | None = None
-		self._env_config: FlatEnvConfig | None = None
+		self._env_config: Any = None
 
 	def _get_old_config(self) -> OldConfig:
 		"""Get or create OldConfig instance."""
@@ -655,10 +688,10 @@ class Config:
 			self._old_config = OldConfig()
 		return self._old_config
 
-	def _get_env_config(self) -> FlatEnvConfig:
+	def _get_env_config(self) -> Any:
 		"""Get or create FlatEnvConfig instance."""
 		if self._env_config is None:
-			self._env_config = FlatEnvConfig()
+			self._env_config = _get_flat_env_config_cls()()
 		return self._env_config
 
 	def __getattr__(self, name: str) -> Any:
@@ -694,7 +727,20 @@ class Config:
 		raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{name}'")
 
 	def _get_config_path(self) -> Path:
-		"""Get config path from fresh env config."""
+		"""Get config path from environment variables (or FlatEnvConfig if .env is present)."""
+		if (
+			self._env_config is None
+			and not os.path.isfile('.env')
+			and type(self)._get_env_config is _ORIGINAL_GET_ENV_CONFIG
+		):
+			config_path = os.getenv('OPENBROWSER_CONFIG_PATH')
+			if config_path:
+				return Path(config_path).expanduser()
+			config_dir = os.getenv('OPENBROWSER_CONFIG_DIR')
+			if config_dir:
+				return Path(config_dir).expanduser() / 'config.json'
+			xdg_config = Path(os.getenv('XDG_CONFIG_HOME') or '~/.config').expanduser()
+			return xdg_config / 'openbrowser' / 'config.json'
 		env_config = self._get_env_config()
 		if env_config.OPENBROWSER_CONFIG_PATH:
 			return Path(env_config.OPENBROWSER_CONFIG_PATH).expanduser()
@@ -829,6 +875,7 @@ class Config:
 
 
 # Create singleton instance
+_ORIGINAL_GET_ENV_CONFIG = Config._get_env_config
 CONFIG = Config()
 
 
