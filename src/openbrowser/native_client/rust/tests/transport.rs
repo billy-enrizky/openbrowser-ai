@@ -456,21 +456,71 @@ fn connection_lost_after_write_is_terminal_and_never_falls_back() {
     assert_eq!(peer.count.load(Ordering::SeqCst), 1);
 }
 
+fn make_fake_venv(temp: &Path) -> PathBuf {
+    let venv = temp.join("venv");
+    let status = Command::new("python3")
+        .arg("-m")
+        .arg("venv")
+        .arg(&venv)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let interpreter = venv.join("bin").join("python3");
+    let output = Command::new(&interpreter)
+        .args(["-c", "import site; print(site.getsitepackages()[0])"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let site_packages = String::from_utf8(output.stdout).unwrap();
+    let package = PathBuf::from(site_packages.trim()).join("openbrowser");
+    fs::create_dir_all(package.join("daemon")).unwrap();
+    fs::write(package.join("__init__.py"), "").unwrap();
+    fs::write(package.join("daemon").join("__init__.py"), "").unwrap();
+    fs::write(
+        package.join("daemon").join("server.py"),
+        r#"import json, os, socket
+path = os.environ["OPENBROWSER_SOCKET"]
+try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(path)
+server.listen(1)
+conn, _ = server.accept()
+data = b""
+while not data.endswith(b"\n"):
+    chunk = conn.recv(4096)
+    if not chunk:
+        break
+    data += chunk
+conn.sendall(json.dumps({"id": 1, "success": True, "output": "bootstrapped"}).encode() + b"\n")
+conn.close()
+server.close()
+"#,
+    )
+    .unwrap();
+    interpreter
+}
+
+fn write_venv_backend(dir: &Path, interpreter: &Path, marker: &Path) {
+    let backend = dir.join("openbrowser-ai-py");
+    let script = format!(
+        "#!{}\nimport os\nopen({:?}, 'w').write('fallback')\n",
+        interpreter.display(),
+        marker.display()
+    );
+    fs::write(&backend, script).unwrap();
+    fs::set_permissions(&backend, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[test]
 fn cold_connect_failure_bootstraps_absolute_python_and_executes_once() {
-    const FAKE_SERVER: &str = r#"#!/bin/sh
-rm -f "$OPENBROWSER_SOCKET"
-printf '%s\n' '{"id":1,"success":true,"output":"bootstrapped"}' | /usr/bin/nc -lU "$OPENBROWSER_SOCKET"
-"#;
     let temp = TempDir::new("bootstrap-ok");
     let executable = installed_binary(temp.path());
     let marker_path = temp.path().join("backend.json");
-    let interpreter = temp.path().join("python3-fake");
-    fs::write(&interpreter, FAKE_SERVER).unwrap();
-    fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o755)).unwrap();
-    let backend = temp.path().join("openbrowser-ai-py");
-    fs::write(&backend, format!("#!{}\n", interpreter.display())).unwrap();
-    fs::set_permissions(&backend, fs::Permissions::from_mode(0o755)).unwrap();
+    let interpreter = make_fake_venv(temp.path());
+    write_venv_backend(temp.path(), &interpreter, &marker_path);
     let socket = temp.path().join("daemon.sock");
 
     let output = run_native(
@@ -500,6 +550,35 @@ printf '%s\n' '{"id":1,"success":true,"output":"bootstrapped"}' | /usr/bin/nc -l
         fs::metadata(&log).unwrap().permissions().mode() & 0o777,
         0o600
     );
+}
+
+#[test]
+fn cwd_openbrowser_shadow_delegates_before_bootstrap() {
+    let temp = TempDir::new("bootstrap-shadow");
+    let executable = installed_binary(temp.path());
+    let marker_path = temp.path().join("backend.json");
+    let interpreter = make_fake_venv(temp.path());
+    write_venv_backend(temp.path(), &interpreter, &marker_path);
+    let shadow = temp.path().join("openbrowser");
+    fs::create_dir_all(&shadow).unwrap();
+    fs::write(shadow.join("__init__.py"), "").unwrap();
+    let socket = temp.path().join("daemon.sock");
+
+    let output = run_native(
+        &executable,
+        temp.path(),
+        Some(&socket),
+        &args(&["-c", "print(1)"]),
+        None,
+        &[("OB_MARKER", marker_path.to_str().unwrap())],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        marker_path.exists(),
+        "native bypassed the cwd shadow fallback"
+    );
+    assert!(!socket.exists(), "bootstrap spawned despite cwd shadow");
 }
 
 #[test]

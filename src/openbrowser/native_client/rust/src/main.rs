@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -338,14 +338,27 @@ fn bootstrap_interpreter(backend: &Path) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn bootstrap_log_path(socket: &Path) -> PathBuf {
-    let stem = socket
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("daemon");
-    socket
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(format!("{stem}.log"))
+    use std::os::unix::ffi::OsStrExt;
+
+    let file_name = socket.file_name().unwrap_or_else(|| OsStr::new("daemon"));
+    let bytes = file_name.as_bytes();
+    let mut stem_end = bytes.len();
+    if let Some(last_dot) = bytes.iter().rposition(|byte| *byte == b'.') {
+        if last_dot > 0 && last_dot + 1 < bytes.len() {
+            stem_end = last_dot;
+        }
+    }
+    let mut name = OsStr::from_bytes(&bytes[..stem_end]).to_os_string();
+    name.push(".log");
+    socket.parent().unwrap_or_else(|| Path::new(".")).join(name)
+}
+
+#[cfg(unix)]
+fn cwd_shadows_openbrowser() -> bool {
+    match env::current_dir() {
+        Ok(cwd) => cwd.join("openbrowser").exists() || cwd.join("openbrowser.py").exists(),
+        Err(_) => true,
+    }
 }
 
 #[cfg(unix)]
@@ -354,7 +367,7 @@ fn try_bootstrap(socket: &Path) -> Option<std::os::unix::net::UnixStream> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
 
-    if unsupported_bootstrap_env() {
+    if unsupported_bootstrap_env() || cwd_shadows_openbrowser() {
         return None;
     }
     let backend = backend_path().ok()?;
@@ -386,16 +399,22 @@ fn try_bootstrap(socket: &Path) -> Option<std::os::unix::net::UnixStream> {
     let mut child = command.spawn().ok()?;
     let deadline = Instant::now() + BOOTSTRAP_CONNECT_BUDGET;
     loop {
-        if let Ok(stream) = connect(socket, 0.05) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let connect_duration = remaining.min(Duration::from_millis(50));
+        if let Ok(stream) = connect(socket, connect_duration.as_secs_f64()) {
             return Some(stream);
         }
         if let Ok(Some(_)) = child.try_wait() {
             return None;
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return None;
         }
-        std::thread::sleep(BOOTSTRAP_POLL_INTERVAL);
+        std::thread::sleep(remaining.min(BOOTSTRAP_POLL_INTERVAL));
     }
 }
 
@@ -799,6 +818,20 @@ mod tests {
             super::bootstrap_log_path(std::path::Path::new("/tmp/ob/daemon.sock")),
             std::path::Path::new("/tmp/ob/daemon.log")
         );
+    }
+
+    #[test]
+    fn bootstrap_log_path_preserves_trailing_dot_and_non_utf8_stem() {
+        assert_eq!(
+            super::bootstrap_log_path(std::path::Path::new("/tmp/ob/daemon.")),
+            std::path::Path::new("/tmp/ob/daemon..log")
+        );
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let name = OsString::from_vec(b"daemon-\xff.sock".to_vec());
+        let socket = std::path::Path::new("/tmp/ob").join(name);
+        let log = super::bootstrap_log_path(&socket);
+        assert_eq!(log.file_name().unwrap().as_bytes(), b"daemon-\xff.log");
     }
 
     #[test]
