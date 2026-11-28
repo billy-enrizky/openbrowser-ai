@@ -6,7 +6,7 @@ events, ensuring the session pool always reflects the current browser state.
 
 import asyncio
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -29,7 +29,7 @@ else:
 _SKIP_BROWSER_UI_URL_PREFIX = "chrome://omnibox-popup"
 
 
-def should_skip_browser_ui(target_info: dict[str, Any]) -> bool:
+def should_skip_browser_ui(target_info: Mapping[str, Any]) -> bool:
     """Skip only the omnibox popup browser UI target, not every browser UI page."""
     if target_info.get("type") != "browser_ui":
         return False
