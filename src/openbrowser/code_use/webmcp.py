@@ -146,14 +146,16 @@ async def call_webmcp_tool(evaluate: Evaluate, name: str, arguments: dict[str, A
         encoded = json.dumps(arguments, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     except (ValueError, TypeError, RecursionError) as error:
         raise WebMCPError("invalid_arguments") from error
+    # The shared namespace evaluator strips comment tokens even inside strings.
+    # Escape slashes in data literals so it cannot rewrite names or arguments.
     return _response(
         await evaluate(
             "(async () => {"
             + _CHECK
             + "\nconst name = "
-            + json.dumps(name, ensure_ascii=True)
+            + json.dumps(name, ensure_ascii=True).replace("/", r"\u002f")
             + ";\nconst args = JSON.parse("
-            + json.dumps(encoded, ensure_ascii=True)
+            + json.dumps(encoded, ensure_ascii=True).replace("/", r"\u002f")
             + """);
 const matches = tools.filter(t => t.name === name);
 if (matches.length === 0) return {ok:false,error:'tool_not_found'};

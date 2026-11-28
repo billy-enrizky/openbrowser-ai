@@ -47,9 +47,9 @@ async def test_invocation_preserves_json_result_and_escapes_arguments():
     assert await call_webmcp_tool(evaluate, name, arguments) == value
     assert evaluate.await_args is not None
     source = evaluate.await_args.args[0]
-    assert json.dumps(name, ensure_ascii=True) in source
+    assert json.dumps(name, ensure_ascii=True).replace("/", r"\u002f") in source
     encoded = json.dumps(arguments, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
-    assert json.dumps(encoded, ensure_ascii=True) in source
+    assert json.dumps(encoded, ensure_ascii=True).replace("/", r"\u002f") in source
     assert "executeTool(matches[0], args)" in source
     assert "JSON.parse(raw)" in source
     assert "Runtime" not in source
@@ -218,3 +218,64 @@ async def test_proto_property_uses_json_parse_not_object_literal():
     assert evaluate.await_args is not None
     encoded = json.dumps(arguments, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     assert "const args = JSON.parse(" + json.dumps(encoded, ensure_ascii=True) + ");" in evaluate.await_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "keep /* drop */ keep",
+        "https://example.test/path/*literal*/?next=//value",
+        'quoted"\nline /* name */',
+        r"literal\u002f\u002a text /* real */",
+        "Unicode 雪 / café /* 中文 */",
+        "*/ /* // </script>",
+    ],
+)
+@pytest.mark.asyncio
+async def test_shared_comment_stripper_cannot_change_embedded_data(text):
+    import re
+
+    from openbrowser.code_use.namespace import _strip_js_comments
+
+    name = "tool " + text
+    arguments = {"nonce": text, "__proto__": {"text": text}}
+    evaluate = AsyncMock(return_value=reply({}))
+    await call_webmcp_tool(evaluate, name, arguments)
+    assert evaluate.await_args is not None
+    source = evaluate.await_args.args[0]
+    assert _strip_js_comments(source) == source
+    name_literal = re.search(r"^const name = (.*);$", source, re.MULTILINE)
+    args_literal = re.search(r"^const args = JSON.parse\((.*)\);$", source, re.MULTILINE)
+    assert name_literal is not None and args_literal is not None
+    assert json.loads(name_literal.group(1)) == name
+    assert json.loads(json.loads(args_literal.group(1))) == arguments
+
+
+@pytest.mark.asyncio
+async def test_real_namespace_evaluate_preserves_comment_like_data_at_cdp():
+    import re
+    from types import SimpleNamespace
+    from typing import Any
+
+    from openbrowser.code_use.namespace import evaluate as namespace_evaluate
+
+    name = 'echo /* exact name */ "\n雪'
+    arguments = {"nonce": r"keep /* exact */ https://a.test/x \u002f", "__proto__": {"safe": True}}
+    runtime = AsyncMock(return_value={"result": {"value": reply({"nonce": arguments["nonce"]})}})
+    session = SimpleNamespace(
+        session_id="owned", cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=SimpleNamespace(evaluate=runtime)))
+    )
+    browser: Any = SimpleNamespace(get_or_create_cdp_session=AsyncMock(return_value=session))
+
+    async def evaluate(code):
+        return await namespace_evaluate(code, browser)
+
+    assert await call_webmcp_tool(evaluate, name, arguments) == {"nonce": arguments["nonce"]}
+    assert runtime.await_args is not None
+    source = runtime.await_args.kwargs["params"]["expression"]
+    name_literal = re.search(r"^const name = (.*);$", source, re.MULTILINE)
+    args_literal = re.search(r"^const args = JSON.parse\((.*)\);$", source, re.MULTILINE)
+    assert name_literal is not None and args_literal is not None
+    assert json.loads(name_literal.group(1)) == name
+    assert json.loads(json.loads(args_literal.group(1))) == arguments
+    assert runtime.await_count == 1
