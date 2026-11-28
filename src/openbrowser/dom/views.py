@@ -3,6 +3,8 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from cdp_use.cdp.accessibility.types import AXPropertyName
+from cdp_use.cdp.dom.types import ShadowRootType
 from uuid_extensions import uuid7str
 
 from openbrowser.dom.utils import cap_text_length
@@ -10,16 +12,12 @@ from openbrowser.observability import observe_debug
 
 if TYPE_CHECKING:
 	from cdp_use.cdp.accessibility.commands import GetFullAXTreeReturns
-	from cdp_use.cdp.accessibility.types import AXPropertyName
 	from cdp_use.cdp.dom.commands import GetDocumentReturns
-	from cdp_use.cdp.dom.types import ShadowRootType
 	from cdp_use.cdp.domsnapshot.commands import CaptureSnapshotReturns
 	from cdp_use.cdp.target.types import SessionID, TargetID, TargetInfo
 else:
 	GetFullAXTreeReturns = Any
-	AXPropertyName = str
 	GetDocumentReturns = Any
-	ShadowRootType = str
 	CaptureSnapshotReturns = Any
 	SessionID = str
 	TargetID = str
