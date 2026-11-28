@@ -339,3 +339,22 @@ The oracle is exact for every task and runs before latency counts.
 - The latency lanes do not measure peak RSS or CPU. Use the resource lane and
   the 2026-11-26 MCP memory lane for memory results, and state their process
   boundaries before comparing them.
+
+### 8.1. Resource method version 3
+
+The resource lane now reports `service_tree_rss_mb` and `service_tree_cpu_ms` for
+the native service each arm declares. These fields include detached service
+roots, such as the Playwright CLI session daemon, and exclude the benchmark
+controller when the arm runs as a separate service. OpenBrowser arms run
+in-process, so their declared root is the benchmark worker and the result
+includes the OpenBrowser Python process plus Chrome.
+
+`primary_rss_mb_p50` selects `service_tree_rss_mb` when a service root exists.
+For a one-shot arm without a persistent root, such as Lightpanda, it selects the
+per-worker child maximum RSS. `peak_rss_mb` remains the legacy controller-wide
+diagnostic and must not be used for cross-arm memory claims.
+
+Run one task per invocation when comparing per-task memory. The arm session is
+deliberately reused across a task list in the latency lane; that reuse carries a
+browser started by an earlier task into later resource samples. A single-task
+invocation starts a fresh arm and reports the per-task scope.

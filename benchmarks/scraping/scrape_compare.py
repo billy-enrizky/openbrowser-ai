@@ -352,6 +352,10 @@ class BrowserArm:
         if self.session is not None:
             await self.session.kill()
 
+    def resource_root_pids(self) -> list[int]:
+        """Return roots that constitute this in-process arm's service tree."""
+        return [os.getpid()]
+
     async def scrape(self, **kwargs):
         if self.namespace is None:
             raise RuntimeError("start() must complete before scraping")
@@ -548,6 +552,10 @@ class FirecrawlArm:
     async def stop(self) -> None:
         self.client.close()
 
+    def resource_root_pids(self) -> list[int]:
+        process = getattr(self.server, "process", None)
+        return [process.pid] if process is not None and process.poll() is None else []
+
     def _scrape(self, url: str, wait_ms: int | None = None) -> tuple[str, str]:
         payload: dict = {"url": url, "formats": ["markdown"], "maxAge": 0, "storeInCache": False}
         if wait_ms is not None:
@@ -646,6 +654,10 @@ class LightpandaArm:
 
     async def stop(self) -> None:
         return
+
+    def resource_root_pids(self) -> list[int]:
+        """Lightpanda runs one short-lived child; its RSS is recorded from rusage."""
+        return []
 
     def _fetch(
         self,
