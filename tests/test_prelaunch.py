@@ -268,6 +268,34 @@ async def test_prelaunch_abort_kills_the_owned_process_group(tmp_path):
     assert lease.acquired is False
 
 
+@pytest.mark.asyncio
+async def test_failed_prelaunch_abort_through_adoption_keeps_ownership(tmp_path):
+    from openbrowser.browser.prelaunch import PrelaunchCleanupError
+
+    profile_dir = (tmp_path / "profile").resolve()
+    profile_dir.mkdir()
+    lease = ProfileLease(profile_dir, instance_id="inst-1", owner_pid=1234, owner_start_time=10.0)
+    lease.acquire()
+    pre = SimpleNamespace(
+        user_data_dir=str(profile_dir / "other"),
+        executable_path="/native/chrome",
+        subprocess=SimpleNamespace(returncode=None),
+        base_launch_args=(),
+        abort=AsyncMock(return_value=False),
+    )
+    profile = SimpleNamespace(
+        user_data_dir=str(profile_dir),
+        executable_path="/native/chrome",
+        get_args=lambda: [f"--user-data-dir={profile_dir}"],
+    )
+    session = SimpleNamespace(browser_profile=profile, id="sess", logger=MagicMock())
+    watchdog = LocalBrowserWatchdog.model_construct(browser_session=session, event_bus=MagicMock())
+
+    with pytest.raises(PrelaunchCleanupError):
+        await watchdog._try_adopt_prelaunched(pre, profile)
+    assert lease.acquired is True
+
+
 def test_thin_client_start_and_execute_sync_declines_when_socket_or_pid_exists(tmp_path, monkeypatch):
     from openbrowser.daemon.thin_client import start_and_execute_sync
 
