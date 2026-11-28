@@ -590,8 +590,9 @@ class SessionManager:
 		if context is not None and not self._event_context_is_current(context):
 			return
 
-		# Resume execution if waiting for debugger
-		if waiting_for_debugger:
+		# Resume execution if waiting for debugger, or for newly attached opener popups
+		# (Chromium can hold rel="opener" popup navigation until runIfWaitingForDebugger runs).
+		if waiting_for_debugger or (target_type == 'page' and bool(event['targetInfo'].get('openerId'))):
 			try:
 				root = context.root if context is not None else self.browser_session._cdp_client_root
 				assert root is not None
