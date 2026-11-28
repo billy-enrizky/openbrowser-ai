@@ -2,17 +2,21 @@
 
 import inspect
 import os
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from bubus import BaseEvent
 from bubus.models import T_EventResultType
-from cdp_use.cdp.target import TargetID
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from openbrowser.browser.focus import FocusChangeReason
 from openbrowser.browser.navigation import NavigationOperation
 from openbrowser.browser.views import BrowserStateSummary
 from openbrowser.dom.views import EnhancedDOMTreeNode
+
+if TYPE_CHECKING:
+	from cdp_use.cdp.target import TargetID
+else:
+	TargetID = str
 
 
 def _get_timeout(env_var: str, default: float) -> float | None:

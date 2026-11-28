@@ -9,18 +9,15 @@ Performance optimizations:
 
 import logging
 import os
+import threading
 
-from dotenv import load_dotenv
-from uuid_extensions import uuid7str
-
+from openbrowser.config import CONFIG
 from openbrowser.telemetry.views import BaseTelemetryEvent
 from openbrowser.utils import singleton
 
-load_dotenv()
-
-from openbrowser.config import CONFIG
-
 logger = logging.getLogger(__name__)
+
+_DEFERRED_INIT_DELAY_SECONDS = 5.0
 
 
 POSTHOG_EVENT_SETTINGS = {
@@ -41,7 +38,17 @@ class ProductTelemetry:
 	- Lazy posthog client initialization
 	"""
 	
-	__slots__ = ('_posthog_client', '_curr_user_id', 'debug_logging', '_telemetry_disabled')
+	__slots__ = (
+		'_posthog_client',
+		'_posthog_initialized',
+		'_curr_user_id',
+		'debug_logging',
+		'_telemetry_disabled',
+		'_init_lock',
+		'_init_thread',
+		'_flush_event',
+		'_pending_events',
+	)
 
 	USER_ID_PATH = str(CONFIG.OPENBROWSER_CONFIG_DIR / 'device_id')
 	PROJECT_API_KEY = 'phc_YFRPrOQanuqzz8McN0eIlQZCmGxaEhqqosdGFpBPpze'
@@ -52,36 +59,89 @@ class ProductTelemetry:
 		self._telemetry_disabled = not CONFIG.ANONYMIZED_TELEMETRY
 		self.debug_logging = CONFIG.OPENBROWSER_LOGGING_LEVEL == 'debug'
 		self._curr_user_id: str | None = None
+		self._posthog_client = None
+		self._posthog_initialized = self._telemetry_disabled
+		self._init_lock = threading.Lock()
+		self._init_thread: threading.Thread | None = None
+		self._flush_event = threading.Event()
+		self._pending_events: list[BaseTelemetryEvent] = []
 
 		if self._telemetry_disabled:
-			self._posthog_client = None
-		else:
-			logger.info('Using anonymized telemetry, see https://github.com/billy-enrizky/openbrowser-ai for details.')
-			# Imported lazily so a disabled-telemetry process never pays the
-			# posthog import cost in its startup path.
-			from posthog import Posthog
-
-			self._posthog_client = Posthog(
-				project_api_key=self.PROJECT_API_KEY,
-				host=self.HOST,
-				disable_geoip=False,
-				enable_exception_autocapture=True,
-			)
-
-			# Silence posthog's logging
-			if not self.debug_logging:
-				posthog_logger = logging.getLogger('posthog')
-				posthog_logger.disabled = True
-
-		if self._posthog_client is None:
 			logger.debug('Telemetry disabled')
+
+	def _ensure_posthog_client(self):
+		"""Import and initialize the PostHog client once on demand."""
+		if self._posthog_client is not None:
+			return self._posthog_client
+		if self._telemetry_disabled or self._posthog_initialized:
+			return None
+		self._posthog_initialized = True
+		logger.info('Using anonymized telemetry, see https://github.com/billy-enrizky/openbrowser-ai for details.')
+		# Imported lazily so startup paths that never emit telemetry never pay
+		# the posthog/requests import cost (~70 ms) or spawn background threads.
+		from posthog import Posthog
+
+		self._posthog_client = Posthog(
+			project_api_key=self.PROJECT_API_KEY,
+			host=self.HOST,
+			disable_geoip=False,
+			enable_exception_autocapture=True,
+		)
+
+		# Silence posthog's logging
+		if not self.debug_logging:
+			posthog_logger = logging.getLogger('posthog')
+			posthog_logger.disabled = True
+		return self._posthog_client
+
+	def _deferred_init_worker(self) -> None:
+		"""Initialize PostHog off the critical startup path and drain queued events."""
+		try:
+			self._flush_event.wait(timeout=_DEFERRED_INIT_DELAY_SECONDS)
+			client = self._ensure_posthog_client()
+			if client is None:
+				with self._init_lock:
+					self._pending_events.clear()
+				return
+			while True:
+				with self._init_lock:
+					if not self._pending_events:
+						return
+					batch = list(self._pending_events)
+					self._pending_events.clear()
+				for queued in batch:
+					self._direct_capture(queued)
+		except Exception as e:
+			logger.debug(f'Deferred telemetry initialization failed: {e}')
 
 	def capture(self, event: BaseTelemetryEvent) -> None:
 		# Fast path: early return if telemetry disabled
-		if self._posthog_client is None:
+		if self._telemetry_disabled:
 			return
-
-		self._direct_capture(event)
+		if self._posthog_client is not None:
+			self._direct_capture(event)
+			return
+		lock = getattr(self, '_init_lock', None)
+		if lock is None:
+			return
+		with lock:
+			if self._posthog_client is not None:
+				client_ready = True
+			elif self._posthog_initialized:
+				return
+			else:
+				client_ready = False
+				self._pending_events.append(event)
+				if self._init_thread is None:
+					thread = threading.Thread(
+						target=self._deferred_init_worker,
+						name='openbrowser-telemetry-init',
+						daemon=True,
+					)
+					self._init_thread = thread
+					thread.start()
+		if client_ready:
+			self._direct_capture(event)
 
 	def _direct_capture(self, event: BaseTelemetryEvent) -> None:
 		"""
@@ -100,6 +160,11 @@ class ProductTelemetry:
 			logger.error(f'Failed to send telemetry event {event.name}: {e}')
 
 	def flush(self) -> None:
+		flush_event = getattr(self, '_flush_event', None)
+		init_thread = getattr(self, '_init_thread', None)
+		if flush_event is not None and init_thread is not None and init_thread.is_alive():
+			flush_event.set()
+			init_thread.join(timeout=5.0)
 		if self._posthog_client:
 			try:
 				self._posthog_client.flush()
@@ -119,6 +184,8 @@ class ProductTelemetry:
 		# crash so we catch all exceptions.
 		try:
 			if not os.path.exists(self.USER_ID_PATH):
+				from uuid_extensions import uuid7str
+
 				os.makedirs(os.path.dirname(self.USER_ID_PATH), exist_ok=True)
 				with open(self.USER_ID_PATH, 'w') as f:
 					new_user_id = uuid7str()

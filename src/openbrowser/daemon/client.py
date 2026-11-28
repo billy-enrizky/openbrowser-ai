@@ -82,6 +82,7 @@ class DaemonClient:
 
     def __init__(self) -> None:
         self._last_process: subprocess.Popen | None = None
+        self._prewarm_next_start: bool = False
 
     async def _connect(self):
         sock = get_socket_path()
@@ -466,13 +467,21 @@ class DaemonClient:
         finally:
             owner_lock.release()
 
-        deadline = time.monotonic() + _start_timeout()
+        started = time.monotonic()
+        deadline = started + _start_timeout()
+        spawn_kwargs: dict = {
+            'stdout': subprocess.DEVNULL,
+            'start_new_session': True,
+        }
+        if getattr(self, '_prewarm_next_start', False):
+            spawn_env = dict(os.environ)
+            spawn_env['OPENBROWSER_DAEMON_PREWARM'] = '1'
+            spawn_kwargs['env'] = spawn_env
         with open(os.open(str(log_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as log_handle:
             self._last_process = subprocess.Popen(
                 [sys.executable, '-m', 'openbrowser.daemon.server'],
-                stdout=subprocess.DEVNULL,
                 stderr=log_handle,
-                start_new_session=True,
+                **spawn_kwargs,
             )
 
         while time.monotonic() < deadline:
@@ -497,7 +506,7 @@ class DaemonClient:
             if IS_WINDOWS or get_socket_path().exists():
                 if await self._probe_within(deadline):
                     return
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.003 if (time.monotonic() - started) < 0.5 else 0.02)
         if await self._probe_within(time.monotonic() + 1.0):
             return
         await self._terminate_started_child()
@@ -539,6 +548,7 @@ class DaemonClient:
         if response is not None:
             return response
 
+        self._prewarm_next_start = True
         try:
             await self._start_daemon()
         except (TimeoutError, OSError) as error:
@@ -549,6 +559,8 @@ class DaemonClient:
                 error_code='daemon_start_failed',
                 hint='Run `openbrowser-ai daemon doctor` and check the daemon log and profile path.',
             )
+        finally:
+            self._prewarm_next_start = False
 
         response = await self._execute_once(request)
         if response is not None:

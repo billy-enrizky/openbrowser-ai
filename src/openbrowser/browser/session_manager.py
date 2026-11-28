@@ -10,14 +10,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from cdp_use.cdp.target import AttachedToTargetEvent, DetachedFromTargetEvent, SessionID, TargetID
-from cdp_use.cdp.target.events import TargetCrashedEvent
-
 from openbrowser.browser.focus import FocusChangeReason, FocusPhase, FocusTransitionBudget
 from openbrowser.browser.tabs import TabState
 
 if TYPE_CHECKING:
+	from cdp_use.cdp.target import AttachedToTargetEvent, DetachedFromTargetEvent, SessionID, TargetID
+	from cdp_use.cdp.target.events import TargetCrashedEvent
+
 	from openbrowser.browser.session import BrowserSession, CDPSession
+else:
+	AttachedToTargetEvent = Any
+	DetachedFromTargetEvent = Any
+	TargetCrashedEvent = Any
+	SessionID = str
+	TargetID = str
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +199,8 @@ class SessionManager:
 				return
 			event_session_id = event['sessionId']
 			target_type = event['targetInfo'].get('type', 'unknown')
+			if target_type == 'browser_ui':
+				return
 			observers = tuple(self._target_attached_observers.items())
 
 			# Enable auto-attach for this session's children

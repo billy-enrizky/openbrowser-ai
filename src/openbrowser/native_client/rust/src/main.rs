@@ -74,9 +74,19 @@ fn main() {
     let arguments: Vec<OsString> = env::args_os().collect();
     match classify(&arguments) {
         Mode::Delegate => delegate_or_exit(&arguments),
-        Mode::Fast(code) => match run_fast(&code, &arguments) {
+        Mode::Fast(code) => match run_fast_request(&encode_request(&code), &arguments) {
             Ok(output) => {
                 if !output.is_empty() {
+                    println!("{output}");
+                }
+            }
+            Err(failure) => print_failure(&failure),
+        },
+        Mode::FastReset => match run_fast_request(&encode_reset_request(), &arguments) {
+            Ok(output) => {
+                if output.is_empty() {
+                    println!("Session reset");
+                } else {
                     println!("{output}");
                 }
             }
@@ -87,11 +97,18 @@ fn main() {
 
 enum Mode {
     Fast(String),
+    FastReset,
     Delegate,
 }
 
 fn classify(arguments: &[OsString]) -> Mode {
-    if arguments.len() != 3 || arguments[1] != "-c" {
+    if arguments.len() != 3 {
+        return Mode::Delegate;
+    }
+    if arguments[1] == "daemon" && arguments[2] == "reset" {
+        return Mode::FastReset;
+    }
+    if arguments[1] != "-c" {
         return Mode::Delegate;
     }
     let code = match arguments[2].to_str() {
@@ -120,7 +137,7 @@ fn print_failure(failure: &Failure) -> ! {
 }
 
 #[cfg(unix)]
-fn run_fast(code: &str, arguments: &[OsString]) -> Result<String, Failure> {
+fn run_fast_request(request: &[u8], arguments: &[OsString]) -> Result<String, Failure> {
     let connect_timeout =
         match parse_timeout("OPENBROWSER_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT) {
             TimeoutSpec::Delegate => delegate_or_exit(arguments),
@@ -145,14 +162,13 @@ fn run_fast(code: &str, arguments: &[OsString]) -> Result<String, Failure> {
     if stream.set_write_timeout(Some(connect_duration)).is_err() {
         delegate_or_exit(arguments);
     }
-    let request = encode_request(code);
-    write_request(&mut stream, &request, connect_duration, read_timeout)?;
+    write_request(&mut stream, request, connect_duration, read_timeout)?;
     let raw = read_frame(&mut stream, read_timeout, MAX_RESPONSE_BYTES)?;
     parse_response(&raw)
 }
 
 #[cfg(not(unix))]
-fn run_fast(_code: &str, arguments: &[OsString]) -> Result<String, Failure> {
+fn run_fast_request(_request: &[u8], arguments: &[OsString]) -> Result<String, Failure> {
     delegate_or_exit(arguments)
 }
 
@@ -272,6 +288,14 @@ fn backend_path() -> Result<PathBuf, String> {
 
 fn encode_request(code: &str) -> Vec<u8> {
     let mut bytes = json!({"id": 1, "action": "execute", "code": code})
+        .to_string()
+        .into_bytes();
+    bytes.push(b'\n');
+    bytes
+}
+
+fn encode_reset_request() -> Vec<u8> {
+    let mut bytes = json!({"id": 1, "action": "reset"})
         .to_string()
         .into_bytes();
     bytes.push(b'\n');

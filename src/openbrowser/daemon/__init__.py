@@ -2,14 +2,13 @@
 """Shared constants for daemon server and client."""
 
 import os
-import platform
 from pathlib import Path
 
 DAEMON_DIR = Path.home() / '.openbrowser'
 SOCKET_PATH = DAEMON_DIR / 'daemon.sock'
 PID_PATH = DAEMON_DIR / 'daemon.pid'
 
-IS_WINDOWS = platform.system() == 'Windows'
+IS_WINDOWS = os.name == 'nt'
 WINDOWS_PORT = 19222
 
 # EX_TEMPFAIL: another process owns daemon startup for this socket, so the

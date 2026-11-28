@@ -5,14 +5,22 @@ This module provides stateless functions for parsing Chrome DevTools Protocol (C
 to extract visibility, clickability, cursor styles, and other layout information.
 """
 
-from cdp_use.cdp.domsnapshot.commands import CaptureSnapshotReturns
-from cdp_use.cdp.domsnapshot.types import (
-	LayoutTreeSnapshot,
-	NodeTreeSnapshot,
-	RareBooleanData,
-)
+from typing import TYPE_CHECKING, Any
 
 from openbrowser.dom.views import DOMRect, EnhancedSnapshotNode
+
+if TYPE_CHECKING:
+	from cdp_use.cdp.domsnapshot.commands import CaptureSnapshotReturns
+	from cdp_use.cdp.domsnapshot.types import (
+		LayoutTreeSnapshot,
+		NodeTreeSnapshot,
+		RareBooleanData,
+	)
+else:
+	CaptureSnapshotReturns = Any
+	LayoutTreeSnapshot = Any
+	NodeTreeSnapshot = Any
+	RareBooleanData = Any
 
 # Only the ESSENTIAL computed styles for interactivity and visibility detection
 REQUIRED_COMPUTED_STYLES = [

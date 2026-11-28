@@ -16,10 +16,18 @@ from urllib.parse import parse_qsl, urlparse, urlsplit
 
 import anyio
 from bubus import BaseEvent
-from cdp_use.cdp.browser import DownloadProgressEvent, DownloadWillBeginEvent
-from cdp_use.cdp.network import ResponseReceivedEvent
-from cdp_use.cdp.target import SessionID, TargetID
 from pydantic import PrivateAttr
+
+if TYPE_CHECKING:
+	from cdp_use.cdp.browser import DownloadProgressEvent, DownloadWillBeginEvent
+	from cdp_use.cdp.network import ResponseReceivedEvent
+	from cdp_use.cdp.target import SessionID, TargetID
+else:
+	DownloadProgressEvent = Any
+	DownloadWillBeginEvent = Any
+	ResponseReceivedEvent = Any
+	SessionID = str
+	TargetID = str
 
 from openbrowser.browser.download_state import (
 	DownloadPhase,

@@ -9,190 +9,31 @@ from urllib.parse import urlparse
 
 from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from openbrowser.browser.chrome_args import (
+	CHROME_DEBUG_PORT as CHROME_DEBUG_PORT,
+)
+from openbrowser.browser.chrome_args import (
+	CHROME_DEFAULT_ARGS,
+	CHROME_DETERMINISTIC_RENDERING_ARGS,
+	CHROME_DISABLE_SECURITY_ARGS,
+	CHROME_DOCKER_ARGS,
+	CHROME_HEADLESS_ARGS,
+	CHROME_MACOS_ARGS,
+	DOMAIN_OPTIMIZATION_THRESHOLD,
+)
+from openbrowser.browser.chrome_args import (
+	CHROME_DISABLED_COMPONENTS as CHROME_DISABLED_COMPONENTS,
+)
+from openbrowser.browser.chrome_args import (
+	CHROME_LIGHTWEIGHT_ARGS as CHROME_LIGHTWEIGHT_ARGS,
+)
 from openbrowser.config import CONFIG
 from openbrowser.utils import _log_pretty_path, logger
 
-CHROME_DEBUG_PORT = 9242  # use a non-default port to avoid conflicts with other tools / devs using 9222
-DOMAIN_OPTIMIZATION_THRESHOLD = 100  # Convert domain lists to sets for O(1) lookup when >= this size
-CHROME_DISABLED_COMPONENTS = [
-	# Playwright defaults: https://github.com/microsoft/playwright/blob/41008eeddd020e2dee1c540f7c0cdfa337e99637/packages/playwright-core/src/server/chromium/chromiumSwitches.ts#L76
-	# AcceptCHFrame,AutoExpandDetailsElement,AvoidUnnecessaryBeforeUnloadCheckSync,CertificateTransparencyComponentUpdater,DeferRendererTasksAfterInput,DestroyProfileOnBrowserClose,DialMediaRouteProvider,ExtensionManifestV2Disabled,GlobalMediaControls,HttpsUpgrades,ImprovedCookieControls,LazyFrameLoading,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,Translate
-	# See https:#github.com/microsoft/playwright/pull/10380
-	'AcceptCHFrame',
-	# See https:#github.com/microsoft/playwright/pull/10679
-	'AutoExpandDetailsElement',
-	# See https:#github.com/microsoft/playwright/issues/14047
-	'AvoidUnnecessaryBeforeUnloadCheckSync',
-	# See https:#github.com/microsoft/playwright/pull/12992
-	'CertificateTransparencyComponentUpdater',
-	'DestroyProfileOnBrowserClose',
-	# See https:#github.com/microsoft/playwright/pull/13854
-	'DialMediaRouteProvider',
-	# Chromium is disabling manifest version 2. Allow testing it as long as Chromium can actually run it.
-	# Disabled in https:#chromium-review.googlesource.com/c/chromium/src/+/6265903.
-	'ExtensionManifestV2Disabled',
-	'GlobalMediaControls',
-	# See https:#github.com/microsoft/playwright/pull/27605
-	'HttpsUpgrades',
-	'ImprovedCookieControls',
-	'LazyFrameLoading',
-	# Hides the Lens feature in the URL address bar. Its not working in unofficial builds.
-	'LensOverlay',
-	# See https:#github.com/microsoft/playwright/pull/8162
-	'MediaRouter',
-	# See https:#github.com/microsoft/playwright/issues/28023
-	'PaintHolding',
-	# See https:#github.com/microsoft/playwright/issues/32230
-	'ThirdPartyStoragePartitioning',
-	# See https://github.com/microsoft/playwright/issues/16126
-	'Translate',
-	# 3
-	# Added by us:
-	'AutomationControlled',
-	'BackForwardCache',
-	'OptimizationHints',
-	'ProcessPerSiteUpToMainFrameThreshold',
-	'InterestFeedContentSuggestions',
-	'CalculateNativeWinOcclusion',  # chrome normally stops rendering tabs if they are not visible (occluded by a foreground window or other app)
-	# 'BackForwardCache',  # agent does actually use back/forward navigation, but we can disable if we ever remove that
-	'HeavyAdPrivacyMitigations',
-	'PrivacySandboxSettings4',
-	'AutofillServerCommunication',
-	'CrashReporting',
-	'OverscrollHistoryNavigation',
-	'InfiniteSessionRestore',
-	'ExtensionDisableUnsupportedDeveloper',
-	'ExtensionManifestV2Unsupported',
-]
-
-CHROME_HEADLESS_ARGS = [
-	'--headless=new',
-]
-
-CHROME_MACOS_ARGS = [
-	# Prevent Chrome from reading or writing the macOS login Keychain when it
-	# runs against a temporary or isolated profile. Without this, Chrome can
-	# show a system "Keychain Not Found" dialog during automated runs.
-	'--use-mock-keychain',
-]
-
-CHROME_DOCKER_ARGS = [
-	# '--disable-gpu',    # GPU is actually supported in headless docker mode now, but sometimes useful to test without it
-	'--no-sandbox',
-	'--disable-gpu-sandbox',
-	'--disable-setuid-sandbox',
-	'--disable-dev-shm-usage',
-	'--no-xshm',
-	'--no-zygote',
-	# '--single-process',  # might be the cause of "Target page, context or browser has been closed" errors during CDP page.captureScreenshot https://stackoverflow.com/questions/51629151/puppeteer-protocol-error-page-navigate-target-closed
-	'--disable-site-isolation-trials',  # lowers RAM use by 10-16% in docker, but could lead to easier bot blocking if pages can detect it?
-]
-
-
-CHROME_DISABLE_SECURITY_ARGS = [
-	'--disable-site-isolation-trials',
-	'--disable-web-security',
-	'--disable-features=IsolateOrigins,site-per-process',
-	'--allow-running-insecure-content',
-	'--ignore-certificate-errors',
-	'--ignore-ssl-errors',
-	'--ignore-certificate-errors-spki-list',
-]
-
-CHROME_DETERMINISTIC_RENDERING_ARGS = [
-	'--deterministic-mode',
-	'--js-flags=--random-seed=1157259159',
-	'--force-device-scale-factor=2',
-	'--enable-webgl',
-	# '--disable-skia-runtime-opts',
-	# '--disable-2d-canvas-clip-aa',
-	'--font-render-hinting=none',
-	'--force-color-profile=srgb',
-]
-
-CHROME_LIGHTWEIGHT_ARGS = [
-	'--blink-settings=imagesEnabled=false',
-	'--disable-remote-fonts',
-	'--disable-gpu',
-	'--disable-accelerated-2d-canvas',
-	'--disable-accelerated-video-decode',
-	'--mute-audio',
-	'--autoplay-policy=user-gesture-required',
-]
-
-
-CHROME_DEFAULT_ARGS = [
-	# # provided by playwright by default: https://github.com/microsoft/playwright/blob/41008eeddd020e2dee1c540f7c0cdfa337e99637/packages/playwright-core/src/server/chromium/chromiumSwitches.ts#L76
-	'--disable-field-trial-config',  # https://source.chromium.org/chromium/chromium/src/+/main:testing/variations/README.md
-	'--disable-background-networking',
-	'--disable-background-timer-throttling',  # agents might be working on background pages if the human switches to another tab
-	'--disable-backgrounding-occluded-windows',  # same deal, agents are often working on backgrounded browser windows
-	'--disable-back-forward-cache',  # Avoids surprises like main request not being intercepted during page.goBack().
-	'--disable-breakpad',
-	'--disable-client-side-phishing-detection',
-	'--disable-component-extensions-with-background-pages',
-	'--disable-component-update',  # Avoids unneeded network activity after startup.
-	'--no-default-browser-check',
-	# '--disable-default-apps',
-	'--disable-dev-shm-usage',  # crucial for docker support, harmless in non-docker environments
-	# '--disable-extensions',
-	# '--disable-features=' + disabledFeatures(assistantMode).join(','),
-	# '--allow-pre-commit-input',  # duplicate removed
-	'--disable-hang-monitor',
-	'--disable-ipc-flooding-protection',  # important to be able to make lots of CDP calls in a tight loop
-	'--disable-popup-blocking',
-	'--disable-prompt-on-repost',
-	'--disable-renderer-backgrounding',
-	# '--force-color-profile=srgb',  # moved to CHROME_DETERMINISTIC_RENDERING_ARGS
-	'--metrics-recording-only',
-	'--no-first-run',
-	# // See https://chromium-review.googlesource.com/c/chromium/src/+/2436773
-	'--no-service-autorun',
-	'--export-tagged-pdf',
-	# // https://chromium-review.googlesource.com/c/chromium/src/+/4853540
-	'--disable-search-engine-choice-screen',
-	# // https://issues.chromium.org/41491762
-	'--unsafely-disable-devtools-self-xss-warnings',
-	# added by us:
-	'--enable-features=NetworkService,NetworkServiceInProcess',
-	'--enable-network-information-downlink-max',
-	'--test-type=gpu',
-	'--disable-sync',
-	'--allow-legacy-extension-manifests',
-	'--allow-pre-commit-input',
-	'--disable-blink-features=AutomationControlled',
-	'--install-autogenerated-theme=0,0,0',
-	# '--hide-scrollbars',                     # leave them visible! the agent uses them to know when it needs to scroll to see more options
-	'--log-level=2',
-	# '--enable-logging=stderr',
-	'--disable-focus-on-load',
-	'--disable-window-activation',
-	'--generate-pdf-document-outline',
-	'--no-pings',
-	'--ash-no-nudges',
-	'--disable-infobars',
-	'--simulate-outdated-no-au="Tue, 31 Dec 2099 23:59:59 GMT"',
-	'--hide-crash-restore-bubble',
-	'--suppress-message-center-popups',
-	'--disable-domain-reliability',
-	'--disable-datasaver-prompt',
-	'--disable-speech-synthesis-api',
-	'--disable-speech-api',
-	'--disable-print-preview',
-	'--safebrowsing-disable-auto-update',
-	'--disable-external-intent-requests',
-	'--disable-desktop-notifications',
-	'--noerrdialogs',
-	'--silent-debugger-extension-api',
-	# Extension welcome tab suppression for automation
-	'--disable-extensions-http-throttling',
-	'--extensions-on-chrome-urls',
-	'--disable-default-apps',
-	f'--disable-features={",".join(CHROME_DISABLED_COMPONENTS)}',
-]
-
 
 class ViewportSize(BaseModel):
+	model_config = ConfigDict(defer_build=True)
+
 	width: int = Field(ge=0)
 	height: int = Field(ge=0)
 

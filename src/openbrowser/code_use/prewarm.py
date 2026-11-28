@@ -22,7 +22,11 @@ _ERROR: BaseException | None = None
 def _import_namespace() -> None:
     global _ERROR
     try:
-        import openbrowser.code_use.namespace  # noqa: F401 - imported for its side effect
+        from cdp_use import CDPClient  # noqa: F401 - prewarm CDP client alongside Chrome startup
+        from cdp_use.cdp.library import CDPLibrary  # noqa: F401 - prewarm 308 CDP protocol modules
+
+        import openbrowser.code_use.namespace
+        import openbrowser.tools.service  # noqa: F401 - prewarm CodeAgentTools alongside Chrome startup
     except BaseException as error:  # pragma: no cover - re-raised by the caller
         _ERROR = error
 

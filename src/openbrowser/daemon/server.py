@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 from openbrowser.browser.cdp_connection import MAX_ERROR_CHARS, bound_text_with_suffix, sanitize_error_detail
-from openbrowser.browser.download_state import downloads_summary
 from openbrowser.browser.lifecycle import (
     LifecycleMachine,
     LifecyclePhase,
@@ -37,10 +36,7 @@ from openbrowser.browser.storage_state import (
     StorageStateSaveSnapshot,
     StorageStateSnapshot,
 )
-from openbrowser.code_use.executor import output_limit_for_executor
-from openbrowser.code_use.namespace_transfer import transfer_namespace
-from openbrowser.config import CONFIG, ConfigStartupError, apply_managed_browser_profile_defaults, get_default_profile
-from openbrowser.config_lifecycle import ConfigLoadResult, restart_required
+from openbrowser.config_lifecycle import ConfigLoadResult, ConfigStartupError, restart_required
 from openbrowser.daemon import (
     EXIT_OWNER_BUSY,
     IS_WINDOWS,
@@ -54,7 +50,60 @@ from openbrowser.daemon.ownership import (
     owner_lock_path_for_pid_file,
     socket_entry_identity,
 )
-from openbrowser.tools.action_availability import tool_availability_payload
+
+
+class _LazyConfigProxy:
+    """Defer importing openbrowser.config (and pydantic) until first attribute access."""
+
+    def __getattr__(self, name: str) -> Any:
+        from openbrowser.config import CONFIG as real_config
+
+        return getattr(real_config, name)
+
+
+CONFIG: Any = _LazyConfigProxy()
+
+
+def get_default_profile(config: dict[str, Any]) -> dict[str, Any]:
+    """Resolve get_default_profile lazily while preserving test patch seams."""
+    from openbrowser.config import get_default_profile as implementation
+
+    return implementation(config)
+
+
+def apply_managed_browser_profile_defaults(*args, **kwargs):
+    """Resolve apply_managed_browser_profile_defaults lazily while preserving test patch seams."""
+    from openbrowser.config import apply_managed_browser_profile_defaults as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def downloads_summary(session: object):
+    """Resolve downloads_summary lazily so cold daemon startup avoids extra imports."""
+    from openbrowser.browser.download_state import downloads_summary as implementation
+
+    return implementation(session)  # type: ignore[arg-type]
+
+
+def output_limit_for_executor(executor: object) -> int:
+    """Resolve output_limit_for_executor lazily."""
+    from openbrowser.code_use.executor import output_limit_for_executor as implementation
+
+    return implementation(executor)  # type: ignore[arg-type]
+
+
+def transfer_namespace(*args, **kwargs):
+    """Resolve transfer_namespace lazily while preserving test patch seams."""
+    from openbrowser.code_use.namespace_transfer import transfer_namespace as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def tool_availability_payload(*args, **kwargs):
+    """Resolve tool_availability_payload lazily."""
+    from openbrowser.tools.action_availability import tool_availability_payload as implementation
+
+    return implementation(*args, **kwargs)
 
 logger = logging.getLogger(__name__)
 
@@ -477,7 +526,13 @@ _STARTUP_TRANSITIONS: dict[DaemonStartupPhase, frozenset[DaemonStartupPhase]] = 
 class DaemonServer:
     """Persistent browser automation daemon."""
 
-    def __init__(self, idle_timeout: int = DEFAULT_IDLE_TIMEOUT, exec_timeout: float = DEFAULT_EXEC_TIMEOUT):
+    def __init__(
+        self,
+        idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
+        exec_timeout: float = DEFAULT_EXEC_TIMEOUT,
+        *,
+        defer_config_load: bool = False,
+    ):
         self._idle_timeout = idle_timeout
         self._exec_timeout = exec_timeout
         self._init_timeout = _init_timeout()
@@ -486,6 +541,7 @@ class DaemonServer:
         self._executor = None  # lazy
         self._session = None
         self._tools = None
+        self._prelaunched_browser: Any = None
         self._running = False
         self._server = None
         self._stop_event = asyncio.Event()
@@ -510,8 +566,44 @@ class DaemonServer:
         self._bound_socket_identity: SocketPathIdentity | None = None
         self._storage_state_preload = StorageStateSnapshot(phase=StorageStatePhase.NOT_CONFIGURED)
         self._storage_state_save_preload = StorageStateSaveSnapshot(phase=StorageStateSavePhase.NOT_CONFIGURED)
-        self._startup_config_result: ConfigLoadResult = CONFIG.load_result()
-        self._startup_config: dict[str, Any] = CONFIG.config_dict_from_result(self._startup_config_result)
+        self._startup_config_result_value: ConfigLoadResult | None = None
+        self._startup_config_value: dict[str, Any] | None = None
+        if not defer_config_load:
+            self._ensure_startup_config_loaded()
+
+    def _ensure_startup_config_loaded(self) -> None:
+        if self._startup_config_result_value is None:
+            result = CONFIG.load_result()
+            self._startup_config_result_value = result
+            self._startup_config_value = CONFIG.config_dict_from_result(result)
+
+    @property
+    def _startup_config_result(self) -> ConfigLoadResult:
+        self._ensure_startup_config_loaded()
+        assert self._startup_config_result_value is not None
+        return self._startup_config_result_value
+
+    @_startup_config_result.setter
+    def _startup_config_result(self, value: ConfigLoadResult) -> None:
+        self._startup_config_result_value = value
+
+    @_startup_config_result.deleter
+    def _startup_config_result(self) -> None:
+        self._startup_config_result_value = None
+
+    @property
+    def _startup_config(self) -> dict[str, Any]:
+        self._ensure_startup_config_loaded()
+        assert self._startup_config_value is not None
+        return self._startup_config_value
+
+    @_startup_config.setter
+    def _startup_config(self, value: dict[str, Any]) -> None:
+        self._startup_config_value = value
+
+    @_startup_config.deleter
+    def _startup_config(self) -> None:
+        self._startup_config_value = None
 
     def _set_startup(self, phase: DaemonStartupPhase, detail: str | None = None) -> None:
         """Move the startup machine through an explicitly allowed transition."""
@@ -751,18 +843,22 @@ class DaemonServer:
 
             from openbrowser.code_use.prewarm import join_namespace_import, start_namespace_import
 
-            # Import the browser classes first, then start the namespace and
-            # tools import on a worker thread. Both imports share the Python
-            # import lock, so starting the worker before the browser import
-            # makes the main thread wait behind it. In this order the worker
-            # overlaps with Chrome startup instead.
-            CONFIG.require_browser_start_allowed(self._startup_config_result)
-            profile = self._build_browser_profile()
-            from openbrowser.browser import BrowserSession
-            namespace_import = start_namespace_import()
-
-            session = BrowserSession(browser_profile=profile)
+            # Import the browser classes first; LocalBrowserWatchdog starts the
+            # background prewarm thread (cdp_use + namespace + tools) immediately
+            # after spawning Chrome so there is zero import-lock contention before
+            # Chrome forks.
+            prelaunched = getattr(self, '_prelaunched_browser', None)
+            self._prelaunched_browser = None
+            session = None
             try:
+                CONFIG.require_browser_start_allowed(self._startup_config_result)
+                profile = self._build_browser_profile()
+                from openbrowser.browser import BrowserSession
+
+                session = BrowserSession(browser_profile=profile)
+                if prelaunched is not None:
+                    session._prelaunched_browser = prelaunched
+                    prelaunched = None
                 init_timeout = getattr(self, '_init_timeout', _init_timeout())
                 try:
                     await asyncio.wait_for(session.start(), timeout=init_timeout)
@@ -772,7 +868,7 @@ class DaemonServer:
                 if inspect.isawaitable(seeded):
                     await seeded
 
-                join_namespace_import(namespace_import)
+                join_namespace_import(start_namespace_import())
                 from openbrowser.code_use.executor import DEFAULT_MAX_OUTPUT_CHARS, CodeExecutor
                 from openbrowser.code_use.namespace import create_namespace
                 from openbrowser.tools.service import CodeAgentTools
@@ -793,6 +889,11 @@ class DaemonServer:
                 self._browser_error = None
                 self._needs_browser_recovery = False
             except BaseException as error:
+                if prelaunched is not None:
+                    await prelaunched.abort()
+                    prelaunched = None
+                if session is None:
+                    raise
                 # Kill the browser if startup or namespace setup fails. Bound
                 # cleanup too, so a broken browser cannot block the client.
                 self._browser_error = f'{type(error).__name__}: {sanitize_error_detail(error) or type(error).__name__}'
@@ -1423,6 +1524,7 @@ class DaemonServer:
         acquired_pid = False
         bound_socket = False
         idle_task: asyncio.Task | None = None
+        prewarm_task: asyncio.Task | None = None
         try:
             sock_path.parent.mkdir(parents=True, exist_ok=True)
             self._set_startup(DaemonStartupPhase.CHECKING_OWNERSHIP, f'pid_file={get_pid_path()}')
@@ -1482,6 +1584,15 @@ class DaemonServer:
                     self._fail_startup(message)
                     return
 
+            # When spawned by `openbrowser-ai -c` on a cold start, fork Chrome
+            # BEFORE binding the Unix socket so self._prelaunched_browser is
+            # guaranteed populated before any client connection can enter
+            # _ensure_executor() and acquire the same ProfileLease.
+            if os.environ.get('OPENBROWSER_DAEMON_PREWARM') == '1':
+                from openbrowser.browser.prelaunch import try_prelaunch_for_daemon
+
+                self._prelaunched_browser = await try_prelaunch_for_daemon()
+
             if IS_WINDOWS:
                 # Windows: TCP on loopback only (no Unix sockets available).
                 # Any local process can connect; consider a shared-secret
@@ -1529,6 +1640,15 @@ class DaemonServer:
             self._set_startup(DaemonStartupPhase.LISTENING, str(sock_path))
             self._lifecycle.transition(LifecyclePhase.READY, reason='daemon listening')
 
+            # When spawned by `openbrowser-ai -c` on a cold start, begin browser
+            # initialization immediately so it overlaps with client socket pickup.
+            if os.environ.get('OPENBROWSER_DAEMON_PREWARM') == '1':
+                async def _prewarm_executor() -> None:
+                    with contextlib.suppress(BaseException):
+                        await self._ensure_executor()
+
+                prewarm_task = asyncio.create_task(_prewarm_executor())
+
             async with self._server:
                 await self._stop_event.wait()
         except BaseException as error:
@@ -1538,6 +1658,12 @@ class DaemonServer:
         finally:
             self._running = False
             try:
+                if self._prelaunched_browser is not None:
+                    await self._prelaunched_browser.abort()
+                    self._prelaunched_browser = None
+                if prewarm_task is not None and not prewarm_task.done():
+                    prewarm_task.cancel()
+                    await asyncio.gather(prewarm_task, return_exceptions=True)
                 if idle_task is not None:
                     idle_task.cancel()
                     await asyncio.gather(idle_task, return_exceptions=True)
@@ -1589,6 +1715,7 @@ async def _main():
     daemon = DaemonServer(
         idle_timeout=int(_env_number('OPENBROWSER_IDLE_TIMEOUT', DEFAULT_IDLE_TIMEOUT)),
         exec_timeout=_env_number('OPENBROWSER_EXEC_TIMEOUT', DEFAULT_EXEC_TIMEOUT),
+        defer_config_load=os.environ.get('OPENBROWSER_DAEMON_PREWARM') == '1',
     )
     await daemon.serve_daemon()
     if daemon._startup_phase is DaemonStartupPhase.FAILED or daemon._lifecycle.phase is LifecyclePhase.FAILED:

@@ -9,14 +9,18 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
 from bubus import BaseEvent
-from cdp_use.cdp.network import Cookie
 from filelock import FileLock
 from pydantic import Field, PrivateAttr
+
+if TYPE_CHECKING:
+	from cdp_use.cdp.network import Cookie
+else:
+	Cookie = dict
 
 from openbrowser.browser.events import (
 	BrowserConnectedEvent,

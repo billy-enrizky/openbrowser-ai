@@ -1,11 +1,15 @@
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bubus import BaseEvent
-from cdp_use.cdp.target import TargetID
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_serializer
 
 from openbrowser.dom.views import DOMInteractedElement, SerializedDOMState
+
+if TYPE_CHECKING:
+	from cdp_use.cdp.target import TargetID
+else:
+	TargetID = str
 
 # Known placeholder image data for about:blank pages - a 4x4 white PNG
 PLACEHOLDER_4PX_SCREENSHOT = (
@@ -22,6 +26,7 @@ class TabInfo(BaseModel):
 		validate_by_name=True,
 		validate_by_alias=True,
 		populate_by_name=True,
+		defer_build=True,
 	)
 
 	# Original fields
@@ -43,6 +48,8 @@ class TabInfo(BaseModel):
 
 class PageInfo(BaseModel):
 	"""Comprehensive page size and scroll information"""
+
+	model_config = ConfigDict(defer_build=True)
 
 	# Current viewport dimensions
 	viewport_width: int
