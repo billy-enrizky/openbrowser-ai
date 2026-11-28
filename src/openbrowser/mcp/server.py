@@ -950,7 +950,9 @@ class _BrowserOwner:
 			if self._namespace is not None:
 				return
 			if self._retained_prelaunched is not None:
-				raise RuntimeError('A prelaunched browser cleanup is still unverified; close the context before retrying')
+				raise RuntimeError(
+					'A prelaunched browser cleanup is still unverified; close the context before retrying'
+				)
 			self._tools = None
 			self._tools_generation = None
 			if self.browser_session is not None:

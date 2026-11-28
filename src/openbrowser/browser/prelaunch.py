@@ -121,14 +121,15 @@ class PrelaunchedBrowser:
         if self.subprocess.returncode is None:
             with contextlib.suppress(TimeoutError, ProcessLookupError):
                 await asyncio.wait_for(self.subprocess.wait(), timeout=3.0)
+        # Process-group liveness has no async edge, so poll the owned group.
         deadline = time.monotonic() + 3.0
-        while _process_group_exists(self.subprocess.pid) and time.monotonic() < deadline:
+        while _process_group_exists(self.subprocess.pid) and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.02)
         if _process_group_exists(self.subprocess.pid):
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.subprocess.pid, signal.SIGKILL)
             deadline = time.monotonic() + 3.0
-            while _process_group_exists(self.subprocess.pid) and time.monotonic() < deadline:
+            while _process_group_exists(self.subprocess.pid) and time.monotonic() < deadline:  # noqa: ASYNC110
                 await asyncio.sleep(0.02)
         return not _process_group_exists(self.subprocess.pid)
 
