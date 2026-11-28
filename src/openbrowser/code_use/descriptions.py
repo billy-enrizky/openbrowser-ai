@@ -67,7 +67,7 @@ Complete a known multi-step sequence in one `execute_code` call. A single call k
 
 ## State
 - `state = await browser.get_browser_state_summary()` -- Get page URL, title, interactive elements
-- Elements shown as `[i_N]` -- use the integer N for click/input_text, not the label text
+- Elements shown as `[i_N]` -- use the integer N for click/input_text when no stable selector exists. An element with `id="name"` is selectable as `#name`.
 - Indexes belong to the latest browser state. A missing or invalid index raises `ActionReadinessError`; a stale index fails the action with an `element_index_stale` readiness message. Re-read browser state before retrying
 - `evaluate()` can change the DOM without refreshing indexes. Re-read browser state after DOM-changing JavaScript or a navigation
 - Use CSS selector helpers first when a stable selector exists. Otherwise prefer indexed actions whenever an index exists. For no-index targets, `x` and `y` are CSS viewport pixels. If converting screenshot pixels, divide by `window.devicePixelRatio` first.
@@ -221,13 +221,12 @@ For an `<a>` with `target="_blank"` or a `download` attribute, `click_selector()
 
 ## Typical Workflow
 
-1. Navigate: `await navigate('https://example.com')`
-2. Get state: `state = await browser.get_browser_state_summary()`
-3. Inspect elements: iterate `state.dom_state.selector_map` to find element indices
-4. Interact: `await click(index)`, `await input_text(index, 'text')`, etc.
-5. Extract data: `data = await evaluate('JS expression')` -- returns Python objects
-6. Process with Python: use json, pandas, re, etc.
-7. Print results: `print(output)` -- this is what gets returned to the client
+1. Navigate once: `await navigate('https://example.com')`.
+2. If stable selectors are known, act directly in the same call: `await fill_selector('#name', 'Alice')`, `await click_selector('#next')`.
+3. If selectors are unknown, call `browser.get_browser_state_summary()` once and read each element's `id` and attributes. An element with `id="name"` is selectable as `#name`.
+4. Allocate indices only for elements without a usable selector, then use `click(index)` or `input_text(index, 'text')`.
+5. Do not call `browser.get_browser_state_summary()` before every action. DOM serialization dominates repeated tool time. Re-read only after a document change when an index or selector is stale.
+6. Extract data with `evaluate()`, process it with Python, and print the result.
 
 ## Recovery
 

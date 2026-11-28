@@ -127,7 +127,7 @@ Indices Work Only once. After page changes (click, navigation, DOM update), ALL 
 
 ### CSS selector fast path
 Use the CSS selector helpers when the page has a stable selector, such as an element id.
-Use CSS selector helpers when a stable selector exists; otherwise prefer indexed actions when the current browser state provides a valid index.
+Use CSS selector helpers when a stable selector exists; an element with `id="name"` is `#name`. Otherwise prefer indexed actions when the current browser state provides a valid index. Do not request browser state before every action.
 
 ```python
 await click_selector('#next')
