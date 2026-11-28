@@ -7882,6 +7882,22 @@ class BrowserSession(BaseModel):
 		)
 		return result.get('cookies', [])
 
+	async def _focused_browser_context_id(self) -> tuple[bool, str | None]:
+		"""Return the focused target context, or a false known flag on uncertainty."""
+		root = self._cdp_client_root
+		focus = self.agent_focus
+		if root is None or focus is None:
+			return False, None
+		try:
+			result = await root.send.Target.getTargetInfo(params={'targetId': focus.target_id})
+		except Exception:
+			return False, None
+		target_info = result.get('targetInfo') if isinstance(result, dict) else None
+		if not isinstance(target_info, dict):
+			return False, None
+		context_id = target_info.get('browserContextId')
+		return True, context_id if isinstance(context_id, str) and context_id else None
+
 	async def _cdp_set_cookies(self, cookies: list[Cookie]) -> None:
 		"""Set cookies using CDP Storage.setCookies."""
 		if not self.agent_focus or not cookies:
@@ -7896,10 +7912,15 @@ class BrowserSession(BaseModel):
 			and type(self).get_or_create_cdp_session is _ORIGINAL_GET_OR_CREATE_CDP_SESSION
 			and 'get_or_create_cdp_session' not in self.__dict__
 		):
-			await self._cdp_client_root.send.Storage.setCookies(
-				params={'cookies': cookies},  # type: ignore[arg-type]
-			)
-			return
+			known, context_id = await self._focused_browser_context_id()
+			if known:
+				params: dict[str, object] = {'cookies': cookies}
+				if context_id is not None:
+					params['browserContextId'] = context_id
+				await self._cdp_client_root.send.Storage.setCookies(
+					params=params,  # type: ignore[arg-type]
+				)
+				return
 
 		cdp_session = await self.get_or_create_cdp_session(target_id=None)
 		# Storage.setCookies expects params dict with 'cookies' key
