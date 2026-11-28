@@ -22,6 +22,7 @@ import signal
 import socket
 import stat
 import sys
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -72,6 +73,17 @@ _UNSUPPORTED_ENV_KEYS = frozenset(
 )
 
 
+def _process_group_exists(process_group_id: int) -> bool:
+    """Return True while the owned process group still has any member."""
+    try:
+        os.killpg(process_group_id, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 @dataclass
 class PrelaunchedBrowser:
     """Ownership handle for a Chrome process forked ahead of BrowserSession."""
@@ -89,35 +101,53 @@ class PrelaunchedBrowser:
 
     async def abort(self) -> bool:
         """Terminate the prelaunched browser; release the lease only after confirmed exit."""
-        exited = self.subprocess.returncode is not None
-        if not exited:
-            try:
-                if self.process_group:
-                    os.killpg(self.subprocess.pid, signal.SIGTERM)
-                else:
-                    self.subprocess.terminate()
-                try:
-                    await asyncio.wait_for(self.subprocess.wait(), timeout=3.0)
-                    exited = True
-                except TimeoutError:
-                    if self.process_group:
-                        with contextlib.suppress(ProcessLookupError, PermissionError):
-                            os.killpg(self.subprocess.pid, signal.SIGKILL)
-                    else:
-                        self.subprocess.kill()
-                    try:
-                        await asyncio.wait_for(self.subprocess.wait(), timeout=3.0)
-                        exited = True
-                    except TimeoutError:
-                        exited = False
-            except ProcessLookupError:
-                exited = True
-            except OSError:
-                exited = False
+        if self.process_group:
+            exited = await self._abort_process_group()
+        else:
+            exited = await self._abort_root_process()
         if exited:
             with contextlib.suppress(Exception):
                 self.profile_lease.release()
         return exited
+
+    async def _abort_process_group(self) -> bool:
+        """Retire the whole owned group, including helpers after the root exits."""
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.subprocess.pid, signal.SIGTERM)
+        if self.subprocess.returncode is None:
+            with contextlib.suppress(TimeoutError, ProcessLookupError):
+                await asyncio.wait_for(self.subprocess.wait(), timeout=3.0)
+        deadline = time.monotonic() + 3.0
+        while _process_group_exists(self.subprocess.pid) and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        if _process_group_exists(self.subprocess.pid):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.subprocess.pid, signal.SIGKILL)
+            deadline = time.monotonic() + 3.0
+            while _process_group_exists(self.subprocess.pid) and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+        return not _process_group_exists(self.subprocess.pid)
+
+    async def _abort_root_process(self) -> bool:
+        """Retire only the root process for prelaunch handles without a group."""
+        if self.subprocess.returncode is not None:
+            return True
+        try:
+            self.subprocess.terminate()
+            try:
+                await asyncio.wait_for(self.subprocess.wait(), timeout=3.0)
+                return True
+            except TimeoutError:
+                self.subprocess.kill()
+                try:
+                    await asyncio.wait_for(self.subprocess.wait(), timeout=3.0)
+                    return True
+                except TimeoutError:
+                    return False
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
 
 
 def _find_free_port() -> int:
