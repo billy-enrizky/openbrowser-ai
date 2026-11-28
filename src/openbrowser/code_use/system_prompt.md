@@ -142,7 +142,7 @@ detail_tab_id = await click_selector_and_wait_for_new_tab('#compare')
 await switch(tab_id=detail_tab_id)
 ```
 
-- `click_selector(selector, timeout=0.0)` clicks the first match through `evaluate()`. A zero timeout makes one lookup. A positive finite timeout waits for a match.
+- `click_selector(selector, timeout=0.0, visible_only=True)` clicks the first visible match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match.
 - `click_selector_and_wait_for_new_tab(selector, timeout=5.0)` clicks a visible `<a target="_blank">` with CDP mouse input and returns the full new page target ID. It does not switch tabs. Use `switch(tab_id=target_id)` to focus the new tab.
 - `fill_selector(selector, text, timeout=0.0)` sets a standard `<input>` or `<textarea>` with the native value setter. It dispatches bubbling `input` and `change` events. Use `input_text(index, text)` for rich editors or controls that need indexed interaction.
 - `wait_for_selector(selector, timeout=10.0)` returns the number of matches. Its timeout must be positive and finite.
