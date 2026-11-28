@@ -19,6 +19,7 @@
   - [7.3. Correctness oracles](#73-correctness-oracles)
   - [7.4. Limits for this lane](#74-limits-for-this-lane)
 - [8. Limits](#8-limits)
+  - [8.1. Resource method version 3](#81-resource-method-version-3)
 
 <!-- toc:end -->
 
