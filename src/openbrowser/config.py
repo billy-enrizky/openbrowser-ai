@@ -32,6 +32,26 @@ from openbrowser.config_lifecycle import (
 logger = logging.getLogger(__name__)
 
 
+class _LazyPsutilProxy:
+    """Keep psutil patchable without importing it before the first attribute read."""
+
+    def __init__(self) -> None:
+        self._module: Any = None
+
+    def _load(self) -> Any:
+        if self._module is None:
+            import psutil as loaded_psutil
+
+            self._module = loaded_psutil
+        return self._module
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._load(), name)
+
+
+psutil: Any = _LazyPsutilProxy()
+
+
 @cache
 def is_running_in_docker() -> bool:
 	"""Detect if we are running in a docker container, for the purpose of optimizing chrome launch flags (dev shm usage, gpu settings, etc.)."""
@@ -40,8 +60,6 @@ def is_running_in_docker() -> bool:
 			return True
 	except Exception:
 		pass
-
-	import psutil
 
 	try:
 		# if init proc (PID 1) looks like uvicorn/python/uv/etc. then we're in Docker
