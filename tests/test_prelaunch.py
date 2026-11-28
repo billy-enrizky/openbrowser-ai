@@ -13,6 +13,7 @@ from openbrowser.browser.chrome_args import (
     CHROME_DEFAULT_ARGS,
     CHROME_HEADLESS_ARGS,
     CHROME_MACOS_ARGS,
+    headless_disabled_feature_args,
     merge_and_dedupe_chrome_args,
 )
 from openbrowser.browser.prelaunch import (
@@ -25,8 +26,9 @@ from openbrowser.browser.watchdogs.local_browser_watchdog import LocalBrowserWat
 from openbrowser.browser.watchdogs.profile_lease import ProfileLease
 
 
-def test_chrome_args_match_browser_profile_headless(tmp_path):
+def test_chrome_args_match_browser_profile_headless(tmp_path, monkeypatch):
     """Prelaunch headless Chrome args must stay identical to BrowserProfile.get_args()."""
+    monkeypatch.delenv("OPENBROWSER_HEADLESS_WEBUI_OMNIBOX", raising=False)
     profile_dir = (tmp_path / "profile").resolve()
     profile = BrowserProfile(
         headless=True,
@@ -46,6 +48,7 @@ def test_chrome_args_match_browser_profile_headless(tmp_path):
                 f"--user-data-dir={profile_dir}",
                 "--profile-directory=Default",
                 *CHROME_HEADLESS_ARGS,
+                *headless_disabled_feature_args({}),
                 *(CHROME_MACOS_ARGS if sys.platform == "darwin" else []),
             ]
         )
