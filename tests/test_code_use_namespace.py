@@ -1065,6 +1065,85 @@ class TestInteractiveHelpers:
         session.get_browser_state_summary.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_click_selector_and_wait_for_new_tab_waits_for_navigation_when_href_present(self):
+        session = self._make_session([])
+        source_focus = SimpleNamespace(target_id='source-target', generation=7)
+        session.focus_snapshot = MagicMock(return_value=source_focus)
+
+        root_cdp = MagicMock()
+        root_cdp.send.Target.getTargets = AsyncMock(
+            side_effect=[
+                {'targetInfos': [{'targetId': 'source-target', 'type': 'page'}]},
+                {
+                    'targetInfos': [
+                        {'targetId': 'source-target', 'type': 'page'},
+                        {
+                            'targetId': 'detail-target',
+                            'type': 'page',
+                            'openerId': 'source-target',
+                            'url': '',
+                        },
+                    ]
+                },
+            ]
+        )
+        session.cdp_client = root_cdp
+
+        input_cdp = MagicMock()
+        input_cdp.send.Input.dispatchMouseEvent = AsyncMock(return_value={})
+        detail_cdp = MagicMock()
+        detail_cdp.send.Runtime.runIfWaitingForDebugger = AsyncMock(return_value={})
+        detail_cdp.send.Runtime.evaluate = AsyncMock(
+            side_effect=[
+                {'result': {'value': {'url': 'about:blank', 'state': 'complete'}}},
+                {'result': {'value': {'url': 'http://127.0.0.1/detail?item=42', 'state': 'loading'}}},
+                {'result': {'value': {'url': 'http://127.0.0.1/detail?item=42', 'state': 'complete'}}},
+            ]
+        )
+        session.get_or_create_cdp_session = AsyncMock(
+            side_effect=lambda target_id=None, focus=True: (
+                SimpleNamespace(target_id='source-target', session_id='source-session', cdp_client=input_cdp)
+                if target_id == 'source-target'
+                else SimpleNamespace(target_id='detail-target', session_id='detail-session', cdp_client=detail_cdp)
+            )
+        )
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(
+            return_value={'status': 'special', 'x': 11.0, 'y': 22.0, 'href': '/detail?item=42'}
+        )
+
+        target_id = await ns['click_selector_and_wait_for_new_tab']('#compare')
+
+        assert target_id == 'detail-target'
+        detail_cdp.send.Runtime.runIfWaitingForDebugger.assert_awaited_once_with(session_id='detail-session')
+        assert detail_cdp.send.Runtime.evaluate.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_click_selector_and_click_text_wait_for_triggered_navigation(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(
+            side_effect=[
+                {'status': 'matched', 'mayNavigate': True, 'navToken': 1},
+                RuntimeError('Execution context was destroyed'),
+                'loading',
+                'complete',
+            ]
+        )
+
+        assert await ns['click_selector']('#step1-next') is True
+        assert ns['evaluate'].await_count == 4
+
+        ns['evaluate'] = AsyncMock(
+            side_effect=[
+                {'status': 'matched', 'mayNavigate': True, 'navToken': 2},
+                'interactive',
+            ]
+        )
+        assert await ns['click_text']('Sign in') is True
+        assert ns['evaluate'].await_count == 2
+
+    @pytest.mark.asyncio
     async def test_click_selector_and_wait_for_new_tab_stops_if_focus_changes(self):
         session = self._make_session([])
         session.focus_snapshot = MagicMock(
