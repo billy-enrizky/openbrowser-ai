@@ -571,7 +571,7 @@ def create_namespace(
 		timeout: float,  # noqa: ASYNC109 - CSS polling owns the deadline
 		helper_name: str,
 		*,
-		variables: dict[str, str] | None = None,
+		variables: dict[str, Any] | None = None,
 	) -> dict[str, Any]:
 		deadline = time.monotonic() + timeout
 		first_attempt = True
