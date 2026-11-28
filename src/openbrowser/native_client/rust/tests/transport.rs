@@ -458,9 +458,12 @@ fn connection_lost_after_write_is_terminal_and_never_falls_back() {
 
 fn make_fake_venv(temp: &Path) -> PathBuf {
     let venv = temp.join("venv");
-    let status = Command::new("python3")
+    let python =
+        std::env::var_os("OPENBROWSER_TEST_PYTHON").unwrap_or_else(|| OsString::from("python3"));
+    let status = Command::new(python)
         .arg("-m")
         .arg("venv")
+        .arg("--without-pip")
         .arg(&venv)
         .status()
         .unwrap();
@@ -550,6 +553,39 @@ fn cold_connect_failure_bootstraps_absolute_python_and_executes_once() {
         fs::metadata(&log).unwrap().permissions().mode() & 0o777,
         0o600
     );
+}
+
+#[test]
+fn bootstrap_excludes_cwd_modules_from_python_imports() {
+    let temp = TempDir::new("bootstrap-safe-path");
+    let executable = installed_binary(temp.path());
+    let fallback = temp.path().join("backend.json");
+    let poison = temp.path().join("cwd-module-ran");
+    let interpreter = make_fake_venv(temp.path());
+    write_venv_backend(temp.path(), &interpreter, &fallback);
+    fs::write(
+        temp.path().join("json.py"),
+        format!(
+            "open({:?}, 'w').write('untrusted cwd import')\nraise RuntimeError('cwd json imported')\n",
+            poison.display()
+        ),
+    )
+    .unwrap();
+    let socket = temp.path().join("daemon.sock");
+
+    let output = run_native(
+        &executable,
+        temp.path(),
+        Some(&socket),
+        &args(&["-c", "pass"]),
+        None,
+        &[],
+    );
+
+    assert!(!poison.exists(), "bootstrap executed a cwd module");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "bootstrapped\n");
+    assert!(!fallback.exists(), "bootstrap used the Python fallback");
 }
 
 #[test]

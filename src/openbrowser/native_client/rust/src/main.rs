@@ -383,7 +383,8 @@ fn try_bootstrap(socket: &Path) -> Option<std::os::unix::net::UnixStream> {
         .open(&log_path)
         .ok()?;
     let mut command = Command::new(&interpreter);
-    command.arg("-m").arg("openbrowser.daemon.server");
+    // Console scripts use their installed directory; -P keeps -m from adding cwd.
+    command.arg("-P").arg("-m").arg("openbrowser.daemon.server");
     command.stdin(Stdio::null());
     command.stdout(Stdio::null());
     command.stderr(Stdio::from(log));
