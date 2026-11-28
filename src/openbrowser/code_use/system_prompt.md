@@ -127,9 +127,11 @@ Indices Work Only once. After page changes (click, navigation, DOM update), ALL 
 
 ### CSS selector fast path
 Use the CSS selector helpers when the page has a stable selector, such as an element id.
-Use CSS selector helpers when a stable selector exists; an element with `id="name"` is `#name`. Otherwise prefer indexed actions when the current browser state provides a valid index. Do not request browser state before every action. Use `get_browser_state_summary(cached=True)` for repeat reads on the same document. Complete a deterministic task in one code call when the selectors are known.
+Use CSS selector helpers when a stable selector exists; an element with `id="name"` is `#name`. When selectors are unknown but visible labels or text are stable, use `fill_by_label(label, text)` and `click_text(text)`; both avoid a state summary. Otherwise prefer indexed actions when the current browser state provides a valid index. Do not request browser state before every action. Use `get_browser_state_summary(cached=True)` for repeat reads on the same document. Complete a deterministic task in one code call when the selectors are known.
 
 ```python
+await fill_by_label('Full name', 'Alice Bench')
+await click_text('Next')
 await click_selector('#next')
 await fill_selector('#search', 'openbrowser')
 match_count = await wait_for_selector('.result', timeout=5)
