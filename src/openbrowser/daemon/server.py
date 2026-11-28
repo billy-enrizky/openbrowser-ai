@@ -890,7 +890,11 @@ class DaemonServer:
                 self._needs_browser_recovery = False
             except BaseException as error:
                 if prelaunched is not None:
-                    await prelaunched.abort()
+                    from openbrowser.browser.prelaunch import PrelaunchCleanupError
+
+                    if not await prelaunched.abort():
+                        self._prelaunched_browser = prelaunched
+                        raise PrelaunchCleanupError('Prelaunched browser cleanup could not be verified') from error
                     prelaunched = None
                 if session is None:
                     raise
@@ -1659,8 +1663,8 @@ class DaemonServer:
             self._running = False
             try:
                 if self._prelaunched_browser is not None:
-                    await self._prelaunched_browser.abort()
-                    self._prelaunched_browser = None
+                    if await self._prelaunched_browser.abort():
+                        self._prelaunched_browser = None
                 if prewarm_task is not None and not prewarm_task.done():
                     prewarm_task.cancel()
                     await asyncio.gather(prewarm_task, return_exceptions=True)
