@@ -21,6 +21,7 @@ from openbrowser.browser.chrome_args import (
 	CHROME_MACOS_ARGS,
 	DOMAIN_OPTIMIZATION_THRESHOLD,
 	headless_disabled_feature_args,
+	headless_gpu_args,
 )
 from openbrowser.browser.chrome_args import (
 	CHROME_DISABLED_COMPONENTS as CHROME_DISABLED_COMPONENTS,
@@ -786,6 +787,11 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			*(CHROME_DISABLE_SECURITY_ARGS if self.disable_security else []),
 			*(CHROME_DETERMINISTIC_RENDERING_ARGS if self.deterministic_rendering else []),
 			*self._render_launch_args(),
+			*(
+				headless_gpu_args()
+				if self.headless and self.effective_render_mode is RenderMode.FULL
+				else []
+			),
 			*(
 				[f'--window-size={self.window_size["width"]},{self.window_size["height"]}']
 				if self.window_size
