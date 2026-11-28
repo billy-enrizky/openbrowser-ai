@@ -66,7 +66,7 @@ Complete a known multi-step sequence in one `execute_code` call. A single call k
     run one at a time. Returns ok, engine_used, content, error, and duration_ms per URL.
 
 ## State
-- `state = await browser.get_browser_state_summary()` -- Get page URL, title, interactive elements
+- `state = await browser.get_browser_state_summary()` -- Get page URL, title, interactive elements. Pass `cached=True` for repeat reads on the same document; the cache validates document identity and falls back to a fresh read when stale.
 - Elements shown as `[i_N]` -- use the integer N for click/input_text when no stable selector exists. An element with `id="name"` is selectable as `#name`.
 - Indexes belong to the latest browser state. A missing or invalid index raises `ActionReadinessError`; a stale index fails the action with an `element_index_stale` readiness message. Re-read browser state before retrying
 - `evaluate()` can change the DOM without refreshing indexes. Re-read browser state after DOM-changing JavaScript or a navigation
@@ -85,7 +85,8 @@ EXECUTE_CODE_DESCRIPTION = """Execute Python code in a persistent namespace with
 - Complete a known multi-step sequence in one `execute_code` call. A single call keeps page state and avoids extra model turns.
 - If a stable CSS selector exists, prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()`. They avoid a full browser-state summary and usually complete in milliseconds.
 - Use index actions such as `click(index)` and `input_text(index, text)` only when no stable selector exists or after one state inspection.
-- Avoid calling `browser.get_browser_state_summary()` before every action. DOM serialization is the largest repeated per-action cost.
+- Avoid calling `browser.get_browser_state_summary()` before every action. DOM serialization is the largest repeated per-action cost. For repeat reads on the same document, pass `cached=True`; it validates the document and falls back when stale.
+- When the task is deterministic and the selectors are known, complete it in one `execute_code` call.
 
 ## CSS Selectors
 
@@ -186,7 +187,7 @@ For an `<a>` with `target="_blank"` or a `download` attribute, `click_selector()
 
 ## Browser State
 
-- `browser` -- The BrowserSession object. Use `state = await browser.get_browser_state_summary()` to get current page state including:
+- `browser` -- The BrowserSession object. Use `state = await browser.get_browser_state_summary()` to get current page state. After the first uncached read on a document, pass `cached=True` for repeat reads; the document identity is validated and stale caches fall back. The state includes:
   - For index-only lookup, `find_element()` and both action helpers read `get_browser_state_summary(include_screenshot=False)`. Use a screenshot only when visual confirmation is part of the task.
   - `state.url` -- current URL
   - `state.title` -- page title
