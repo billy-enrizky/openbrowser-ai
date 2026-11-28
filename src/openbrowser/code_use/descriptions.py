@@ -31,11 +31,12 @@ After a browser error, use MCP `get_status` or CLI `openbrowser-ai daemon status
 - `await done(text, success=True)` -- Signal task complete
 
 ## CSS selector fast path
-- Prefer indexed actions when the current browser state provides a valid index. Use CSS helpers when a selector is stable.
+- Selector helpers act through one `evaluate()` call and avoid a browser state summary. Prefer them when the element has a stable id, name, or CSS selector.
 - `await click_selector(selector, timeout=0.0, visible_only=True)`: Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Add `:not([hidden])` only when you want an explicit selector-level filter. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match. For an `<a>` with `target="_blank"` or `download`, the helper uses `click_element(element_id=...)` when the anchor has an id. Otherwise, use `click_element()` or `click(index=...)`.
 - `await click_selector_and_wait_for_new_tab(selector, timeout=5.0)`: Click a visible `<a target="_blank">` with CDP mouse input and return its new page target ID. Set `rel="opener"` when the new page needs `window.opener`. The helper does not switch tabs. Call `switch(tab_id=target_id)` to focus the new tab.
 - `await fill_selector(selector, text, timeout=0.0)`: Set a standard `<input>` or `<textarea>` with the native value setter and dispatch bubbling `input` and `change` events. Use `input_text(index, text)` for rich editors and other controls.
 - `await wait_for_selector(selector, timeout=10.0)`: Wait for a CSS match and return the number of matching elements. The timeout must be positive and finite.
+- Consecutive selector actions start from the live page and need no state summary between them.
 - Invalid CSS selectors raise `ValueError`. Missing matches raise `LookupError` for click and fill helpers, and `TimeoutError` for `wait_for_selector()`.
 
 ## Downloads
@@ -65,7 +66,7 @@ After a browser error, use MCP `get_status` or CLI `openbrowser-ai daemon status
 - Elements shown as `[i_N]` -- use the integer N for click/input_text, not the label text
 - Indexes belong to the latest browser state. A missing or invalid index raises `ActionReadinessError`; a stale index fails the action with an `element_index_stale` readiness message. Re-read browser state before retrying
 - `evaluate()` can change the DOM without refreshing indexes. Re-read browser state after DOM-changing JavaScript or a navigation
-- Prefer indexed actions whenever an index exists. For no-index targets, `x` and `y` are CSS viewport pixels. If converting screenshot pixels, divide by `window.devicePixelRatio` first.
+- Prefer `click_selector()` and `fill_selector()` when the element has a stable selector. Indexed actions read the browser state first. For no-index targets, `x` and `y` are CSS viewport pixels. If converting screenshot pixels, divide by `window.devicePixelRatio` first.
 
 ## Libraries
 json, asyncio, Path, csv, re, datetime, requests (pre-imported)
@@ -78,7 +79,7 @@ EXECUTE_CODE_DESCRIPTION = """Execute Python code in a persistent namespace with
 
 - `await navigate(url: str, new_tab: bool = False)` -- Navigate to a URL. Set new_tab=True to open in a new tab.
 - `await go_back()` -- Go back to the previous page in browser history. Returns a status message that includes the final URL. A document traversal waits for load; a same-document traversal waits for its commit.
-- `await wait(seconds: float = 3)` -- Wait for the requested duration, capped at 30 seconds. Fractional seconds are accepted. Use after actions that trigger page loads.
+- `await wait(seconds: float = 3)` -- Wait for the requested duration, capped at 30 seconds. Fractional seconds are accepted. Navigation and selector helpers already wait for readiness. Use wait() only for a page that reveals its result after a fixed delay.
 
 ## Element Interaction
 
@@ -91,7 +92,7 @@ EXECUTE_CODE_DESCRIPTION = """Execute Python code in a persistent namespace with
 - `await click_xy(x: float, y: float, button: str = "left", click_count: int = 1)` -- Click a no-index canvas, PDF, embed, or native-rendered target.
 - `await hover_xy(x: float, y: float)` -- Move over a no-index canvas, PDF, embed, or native-rendered target.
 - `await scroll_xy(x: float, y: float, delta_x: int = 0, delta_y: int = 0)` -- Wheel-scroll a no-index surface. Positive `delta_y` scrolls down and positive `delta_x` scrolls right.
-- Prefer indexed actions whenever an index exists. The `*_xy` coordinates are CSS viewport pixels. If `devicePixelRatio` is not 1, divide screenshot coordinates by `window.devicePixelRatio` first.
+- Prefer `click_selector()` and `fill_selector()` when the element has a stable id, name, or CSS selector. Call `get_browser_state_summary()` when you need indexes or a full page map. The `*_xy` coordinates are CSS viewport pixels. If `devicePixelRatio` is not 1, divide screenshot coordinates by `window.devicePixelRatio` first.
 - `await send_keys(keys: str)` -- Send keyboard keys or shortcuts. Examples: "Escape", "Enter", "PageDown", "Control+o", "Control+a", "ArrowDown".
 - `await upload_file(index: int, path: str)` -- Upload a file to a file input element. index is the file input element index, path is the local file path.
 
