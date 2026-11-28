@@ -26,6 +26,17 @@ else:
 	TargetID = str
 
 
+_SKIP_BROWSER_UI_URL_PREFIX = "chrome://omnibox-popup"
+
+
+def should_skip_browser_ui(target_info: dict[str, Any]) -> bool:
+    """Skip only the omnibox popup browser UI target, not every browser UI page."""
+    if target_info.get("type") != "browser_ui":
+        return False
+    url = target_info.get("url")
+    return isinstance(url, str) and url.startswith(_SKIP_BROWSER_UI_URL_PREFIX)
+
+
 @dataclass(frozen=True, slots=True)
 class _AttachContext:
 	"""Immutable registration identity for target-attach callbacks."""
@@ -199,7 +210,7 @@ class SessionManager:
 				return
 			event_session_id = event['sessionId']
 			target_type = event['targetInfo'].get('type', 'unknown')
-			if target_type == 'browser_ui':
+			if should_skip_browser_ui(event['targetInfo']):
 				return
 			observers = tuple(self._target_attached_observers.items())
 
