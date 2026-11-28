@@ -364,11 +364,14 @@ def _tool_catalog(description: str, *, modern: bool) -> tuple[Any, ...]:
 	reset = types.Tool(
 		name='reset_browser',
 		description=(
-			'Close the current browser session and release its profile. '
+			'Close the current browser session and release its lock. '
+			'Cookies, localStorage, and login state are saved automatically and restored on the next '
+			'execute_code call because the same browser profile is reused; do not export cookies manually '
+			'before calling reset_browser. '
 			'Scalar and scalar-only container variables are preserved unless clear_variables is true. '
 			'Functions, modules, browser-bound objects, cyclic values, and names that shadow '
 			'framework bindings are dropped and reported in namespace_transfer. '
-			'The next execute_code call starts a fresh browser.'
+			'The next execute_code call restarts the browser on the same profile.'
 			+ (' Requires context_id from create_context.' if modern else '')
 		),
 		input_schema=reset_schema,

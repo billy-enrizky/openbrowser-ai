@@ -6,6 +6,7 @@ similar to a Jupyter notebook environment.
 
 import asyncio
 import base64
+import contextlib
 import csv
 import datetime
 import importlib
@@ -609,6 +610,39 @@ def create_namespace(
 			raise TimeoutError(f'No element matches CSS selector {selector!r} within {timeout:g} seconds')
 		raise LookupError(f'No element matches CSS selector {selector!r} within {timeout:g} seconds')
 
+	async def _wait_for_click_navigation(nav_token: Any, timeout_seconds: float = 5.0) -> None:
+		"""Wait briefly for a non-prevented form submit or link navigation to commit and load."""
+		if nav_token is None:
+			return
+		token_repr = json.dumps(nav_token)
+		check_js = (
+			f'(function() {{ '
+			f'if (window.__obClickNavToken === {token_repr}) return "same"; '
+			f'return document.readyState || "loading"; '
+			f'}})()'
+		)
+		loop = asyncio.get_running_loop()
+		start = loop.time()
+		start_window = start + 0.15
+		deadline = start + min(max(timeout_seconds, 2.0), 5.0)
+		nav_started = False
+		while loop.time() < deadline:
+			try:
+				state = await namespace['evaluate'](check_js)
+			except Exception:
+				# Execution context destroyed or detached during navigation commit.
+				nav_started = True
+				await asyncio.sleep(0.01)
+				continue
+			if state == 'same':
+				if not nav_started and loop.time() >= start_window:
+					return
+			elif state in ('interactive', 'complete'):
+				return
+			else:
+				nav_started = True
+			await asyncio.sleep(0.01)
+
 	async def click_selector(
 		selector: str,
 		*,
@@ -651,8 +685,32 @@ def create_namespace(
 					(element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
 					return {status: 'special', element_id: element.id || null};
 				}
+				const form = element.form || element.closest('form');
+				const isSubmit = (
+					(element instanceof HTMLButtonElement &&
+						(element.type || 'submit').toLowerCase() === 'submit' && !!form) ||
+					(element instanceof HTMLInputElement &&
+						(element.type || '').toLowerCase() === 'submit' && !!form)
+				) && (typeof form.checkValidity !== 'function' || form.checkValidity());
+				const href = element instanceof HTMLAnchorElement ? (element.getAttribute('href') || '').trim() : '';
+				const isNavLink = !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:');
+				let mayNavigate = isSubmit || isNavLink;
+				const navToken = mayNavigate
+					? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1)
+					: null;
+				let prevented = false;
+				const onEvent = e => { if (e.defaultPrevented) prevented = true; };
+				if (mayNavigate) {
+					element.addEventListener('click', onEvent, false);
+					if (form) form.addEventListener('submit', onEvent, false);
+				}
 				element.click();
-				return {status: 'matched'};
+				if (mayNavigate) {
+					element.removeEventListener('click', onEvent, false);
+					if (form) form.removeEventListener('submit', onEvent, false);
+					if (prevented) mayNavigate = false;
+				}
+				return mayNavigate ? {status: 'matched', mayNavigate: true, navToken} : {status: 'matched'};
 			})''',
 			timeout_seconds,
 			'click_selector',
@@ -670,6 +728,8 @@ def create_namespace(
 				raise RuntimeError('click_selector() needs click_element() for this anchor')
 			semantic_click = cast(Callable[..., Awaitable[Any]], click_action)
 			return await semantic_click(element_id=element_id, timeout=timeout_seconds)
+		if result.get('mayNavigate') is True:
+			await _wait_for_click_navigation(result.get('navToken'), timeout_seconds=timeout_seconds)
 		return True
 
 	async def click_selector_and_wait_for_new_tab(
@@ -719,11 +779,14 @@ def create_namespace(
 				if (!top || (top !== element && !element.contains(top))) {
 					return {status: 'unsupported', message: 'the anchor is covered by another element'};
 				}
-				return {status: 'special', x, y};
+				return {status: 'special', x, y, href: element.getAttribute('href') || ''};
 			})''',
 			0.0,
 			'click_selector_and_wait_for_new_tab',
 		)
+		raw_href = result.get('href')
+		href_str = raw_href.strip() if isinstance(raw_href, str) else ''
+		expects_navigation = bool(href_str) and not href_str.lower().startswith(('about:blank', 'javascript:', '#'))
 
 		current_focus = browser_session.focus_snapshot()
 		if (
@@ -829,7 +892,60 @@ def create_namespace(
 				]
 				candidates = opener_pages or new_pages
 				if len(candidates) == 1:
-					return candidates[0]['targetId']
+					new_target_id = candidates[0]['targetId']
+					if expects_navigation:
+						# Attach and resume the popup target immediately; Chromium can hold
+						# rel="opener" popup navigation until runIfWaitingForDebugger runs.
+						resumed = False
+						while loop.time() < deadline:
+							try:
+								new_cdp = await asyncio.wait_for(
+									browser_session.get_or_create_cdp_session(
+										target_id=new_target_id,
+										focus=False,
+									),
+									timeout=max(0.05, deadline - loop.time()),
+								)
+								if not resumed:
+									resumed = True
+									with contextlib.suppress(Exception):
+										await asyncio.wait_for(
+											new_cdp.cdp_client.send.Runtime.runIfWaitingForDebugger(
+												session_id=new_cdp.session_id,
+											),
+											timeout=max(0.05, deadline - loop.time()),
+										)
+								eval_res = await asyncio.wait_for(
+									new_cdp.cdp_client.send.Runtime.evaluate(
+										params={
+											'expression': (
+												'({url: location.href || "", '
+												'state: document.readyState || ""})'
+											),
+											'returnByValue': True,
+										},
+										session_id=new_cdp.session_id,
+									),
+									timeout=max(0.05, deadline - loop.time()),
+								)
+								val = (
+									eval_res.get('result', {}).get('value')
+									if isinstance(eval_res, dict)
+									else None
+								)
+								if (
+									isinstance(val, dict)
+									and str(val.get('url') or '').strip() not in ('', 'about:blank')
+									and val.get('state') in ('interactive', 'complete')
+								):
+									break
+							except Exception:
+								pass
+							remaining = deadline - loop.time()
+							if remaining <= 0:
+								break
+							await asyncio.sleep(min(0.005, remaining))
+					return new_target_id
 				if len(candidates) > 1:
 					raise RuntimeError('The click opened more than one new page target')
 				remaining = deadline - loop.time()
@@ -977,8 +1093,36 @@ def create_namespace(
 						(element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
 						return {status: 'special', element_id: element.id || null};
 					}
+					const form = element.form || element.closest('form');
+					const isSubmit = (
+						(element instanceof HTMLButtonElement &&
+							(element.type || 'submit').toLowerCase() === 'submit' && !!form) ||
+						(element instanceof HTMLInputElement &&
+							(element.type || '').toLowerCase() === 'submit' && !!form)
+					) && (typeof form.checkValidity !== 'function' || form.checkValidity());
+					const href = element instanceof HTMLAnchorElement
+						? (element.getAttribute('href') || '').trim()
+						: '';
+					const isNavLink = (
+						!!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:')
+					);
+					let mayNavigate = isSubmit || isNavLink;
+					const navToken = mayNavigate
+						? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1)
+						: null;
+					let prevented = false;
+					const onEvent = e => { if (e.defaultPrevented) prevented = true; };
+					if (mayNavigate) {
+						element.addEventListener('click', onEvent, false);
+						if (form) form.addEventListener('submit', onEvent, false);
+					}
 					element.click();
-					return {status: 'matched'};
+					if (mayNavigate) {
+						element.removeEventListener('click', onEvent, false);
+						if (form) form.removeEventListener('submit', onEvent, false);
+						if (prevented) mayNavigate = false;
+					}
+					return mayNavigate ? {status: 'matched', mayNavigate: true, navToken} : {status: 'matched'};
 				})''',
 				variables={'text': text, 'exact': exact, 'role': role},
 			)
@@ -986,6 +1130,8 @@ def create_namespace(
 				raise RuntimeError('click_text() received an invalid result')
 			status = result.get('status')
 			if status == 'matched':
+				if result.get('mayNavigate') is True:
+					await _wait_for_click_navigation(result.get('navToken'), timeout_seconds=timeout_seconds)
 				return True
 			if status == 'special':
 				element_id = result.get('element_id')

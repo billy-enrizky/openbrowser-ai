@@ -16,7 +16,7 @@ After a browser error, use MCP `get_status` or CLI `openbrowser-ai daemon status
 
 ## Start here
 
-Complete a known multi-step sequence in one `execute_code` call. A single call keeps page state and avoids extra model turns. Prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()` when a stable CSS selector exists. When selectors are unknown but visible labels or text are stable, use `fill_by_label(label, text)` and `click_text(text)`. Both paths avoid a full browser-state summary. Use index actions only when no stable selector or label exists or after one state inspection. Avoid calling `browser.get_browser_state_summary()` before every action.
+Complete a known multi-step sequence in one `execute_code` call. A single call keeps page state and avoids extra model turns. Prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()` when a stable CSS selector exists. When selectors are unknown but visible labels or text are stable, use `fill_by_label(label, text)` and `click_text(text)`. Both paths avoid a full browser-state summary and automatically wait for triggered form submissions and page loads. Never add `await wait(...)` sleeps between clicks, fills, tab switches, or closes; pass `timeout=5.0` to helpers when waiting for dynamic elements instead. Read visible page text with `await evaluate('document.body.innerText')`. Use `browser.get_browser_state_summary(include_screenshot=False)` only when inspecting unknown controls, not before every action.
 
 ## Core Functions
 - `await navigate(url, new_tab=False)` -- Go to URL
@@ -40,7 +40,7 @@ Complete a known multi-step sequence in one `execute_code` call. A single call k
 - `await click_text(text, exact=True, timeout=0.0, role=None)`: Click the first visible button, link, label, radio label, checkbox, option, or ARIA role whose text matches. It reads the DOM directly without a state summary.
 - `await fill_by_label(label, text, exact=True, timeout=0.0)`: Fill a visible standard input or textarea by its label, aria-label, placeholder, name, or id. It reads the DOM directly without a state summary.
 - `await click_selector(selector, timeout=0.0, visible_only=True)`: Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Add `:not([hidden])` only when you want an explicit selector-level filter. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match. For an `<a>` with `target="_blank"` or `download`, the helper uses `click_element(element_id=...)` when the anchor has an id. Otherwise, use `click_element()` or `click(index=...)`.
-- `await click_selector_and_wait_for_new_tab(selector, timeout=5.0)`: Click a visible `<a target="_blank">` with CDP mouse input and return its new page target ID. Set `rel="opener"` when the new page needs `window.opener`. The helper does not switch tabs. Call `switch(tab_id=target_id)` to focus the new tab.
+- `await click_selector_and_wait_for_new_tab(selector, timeout=5.0)`: Click a visible `<a target="_blank">` with CDP mouse input, wait for the new page to load, and return its target ID. Set `rel="opener"` when the new page needs `window.opener`. Call `switch(tab_id=target_id)` and act immediately in the same `execute_code` call without `wait()`.
 - `await fill_selector(selector, text, timeout=0.0)`: Set a standard `<input>` or `<textarea>` with the native value setter and dispatch bubbling `input` and `change` events. Use `input_text(index, text)` for rich editors and other controls.
 - `await wait_for_selector(selector, timeout=10.0)`: Wait for a CSS match and return the number of matching elements. The timeout must be positive and finite.
 - Invalid CSS selectors raise `ValueError`. Missing matches raise `LookupError` for click and fill helpers, and `TimeoutError` for `wait_for_selector()`.
@@ -85,19 +85,21 @@ EXECUTE_CODE_DESCRIPTION = """Execute Python code in a persistent namespace with
 ## Start here: choose the cheapest action
 
 - Complete a known multi-step sequence in one `execute_code` call. A single call keeps page state and avoids extra model turns.
-- If a stable CSS selector exists, prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()`. They avoid a full browser-state summary and usually complete in milliseconds.
+- Do NOT call `await wait(...)` sleeps after `navigate()`, `click_selector()`, `click_text()`, `fill_selector()`, `fill_by_label()`, `click_selector_and_wait_for_new_tab()`, `switch()`, or `close()`. Navigation, form submits, and new-tab clicks already wait for page load; for dynamic controls, pass `timeout=5.0` to the helper instead of sleeping.
+- If a stable CSS selector exists, prefer `click_selector()`, `fill_selector()`, and `wait_for_selector()`. They avoid a full browser-state summary and complete in milliseconds.
 - If selectors are unknown but visible labels or text are stable, use `fill_by_label('Full name', 'Alice')` and `click_text('Next')`. They read the visible DOM directly and also avoid a state summary.
 - Use index actions such as `click(index)` and `input_text(index, text)` only when no stable selector exists or after one state inspection.
-- Avoid calling `browser.get_browser_state_summary()` before every action. DOM serialization is the largest repeated per-action cost. For repeat reads on the same document, pass `cached=True`; it validates the document and falls back when stale.
-- When the task is deterministic and the selectors are known, complete it in one `execute_code` call.
+- Avoid calling `browser.get_browser_state_summary()` before every action; when you do inspect controls, pass `include_screenshot=False` (unless visual confirmation is needed) and `cached=True` for repeat reads on the same document. To read visible page text or status messages, use `await evaluate('document.body.innerText')` instead of a full state summary.
+- Combine follow-up reads and cleanup in the same call: for example, save `orig_tab = (await get_tabs())[0]['target_id']` before opening a popup, then `click_selector_and_wait_for_new_tab()` -> `switch()` -> act -> `switch(orig_tab)` -> `evaluate('document.body.innerText')` -> `close(new_tab)` in one call.
+- When restarting the browser with `reset_browser`, cookies and login state are saved and restored automatically on the same profile; never export cookies manually.
 
 ## CSS Selectors
 
 - `await get_selector_from_index(index: int)`: Get the CSS selector for an element by its interactive index. Useful for building JS queries targeting specific elements. Returns a CSS selector string.
-- `await click_text(text: str, *, exact: bool = True, timeout: float = 0.0, role: str | None = None)`: Click the first visible button, link, label, radio label, checkbox, option, or ARIA role whose text matches. It reads the DOM directly without a state summary.
+- `await click_text(text: str, *, exact: bool = True, timeout: float = 0.0, role: str | None = None)`: Click the first visible button, link, label, radio label, checkbox, option, or ARIA role whose text matches. It reads the DOM directly without a state summary and automatically waits for triggered form-submit or link navigations.
 - `await fill_by_label(label: str, text: str, *, exact: bool = True, timeout: float = 0.0)`: Fill a visible standard input or textarea by its label, aria-label, placeholder, name, or id. It reads the DOM directly without a state summary.
-- `await click_selector(selector: str, *, timeout: float = 0.0, visible_only: bool = True)`: Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match.
-- `await click_selector_and_wait_for_new_tab(selector: str, *, timeout: float = 5.0) -> str`: Click a visible `<a target="_blank">` with CDP mouse input. Wait for a new page target and return its full target ID. Set `rel="opener"` when the new page needs `window.opener`. The helper does not switch tabs. Call `switch(tab_id=target_id)` to focus the new tab.
+- `await click_selector(selector: str, *, timeout: float = 0.0, visible_only: bool = True)`: Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match. Automatically waits for triggered form-submit or link navigations.
+- `await click_selector_and_wait_for_new_tab(selector: str, *, timeout: float = 5.0) -> str`: Click a visible `<a target="_blank">` with CDP mouse input, wait for the new page target to finish loading, and return its full target ID. Set `rel="opener"` when the new page needs `window.opener`. The helper does not switch tabs; call `switch(tab_id=target_id)` and interact immediately in the same call without `wait()`.
 - `await fill_selector(selector: str, text: str, *, timeout: float = 0.0)`: Set a standard `<input>` or `<textarea>` with the native value setter. The helper dispatches bubbling `input` and `change` events. Use `input_text()` for rich editors and other controls.
 - `await wait_for_selector(selector: str, timeout: float = 10.0)`: Wait for a CSS match and return the match count. The timeout must be positive and finite.
 
@@ -108,7 +110,7 @@ For an `<a>` with `target="_blank"` or a `download` attribute, `click_selector()
 
 - `await navigate(url: str, new_tab: bool = False)` -- Navigate to a URL. Set new_tab=True to open in a new tab.
 - `await go_back()` -- Go back to the previous page in browser history. Returns a status message that includes the final URL. A document traversal waits for load; a same-document traversal waits for its commit.
-- `await wait(seconds: float = 3)` -- Wait for the requested duration, capped at 30 seconds. Fractional seconds are accepted. Use after actions that trigger page loads.
+- `await wait(seconds: float = 3)` -- Fixed sleep, capped at 30 seconds (rarely needed). Do NOT use after `navigate()`, `click_selector()`, `click_text()`, `click_selector_and_wait_for_new_tab()`, `switch()`, or `close()` -- they already wait for readiness. Prefer `wait_for_selector()` or a positive `timeout` on click/fill helpers instead of sleeping.
 
 ## Element Interaction
 
@@ -138,7 +140,7 @@ For an `<a>` with `target="_blank"` or a `download` attribute, `click_selector()
 
 ## JavaScript Execution
 
-- `await evaluate(code: str)` -- Execute JavaScript in the browser page context and return the result as a Python object. Auto-wraps code in an IIFE if not already wrapped. Returns Python dicts/lists/primitives directly. Raises EvaluateError on JS errors.
+- `await evaluate(code: str)` -- Execute JavaScript in the browser page context and return the result as a Python object. Single expressions return automatically; multi-statement JS blocks must include an explicit `return` statement (otherwise `evaluate()` returns `None`). Returns Python dicts/lists/primitives directly. Raises EvaluateError on JS errors.
   Example: `data = await evaluate('document.title')` returns the page title string.
   Example: `items = await evaluate('Array.from(document.querySelectorAll(".item")).map(e => e.textContent)')` returns a Python list of strings.
 
@@ -228,11 +230,11 @@ For an `<a>` with `target="_blank"` or a `download` attribute, `click_selector()
 ## Typical Workflow
 
 1. Navigate once: `await navigate('https://example.com')`.
-2. If stable selectors are known, act directly in the same call: `await fill_selector('#name', 'Alice')`, `await click_selector('#next')`.
-3. If selectors are unknown, call `browser.get_browser_state_summary()` once and read each element's `id` and attributes. An element with `id="name"` is selectable as `#name`.
+2. If stable selectors or visible labels/text are known, act directly in the same call without `wait()` sleeps: `await fill_by_label('Name', 'Alice')`, `await click_text('Next')`, or `await fill_selector('#name', 'Alice')`, `await click_selector('#next')`.
+3. If selectors are unknown, call `browser.get_browser_state_summary(include_screenshot=False)` once and read each element's `id` and attributes (an element with `id="name"` is selectable as `#name`), or inspect visible page text with `await evaluate('document.body.innerText')`.
 4. Allocate indices only for elements without a usable selector, then use `click(index)` or `input_text(index, 'text')`.
-5. Do not call `browser.get_browser_state_summary()` before every action. DOM serialization dominates repeated tool time. Re-read only after a document change when an index or selector is stale.
-6. Extract data with `evaluate()`, process it with Python, and print the result.
+5. Do not call `browser.get_browser_state_summary()` before every action and never insert `await wait(...)` sleeps between actions. DOM serialization and fixed sleeps dominate wasted tool time.
+6. Extract data with `evaluate()`, combine cleanup (such as closing tabs) in the same call, and print the result.
 
 ## Recovery
 
