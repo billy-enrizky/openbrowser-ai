@@ -1,18 +1,14 @@
 """Screenshot watchdog for handling screenshot requests using CDP."""
 
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import Any, ClassVar
 
 from bubus import BaseEvent
-from cdp_use.cdp.page import CaptureScreenshotParameters
 
 from openbrowser.browser.events import ScreenshotEvent
 from openbrowser.browser.profile import RenderMode
 from openbrowser.browser.views import BrowserError
 from openbrowser.browser.watchdog_base import BaseWatchdog
 from openbrowser.observability import observe_debug
-
-if TYPE_CHECKING:
-	pass
 
 
 class ScreenshotWatchdog(BaseWatchdog):
@@ -42,6 +38,8 @@ class ScreenshotWatchdog(BaseWatchdog):
 			cdp_session = await self.browser_session.get_or_create_cdp_session()
 
 			# Prepare screenshot parameters
+			from cdp_use.cdp.page import CaptureScreenshotParameters
+
 			params = CaptureScreenshotParameters(format='jpeg', quality=60, captureBeyondViewport=False)
 
 			# Take screenshot using CDP

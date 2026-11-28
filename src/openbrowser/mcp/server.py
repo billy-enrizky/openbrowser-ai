@@ -50,20 +50,38 @@ logging.basicConfig(
 	stream=sys.stderr, level=logging.WARNING, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', force=True
 )
 
-try:
-	import psutil
+import importlib.util
 
-	PSUTIL_AVAILABLE = True
-except ImportError:
+try:
+	PSUTIL_AVAILABLE = importlib.util.find_spec('psutil') is not None
+except (ImportError, ValueError):
 	PSUTIL_AVAILABLE = False
+
+
+class _LazyPsutilProxy:
+	"""Defer importing psutil until first attribute access while preserving unittest.mock.patch seams."""
+
+	def __init__(self) -> None:
+		self._module: Any = None
+
+	def _load(self) -> Any:
+		if self._module is None:
+			import psutil as _psutil
+
+			self._module = _psutil
+		return self._module
+
+	def __getattr__(self, name: str) -> Any:
+		return getattr(self._load(), name)
+
+
+psutil: Any = _LazyPsutilProxy()
 
 # Add src/ to path if running from source (NOT openbrowser/ which would shadow the pip mcp package)
 _src_dir = str(Path(__file__).parent.parent.parent)
 if _src_dir not in sys.path:
 	sys.path.insert(0, _src_dir)
 
-# Import and configure logging to use stderr before other imports
-from openbrowser.logging_config import setup_logging
 from openbrowser.mcp.protocol import (
 	LEGACY_PROTOCOL_VERSIONS,
 	MODERN_PROTOCOL_VERSION,
@@ -75,8 +93,6 @@ def _configure_mcp_server_logging():
 	"""Configure logging for MCP server mode -- redirect all logs to stderr to prevent JSON RPC interference."""
 	os.environ['OPENBROWSER_LOGGING_LEVEL'] = 'warning'
 	os.environ['OPENBROWSER_SETUP_LOGGING'] = 'false'
-
-	setup_logging(stream=sys.stderr, log_level='warning', force_setup=True)
 
 	logging.root.handlers = []
 	stderr_handler = logging.StreamHandler(sys.stderr)
@@ -116,8 +132,8 @@ BrowserSession: Any = None
 CodeAgentTools: Any = None
 
 
-def _ensure_browser_stack() -> None:
-	"""Import the browser stack and action registry on first context use."""
+def _ensure_browser_stack(*, include_tools: bool = True) -> None:
+	"""Import the browser stack and optionally the action registry on first context use."""
 	global BrowserProfile, BrowserSession, CodeAgentTools
 	if BrowserProfile is None or BrowserSession is None:
 		from openbrowser.browser import BrowserProfile as profile_cls
@@ -127,7 +143,7 @@ def _ensure_browser_stack() -> None:
 			BrowserProfile = profile_cls
 		if BrowserSession is None:
 			BrowserSession = session_cls
-	if CodeAgentTools is None:
+	if include_tools and CodeAgentTools is None:
 		from openbrowser.tools.service import CodeAgentTools as tools_cls
 
 		CodeAgentTools = tools_cls
@@ -149,7 +165,7 @@ def create_namespace(*args, **kwargs):
 	from openbrowser.code_use.namespace import create_namespace as implementation
 
 	return implementation(*args, **kwargs)
-import importlib.util
+
 
 from openbrowser.config import (
 	CONFIG,
@@ -877,7 +893,7 @@ class _BrowserOwner:
 			args.append(ownership_marker)
 			provenance.record('args', args, ProfileValueSource.MANAGED)
 		profile_data['args'] = args
-		_ensure_browser_stack()
+		_ensure_browser_stack(include_tools=False)
 		profile = BrowserProfile(**profile_data)
 		provenance.refresh_from_profile(profile)
 		storage_state = profile.storage_state
@@ -951,15 +967,32 @@ class _BrowserOwner:
 					pass
 			self._browser_lifecycle.transition(LifecyclePhase.STARTING, reason='browser start requested')
 
-			# Initialize browser session. The namespace import runs on a
-			# worker thread at the same time, so a cold start pays the larger
-			# of the two costs instead of their sum.
-			namespace_import = start_namespace_import()
+			# Import the browser classes first; on a cold start before BrowserSession
+			# has been imported, fork Chrome early so BrowserProfile/BrowserSession/
+			# bubus imports (~70 ms) overlap with Chrome's ~300 ms C++ boot.
 			session = None
+			prelaunched = None
 			try:
+				if (
+					BrowserSession is None
+					and BrowserProfile is None
+					and 'openbrowser.browser.session' not in sys.modules
+				):
+					from openbrowser.browser.prelaunch import try_prelaunch_for_mcp
+
+					prelaunched = await try_prelaunch_for_mcp(
+						self.config,
+						managed_default_dir=self._get_managed_profile_dir(),
+						owner_id=self.owner_id,
+						profiles_dir=CONFIG.OPENBROWSER_PROFILES_DIR,
+					)
 				profile = self._build_browser_profile()
-				_ensure_browser_stack()
+				_ensure_browser_stack(include_tools=False)
+				assert BrowserSession is not None
 				session = BrowserSession(browser_profile=profile)
+				if prelaunched is not None:
+					session._prelaunched_browser = prelaunched
+					prelaunched = None
 				self.browser_session = session
 				await asyncio.wait_for(
 					session.start(),
@@ -967,11 +1000,11 @@ class _BrowserOwner:
 				)
 				session.seed_generation(self._browser_generation)
 
-				# Create CodeAgent tools and namespace
-				_ensure_browser_stack()
+				# Create CodeAgent tools and namespace (already warmed while Chrome booted)
+				join_namespace_import(start_namespace_import())
+				_ensure_browser_stack(include_tools=True)
 				self._tools = CodeAgentTools()
 				self._tools_generation = self._browser_generation
-				join_namespace_import(namespace_import)
 
 				self._namespace = create_namespace(
 					browser_session=self.browser_session,
@@ -984,6 +1017,9 @@ class _BrowserOwner:
 				self._pending_variables.clear()
 				self._browser_lifecycle.transition(LifecyclePhase.READY, reason='browser ready')
 			except BaseException as error:
+				if prelaunched is not None:
+					await prelaunched.abort()
+					prelaunched = None
 				from openbrowser.browser.cdp_connection import sanitize_error_detail
 
 				message = f'{type(error).__name__}: {sanitize_error_detail(error) or type(error).__name__}'
@@ -1252,6 +1288,7 @@ class _BrowserOwner:
 		if deadline is not None and now >= deadline:
 			return 'Error: Execution timed out before browser startup. Run get_status before retrying.'
 		start_timeout = min(_start_timeout_seconds(), deadline - now) if deadline is not None else None
+		had_session = self.browser_session is not None
 		try:
 			await self._ensure_namespace(start_timeout=start_timeout)
 		except TimeoutError:
@@ -1264,11 +1301,10 @@ class _BrowserOwner:
 
 		self._last_activity = time.time()
 
-		# Pre-flight: check if CDP is still alive and recover if needed
-		# Only attempt recovery when we already had a browser session (i.e. it died).
-		# If browser_session is None, _ensure_namespace hasn't launched one yet
-		# or the code doesn't need a browser -- skip recovery to avoid hanging.
-		if self.browser_session and not await self._is_cdp_alive(deadline=deadline):
+		# Pre-flight: check if CDP is still alive and recover if needed.
+		# Skip the redundant probe when _ensure_namespace just started a fresh
+		# browser session on this call (no session existed beforehand).
+		if had_session and self.browser_session and not await self._is_cdp_alive(deadline=deadline):
 			if deadline is not None and time.monotonic() >= deadline:
 				return 'Error: Execution timed out during the browser health check. Run get_status before retrying.'
 			try:
@@ -1982,24 +2018,59 @@ class OpenBrowserServer(_BrowserOwner):
 			adapter=None,
 		)
 		self._contexts = ContextRegistry(self)
-		compact = os.environ.get('OPENBROWSER_COMPACT_DESCRIPTION', '').lower() in ('1', 'true', 'yes')
-		self._legacy_defs_by_name = {
-			tool['name']: tool for tool in load_tool_definitions(modern=False, compact=compact)
-		}
-		self._modern_defs_by_name = {
-			tool['name']: tool for tool in load_tool_definitions(modern=True, compact=compact)
-		}
-		self._legacy_validators = _compile_tool_definitions(self._legacy_defs_by_name)
-		self._modern_validators = _compile_tool_definitions(self._modern_defs_by_name)
-		for defs, validators in (
-			(self._legacy_defs_by_name, self._legacy_validators),
-			(self._modern_defs_by_name, self._modern_validators),
-		):
-			defs['search_web'] = defs['web_search']
-			validators['search_web'] = validators['web_search']
+		self._compact_descriptions = os.environ.get('OPENBROWSER_COMPACT_DESCRIPTION', '').lower() in (
+			'1',
+			'true',
+			'yes',
+		)
+		self._legacy_defs_cache: dict[str, dict[str, Any]] | None = None
+		self._modern_defs_cache: dict[str, dict[str, Any]] | None = None
+		self._legacy_validators_cache: dict[str, CompiledSchema] | None = None
+		self._modern_validators_cache: dict[str, CompiledSchema] | None = None
 		self.server: Any = None
 		if install_sdk:
 			self._setup_handlers()
+
+	def _ensure_era_schemas(self, era: str) -> tuple[dict[str, dict[str, Any]], dict[str, CompiledSchema]]:
+		if era == 'modern':
+			if self._modern_defs_cache is None or self._modern_validators_cache is None:
+				defs = {
+					tool['name']: tool
+					for tool in load_tool_definitions(modern=True, compact=self._compact_descriptions)
+				}
+				validators = _compile_tool_definitions(defs)
+				defs['search_web'] = defs['web_search']
+				validators['search_web'] = validators['web_search']
+				self._modern_defs_cache = defs
+				self._modern_validators_cache = validators
+			return self._modern_defs_cache, self._modern_validators_cache
+		if self._legacy_defs_cache is None or self._legacy_validators_cache is None:
+			defs = {
+				tool['name']: tool
+				for tool in load_tool_definitions(modern=False, compact=self._compact_descriptions)
+			}
+			validators = _compile_tool_definitions(defs)
+			defs['search_web'] = defs['web_search']
+			validators['search_web'] = validators['web_search']
+			self._legacy_defs_cache = defs
+			self._legacy_validators_cache = validators
+		return self._legacy_defs_cache, self._legacy_validators_cache
+
+	@property
+	def _legacy_defs_by_name(self) -> dict[str, dict[str, Any]]:
+		return self._ensure_era_schemas('legacy')[0]
+
+	@property
+	def _legacy_validators(self) -> dict[str, CompiledSchema]:
+		return self._ensure_era_schemas('legacy')[1]
+
+	@property
+	def _modern_defs_by_name(self) -> dict[str, dict[str, Any]]:
+		return self._ensure_era_schemas('modern')[0]
+
+	@property
+	def _modern_validators(self) -> dict[str, CompiledSchema]:
+		return self._ensure_era_schemas('modern')[1]
 
 	def _protocol_era(self, version: str | None) -> str:
 		if version is None:

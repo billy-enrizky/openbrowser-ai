@@ -998,6 +998,112 @@ fn shell_shebang_with_spaces_is_accepted() {
     assert_eq!(fs::read_to_string(marker_path).unwrap(), "executed");
 }
 
+#[test]
+fn daemon_reset_sends_reset_request_and_prints_output() {
+    let temp = TempDir::new("daemon-reset-ok");
+    let executable = installed_binary(temp.path());
+    let marker_path = temp.path().join("backend.json");
+    write_backend(temp.path());
+    let socket = temp.path().join("daemon.sock");
+    let expected = r#"{"message":"Session reset","browser":{"phase":"stopped"}}"#;
+    let peer = serve_once(
+        &socket,
+        Some(line(json!({
+            "id": 1,
+            "success": true,
+            "output": expected,
+            "error": null
+        }))),
+        Duration::ZERO,
+    );
+
+    let output = run_native(
+        &executable,
+        temp.path(),
+        Some(&socket),
+        &args(&["daemon", "reset"]),
+        None,
+        &[("OB_MARKER", marker_path.to_str().unwrap())],
+    );
+
+    let request = peer.handle.join().unwrap();
+    let value: Value = serde_json::from_slice(&request).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{expected}\n"));
+    assert_eq!(value["action"], "reset");
+    assert_eq!(value["id"], 1);
+    assert!(!marker_path.exists());
+}
+
+#[test]
+fn daemon_reset_empty_output_prints_default_session_reset() {
+    let temp = TempDir::new("daemon-reset-empty");
+    let executable = installed_binary(temp.path());
+    let socket = temp.path().join("daemon.sock");
+    let peer = serve_once(
+        &socket,
+        Some(line(json!({
+            "id": 1,
+            "success": true,
+            "output": "",
+            "error": null
+        }))),
+        Duration::ZERO,
+    );
+
+    let output = run_native(
+        &executable,
+        temp.path(),
+        Some(&socket),
+        &args(&["daemon", "reset"]),
+        None,
+        &[],
+    );
+
+    let request = peer.handle.join().unwrap();
+    let value: Value = serde_json::from_slice(&request).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Session reset\n");
+    assert_eq!(value["action"], "reset");
+}
+
+#[test]
+fn daemon_reset_connect_failure_delegates_to_python() {
+    let temp = TempDir::new("daemon-reset-fallback");
+    let executable = installed_binary(temp.path());
+    let marker_path = temp.path().join("backend.json");
+    write_backend(temp.path());
+    let missing_socket = temp.path().join("missing.sock");
+
+    let output = run_native(
+        &executable,
+        temp.path(),
+        Some(&missing_socket),
+        &args(&["daemon", "reset"]),
+        None,
+        &[("OB_MARKER", marker_path.to_str().unwrap())],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(marker_path.exists());
+    let data = marker(&marker_path);
+    let argv: Vec<String> = data["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let hex = item.as_str().unwrap();
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            String::from_utf8(bytes).unwrap()
+        })
+        .collect();
+    assert_eq!(argv[1], "daemon");
+    assert_eq!(argv[2], "reset");
+}
+
 fn write_executable(path: &Path, contents: &[u8]) {
     fs::write(path, contents).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
