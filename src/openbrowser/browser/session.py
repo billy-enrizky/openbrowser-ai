@@ -6099,7 +6099,7 @@ class BrowserSession(BaseModel):
 			await self._cdp_client_root.start()
 
 			# Initialize event-driven session manager FIRST (before enabling autoAttach)
-			from openbrowser.browser.session_manager import SessionManager
+			from openbrowser.browser.session_manager import SessionManager, should_skip_browser_ui
 
 			attempt_manager = SessionManager(self)
 			self._session_manager = attempt_manager
@@ -6124,7 +6124,7 @@ class BrowserSession(BaseModel):
 			for target in targets['targetInfos']:
 				target_id = target['targetId']
 				target_type = target.get('type', 'unknown')
-				if target_type == 'browser_ui':
+				if should_skip_browser_ui(target):
 					continue
 
 				try:
