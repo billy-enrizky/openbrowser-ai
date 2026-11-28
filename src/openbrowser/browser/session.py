@@ -6268,8 +6268,13 @@ class BrowserSession(BaseModel):
 			# Verify auto-attach acknowledgements that ran concurrently with focus setup.
 			for pending_target_id, pending_target_type, pending_session_id in pending_auto_attach:
 				try:
-					if await attempt_manager.wait_for_auto_attach(pending_session_id) is True:
-						continue
+					acknowledged = await attempt_manager.wait_for_auto_attach(pending_session_id) is True
+				except Exception as error:
+					acknowledged = False
+					self.logger.debug('Initial target auto-attach acknowledgment failed: %s', type(error).__name__)
+				if acknowledged:
+					continue
+				try:
 					attached = await self._cdp_client_root.send.Target.attachToTarget(
 						params={'targetId': pending_target_id, 'flatten': True}
 					)
