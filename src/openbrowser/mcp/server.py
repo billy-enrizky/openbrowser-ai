@@ -653,6 +653,7 @@ class _BrowserOwner:
 		self._adapter = adapter
 		self.config = config
 		self.browser_session: Any = None
+		self._retained_prelaunched: Any = None
 		self._browser_lifecycle = LifecycleMachine(f'mcp_browser:{owner_id}')
 		self._browser_generation = 0
 		self._pending_variables: dict[str, Any] = {}
@@ -948,6 +949,8 @@ class _BrowserOwner:
 		async with self._lifecycle_lock:
 			if self._namespace is not None:
 				return
+			if self._retained_prelaunched is not None:
+				raise RuntimeError('A prelaunched browser cleanup is still unverified; close the context before retrying')
 			self._tools = None
 			self._tools_generation = None
 			if self.browser_session is not None:
@@ -1018,7 +1021,11 @@ class _BrowserOwner:
 				self._browser_lifecycle.transition(LifecyclePhase.READY, reason='browser ready')
 			except BaseException as error:
 				if prelaunched is not None:
-					await prelaunched.abort()
+					from openbrowser.browser.prelaunch import PrelaunchCleanupError
+
+					if not await prelaunched.abort():
+						self._retained_prelaunched = prelaunched
+						raise PrelaunchCleanupError('Prelaunched browser cleanup could not be verified') from error
 					prelaunched = None
 				from openbrowser.browser.cdp_connection import sanitize_error_detail
 
