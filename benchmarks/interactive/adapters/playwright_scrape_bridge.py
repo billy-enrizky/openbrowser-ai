@@ -76,6 +76,16 @@ class PlaywrightScrapeArm:
             self.arm.warmup(self._ctx)
             self._prepared = True
 
+    def resource_root_pids(self) -> list[int]:
+        """Return the native session service root, not the benchmark client."""
+        session_pid = getattr(self.arm, "session_pid", None)
+        if isinstance(session_pid, int) and session_pid > 0:
+            return [session_pid]
+        client = getattr(self.arm, "_client", None)
+        process = getattr(client, "process", None)
+        pid = getattr(process, "pid", None)
+        return [pid] if isinstance(pid, int) and pid > 0 else []
+
     async def stop(self) -> None:
         if self._ctx is not None:
             self.arm.cleanup(self._ctx)
