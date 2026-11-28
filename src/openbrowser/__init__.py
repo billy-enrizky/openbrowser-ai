@@ -13,6 +13,10 @@ import sys
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+from openbrowser._cdp_lazy import install as _install_lazy_cdp
+
+_install_lazy_cdp()
+
 _CLI_PROGRAM_NAMES = frozenset({'openbrowser-ai', 'openbrowser', 'cli.py', 'cli_entry.py'})
 
 
