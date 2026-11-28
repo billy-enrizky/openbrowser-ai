@@ -55,6 +55,15 @@ def _make_mock_browser_session():
     return session
 
 
+def test_should_skip_only_the_omnibox_popup_browser_ui():
+    from openbrowser.browser.session_manager import should_skip_browser_ui
+
+    assert should_skip_browser_ui({'type': 'browser_ui', 'url': 'chrome://omnibox-popup.top-chrome/'})
+    assert not should_skip_browser_ui({'type': 'browser_ui', 'url': 'chrome://settings/'})
+    assert not should_skip_browser_ui({'type': 'page', 'url': 'chrome://omnibox-popup.top-chrome/'})
+    assert not should_skip_browser_ui({'type': 'browser_ui'})
+
+
 class TestSessionManagerInit:
     """Tests for SessionManager initialization."""
 
