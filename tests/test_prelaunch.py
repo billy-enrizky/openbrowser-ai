@@ -181,6 +181,49 @@ async def test_prelaunch_abort_keeps_lease_when_process_does_not_exit(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_prelaunch_abort_retires_helpers_after_root_exit(tmp_path):
+    profile_dir = (tmp_path / "profile").resolve()
+    profile_dir.mkdir()
+    lease = ProfileLease(profile_dir, instance_id="inst-1", owner_pid=1234, owner_start_time=10.0)
+    lease.acquire()
+    fake_subproc = SimpleNamespace(
+        pid=9999,
+        returncode=0,
+        terminate=MagicMock(),
+        kill=MagicMock(),
+        wait=AsyncMock(return_value=0),
+    )
+    pre = PrelaunchedBrowser(
+        subprocess=fake_subproc,  # type: ignore[arg-type]
+        debug_port=9223,
+        user_data_dir=str(profile_dir),
+        profile_directory="Default",
+        executable_path="/native/chrome",
+        ownership_marker="--openbrowser-instance-id=inst-1",
+        instance_id="inst-1",
+        profile_lease=lease,
+        base_launch_args=(),
+        process_group=True,
+    )
+    checks = 0
+
+    def killpg(_pid, sig):
+        nonlocal checks
+        if sig == 0:
+            checks += 1
+            if checks >= 2:
+                raise ProcessLookupError
+        return None
+
+    with (
+        patch("openbrowser.browser.prelaunch.os.killpg", side_effect=killpg),
+        patch("openbrowser.browser.prelaunch.asyncio.sleep", new_callable=AsyncMock),
+    ):
+        assert await pre.abort() is True
+    assert lease.acquired is False
+
+
+@pytest.mark.asyncio
 async def test_prelaunch_abort_kills_the_owned_process_group(tmp_path):
     profile_dir = (tmp_path / "profile").resolve()
     profile_dir.mkdir()
@@ -206,9 +249,22 @@ async def test_prelaunch_abort_kills_the_owned_process_group(tmp_path):
         process_group=True,
     )
 
-    with patch("openbrowser.browser.prelaunch.os.killpg") as killpg:
+    checks = 0
+
+    def killpg(_pid, sig):
+        nonlocal checks
+        if sig == 0:
+            checks += 1
+            if checks >= 2:
+                raise ProcessLookupError
+        return None
+
+    with (
+        patch("openbrowser.browser.prelaunch.os.killpg", side_effect=killpg) as killpg_mock,
+        patch("openbrowser.browser.prelaunch.asyncio.sleep", new_callable=AsyncMock),
+    ):
         assert await pre.abort() is True
-    assert killpg.call_args_list[0].args[0] == 9999
+    assert killpg_mock.call_args_list[0].args[0] == 9999
     assert lease.acquired is False
 
 
