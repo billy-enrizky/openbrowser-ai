@@ -24,7 +24,7 @@ The daemon owns the browser, code execution, and persistent variables. The front
 
 ## 2. Native call path
 
-On a supported native wheel, the exact form `openbrowser-ai -c CODE` can send a warm code call directly to the existing daemon. A connection failure hands startup to the Python backend before the request is sent.
+On a supported native wheel, the exact form `openbrowser-ai -c CODE` can send a warm code call directly to the existing daemon. A connection failure hands startup to the Python backend before the request is sent. The exact form `openbrowser-ai -c CODE --reset-before` also uses the native path, stops the current browser, schedules its replacement, and runs `CODE` in the new browser session in one request.
 
 Other command forms use the Python backend. These include `-c -`, options before `-c`, `--mcp`, `--version`, `--help`, `scrape`, `web-search`, prompt runs, and daemon commands. MCP continues to use the Python server and its selected stdio transport.
 
@@ -34,6 +34,9 @@ openbrowser-ai warm
 
 # Use the installed frontend for a warm code call.
 openbrowser-ai -c "print(await evaluate('document.title'))"
+
+# Restart the browser, then run the code in the new session.
+openbrowser-ai -c "print(await evaluate('document.title'))" --reset-before
 
 # Select the Python client explicitly.
 openbrowser-ai-py -c "print(await evaluate('document.title'))"

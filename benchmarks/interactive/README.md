@@ -201,7 +201,7 @@ Package and browser versions are recorded in each result artifact. They are not 
 | `tabs` | `/tabs` | Detail tab loaded with `window.opener`, approve clicked once, original tab received `approved:42`, detail tab close observed, original title `Tabs Bench` |
 | `auth` | `/login` | Exactly one login POST, at least two account views across a browser restart, account secret `ACCOUNT-SECRET-42` read in phase 2, password absent from output |
 
-The modal scripts wait for the page's filter result before selecting the option. The `auth` fast script fills the login form through CSS ids.
+The modal scripts wait for the page's filter result before selecting the option. The `auth` fast script fills the login form through CSS ids. The OpenBrowser CLI auth arm uses `-c ... --reset-before` for the account phase, so the browser restart and the account read share one CLI process and one daemon request. The OpenBrowser MCP auth arm uses `reset_browser` and then `execute_code`. Both paths preserve the one-login, two-account-view oracle and the engine replacement check.
 
 Per-run reset: each run starts a new `ThreadingHTTPServer` on an ephemeral
 loopback port with new state, a new profile, a new download directory, and a
