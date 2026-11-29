@@ -1254,16 +1254,18 @@ class DownloadsWatchdog(BaseWatchdog):
 
 			max_wait = 20  # seconds
 			start_time = asyncio.get_event_loop().time()
+			poll_interval = 0.005
 
 			while asyncio.get_event_loop().time() - start_time < max_wait:
 				existing = self._download_registry.get(download_id)
 				if existing is not None and existing.terminal:
 					return
 				try:
-					await asyncio.sleep(5.0)  # Check every 5 seconds
+					await asyncio.sleep(poll_interval)
 				except asyncio.CancelledError:
 					self._download_registry.cancel(download_id, detail='download polling cancelled')
 					raise
+				poll_interval = min(poll_interval * 2, 0.1)
 
 				# With two attempts suggesting the same name, a name match cannot
 				# prove ownership. Leave both to the CDP progress event.
@@ -1290,6 +1292,10 @@ class DownloadsWatchdog(BaseWatchdog):
 						):
 							try:
 								file_size = file_path.stat().st_size
+								if file_size > 1_000_000:
+									await asyncio.sleep(0.01)
+									if file_path.stat().st_size != file_size:
+										continue
 								if file_size >= 0:
 									self.logger.debug(
 										f'[DownloadsWatchdog] ✅ Found downloaded file: {file_path} ({file_size} bytes)'
