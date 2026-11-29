@@ -166,17 +166,19 @@ def test_template_generation_creates_the_bundled_default(module, tmp_path):
 def test_installed_console_script_maps_to_cli_entry(monkeypatch, layout):
     manifest_name = 'extra_metadata/openbrowser-native.json'
     if layout is not None:
-        name = 'openbrowser-ai-py' if layout == 'native' else 'openbrowser-ai'
+        names = ['openbrowser-ai-py'] if layout == 'native' else ['openbrowser-ai', 'openbrowser-ai-py']
         metadata = SimpleNamespace(
-            entry_points=[EntryPoint(name=name, value='openbrowser.cli_entry:cli', group='console_scripts')],
+            entry_points=[
+                EntryPoint(name=name, value='openbrowser.cli_entry:cli', group='console_scripts') for name in names
+            ],
             read_text=lambda path: '{}' if layout == 'native' and path == manifest_name else None,
         )
         monkeypatch.setattr(sys.modules[__name__], 'distribution', lambda _name: metadata)
     installed = distribution('openbrowser-ai')
     native = installed.read_text(manifest_name) is not None
-    expected_name = 'openbrowser-ai-py' if native else 'openbrowser-ai'
+    expected_names = ['openbrowser-ai-py'] if native else ['openbrowser-ai', 'openbrowser-ai-py']
     scripts = sorted((entry.name, entry.value) for entry in installed.entry_points if entry.group == 'console_scripts')
-    assert scripts == [(expected_name, 'openbrowser.cli_entry:cli')]
+    assert scripts == [(name, 'openbrowser.cli_entry:cli') for name in expected_names]
 
 
 def test_prompt_value_init_keeps_prompt_mode(monkeypatch):
