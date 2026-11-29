@@ -702,3 +702,29 @@ async def test_wait_for_process_exit_ramps_its_poll_interval(monkeypatch):
     assert process.is_running.call_count == 4
     assert sleeps[:3] == [0.01, 0.02, 0.04]
     assert all(delay <= 0.1 for delay in sleeps)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_owned_descendants_waits_concurrently_with_tight_initial_delay(monkeypatch):
+    import asyncio
+
+    from openbrowser.browser.watchdogs import local_browser_watchdog as module
+
+    sleeps: list[float] = []
+    children = []
+    for pid in (1001, 1002):
+        child = MagicMock(spec=module.psutil.Process)
+        child.pid = pid
+        child.create_time.return_value = 10.0
+        child.is_running.side_effect = [True, False]
+        children.append((child, {"pid": pid, "start_time": 10.0}))
+
+    real_sleep = asyncio.sleep
+
+    async def record_sleep(delay):
+        sleeps.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(module.asyncio, "sleep", record_sleep)
+    assert await module.LocalBrowserWatchdog._cleanup_owned_descendants(children, force_kill=True) is True
+    assert sleeps == [0.002, 0.002]

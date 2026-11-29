@@ -1239,14 +1239,17 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		children: list[tuple[psutil.Process, dict[str, Any]]], *, force_kill: bool
 	) -> bool:
 		"""Stop descendants whose profile and ownership marker match the root browser."""
-		for child, child_record in children:
+		if not children:
+			return True
+
+		async def _wait_or_kill_child(child: psutil.Process, child_record: dict[str, Any]) -> bool:
 			try:
 				child_state = LocalBrowserWatchdog._recorded_process_state(child, child_record)
 				if child_state == 'gone':
-					continue
+					return True
 				if child_state != 'match':
 					return False
-				if not await LocalBrowserWatchdog._wait_for_process_exit(child):
+				if not await LocalBrowserWatchdog._wait_for_process_exit(child, attempts=53, initial_delay=0.002):
 					if LocalBrowserWatchdog._recorded_process_state(child, child_record) != 'match':
 						return False
 					if not force_kill:
@@ -1254,25 +1257,34 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					try:
 						child.kill()
 					except psutil.NoSuchProcess:
-						continue
-					if not await LocalBrowserWatchdog._wait_for_process_exit(child):
+						return True
+					if not await LocalBrowserWatchdog._wait_for_process_exit(child, attempts=53, initial_delay=0.002):
 						return False
 			except psutil.NoSuchProcess:
-				continue
+				return True
 			except (psutil.AccessDenied, psutil.ZombieProcess):
 				return False
+			return True
 
-		return True
+		if len(children) == 1:
+			return await _wait_or_kill_child(*children[0])
+		results = await asyncio.gather(*(_wait_or_kill_child(child, record) for child, record in children))
+		return all(results)
 
 	@staticmethod
-	async def _wait_for_process_exit(process: psutil.Process, attempts: int = 50) -> bool:
+	async def _wait_for_process_exit(
+		process: psutil.Process,
+		attempts: int = 50,
+		initial_delay: float = 0.01,
+	) -> bool:
 		"""Poll a process without blocking the event loop.
 
-		The delay starts at 10 ms and doubles to a 100 ms ceiling. Chrome usually
-		exits within about 40 ms of SIGTERM, and a flat 100 ms poll added up to
-		100 ms to every browser close. The ramp keeps the same total bound.
+		The delay starts at ``initial_delay`` (10 ms by default, 2 ms for owned
+		descendants) and doubles to a 100 ms ceiling. Chrome usually exits within
+		tens of milliseconds of SIGTERM, and a tight initial ramp avoids polling
+		overshoot while keeping the same total bound.
 		"""
-		delay = 0.01
+		delay = initial_delay
 		for _ in range(attempts):
 			try:
 				if not process.is_running():

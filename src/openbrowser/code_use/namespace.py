@@ -846,132 +846,158 @@ def create_namespace(
 			raise RuntimeError('Selector evaluation returned invalid click coordinates')
 		x = float(x_value)
 		y = float(y_value)
-		await asyncio.gather(
-			cdp_client.send.Input.dispatchMouseEvent(
-				params={'type': 'mouseMoved', 'x': x, 'y': y},
-				session_id=session_id,
-			),
-			cdp_client.send.Input.dispatchMouseEvent(
-				params={
-					'type': 'mousePressed',
-					'x': x,
-					'y': y,
-					'button': 'left',
-					'clickCount': 1,
-				},
-				session_id=session_id,
-			),
+		from contextlib import nullcontext, suppress
+		from uuid import uuid4
+
+		target_wake = asyncio.Event()
+
+		def on_target_attached(event: Any, _session_id: Any = None) -> None:
+			info = event.get('targetInfo') if isinstance(event, dict) else None
+			if (
+				isinstance(info, dict)
+				and info.get('type') == 'page'
+				and isinstance(info.get('targetId'), str)
+				and info['targetId'] not in previous_page_ids
+			):
+				target_wake.set()
+
+		manager = getattr(browser_session, '_session_manager', None)
+		observe = getattr(manager, 'observe_target_attached', None)
+		observer_scope: Any = (
+			observe(f'popup-wake-{uuid4().hex}', on_target_attached) if callable(observe) else nullcontext()
 		)
-		release_task = asyncio.create_task(
-			cdp_client.send.Input.dispatchMouseEvent(
-				params={
-					'type': 'mouseReleased',
-					'x': x,
-					'y': y,
-					'button': 'left',
-					'clickCount': 1,
-				},
-				session_id=session_id,
+		with observer_scope:
+			await asyncio.gather(
+				cdp_client.send.Input.dispatchMouseEvent(
+					params={'type': 'mouseMoved', 'x': x, 'y': y},
+					session_id=session_id,
+				),
+				cdp_client.send.Input.dispatchMouseEvent(
+					params={
+						'type': 'mousePressed',
+						'x': x,
+						'y': y,
+						'button': 'left',
+						'clickCount': 1,
+					},
+					session_id=session_id,
+				),
 			)
-		)
-		loop = asyncio.get_running_loop()
-		deadline = loop.time() + timeout_seconds
-		try:
-			await asyncio.sleep(0)
-			while loop.time() < deadline:
-				remaining = deadline - loop.time()
-				try:
-					target_result = await asyncio.wait_for(
-						browser_session.cdp_client.send.Target.getTargets(),
-						timeout=remaining,
-					)
-				except TimeoutError:
-					break
-				target_infos = target_result.get('targetInfos') if isinstance(target_result, dict) else None
-				if not isinstance(target_infos, list):
-					raise RuntimeError('Could not read browser page targets after the popup click')
-				new_pages = [
-					info
-					for info in target_infos
-					if isinstance(info, dict)
-					and info.get('type') == 'page'
-					and isinstance(info.get('targetId'), str)
-					and info['targetId'] not in previous_page_ids
-				]
-				opener_pages = [
-					info for info in new_pages if info.get('openerId') == source_target_id
-				]
-				candidates = opener_pages or new_pages
-				if len(candidates) == 1:
-					new_target_id = candidates[0]['targetId']
-					if expects_navigation:
-						# Attach and resume the popup target immediately; Chromium can hold
-						# rel="opener" popup navigation until runIfWaitingForDebugger runs.
-						resumed = False
-						while loop.time() < deadline:
-							try:
-								new_cdp = await asyncio.wait_for(
-									browser_session.get_or_create_cdp_session(
-										target_id=new_target_id,
-										focus=False,
-									),
-									timeout=max(0.05, deadline - loop.time()),
-								)
-								if not resumed:
-									resumed = True
-									with contextlib.suppress(Exception):
-										await asyncio.wait_for(
-											new_cdp.cdp_client.send.Runtime.runIfWaitingForDebugger(
-												session_id=new_cdp.session_id,
-											),
-											timeout=max(0.05, deadline - loop.time()),
-										)
-								eval_res = await asyncio.wait_for(
-									new_cdp.cdp_client.send.Runtime.evaluate(
-										params={
-											'expression': (
-												'({url: location.href || "", '
-												'state: document.readyState || ""})'
-											),
-											'returnByValue': True,
-										},
-										session_id=new_cdp.session_id,
-									),
-									timeout=max(0.05, deadline - loop.time()),
-								)
-								val = (
-									eval_res.get('result', {}).get('value')
-									if isinstance(eval_res, dict)
-									else None
-								)
-								if (
-									isinstance(val, dict)
-									and str(val.get('url') or '').strip() not in ('', 'about:blank')
-									and val.get('state') in ('interactive', 'complete')
-								):
+			release_task = asyncio.create_task(
+				cdp_client.send.Input.dispatchMouseEvent(
+					params={
+						'type': 'mouseReleased',
+						'x': x,
+						'y': y,
+						'button': 'left',
+						'clickCount': 1,
+					},
+					session_id=session_id,
+				)
+			)
+			loop = asyncio.get_running_loop()
+			deadline = loop.time() + timeout_seconds
+			try:
+				await asyncio.sleep(0)
+				while loop.time() < deadline:
+					# Clear before the authoritative snapshot so events during it are retained.
+					target_wake.clear()
+					remaining = deadline - loop.time()
+					try:
+						target_result = await asyncio.wait_for(
+							browser_session.cdp_client.send.Target.getTargets(),
+							timeout=remaining,
+						)
+					except TimeoutError:
+						break
+					target_infos = target_result.get('targetInfos') if isinstance(target_result, dict) else None
+					if not isinstance(target_infos, list):
+						raise RuntimeError('Could not read browser page targets after the popup click')
+					new_pages = [
+						info
+						for info in target_infos
+						if isinstance(info, dict)
+						and info.get('type') == 'page'
+						and isinstance(info.get('targetId'), str)
+						and info['targetId'] not in previous_page_ids
+					]
+					opener_pages = [
+						info for info in new_pages if info.get('openerId') == source_target_id
+					]
+					candidates = opener_pages or new_pages
+					if len(candidates) == 1:
+						new_target_id = candidates[0]['targetId']
+						if expects_navigation:
+							# Attach and resume the popup target immediately; Chromium can hold
+							# rel="opener" popup navigation until runIfWaitingForDebugger runs.
+							resumed = False
+							while loop.time() < deadline:
+								try:
+									new_cdp = await asyncio.wait_for(
+										browser_session.get_or_create_cdp_session(
+											target_id=new_target_id,
+											focus=False,
+										),
+										timeout=max(0.05, deadline - loop.time()),
+									)
+									if not resumed:
+										resumed = True
+										with contextlib.suppress(Exception):
+											await asyncio.wait_for(
+												new_cdp.cdp_client.send.Runtime.runIfWaitingForDebugger(
+													session_id=new_cdp.session_id,
+												),
+												timeout=max(0.05, deadline - loop.time()),
+											)
+									eval_res = await asyncio.wait_for(
+										new_cdp.cdp_client.send.Runtime.evaluate(
+											params={
+												'expression': (
+													'({url: location.href || "", '
+													'state: document.readyState || ""})'
+												),
+												'returnByValue': True,
+											},
+											session_id=new_cdp.session_id,
+										),
+										timeout=max(0.05, deadline - loop.time()),
+									)
+									val = (
+										eval_res.get('result', {}).get('value')
+										if isinstance(eval_res, dict)
+										else None
+									)
+									if (
+										isinstance(val, dict)
+										and str(val.get('url') or '').strip() not in ('', 'about:blank')
+										and val.get('state') in ('interactive', 'complete')
+									):
+										break
+								except Exception:
+									pass
+								remaining = deadline - loop.time()
+								if remaining <= 0:
 									break
-							except Exception:
-								pass
-							remaining = deadline - loop.time()
-							if remaining <= 0:
-								break
+								await asyncio.sleep(min(0.002, remaining))
+						return new_target_id
+					if len(candidates) > 1:
+						raise RuntimeError('The click opened more than one new page target')
+					remaining = deadline - loop.time()
+					if remaining > 0:
+						# Events are only an early-wake hint. Poll after at most 5 ms
+						# even if an attach event is lost or the manager is rebound.
+						if callable(observe):
+							with suppress(TimeoutError):
+								await asyncio.wait_for(target_wake.wait(), timeout=min(0.005, remaining))
+						else:
 							await asyncio.sleep(min(0.005, remaining))
-					return new_target_id
-				if len(candidates) > 1:
-					raise RuntimeError('The click opened more than one new page target')
-				remaining = deadline - loop.time()
-				if remaining > 0:
-					# A new page usually appears within a few milliseconds. Poll
-					# tightly inside the bounded deadline instead of adding a
-					# fixed 25 ms discovery tail.
-					await asyncio.sleep(min(0.005, remaining))
-			raise TimeoutError(
-				f'No new page target appeared within {timeout_seconds:g} seconds after the click'
-			)
-		finally:
-			if not release_task.done():
-				release_task.cancel()
-			await asyncio.gather(release_task, return_exceptions=True)
+				raise TimeoutError(
+					f'No new page target appeared within {timeout_seconds:g} seconds after the click'
+				)
+			finally:
+				if not release_task.done():
+					release_task.cancel()
+				await asyncio.gather(release_task, return_exceptions=True)
 
 	async def fill_selector(selector: str, text: str, *, timeout: float = 0.0) -> bool:  # noqa: ASYNC109 - CSS polling owns the deadline
 		"""Set a standard input value and dispatch bubbling input and change events.
