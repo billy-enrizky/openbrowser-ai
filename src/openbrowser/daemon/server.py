@@ -910,11 +910,8 @@ class DaemonServer:
                 join_namespace_import(start_namespace_import())
                 from openbrowser.code_use.executor import DEFAULT_MAX_OUTPUT_CHARS, CodeExecutor
                 from openbrowser.code_use.namespace import create_namespace
-                from openbrowser.tools.service import CodeAgentTools
 
-                tools = CodeAgentTools()
-
-                namespace = create_namespace(browser_session=session, tools=tools)
+                namespace = create_namespace(browser_session=session, tools=None)
 
                 try:
                     max_output = int(os.environ.get('OPENBROWSER_MAX_OUTPUT', '0'))
@@ -924,7 +921,7 @@ class DaemonServer:
                 executor.set_namespace(namespace)
                 self._executor = executor
                 self._session = session
-                self._tools = tools
+                self._tools = None
                 self._browser_error = None
                 self._needs_browser_recovery = False
             except BaseException as error:
@@ -1150,6 +1147,10 @@ class DaemonServer:
         snapshot = self._lifecycle.snapshot()
         storage_state = self._storage_state_snapshot()
         downloads = self._downloads_snapshot()
+        if self._tools is None and self._executor is not None and self._session is not None:
+            from openbrowser.tools.service import CodeAgentTools
+
+            self._tools = CodeAgentTools()
         tools_snapshot = tool_availability_payload(self._tools, browser)
         startup_config = self._startup_config_result.snapshot
         try:

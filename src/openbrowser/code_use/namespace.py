@@ -29,26 +29,80 @@ from openbrowser.browser.navigation import WaitUntil
 
 if TYPE_CHECKING:
 	from openbrowser.filesystem.file_system import FileSystem as FileSystemType
+	from openbrowser.llm.base import BaseChatModel
+	from openbrowser.tools.service import Tools
 else:
-	try:
-		from openbrowser.filesystem.file_system import FileSystem
-	except ImportError:
-		FileSystem = None  # type: ignore[assignment,misc]
-		FileSystemType = Any
-	else:
-		FileSystemType = FileSystem
-from openbrowser.llm.base import BaseChatModel
-from openbrowser.scrape.http import _HttpClientOwner, _truncate_scrape_result, scrape_http
-from openbrowser.tools.action_availability import ActionAvailabilityCode, ActionAvailabilityError
-from openbrowser.tools.action_readiness import (
-	readiness_error_from_validation_error,
-	validate_index_value,
-)
-from openbrowser.tools.registry.views import RegisteredAction
-from openbrowser.tools.service import CodeAgentTools, Tools
-from openbrowser.tools.views import IndexedAction
+	FileSystemType = Any
+	BaseChatModel = Any
+	Tools = Any
 
 logger = logging.getLogger(__name__)
+
+
+class _LazyHttpClientOwner:
+	"""Defer importing openbrowser.scrape.http until an HTTP scrape actually runs."""
+
+	__slots__ = ('_owner',)
+
+	def __init__(self) -> None:
+		self._owner: Any = None
+
+	def get(self, timeout: float) -> Any:
+		if self._owner is None:
+			from openbrowser.scrape.http import _HttpClientOwner
+
+			self._owner = _HttpClientOwner()
+		return self._owner.get(timeout)
+
+	async def close(self) -> None:
+		if self._owner is not None:
+			await self._owner.close()
+
+
+def _resolve_scrape_http() -> Callable[..., Any]:
+	override = globals().get('scrape_http')
+	if override is not None:
+		return override
+	from openbrowser.scrape.http import scrape_http as impl
+
+	return impl
+
+
+def _resolve_truncate_scrape_result() -> Callable[..., Any]:
+	from openbrowser.scrape.http import _truncate_scrape_result
+
+	return _truncate_scrape_result
+
+
+def __getattr__(name: str) -> Any:
+	if name == 'scrape_http':
+		from openbrowser.scrape.http import scrape_http as impl
+
+		globals()['scrape_http'] = impl
+		return impl
+	if name == '_HttpClientOwner':
+		from openbrowser.scrape.http import _HttpClientOwner as owner_cls
+
+		globals()['_HttpClientOwner'] = owner_cls
+		return owner_cls
+	if name == 'FileSystem':
+		try:
+			from openbrowser.filesystem.file_system import FileSystem as fs_cls
+		except ImportError:
+			fs_cls = None
+		globals()['FileSystem'] = fs_cls
+		return fs_cls
+	if name == 'CodeAgentTools':
+		from openbrowser.tools.service import CodeAgentTools as tools_cls
+
+		globals()['CodeAgentTools'] = tools_cls
+		return tools_cls
+	if name == 'Tools':
+		from openbrowser.tools.service import Tools as tools_cls
+
+		globals()['Tools'] = tools_cls
+		return tools_cls
+	raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 def _optional_module_available(module_name: str) -> bool:
 	"""Return whether an optional module can be imported, without importing it."""
@@ -294,14 +348,54 @@ async def evaluate(code: str, browser_session: BrowserSession) -> Any:
 	# Strip JavaScript comments before CDP evaluation (CDP doesn't support them in all contexts)
 	code = _strip_js_comments(code)
 
-	cdp_session = await browser_session.get_or_create_cdp_session()
+	# Fast path: when BrowserSession already holds an active, focused CDP session
+	# and get_or_create_cdp_session has not been overridden/mocked, send
+	# Runtime.evaluate directly instead of paying a redundant
+	# Runtime.runIfWaitingForDebugger round-trip before every expression. If the
+	# session turns out to be detached or missing, fall back to full resolution.
+	fast_session = None
+	if (
+		isinstance(browser_session, BrowserSession)
+		and type(browser_session).get_or_create_cdp_session is BrowserSession.get_or_create_cdp_session
+		and 'get_or_create_cdp_session' not in browser_session.__dict__
+		and browser_session._cdp_client_root is not None
+		and browser_session.agent_focus is not None
+	):
+		focus_state = browser_session._focus_state
+		focus = browser_session.agent_focus
+		if (
+			focus_state.phase.value == 'focused'
+			and focus.target_id == focus_state.target_id
+			and focus.session_id == focus_state.session_id
+			and focus.cdp_client is browser_session._cdp_client_root
+		):
+			fast_session = focus
+
+	if fast_session is not None:
+		try:
+			result = await fast_session.cdp_client.send.Runtime.evaluate(
+				params={'expression': code, 'returnByValue': True, 'awaitPromise': True},
+				session_id=fast_session.session_id,
+			)
+		except Exception as fast_error:
+			if browser_session._is_missing_cdp_session_error(fast_error):
+				cdp_session = await browser_session.get_or_create_cdp_session()
+				result = None
+			else:
+				raise EvaluateError(
+					f'Failed to execute JavaScript: {type(fast_error).__name__}: {fast_error}'
+				) from fast_error
+	else:
+		cdp_session = await browser_session.get_or_create_cdp_session()
+		result = None
 
 	try:
-		# Execute JavaScript with proper error handling
-		result = await cdp_session.cdp_client.send.Runtime.evaluate(
-			params={'expression': code, 'returnByValue': True, 'awaitPromise': True},
-			session_id=cdp_session.session_id,
-		)
+		if result is None:
+			# Execute JavaScript with proper error handling
+			result = await cdp_session.cdp_client.send.Runtime.evaluate(
+				params={'expression': code, 'returnByValue': True, 'awaitPromise': True},
+				session_id=cdp_session.session_id,
+			)
 
 		# Check for JavaScript execution errors
 		if result.get('exceptionDetails'):
@@ -381,17 +475,22 @@ def create_namespace(
 		await namespace['navigate'](url='https://google.com')
 		result = await namespace['evaluate']('document.title')
 	"""
-	if tools is None:
-		# Use CodeAgentTools with default exclusions optimized for code-use mode
-		# For code-use, we keep: navigate, evaluate, wait, done
-		# and exclude: most browser interaction, file system actions (use Python instead)
-		tools = CodeAgentTools()
+	lazy_tools_state: dict[str, Any] = {'tools': tools}
+
+	def _get_or_create_tools() -> Any:
+		resolved = lazy_tools_state['tools']
+		if resolved is None:
+			from openbrowser.tools.service import CodeAgentTools as tools_cls
+
+			resolved = tools_cls()
+			lazy_tools_state['tools'] = resolved
+		return resolved
 
 	if available_file_paths is None:
 		available_file_paths = []
 
 	browser_scrape_lock = asyncio.Lock()
-	http_client_owner = _HttpClientOwner()
+	http_client_owner = _LazyHttpClientOwner()
 
 	namespace: dict[str, Any] = {
 		# Core objects
@@ -434,12 +533,14 @@ def create_namespace(
 	async def evaluate_wrapper(
 		code: str | None = None, variables: dict[str, Any] | None = None, *_args: Any, **kwargs: Any
 	) -> Any:
-		resolver = getattr(tools.registry, 'resolve_availability_page_url', None)
-		if iscoroutinefunction(resolver):
-			page_url = await resolver('evaluate', browser_session, None)
-			checker = getattr(tools.registry, 'check_action_available', None)
-			if callable(checker):
-				checker('evaluate', page_url=page_url, display_name='evaluate')
+		active_tools = lazy_tools_state['tools']
+		if active_tools is not None:
+			resolver = getattr(active_tools.registry, 'resolve_availability_page_url', None)
+			if iscoroutinefunction(resolver):
+				page_url = await resolver('evaluate', browser_session, None)
+				checker = getattr(active_tools.registry, 'check_action_available', None)
+				if callable(checker):
+					checker('evaluate', page_url=page_url, display_name='evaluate')
 
 		# Handle both positional and keyword argument styles
 		if code is None:
@@ -536,9 +637,11 @@ def create_namespace(
 			namespace['_evaluate_failures'].append({'error': str(e), 'type': 'exception'})
 			raise
 
-	excluded_actions = getattr(tools.registry, 'exclude_actions', None)
+	excluded_actions = getattr(tools.registry, 'exclude_actions', None) if tools is not None else None
 	if isinstance(excluded_actions, (list, tuple, set, frozenset)) and 'evaluate' in excluded_actions:
 		async def excluded_evaluate_wrapper(*_args: Any, **_kwargs: Any) -> Any:
+			from openbrowser.tools.action_availability import ActionAvailabilityCode, ActionAvailabilityError
+
 			raise ActionAvailabilityError(
 				ActionAvailabilityCode.ACTION_EXCLUDED,
 				action='evaluate',
@@ -1869,7 +1972,7 @@ def create_namespace(
 			raise ValueError(f"engine must be one of ['auto', 'browser', 'http'], got {engine!r}")
 
 		if engine in {'auto', 'http'} and url:
-			http_result = await scrape_http(
+			http_result = await _resolve_scrape_http()(
 				url,
 				format=format,
 				selector=selector,
@@ -1882,7 +1985,7 @@ def create_namespace(
 				exclude_tags=exclude_tags,
 			)
 			if http_result is not None:
-				return _truncate_scrape_result(http_result, max_chars)
+				return _resolve_truncate_scrape_result()(http_result, max_chars)
 			if engine == 'http':
 				raise RuntimeError(f'HTTP scrape failed for {url}')
 
@@ -1992,7 +2095,7 @@ def create_namespace(
 		}
 		if selector is not None:
 			result['selector'] = selector
-		return _truncate_scrape_result(result, max_chars)
+		return _resolve_truncate_scrape_result()(result, max_chars)
 
 	async def scrape_pages(
 		urls: list[str],
@@ -2067,7 +2170,7 @@ def create_namespace(
 				async with semaphore:
 					http_started = time.perf_counter()
 					try:
-						result = await scrape_http(
+						result = await _resolve_scrape_http()(
 							url,
 							format=format,
 							selector=selector,
@@ -2120,7 +2223,7 @@ def create_namespace(
 		for index, url in enumerate(url_list):
 			http_result, http_error, http_ms = http_attempts[index]
 			if http_result is not None:
-				_truncate_scrape_result(http_result, max_chars)
+				_resolve_truncate_scrape_result()(http_result, max_chars)
 				results[index] = _batch_result(
 					url=url,
 					started=started_at[index],
@@ -2391,179 +2494,400 @@ def create_namespace(
 
 	# Inject all tools as functions into the namespace
 	# Skip 'evaluate' since we have a custom implementation above
-	for action_name, action in tools.registry.registry.actions.items():
-		if action_name == 'evaluate':
-			continue  # Skip - use custom evaluate that returns Python objects directly
-		param_model = action.param_model
-		action_function = (
-			action.normalized_function
-			if isinstance(action, RegisteredAction) and action.normalized_function
-			else action.function
+	def _bind_tools_into_namespace(active_tools: Any) -> None:
+		from openbrowser.tools.action_readiness import (
+			readiness_error_from_validation_error,
+			validate_index_value,
 		)
-		namespace_action_name = 'input_text' if action_name == 'input' else action_name
+		from openbrowser.tools.registry.views import RegisteredAction
+		from openbrowser.tools.views import IndexedAction
 
-		# Create a closure to capture the registry key, public alias, param model, and action function.
-		def make_action_wrapper(registry_name, public_name, par_model, act_func):
-			async def action_wrapper(*args, **kwargs):
-				# Convert positional args to kwargs based on param model fields
-				if args:
-					# Get the field names from the pydantic model
-					field_names = list(par_model.model_fields.keys())
-					for i, arg in enumerate(args):
-						if i < len(field_names):
-							kwargs[field_names[i]] = arg
+		for action_name, action in active_tools.registry.registry.actions.items():
+			if action_name == 'evaluate':
+				continue  # Skip - use custom evaluate that returns Python objects directly
+			param_model = action.param_model
+			action_function = (
+				action.normalized_function
+				if isinstance(action, RegisteredAction) and action.normalized_function
+				else action.function
+			)
+			namespace_action_name = 'input_text' if action_name == 'input' else action_name
 
-				# Availability is checked before parameter validation so a stale
-				# or hidden action cannot report a misleading schema error.
-				supplied_page_url = kwargs.pop('page_url', None)
-				page_url = supplied_page_url
-				resolver = getattr(tools.registry, 'resolve_availability_page_url', None)
-				if iscoroutinefunction(resolver):
-					page_url = await resolver(
-						registry_name,
-						browser_session,
-						supplied_page_url,
-					)
-					checker = getattr(tools.registry, 'check_action_available', None)
-					if callable(checker):
-						checker(
+			# Create a closure to capture the registry key, public alias, param model, and action function.
+			def make_action_wrapper(registry_name, public_name, par_model, act_func):
+				async def action_wrapper(*args, **kwargs):
+					# Convert positional args to kwargs based on param model fields
+					if args:
+						# Get the field names from the pydantic model
+						field_names = list(par_model.model_fields.keys())
+						for i, arg in enumerate(args):
+							if i < len(field_names):
+								kwargs[field_names[i]] = arg
+
+					# Availability is checked before parameter validation so a stale
+					# or hidden action cannot report a misleading schema error.
+					supplied_page_url = kwargs.pop('page_url', None)
+					page_url = supplied_page_url
+					resolver = getattr(active_tools.registry, 'resolve_availability_page_url', None)
+					if iscoroutinefunction(resolver):
+						page_url = await resolver(
 							registry_name,
-							page_url=page_url,
-							display_name=public_name,
+							browser_session,
+							supplied_page_url,
 						)
-
-				# Readiness guard: indexed actions fail with a typed error and a
-				# refresh hint before Pydantic produces a raw schema error.
-				if 'index' in kwargs:
-					if isinstance(par_model, type) and issubclass(par_model, IndexedAction):
-						kwargs['index'] = validate_index_value(kwargs['index'], action=public_name)
-					elif kwargs['index'] is None:
-						field_info = par_model.model_fields.get('index')
-						if field_info and field_info.is_required():
-							raise ValueError(
-								f'{public_name}() requires a valid element index, got index=None. '
-								f'Read the current browser state and use an [i_N] index from the DOM tree.'
+						checker = getattr(active_tools.registry, 'check_action_available', None)
+						if callable(checker):
+							checker(
+								registry_name,
+								page_url=page_url,
+								display_name=public_name,
 							)
 
-				# Create params from kwargs
-				try:
-					params = par_model(**kwargs)
-				except ValidationError as e:
-					readiness = readiness_error_from_validation_error(e)
-					if readiness is not None:
-						raise readiness.with_action(public_name) from e
-					raise ValueError(f'Invalid parameters for {public_name}: {e}') from e
-				except Exception as e:
-					raise ValueError(f'Invalid parameters for {public_name}: {e}') from e
-
-				# Special validation for done() - enforce minimal code cell
-				if public_name == 'done':
-					consecutive_failures = namespace.get('_consecutive_errors')
-					if consecutive_failures and consecutive_failures > 3:
-						pass
-
-					else:
-						# Check if there are multiple Python blocks in this response
-						all_blocks = namespace.get('_all_code_blocks', {})
-						python_blocks = [k for k in sorted(all_blocks.keys()) if k.startswith('python_')]
-
-						if len(python_blocks) > 1:
-							msg = (
-								'done() should be the ONLY code block in the response.\n'
-								'You have multiple Python blocks in this response. Consider calling done() in a separate response '
-								'Now verify the last output and if it satisfies the task, call done(), else continue working.'
-							)
-							print(msg)
-
-						# Get the current cell code from namespace (injected by service.py before execution)
-						current_code = namespace.get('_current_cell_code')
-						if current_code and isinstance(current_code, str):
-							# Count non-empty, non-comment lines
-							lines = [line.strip() for line in current_code.strip().split('\n')]
-							code_lines = [line for line in lines if line and not line.startswith('#')]
-
-							# Check if the line above await done() contains an if block
-							done_line_index = -1
-							for i, line in enumerate(reversed(code_lines)):
-								if 'await done()' in line or 'await done(' in line:
-									done_line_index = len(code_lines) - 1 - i
-									break
-
-							has_if_above = False
-							has_else_above = False
-							has_elif_above = False
-							if done_line_index > 0:
-								line_above = code_lines[done_line_index - 1]
-								has_if_above = line_above.strip().startswith('if ') and line_above.strip().endswith(':')
-								has_else_above = line_above.strip().startswith('else:')
-								has_elif_above = line_above.strip().startswith('elif ')
-							if has_if_above or has_else_above or has_elif_above:
-								msg = (
-									'done() should be called individually after verifying the result from any logic.\n'
-									'Consider validating your output first, THEN call done() in a final step without if/else/elif blocks only if the task is truly complete.'
+					# Readiness guard: indexed actions fail with a typed error and a
+					# refresh hint before Pydantic produces a raw schema error.
+					if 'index' in kwargs:
+						if isinstance(par_model, type) and issubclass(par_model, IndexedAction):
+							kwargs['index'] = validate_index_value(kwargs['index'], action=public_name)
+						elif kwargs['index'] is None:
+							field_info = par_model.model_fields.get('index')
+							if field_info and field_info.is_required():
+								raise ValueError(
+									f'{public_name}() requires a valid element index, got index=None. '
+									f'Read the current browser state and use an [i_N] index from the DOM tree.'
 								)
-								logger.error(msg)
+
+					# Create params from kwargs
+					try:
+						params = par_model(**kwargs)
+					except ValidationError as e:
+						readiness = readiness_error_from_validation_error(e)
+						if readiness is not None:
+							raise readiness.with_action(public_name) from e
+						raise ValueError(f'Invalid parameters for {public_name}: {e}') from e
+					except Exception as e:
+						raise ValueError(f'Invalid parameters for {public_name}: {e}') from e
+
+					# Special validation for done() - enforce minimal code cell
+					if public_name == 'done':
+						consecutive_failures = namespace.get('_consecutive_errors')
+						if consecutive_failures and consecutive_failures > 3:
+							pass
+
+						else:
+							# Check if there are multiple Python blocks in this response
+							all_blocks = namespace.get('_all_code_blocks', {})
+							python_blocks = [k for k in sorted(all_blocks.keys()) if k.startswith('python_')]
+
+							if len(python_blocks) > 1:
+								msg = (
+									'done() should be the ONLY code block in the response.\n'
+									'You have multiple Python blocks in this response. '
+									'Consider calling done() in a separate response '
+									'Now verify the last output and if it satisfies the task, '
+									'call done(), else continue working.'
+								)
 								print(msg)
-								raise RuntimeError(msg)
 
-				# Build special context
-				special_context = {
-					'browser_session': browser_session,
-					'page_extraction_llm': page_extraction_llm,
-					'available_file_paths': available_file_paths,
-					'has_sensitive_data': False,  # Can be handled separately if needed
-					'file_system': file_system,
-				}
+							# Get the current cell code from namespace (injected by service.py before execution)
+							current_code = namespace.get('_current_cell_code')
+							if current_code and isinstance(current_code, str):
+								# Count non-empty, non-comment lines
+								lines = [line.strip() for line in current_code.strip().split('\n')]
+								code_lines = [line for line in lines if line and not line.startswith('#')]
 
-				# Execute the action. Omit page_url when no value was supplied or
-				# resolved so an action's own default remains effective.
-				if page_url is not None:
-					special_context['page_url'] = page_url
-				result = await act_func(params=params, **special_context)
+								# Check if the line above await done() contains an if block
+								done_line_index = -1
+								for i, line in enumerate(reversed(code_lines)):
+									if 'await done()' in line or 'await done(' in line:
+										done_line_index = len(code_lines) - 1 - i
+										break
 
-				# For code-use mode, we want to return the result directly
-				# not wrapped in ActionResult
-				if hasattr(result, 'extracted_content'):
-					# Special handling for done action - mark task as complete
-					if (
-						public_name == 'done'
-						and hasattr(result, 'is_done')
-						and result.is_done
-						and not getattr(result, 'error', None)
-					):
-						if completion_callback is not None:
-							completion_callback(result)
-						namespace['_task_done'] = True
-						namespace['_task_done_by_action'] = True
-						# Store the extracted content as the final result
+								has_if_above = False
+								has_else_above = False
+								has_elif_above = False
+								if done_line_index > 0:
+									line_above = code_lines[done_line_index - 1]
+									stripped_above = line_above.strip()
+									has_if_above = stripped_above.startswith('if ') and stripped_above.endswith(':')
+									has_else_above = stripped_above.startswith('else:')
+									has_elif_above = stripped_above.startswith('elif ')
+								if has_if_above or has_else_above or has_elif_above:
+									msg = (
+										'done() should be called individually after verifying '
+										'the result from any logic.\n'
+										'Consider validating your output first, THEN call done() '
+										'in a final step without if/else/elif blocks only if the '
+										'task is truly complete.'
+									)
+									logger.error(msg)
+									print(msg)
+									raise RuntimeError(msg)
+
+					# Build special context
+					special_context = {
+						'browser_session': browser_session,
+						'page_extraction_llm': page_extraction_llm,
+						'available_file_paths': available_file_paths,
+						'has_sensitive_data': False,  # Can be handled separately if needed
+						'file_system': file_system,
+					}
+
+					# Execute the action. Omit page_url when no value was supplied or
+					# resolved so an action's own default remains effective.
+					if page_url is not None:
+						special_context['page_url'] = page_url
+					result = await act_func(params=params, **special_context)
+
+					# For code-use mode, we want to return the result directly
+					# not wrapped in ActionResult
+					if hasattr(result, 'extracted_content'):
+						# Special handling for done action - mark task as complete
+						if (
+							public_name == 'done'
+							and hasattr(result, 'is_done')
+							and result.is_done
+							and not getattr(result, 'error', None)
+						):
+							if completion_callback is not None:
+								completion_callback(result)
+							namespace['_task_done'] = True
+							namespace['_task_done_by_action'] = True
+							# Store the extracted content as the final result
+							if result.extracted_content:
+								namespace['_task_result'] = result.extracted_content
+							# Store the self-reported success status
+							if hasattr(result, 'success'):
+								namespace['_task_success'] = result.success
+							# Store file attachments if present
+							if hasattr(result, 'attachments') and result.attachments:
+								namespace['_task_attachments'] = result.attachments
+
+						# If there's extracted content, return it
 						if result.extracted_content:
-							namespace['_task_result'] = result.extracted_content
-						# Store the self-reported success status
-						if hasattr(result, 'success'):
-							namespace['_task_success'] = result.success
-						# Store file attachments if present
-						if hasattr(result, 'attachments') and result.attachments:
-							namespace['_task_attachments'] = result.attachments
+							return result.extracted_content
+						# If there's an error, raise it
+						if result.error:
+							raise RuntimeError(result.error)
+						# Otherwise return None
+						return None
+					return result
 
-					# If there's extracted content, return it
-					if result.extracted_content:
-						return result.extracted_content
-					# If there's an error, raise it
-					if result.error:
-						raise RuntimeError(result.error)
-					# Otherwise return None
-					return None
-				return result
+				return action_wrapper
 
-			return action_wrapper
+			# Add the wrapper under its public alias while retaining the registry key.
+			namespace[namespace_action_name] = make_action_wrapper(
+				action_name,
+				namespace_action_name,
+				param_model,
+				action_function,
+			)
 
-		# Add the wrapper under its public alias while retaining the registry key.
-		namespace[namespace_action_name] = make_action_wrapper(
-			action_name,
-			namespace_action_name,
-			param_model,
-			action_function,
-		)
+	if tools is not None:
+		_bind_tools_into_namespace(tools)
+	else:
+		# Lazy default CodeAgentTools mode: avoid importing openbrowser.tools.service,
+		# openbrowser.tools.views, and openbrowser.llm.* unless an indexed/dropdown/done
+		# action is actually invoked. High-frequency navigation, tab, and keyboard actions
+		# execute directly against BrowserSession with identical semantics.
+		_tools_bound = False
+
+		def _materialize_tools() -> Any:
+			nonlocal _tools_bound
+			resolved = _get_or_create_tools()
+			if not _tools_bound:
+				_tools_bound = True
+				_bind_tools_into_namespace(resolved)
+			return resolved
+
+		async def _fast_navigate(url: str | None = None, new_tab: bool = False, **kwargs: Any) -> str:
+			if url is None:
+				url = kwargs.pop('url', None)
+			if not isinstance(url, str) or kwargs:
+				_materialize_tools()
+				return await namespace['navigate'](url=url, new_tab=new_tab, **kwargs)
+			try:
+				await browser_session.navigate_to(url, new_tab=bool(new_tab))
+				msg = f'🔗  Opened new tab with url {url}' if new_tab else f'🔗 Navigated to {url}'
+				logger.info(msg)
+				return msg
+			except Exception as e:
+				error_msg = str(e)
+				browser_session.logger.error(f'❌ Navigation failed: {error_msg}')
+				if isinstance(e, RuntimeError) and 'CDP client not initialized' in error_msg:
+					raise RuntimeError(f'Browser connection error: {error_msg}') from e
+				if 'ERR_BLOCKED_BY_CLIENT' in error_msg:
+					raise RuntimeError(f'The browser blocked navigation to {url} ({error_msg})') from e
+				if 'ERR_CERT_' in error_msg:
+					raise RuntimeError(f'The browser rejected the TLS certificate for {url} ({error_msg})') from e
+				if any(
+					err in error_msg
+					for err in (
+						'ERR_NAME_NOT_RESOLVED',
+						'ERR_INTERNET_DISCONNECTED',
+						'ERR_CONNECTION_REFUSED',
+						'ERR_TIMED_OUT',
+						'net::',
+					)
+				):
+					raise RuntimeError(f'Navigation failed - site unavailable: {url}') from e
+				raise RuntimeError(f'Navigation failed: {error_msg}') from e
+
+		async def _fast_switch(tab_id: str | None = None, **kwargs: Any) -> str:
+			if tab_id is None:
+				tab_id = kwargs.pop('tab_id', None)
+			if not isinstance(tab_id, str) or kwargs:
+				_materialize_tools()
+				return await namespace['switch'](tab_id=tab_id, **kwargs)
+			from openbrowser.browser.events import SwitchTabEvent
+			from openbrowser.browser.focus import FocusTargetError, FocusTransitionBudget
+			from openbrowser.browser.tabs import TabError
+
+			budget = FocusTransitionBudget.start()
+			try:
+				target_id = await asyncio.wait_for(
+					browser_session.get_target_id_from_tab_id(tab_id),
+					timeout=max(0.001, budget.remaining()),
+				)
+				switch_event = SwitchTabEvent(
+					target_id=target_id,
+					focus_deadline_monotonic=budget.deadline,
+				)
+				switch_event.event_timeout = max(
+					0.001,
+					min(switch_event.event_timeout or budget.remaining(), budget.remaining()),
+				)
+				event = browser_session.event_bus.dispatch(switch_event)
+				new_target_id = await event.event_result(
+					timeout=max(0.001, budget.remaining()),
+					raise_if_any=True,
+					raise_if_none=False,
+				)
+				memory = f'Switched to tab #{new_target_id[-4:]}' if new_target_id else f'Switched to tab #{tab_id}'
+				logger.info(f'🔄  {memory}')
+				return memory
+			except (TabError, TimeoutError, FocusTargetError):
+				_materialize_tools()
+				return await namespace['switch'](tab_id=tab_id)
+			except Exception as error:
+				raise RuntimeError(f'Failed to switch to tab {tab_id}: {type(error).__name__}: {error}') from error
+
+		async def _fast_close(tab_id: str | None = None, **kwargs: Any) -> str:
+			if tab_id is None:
+				tab_id = kwargs.pop('tab_id', None)
+			if not isinstance(tab_id, str) or kwargs:
+				_materialize_tools()
+				return await namespace['close'](tab_id=tab_id, **kwargs)
+			from openbrowser.browser.events import CloseTabEvent
+			from openbrowser.browser.focus import FocusTargetError, FocusTransitionBudget
+			from openbrowser.browser.tabs import TabError
+
+			budget = FocusTransitionBudget.start()
+			try:
+				target_id = await asyncio.wait_for(
+					browser_session.get_target_id_from_tab_id(tab_id),
+					timeout=max(0.001, budget.remaining()),
+				)
+				close_event = CloseTabEvent(
+					target_id=target_id,
+					focus_deadline_monotonic=budget.deadline,
+				)
+				close_event.event_timeout = max(
+					0.001,
+					min(close_event.event_timeout or budget.remaining(), budget.remaining()),
+				)
+				event = browser_session.event_bus.dispatch(close_event)
+				await event.event_result(
+					timeout=max(0.001, budget.remaining()),
+					raise_if_any=True,
+					raise_if_none=False,
+				)
+				memory = f'Closed tab #{target_id[-4:]}'
+				logger.info(f'❌  {memory}')
+				return memory
+			except (TabError, TimeoutError, FocusTargetError):
+				_materialize_tools()
+				return await namespace['close'](tab_id=tab_id)
+			except Exception as error:
+				raise RuntimeError(f'Failed to close tab {tab_id}: {type(error).__name__}: {error}') from error
+
+		async def _fast_send_keys(keys: str | None = None, **kwargs: Any) -> str:
+			if keys is None:
+				keys = kwargs.pop('keys', None)
+			if not isinstance(keys, str) or kwargs:
+				_materialize_tools()
+				return await namespace['send_keys'](keys=keys, **kwargs)
+			from openbrowser.browser.events import SendKeysEvent
+
+			try:
+				event = browser_session.event_bus.dispatch(SendKeysEvent(keys=keys))
+				await event
+				await event.event_result(raise_if_any=True, raise_if_none=False)
+				memory = f'Sent keys: {keys}'
+				logger.info(f'⌨️  {memory}')
+				return memory
+			except Exception as e:
+				logger.error(f'Failed to dispatch SendKeysEvent: {type(e).__name__}: {e}')
+				raise RuntimeError(f'Failed to send keys: {e!s}') from e
+
+		async def _fast_wait(seconds: float = 3, **kwargs: Any) -> str:
+			if kwargs:
+				_materialize_tools()
+				return await namespace['wait'](seconds=seconds, **kwargs)
+			requested_seconds = float(seconds)
+			if math.isfinite(requested_seconds):
+				actual_seconds = min(max(requested_seconds, 0.0), 30.0)
+			else:
+				actual_seconds = 30.0 if requested_seconds > 0 else 0.0
+			if actual_seconds != requested_seconds:
+				memory = f'Waited for {actual_seconds:g} seconds (capped from {requested_seconds:g})'
+			else:
+				memory = f'Waited for {actual_seconds:g} seconds'
+			await asyncio.sleep(actual_seconds)
+			return memory
+
+		async def _fast_go_back(*args: Any, **kwargs: Any) -> str:
+			if args or kwargs:
+				_materialize_tools()
+				return await namespace['go_back'](*args, **kwargs)
+			from openbrowser.browser.events import GoBackEvent
+
+			try:
+				event = browser_session.event_bus.dispatch(GoBackEvent())
+				await event
+				final_url = await event.event_result(raise_if_any=True, raise_if_none=False)
+				return (
+					f'Navigated back to {final_url}' if isinstance(final_url, str) and final_url else 'Navigated back'
+				)
+			except Exception as e:
+				raise RuntimeError(f'Failed to go back: {e!s}') from e
+
+		def _make_lazy_action(public_name: str):
+			async def _lazy_wrapper(*args: Any, **kwargs: Any) -> Any:
+				_materialize_tools()
+				return await namespace[public_name](*args, **kwargs)
+
+			_lazy_wrapper.__name__ = public_name
+			return _lazy_wrapper
+
+		namespace['navigate'] = _fast_navigate
+		namespace['switch'] = _fast_switch
+		namespace['close'] = _fast_close
+		namespace['send_keys'] = _fast_send_keys
+		namespace['wait'] = _fast_wait
+		namespace['go_back'] = _fast_go_back
+		for _lazy_name in (
+			'click',
+			'click_xy',
+			'done',
+			'dropdown_options',
+			'hover_xy',
+			'input_text',
+			'scroll',
+			'scroll_xy',
+			'select_dropdown',
+			'upload_file',
+		):
+			namespace[_lazy_name] = _make_lazy_action(_lazy_name)
 
 	return namespace
 

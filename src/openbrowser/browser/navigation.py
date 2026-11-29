@@ -152,6 +152,7 @@ class NavigationOperation:
 	_trigger_issued: bool = False
 	_within_committed: bool = False
 	_expected_within_url: str | None = None
+	completion_dispatched: bool = False
 	EVIDENCE_LIMIT: ClassVar[int] = 256
 
 	@property

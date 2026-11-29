@@ -56,11 +56,16 @@ logger = _LazyLogger()
 # Only set up logging if this is not an explicit CLI fast path.
 if _should_setup_logging(sys.argv, os.environ):
 	try:
-		from openbrowser.config import CONFIG
 		from openbrowser.logging_config import setup_logging
 
-		debug_log_file = getattr(CONFIG, 'OPENBROWSER_DEBUG_LOG_FILE', None)
-		info_log_file = getattr(CONFIG, 'OPENBROWSER_INFO_LOG_FILE', None)
+		if not os.path.isfile('.env'):
+			debug_log_file = os.environ.get('OPENBROWSER_DEBUG_LOG_FILE') or None
+			info_log_file = os.environ.get('OPENBROWSER_INFO_LOG_FILE') or None
+		else:
+			from openbrowser.config import CONFIG
+
+			debug_log_file = getattr(CONFIG, 'OPENBROWSER_DEBUG_LOG_FILE', None)
+			info_log_file = getattr(CONFIG, 'OPENBROWSER_INFO_LOG_FILE', None)
 
 		logger = setup_logging(debug_log_file=debug_log_file, info_log_file=info_log_file)
 	except Exception as e:
