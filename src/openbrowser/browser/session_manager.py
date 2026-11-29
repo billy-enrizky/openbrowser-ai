@@ -6,7 +6,8 @@ events, ensuring the session pool always reflects the current browser state.
 
 import asyncio
 import inspect
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -137,6 +138,47 @@ class SessionManager:
 		if not callable(callback):
 			raise TypeError('Target attach observer callback must be callable')
 		self._target_attached_observers[key] = callback
+
+	@contextmanager
+	def observe_target_attached(
+		self,
+		key: str,
+		callback: Callable[[AttachedToTargetEvent, SessionID | None], Any],
+	) -> Iterator[None]:
+		"""Scope one synchronous wake observer to this registration and callback.
+
+		Queued snapshots become inert on exit, replacement, rebind, or retirement.
+		Existing asynchronous observers continue to use the stable-key setter.
+		"""
+		if not callable(callback) or inspect.iscoroutinefunction(callback):
+			raise TypeError('Scoped target attach observer must be synchronous')
+		if self._closed:
+			yield
+			return
+		context = self._attach_context
+		active = True
+
+		def scoped(event: AttachedToTargetEvent, session_id: SessionID | None = None) -> None:
+			if (
+				not active
+				or self._target_attached_observers.get(key) is not scoped
+				or context is None
+				or not self._event_context_is_current(context)
+			):
+				return
+			result = callback(event, session_id)
+			if inspect.isawaitable(result):
+				if inspect.iscoroutine(result):
+					result.close()
+				raise TypeError('Scoped target attach observer must be synchronous')
+
+		self.set_target_attached_observer(key, scoped)
+		try:
+			yield
+		finally:
+			active = False
+			if self._target_attached_observers.get(key) is scoped:
+				del self._target_attached_observers[key]
 
 	async def wait_for_auto_attach(self, session_id: SessionID) -> bool:
 		"""Wait for this registration's recursive autoattach acknowledgement."""

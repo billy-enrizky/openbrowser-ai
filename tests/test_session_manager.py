@@ -1466,3 +1466,88 @@ class TestSessionManagerAutoAttachReadiness:
 
         release.set()
         assert await asyncio.wait_for(sm.wait_for_auto_attach('session-1'), timeout=1.0) is True
+
+
+@pytest.mark.asyncio
+class TestScopedTargetAttachedObserver:
+    async def test_scope_removes_only_its_callback_and_suppresses_late_snapshot(self):
+        session = _make_mock_browser_session()
+        sm = SessionManager(session)
+        await sm.start_monitoring()
+        calls = []
+        with sm.observe_target_attached("wake", lambda event, sid: calls.append((event, sid))):
+            saved = sm._target_attached_observers["wake"]
+            saved(MagicMock(), "session")
+            assert len(calls) == 1
+        assert "wake" not in sm._target_attached_observers
+        saved(MagicMock(), "late")
+        assert len(calls) == 1
+
+    async def test_replacement_survives_scope_exit_and_old_callback_is_inert(self):
+        sm = SessionManager(_make_mock_browser_session())
+        await sm.start_monitoring()
+        calls = []
+
+        def replacement(*_):
+            calls.append("replacement")
+
+        with sm.observe_target_attached("wake", lambda *_: calls.append("old")):
+            saved = sm._target_attached_observers["wake"]
+            sm.set_target_attached_observer("wake", replacement)
+            saved(MagicMock(), None)
+        assert calls == []
+        assert sm._target_attached_observers["wake"] is replacement
+
+    async def test_distinct_scopes_do_not_remove_each_other(self):
+        sm = SessionManager(_make_mock_browser_session())
+        await sm.start_monitoring()
+        with sm.observe_target_attached("one", lambda *_: None):
+            first = sm._target_attached_observers["one"]
+            with sm.observe_target_attached("two", lambda *_: None):
+                assert set(sm._target_attached_observers) == {"one", "two"}
+            assert sm._target_attached_observers == {"one": first}
+        assert sm._target_attached_observers == {}
+
+    async def test_exception_and_cancellation_remove_scope(self):
+        sm = SessionManager(_make_mock_browser_session())
+        await sm.start_monitoring()
+        with pytest.raises(ValueError), sm.observe_target_attached("error", lambda *_: None):
+            raise ValueError("test")
+        entered = asyncio.Event()
+
+        async def waiting():
+            with sm.observe_target_attached("cancel", lambda *_: None):
+                entered.set()
+                await asyncio.Event().wait()
+
+        task = asyncio.create_task(waiting())
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert sm._target_attached_observers == {}
+
+    async def test_clear_and_rebind_suppress_old_scoped_callback(self):
+        sm = SessionManager(_make_mock_browser_session())
+        await sm.start_monitoring()
+        calls = []
+        with sm.observe_target_attached("wake", lambda *_: calls.append("old")):
+            saved = sm._target_attached_observers["wake"]
+            await sm.start_monitoring()
+            saved(MagicMock(), None)
+            await sm.clear()
+            saved(MagicMock(), None)
+        assert calls == []
+        assert sm._target_attached_observers == {}
+        with sm.observe_target_attached("retired", lambda *_: calls.append("late")):
+            assert sm._target_attached_observers == {}
+
+    async def test_synchronous_contract_rejects_async_callback(self):
+        sm = SessionManager(_make_mock_browser_session())
+
+        async def observer(*_):
+            pass
+
+        with pytest.raises(TypeError, match="synchronous"), sm.observe_target_attached("wake", observer):
+            pass
+        assert sm._target_attached_observers == {}
