@@ -8,7 +8,6 @@ from bubus import BaseEvent
 from bubus.models import T_EventResultType
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
-from openbrowser.browser._event_base import _DeferredBaseEvent
 from openbrowser.browser.focus import FocusChangeReason
 from openbrowser.browser.navigation import NavigationOperation
 from openbrowser.browser.views import BrowserStateSummary
@@ -55,7 +54,7 @@ def _get_timeout(env_var: str, default: float) -> float | None:
 # ============================================================================
 
 
-class ElementSelectedEvent(_DeferredBaseEvent[T_EventResultType], defer_build=True):
+class ElementSelectedEvent(BaseEvent[T_EventResultType], defer_build=True):
 	"""An element was selected."""
 
 	node: EnhancedDOMTreeNode
@@ -109,12 +108,12 @@ class ElementSelectedEvent(_DeferredBaseEvent[T_EventResultType], defer_build=Tr
 #   def session_id(self) -> str:
 #     return browser_session.get_or_create_cdp_session(self.target_id).session_id
 
-# class PageSelectedEvent(_DeferredBaseEvent[T_EventResultType]):
+# class PageSelectedEvent(BaseEvent[T_EventResultType]):
 # 	"""An event like SwitchToTabEvent(page=PageHandle) or CloseTabEvent(page=PageHandle)"""
 # 	page: PageHandle
 
 
-class NavigateToUrlEvent(_DeferredBaseEvent[None], defer_build=True):
+class NavigateToUrlEvent(BaseEvent[None], defer_build=True):
 	"""Navigate to a specific URL."""
 
 	url: str
@@ -175,7 +174,7 @@ class ScrollEvent(ElementSelectedEvent[None], defer_build=True):
 	event_timeout: float | None = _get_timeout('TIMEOUT_ScrollEvent', 8.0)  # seconds
 
 
-class SwitchTabEvent(_DeferredBaseEvent[TargetID], defer_build=True):
+class SwitchTabEvent(BaseEvent[TargetID], defer_build=True):
 	"""Switch to a different tab."""
 
 	target_id: TargetID | None = Field(default=None, description='None means switch to the most recently opened tab')
@@ -186,7 +185,7 @@ class SwitchTabEvent(_DeferredBaseEvent[TargetID], defer_build=True):
 	event_timeout: float | None = _get_timeout('TIMEOUT_SwitchTabEvent', 10.0)  # seconds
 
 
-class CloseTabEvent(_DeferredBaseEvent[None], defer_build=True):
+class CloseTabEvent(BaseEvent[None], defer_build=True):
 	"""Close a tab."""
 
 	target_id: TargetID
@@ -195,7 +194,7 @@ class CloseTabEvent(_DeferredBaseEvent[None], defer_build=True):
 	event_timeout: float | None = _get_timeout('TIMEOUT_CloseTabEvent', 10.0)  # seconds
 
 
-class ScreenshotEvent(_DeferredBaseEvent[str], defer_build=True):
+class ScreenshotEvent(BaseEvent[str], defer_build=True):
 	"""Request to take a screenshot."""
 
 	full_page: bool = False
@@ -204,7 +203,7 @@ class ScreenshotEvent(_DeferredBaseEvent[str], defer_build=True):
 	event_timeout: float | None = _get_timeout('TIMEOUT_ScreenshotEvent', 8.0)  # seconds
 
 
-class BrowserStateRequestEvent(_DeferredBaseEvent[BrowserStateSummary], defer_build=True):
+class BrowserStateRequestEvent(BaseEvent[BrowserStateSummary], defer_build=True):
 	"""Request current browser state."""
 
 	include_dom: bool = True
@@ -223,25 +222,25 @@ class BrowserStateRequestEvent(_DeferredBaseEvent[BrowserStateSummary], defer_bu
 # 	state: Literal['attached', 'detached', 'visible', 'hidden'] | None = None
 
 
-class GoBackEvent(_DeferredBaseEvent[str], defer_build=True):
+class GoBackEvent(BaseEvent[str], defer_build=True):
 	"""Navigate back in browser history."""
 
 	event_timeout: float | None = _get_timeout('TIMEOUT_GoBackEvent', 15.0)  # seconds
 
 
-class GoForwardEvent(_DeferredBaseEvent[str], defer_build=True):
+class GoForwardEvent(BaseEvent[str], defer_build=True):
 	"""Navigate forward in browser history."""
 
 	event_timeout: float | None = _get_timeout('TIMEOUT_GoForwardEvent', 15.0)  # seconds
 
 
-class RefreshEvent(_DeferredBaseEvent[str], defer_build=True):
+class RefreshEvent(BaseEvent[str], defer_build=True):
 	"""Refresh/reload the current page."""
 
 	event_timeout: float | None = _get_timeout('TIMEOUT_RefreshEvent', 15.0)  # seconds
 
 
-class WaitEvent(_DeferredBaseEvent[None], defer_build=True):
+class WaitEvent(BaseEvent[None], defer_build=True):
 	"""Wait for a specified number of seconds."""
 
 	seconds: float = 3.0
@@ -250,7 +249,7 @@ class WaitEvent(_DeferredBaseEvent[None], defer_build=True):
 	event_timeout: float | None = _get_timeout('TIMEOUT_WaitEvent', 60.0)  # seconds
 
 
-class SendKeysEvent(_DeferredBaseEvent[None], defer_build=True):
+class SendKeysEvent(BaseEvent[None], defer_build=True):
 	"""Send keyboard keys/shortcuts."""
 
 	keys: str  # e.g., "ctrl+a", "cmd+c", "Enter"
@@ -291,7 +290,7 @@ class SelectDropdownOptionEvent(ElementSelectedEvent[dict[str, str]], defer_buil
 	event_timeout: float | None = _get_timeout('TIMEOUT_SelectDropdownOptionEvent', 8.0)  # seconds
 
 
-class ScrollToTextEvent(_DeferredBaseEvent[None], defer_build=True):
+class ScrollToTextEvent(BaseEvent[None], defer_build=True):
 	"""Scroll to specific text on the page. Raises exception if text not found."""
 
 	text: str
@@ -327,7 +326,7 @@ class BrowserLaunchResult(BaseModel):
 	cdp_url: str
 
 
-class BrowserLaunchEvent(_DeferredBaseEvent[BrowserLaunchResult], defer_build=True):
+class BrowserLaunchEvent(BaseEvent[BrowserLaunchResult], defer_build=True):
 	"""Launch a local browser process."""
 
 	# TODO: add executable_path, proxy settings, preferences, extra launch args, etc.
