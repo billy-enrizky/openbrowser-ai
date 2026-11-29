@@ -110,6 +110,7 @@ if _mode is CliMode.EXECUTE_CODE:
 
 	c_idx = sys.argv.index('-c')
 	code = sys.argv[c_idx + 1] if c_idx + 1 < len(sys.argv) else None
+	reset_before = '--reset-before' in sys.argv[c_idx + 2 :]
 	if code == '-':
 		code = sys.stdin.read().strip()
 	if code is None:
@@ -146,7 +147,10 @@ if _mode is CliMode.EXECUTE_CODE:
 
 	from openbrowser.daemon.client import execute_code_via_daemon
 
-	result = asyncio.run(execute_code_via_daemon(code))
+	if reset_before:
+		result = asyncio.run(execute_code_via_daemon(code, reset_before=True))
+	else:
+		result = asyncio.run(execute_code_via_daemon(code))
 	if result.success:
 		if result.output:
 			print(result.output)
