@@ -16,6 +16,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import ExitStack
@@ -38,6 +39,7 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = HERE / "results" / "results-warm.jsonl"
 DEFAULT_WORKDIR = Path("/tmp/obib-warm-runs")
 DEFAULT_COLD_RESULTS = None
+CONTEXT_LAYOUT_VERSION = "private-token-v2"
 WARM_TASKS = ("wizard", "modal", "download", "tabs")
 DEFAULT_ARMS = CANONICAL_ARMS
 
@@ -51,8 +53,9 @@ def percentile(values: list[float], fraction: float) -> float | None:
 
 
 def make_context(workdir: Path, arm_name: str) -> RunContext:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    root = workdir / stamp / f"warm-{arm_name}"
+    workdir = workdir.resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="w-", dir=workdir))
     for name in ("downloads", "profile", "home", "tmp", "config"):
         (root / name).mkdir(parents=True, exist_ok=True)
     token = hashlib.sha1(f"warm-{arm_name}-{time.time_ns()}".encode()).hexdigest()[:10]
@@ -277,6 +280,7 @@ def main() -> int:
                         "timestamp": datetime.now(UTC).isoformat(),
                         "lane": "warm",
                         "methodology": WARM_METHOD_ID,
+                        "context_layout_version": CONTEXT_LAYOUT_VERSION,
                         "task": task,
                         "arm": arm_name,
                         "sample": sample,
@@ -325,6 +329,7 @@ def main() -> int:
                 "environment": {
                     "methodology": WARM_METHOD_ID,
                     "methodology_label": WARM_METHOD_LABEL,
+                    "context_layout_version": CONTEXT_LAYOUT_VERSION,
                     "cold_results": str(args.cold_results) if args.cold_results is not None else None,
                     "tasks": args.tasks,
                     "samples": args.samples,
