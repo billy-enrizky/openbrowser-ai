@@ -6253,7 +6253,7 @@ class BrowserSession(BaseModel):
 					raise
 				self.logger.warning(f'Initial focus observation failed after commit: {error}')
 
-			for target in newtab_targets:
+			async def _redirect_newtab(target: Any) -> None:
 				redirect_target_id = target['targetId']
 				self.logger.debug(f'🔄 Redirecting newtab page to about:blank for target {redirect_target_id}')
 				try:
@@ -6265,17 +6265,21 @@ class BrowserSession(BaseModel):
 				except Exception as e:
 					self.logger.warning(f'Failed to redirect newtab target {redirect_target_id}: {e}')
 
-			# Verify auto-attach acknowledgements that ran concurrently with focus setup.
-			for pending_target_id, pending_target_type, pending_session_id in pending_auto_attach:
+			async def _verify_auto_attach(
+				pending_target_id: str, pending_target_type: str, pending_session_id: str
+			) -> None:
 				try:
 					acknowledged = await attempt_manager.wait_for_auto_attach(pending_session_id) is True
 				except Exception as error:
 					acknowledged = False
 					self.logger.debug('Initial target auto-attach acknowledgment failed: %s', type(error).__name__)
 				if acknowledged:
-					continue
+					return
+				cdp_root = self._cdp_client_root
+				if cdp_root is None:
+					return
 				try:
-					attached = await self._cdp_client_root.send.Target.attachToTarget(
+					attached = await cdp_root.send.Target.attachToTarget(
 						params={'targetId': pending_target_id, 'flatten': True}
 					)
 					fallback_sid = attached['sessionId']
@@ -6287,6 +6291,15 @@ class BrowserSession(BaseModel):
 					self.logger.debug(
 						f'Failed fallback auto-attach for {pending_target_id[:8]}... (type={pending_target_type}): {e}'
 					)
+
+			if newtab_targets or pending_auto_attach:
+				await asyncio.gather(
+					*(_redirect_newtab(target) for target in newtab_targets),
+					*(
+						_verify_auto_attach(tid, ttype, sid)
+						for tid, ttype, sid in pending_auto_attach
+					),
+				)
 
 			self.logger.debug(f'Initial agent focus set to tab 0: {getattr(result.session, "url", "about:blank")}')
 			self._raise_if_connect_admission_closed(start_owned=_start_owned)

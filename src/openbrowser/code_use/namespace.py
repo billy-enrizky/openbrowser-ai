@@ -846,19 +846,21 @@ def create_namespace(
 			raise RuntimeError('Selector evaluation returned invalid click coordinates')
 		x = float(x_value)
 		y = float(y_value)
-		await cdp_client.send.Input.dispatchMouseEvent(
-			params={'type': 'mouseMoved', 'x': x, 'y': y},
-			session_id=session_id,
-		)
-		await cdp_client.send.Input.dispatchMouseEvent(
-			params={
-				'type': 'mousePressed',
-				'x': x,
-				'y': y,
-				'button': 'left',
-				'clickCount': 1,
-			},
-			session_id=session_id,
+		await asyncio.gather(
+			cdp_client.send.Input.dispatchMouseEvent(
+				params={'type': 'mouseMoved', 'x': x, 'y': y},
+				session_id=session_id,
+			),
+			cdp_client.send.Input.dispatchMouseEvent(
+				params={
+					'type': 'mousePressed',
+					'x': x,
+					'y': y,
+					'button': 'left',
+					'clickCount': 1,
+				},
+				session_id=session_id,
+			),
 		)
 		release_task = asyncio.create_task(
 			cdp_client.send.Input.dispatchMouseEvent(

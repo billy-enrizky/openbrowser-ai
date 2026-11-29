@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -538,9 +539,11 @@ class StorageStateWatchdog(BaseWatchdog):
 		lock_path = json_path.with_name(f'{json_path.name}.lock')
 		with FileLock(str(lock_path), timeout=self.save_lock_timeout):
 			merged = dict(storage_state)
+			existing_raw: bytes | None = None
 			if json_path.exists():
 				try:
-					existing = json.loads(json_path.read_text())
+					existing_raw = json_path.read_bytes()
+					existing = json.loads(existing_raw.decode('utf-8'))
 				except Exception as error:
 					raise StorageStateMergeError(
 						f'Could not read existing storage state {json_path}: {error}'
@@ -552,6 +555,20 @@ class StorageStateWatchdog(BaseWatchdog):
 				merged = self._merge_storage_states(existing, merged)
 
 			data = json.dumps(merged, indent=4).encode('utf-8')
+			if (
+				existing_raw == data
+				and not cancel_event.is_set()
+				and not json_path.is_symlink()
+				and self._write_temp is _ORIGINAL_WRITE_TEMP
+				and self._backup_existing is _ORIGINAL_BACKUP_EXISTING
+				and self._commit_temp is _ORIGINAL_COMMIT_TEMP
+			):
+				return _StorageWriteOutcome(
+					cancelled=False,
+					bytes=len(data),
+					cookies_count=len(merged.get('cookies', [])),
+					origins_count=len(merged.get('origins', [])),
+				)
 			temp_path = json_path.with_name(
 				f'.{json_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp'
 			)
@@ -676,9 +693,12 @@ class StorageStateWatchdog(BaseWatchdog):
 		content_bytes: int | None = None
 
 		try:
-			import anyio
+			if 'anyio' not in sys.modules and preflight_bytes <= 262_144:
+				content = _read_bytes_sync(json_path)
+			else:
+				import anyio
 
-			content = await anyio.Path(str(json_path)).read_bytes()
+				content = await anyio.Path(str(json_path)).read_bytes()
 			content_bytes = len(content)
 			self._load_bytes = content_bytes
 			storage = json.loads(content)
@@ -1040,3 +1060,13 @@ class StorageStateWatchdog(BaseWatchdog):
 			self.logger.debug(f'[StorageStateWatchdog] Added {len(cookies)} cookies')
 		except Exception as e:
 			self.logger.error(f'[StorageStateWatchdog] Failed to add cookies: {e}')
+
+
+def _read_bytes_sync(path: Path) -> bytes:
+	"""Read small local storage-state files without starting an anyio worker thread."""
+	return path.read_bytes()
+
+
+_ORIGINAL_WRITE_TEMP = StorageStateWatchdog._write_temp
+_ORIGINAL_BACKUP_EXISTING = StorageStateWatchdog._backup_existing
+_ORIGINAL_COMMIT_TEMP = StorageStateWatchdog._commit_temp
