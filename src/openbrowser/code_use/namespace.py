@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import re
+import sys as _sys
 import time
 from collections.abc import Awaitable, Callable
 from inspect import isawaitable, iscoroutinefunction
@@ -27,14 +28,21 @@ from pydantic import ValidationError
 from openbrowser.browser import BrowserSession
 from openbrowser.browser.navigation import WaitUntil
 
+_LAZY_EXPORTS = frozenset(
+	{'BaseChatModel', 'CodeAgentTools', 'FileSystem', 'FileSystemType', 'Tools', '_HttpClientOwner', 'scrape_http'}
+)
+
 if TYPE_CHECKING:
-	from openbrowser.filesystem.file_system import FileSystem as FileSystemType
-	from openbrowser.llm.base import BaseChatModel
-	from openbrowser.tools.service import Tools
+	import openbrowser.code_use.namespace as _namespace_types
+	from openbrowser.filesystem.file_system import FileSystem as _FileSystem
+	from openbrowser.llm.base import BaseChatModel as BaseChatModel
+	from openbrowser.tools.service import Tools as Tools
+
+	FileSystemType = _FileSystem
 else:
-	FileSystemType = Any
-	BaseChatModel = Any
-	Tools = Any
+	for _lazy_export in _LAZY_EXPORTS:
+		globals().pop(_lazy_export, None)
+	_namespace_types = _sys.modules[__name__]
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +83,18 @@ def _resolve_truncate_scrape_result() -> Callable[..., Any]:
 
 
 def __getattr__(name: str) -> Any:
+	if name == 'BaseChatModel':
+		from openbrowser.llm.base import BaseChatModel as model_cls
+
+		globals()['BaseChatModel'] = model_cls
+		return model_cls
+	if name == 'FileSystemType':
+		try:
+			from openbrowser.filesystem.file_system import FileSystem as fs_type
+		except ImportError:
+			fs_type = Any
+		globals()['FileSystemType'] = fs_type
+		return fs_type
 	if name == 'scrape_http':
 		from openbrowser.scrape.http import scrape_http as impl
 
@@ -103,6 +123,11 @@ def __getattr__(name: str) -> Any:
 		globals()['Tools'] = tools_cls
 		return tools_cls
 	raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
+def __dir__() -> list[str]:
+	return sorted(set(globals()) | _LAZY_EXPORTS)
+
 
 def _optional_module_available(module_name: str) -> bool:
 	"""Return whether an optional module can be imported, without importing it."""
@@ -246,7 +271,7 @@ class EvaluateError(Exception):
 async def validate_task_completion(
 	task: str,
 	output: str | None,
-	llm: BaseChatModel,
+	llm: '_namespace_types.BaseChatModel',
 ) -> tuple[bool, str]:
 	"""
 	Validate if task is truly complete by asking LLM without system prompt or history.
@@ -445,9 +470,9 @@ async def evaluate(code: str, browser_session: BrowserSession) -> Any:
 
 def create_namespace(
 	browser_session: BrowserSession,
-	tools: Tools | None = None,
-	page_extraction_llm: BaseChatModel | None = None,
-	file_system: FileSystemType | None = None,
+	tools: '_namespace_types.Tools | None' = None,
+	page_extraction_llm: '_namespace_types.BaseChatModel | None' = None,
+	file_system: '_namespace_types.FileSystemType | None' = None,
 	available_file_paths: list[str] | None = None,
 	sensitive_data: dict[str, str | dict[str, str]] | None = None,
 	completion_callback: Callable[[Any], None] | None = None,
@@ -2913,3 +2938,6 @@ def get_namespace_documentation(namespace: dict[str, Any]) -> str:
 				docs.append(f'{obj.__doc__}\n')
 
 	return '\n'.join(docs)
+
+
+__all__ = sorted(name for name in __dir__() if not name.startswith('_'))
