@@ -118,7 +118,10 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
     if select_cli_mode(argv[1:]) is not CliMode.DAEMON:
         return False
     args = argv[1:]
-    if len(args) != 2 or args[1] not in {"stop", "force-stop", "reset"}:
+    prewarm = len(args) == 3 and args[1] == "reset" and args[2] == "--prewarm"
+    if len(args) != 2 and not prewarm:
+        return False
+    if not prewarm and args[1] not in {"stop", "force-stop", "reset"}:
         return False
     import asyncio
 
@@ -131,6 +134,12 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
     elif args[1] == "force-stop":
         operation = client.force_stop
         default_output = "Daemon force-stopped"
+    elif prewarm:
+
+        async def operation():
+            return await client.reset(prewarm=True)
+
+        default_output = "Session reset"
     else:
         operation = client.reset
         default_output = "Session reset"

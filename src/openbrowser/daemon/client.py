@@ -595,9 +595,12 @@ class DaemonClient:
                 error_code='daemon_not_running',
             )
 
-    async def reset(self) -> DaemonResponse:
+    async def reset(self, *, prewarm: bool = False) -> DaemonResponse:
         try:
-            return await self._send({'id': 1, 'action': 'reset'}, timeout=_read_timeout())
+            payload: dict[str, object] = {'id': 1, 'action': 'reset'}
+            if prewarm:
+                payload['prewarm'] = True
+            return await self._send(payload, timeout=_read_timeout())
         except (ConnectionRefusedError, FileNotFoundError, OSError):
             return DaemonResponse(
                 success=False,

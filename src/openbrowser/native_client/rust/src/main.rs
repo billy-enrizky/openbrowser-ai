@@ -92,26 +92,48 @@ fn main() {
             }
             Err(failure) => print_failure(&failure),
         },
-        Mode::FastReset => match run_fast_request(&encode_reset_request(), &arguments, false) {
-            Ok(output) => {
-                if output.is_empty() {
-                    println!("Session reset");
-                } else {
-                    println!("{output}");
+        Mode::FastReset => {
+            match run_fast_request(&encode_reset_request(false), &arguments, false) {
+                Ok(output) => {
+                    if output.is_empty() {
+                        println!("Session reset");
+                    } else {
+                        println!("{output}");
+                    }
                 }
+                Err(failure) => print_failure(&failure),
             }
-            Err(failure) => print_failure(&failure),
-        },
+        }
+        Mode::FastResetPrewarm => {
+            match run_fast_request(&encode_reset_request(true), &arguments, false) {
+                Ok(output) => {
+                    if output.is_empty() {
+                        println!("Session reset");
+                    } else {
+                        println!("{output}");
+                    }
+                }
+                Err(failure) => print_failure(&failure),
+            }
+        }
     }
 }
 
 enum Mode {
     Fast(String),
     FastReset,
+    FastResetPrewarm,
     Delegate,
 }
 
 fn classify(arguments: &[OsString]) -> Mode {
+    if arguments.len() == 4
+        && arguments[1] == "daemon"
+        && arguments[2] == "reset"
+        && arguments[3] == "--prewarm"
+    {
+        return Mode::FastResetPrewarm;
+    }
     if arguments.len() != 3 {
         return Mode::Delegate;
     }
@@ -439,8 +461,12 @@ fn encode_request(code: &str) -> Vec<u8> {
     bytes
 }
 
-fn encode_reset_request() -> Vec<u8> {
-    let mut bytes = json!({"id": 1, "action": "reset"}).to_string().into_bytes();
+fn encode_reset_request(prewarm: bool) -> Vec<u8> {
+    let mut payload = json!({"id": 1, "action": "reset"});
+    if prewarm {
+        payload["prewarm"] = json!(true);
+    }
+    let mut bytes = payload.to_string().into_bytes();
     bytes.push(b'\n');
     bytes
 }
@@ -854,5 +880,29 @@ mod tests {
         };
         write_request_loop(&mut writer, b"request", Duration::from_secs(1), 1.0).unwrap();
         assert_eq!(writer.writes, 1);
+    }
+}
+
+#[cfg(test)]
+mod prewarm_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn classify_prewarm_reset_is_fast() {
+        assert!(matches!(
+            classify(&args(&["openbrowser-ai", "daemon", "reset", "--prewarm"])),
+            Mode::FastResetPrewarm
+        ));
+    }
+
+    #[test]
+    fn encode_reset_request_marks_prewarm() {
+        let encoded = String::from_utf8(encode_reset_request(true)).unwrap();
+        assert!(encoded.contains("\"prewarm\":true"));
     }
 }
