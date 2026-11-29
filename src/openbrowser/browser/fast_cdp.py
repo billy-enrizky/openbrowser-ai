@@ -223,31 +223,28 @@ class _LoopbackWebSocket:
 class FastEventRegistry:
     """Drop-in replacement for cdp_use.cdp.registry.EventRegistry without per-event imports."""
 
-    __slots__ = ("_async_flags", "_handlers")
+    __slots__ = ("_handlers",)
 
     def __init__(self) -> None:
         self._handlers: dict[str, Callable[[Any, str | None], Any]] = {}
-        self._async_flags: dict[str, bool] = {}
 
     def register(self, method: str, callback: Callable[[Any, str | None], Any]) -> None:
         self._handlers[method] = callback
-        self._async_flags[method] = inspect.iscoroutinefunction(callback)
 
     def unregister(self, method: str) -> None:
         self._handlers.pop(method, None)
-        self._async_flags.pop(method, None)
 
     async def handle_event(self, method: str, params: Any, session_id: str | None = None) -> bool:
         handler = self._handlers.get(method)
         if handler is None:
             return False
         try:
-            if self._async_flags.get(method):
+            if inspect.iscoroutinefunction(handler):
                 await handler(params, session_id)
             else:
-                result = handler(params, session_id)
-                if inspect.isawaitable(result):
-                    await result
+                # A returned task may need a reply from the reader dispatching
+                # this event. Match cdp_use by ignoring synchronous returns.
+                handler(params, session_id)
             return True
         except Exception as exc:
             logger.error("Error in event handler for %s: %s", method, exc)
@@ -255,7 +252,6 @@ class FastEventRegistry:
 
     def clear(self) -> None:
         self._handlers.clear()
-        self._async_flags.clear()
 
     def get_registered_methods(self) -> list[str]:
         return list(self._handlers.keys())
