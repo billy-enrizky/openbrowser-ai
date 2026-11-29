@@ -542,6 +542,7 @@ class DaemonServer:
         self._session = None
         self._tools = None
         self._prelaunched_browser: Any = None
+        self._prewarm_task: asyncio.Task[Any] | None = None
         self._running = False
         self._server = None
         self._stop_event = asyncio.Event()
@@ -819,6 +820,36 @@ class DaemonServer:
         }
         self._record_storage_state(storage_state)
         return profile
+
+    def _cancel_prewarm(self) -> None:
+        """Cancel an opt-in background restart without touching plain reset behavior."""
+        task = self._prewarm_task
+        self._prewarm_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _schedule_prewarm(self) -> None:
+        """Start the replacement browser now so the next execute reuses it."""
+        self._cancel_prewarm()
+
+        async def run() -> None:
+            try:
+                await self._ensure_executor()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                self._browser_error = f'prewarm failed: {type(error).__name__}'
+
+        task = asyncio.create_task(run())
+        self._prewarm_task = task
+
+        def done(completed: asyncio.Task[Any]) -> None:
+            if self._prewarm_task is completed:
+                self._prewarm_task = None
+            with contextlib.suppress(BaseException):
+                completed.exception()
+
+        task.add_done_callback(done)
 
     async def _ensure_executor(self):
         """Lazy-initialize browser + namespace on first request."""
@@ -1402,6 +1433,7 @@ class DaemonServer:
             }
 
         elif action == 'stop':
+            self._cancel_prewarm()
             if self._lifecycle.phase is not LifecyclePhase.STOPPING:
                 try:
                     self._lifecycle.transition(LifecyclePhase.STOPPING, reason='stop requested')
@@ -1418,6 +1450,7 @@ class DaemonServer:
             }
 
         elif action == 'reset':
+            self._cancel_prewarm()
             async with self._exec_lock:
                 async with self._init_lock:
                     if self._session:
@@ -1444,6 +1477,9 @@ class DaemonServer:
                     self._browser_error = None
                     self._needs_browser_recovery = False
                     self._browser_generation += 1
+            prewarming = bool(data.get('prewarm')) and not self._cleanup_required
+            if prewarming:
+                self._schedule_prewarm()
             return {
                 'id': req_id,
                 'success': True,
@@ -1452,6 +1488,7 @@ class DaemonServer:
                         'message': 'Session reset',
                         'state': self._lifecycle.phase.value,
                         'browser': {'phase': 'stopped'},
+                        'prewarming': prewarming,
                     }
                 ),
                 'error': None,
