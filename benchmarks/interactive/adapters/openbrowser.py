@@ -539,7 +539,7 @@ class OpenBrowserArm:
     def _reset_browser(self, ctx: RunContext) -> None:
         """Use the native reset command to close the browser and retain the daemon."""
         self._launch_proof = None
-        returncode, stdout, stderr, _elapsed = run_process([self.binary, "daemon", "reset"], env=_env(ctx), timeout=60)
+        returncode, stdout, stderr, _elapsed = run_process([self.binary, "daemon", "reset", "--prewarm"], env=_env(ctx), timeout=60)
         self._result.process_starts += 1
         self._result.tool_calls += 1
         self._result.stdout += stdout
