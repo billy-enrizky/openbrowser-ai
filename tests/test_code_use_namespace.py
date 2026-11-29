@@ -1144,6 +1144,27 @@ class TestInteractiveHelpers:
         assert ns['evaluate'].await_count == 2
 
     @pytest.mark.asyncio
+    async def test_click_helpers_detect_parent_prevented_navigation_with_capture_events(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+
+        assert await ns['click_selector']('#link') is True
+        selector_expression = ns['evaluate'].await_args.args[0]
+        assert "window.addEventListener('click', captureClick, true)" in selector_expression
+        assert "document.addEventListener('submit', captureSubmit, true)" in selector_expression
+        assert 'clickEvent.defaultPrevented' in selector_expression
+        assert 'submitEvent.defaultPrevented' in selector_expression
+
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+        assert await ns['click_text']('Go') is True
+        text_expression = ns['evaluate'].await_args.args[0]
+        assert "window.addEventListener('click', captureClick, true)" in text_expression
+        assert "document.addEventListener('submit', captureSubmit, true)" in text_expression
+        assert 'clickEvent.defaultPrevented' in text_expression
+        assert 'submitEvent.defaultPrevented' in text_expression
+
+    @pytest.mark.asyncio
     async def test_click_selector_and_wait_for_new_tab_stops_if_focus_changes(self):
         session = self._make_session([])
         session.focus_snapshot = MagicMock(

@@ -698,19 +698,28 @@ def create_namespace(
 				const navToken = mayNavigate
 					? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1)
 					: null;
-				let prevented = false;
-				const onEvent = e => { if (e.defaultPrevented) prevented = true; };
+				let clickEvent = null;
+				let submitEvent = null;
+				const captureClick = e => { clickEvent = e; };
+				const captureSubmit = e => { submitEvent = e; };
 				if (mayNavigate) {
-					element.addEventListener('click', onEvent, false);
-					if (form) form.addEventListener('submit', onEvent, false);
+					window.addEventListener('click', captureClick, true);
+					document.addEventListener('submit', captureSubmit, true);
 				}
 				element.click();
 				if (mayNavigate) {
-					element.removeEventListener('click', onEvent, false);
-					if (form) form.removeEventListener('submit', onEvent, false);
-					if (prevented) mayNavigate = false;
+					window.removeEventListener('click', captureClick, true);
+					document.removeEventListener('submit', captureSubmit, true);
+					const preventedByParent = Boolean(
+						(clickEvent && clickEvent.defaultPrevented) ||
+						(submitEvent && submitEvent.defaultPrevented)
+					);
+					if (preventedByParent) {
+						mayNavigate = false;
+					}
 				}
 				return mayNavigate ? {status: 'matched', mayNavigate: true, navToken} : {status: 'matched'};
+
 			})''',
 			timeout_seconds,
 			'click_selector',
@@ -1110,19 +1119,28 @@ def create_namespace(
 					const navToken = mayNavigate
 						? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1)
 						: null;
-					let prevented = false;
-					const onEvent = e => { if (e.defaultPrevented) prevented = true; };
+					let clickEvent = null;
+					let submitEvent = null;
+					const captureClick = e => { clickEvent = e; };
+					const captureSubmit = e => { submitEvent = e; };
 					if (mayNavigate) {
-						element.addEventListener('click', onEvent, false);
-						if (form) form.addEventListener('submit', onEvent, false);
+						window.addEventListener('click', captureClick, true);
+						document.addEventListener('submit', captureSubmit, true);
 					}
 					element.click();
 					if (mayNavigate) {
-						element.removeEventListener('click', onEvent, false);
-						if (form) form.removeEventListener('submit', onEvent, false);
-						if (prevented) mayNavigate = false;
+						window.removeEventListener('click', captureClick, true);
+						document.removeEventListener('submit', captureSubmit, true);
+						const preventedByParent = Boolean(
+							(clickEvent && clickEvent.defaultPrevented) ||
+							(submitEvent && submitEvent.defaultPrevented)
+						);
+						if (preventedByParent) {
+							mayNavigate = false;
+						}
 					}
 					return mayNavigate ? {status: 'matched', mayNavigate: true, navToken} : {status: 'matched'};
+
 				})''',
 				variables={'text': text, 'exact': exact, 'role': role},
 			)
