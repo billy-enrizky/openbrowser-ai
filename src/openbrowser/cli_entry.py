@@ -166,12 +166,16 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
     code = argv[code_index + 1] if code_index + 1 < len(argv) else None
     if code is None:
         return False
+    trailing = argv[code_index + 2 :]
+    if trailing not in ([], ["--reset-before"]):
+        return False
+    reset_before = trailing == ["--reset-before"]
     if code == "-":
         code = sys.stdin.read().strip()
 
     from openbrowser.daemon import thin_client
 
-    response = thin_client.execute_code_sync(code)
+    response = thin_client.execute_code_sync(code, reset_before=reset_before)
     if response is None:
         import os
 
@@ -183,7 +187,7 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
             except ImportError:
                 pass
         if thin_client.execute_code_sync is thin_client._DEFAULT_EXECUTE_CODE_SYNC:
-            response = thin_client.start_and_execute_sync(code)
+            response = thin_client.start_and_execute_sync(code, reset_before=reset_before)
     if response is None:
         # Stale files, lock contention, Windows, or early startup error: fall
         # back to the full async client without loading the Click command tree.
@@ -191,7 +195,7 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
 
         from openbrowser.daemon.client import execute_code_via_daemon
 
-        response = asyncio.run(execute_code_via_daemon(code))
+        response = asyncio.run(execute_code_via_daemon(code, reset_before=reset_before))
     if response.success:
         if response.output:
             print(response.output)

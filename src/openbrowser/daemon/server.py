@@ -1254,6 +1254,47 @@ class DaemonServer:
         except BaseException:
             logger.warning('Failed to close daemon listener after startup failure', exc_info=True)
 
+    async def _reset_session_locked(self, *, prewarm: bool, req_id: object) -> tuple[dict | None, bool]:
+        """Reset the browser session while the execution lock is held.
+
+        Returns ``(error_response, prewarming)``. The caller owns ``_exec_lock``
+        so a reset-before execute cannot race a concurrent execution. Plain
+        reset and reset-before share this one lifecycle path.
+        """
+        self._cancel_prewarm()
+        async with self._init_lock:
+            if self._session:
+                try:
+                    closed = await self._close_session_bounded(self._session)
+                except asyncio.CancelledError:
+                    self._cleanup_required = True
+                    raise
+                if not closed:
+                    self._cleanup_required = True
+                    return (
+                        self._error_response(
+                            req_id,
+                            'Unable to close the current browser session',
+                            code='reset_failed',
+                            hint=(
+                                'Run `openbrowser-ai daemon reset` again, then `daemon doctor` '
+                                'if cleanup remains stuck.'
+                            ),
+                        ),
+                        False,
+                    )
+            self._cleanup_required = False
+            self._executor = None
+            self._session = None
+            self._tools = None
+            self._browser_error = None
+            self._needs_browser_recovery = False
+            self._browser_generation += 1
+        prewarming = prewarm and not self._cleanup_required
+        if prewarming:
+            self._schedule_prewarm()
+        return None, prewarming
+
     async def _handle_request(self, data: dict) -> dict:
         """Handle a single JSON request."""
         self._last_activity = time.time()
@@ -1266,6 +1307,10 @@ class DaemonServer:
                 return self._error_response(req_id, 'No code provided', code='empty_code')
             try:
                 async with self._exec_lock:
+                    if data.get('reset_before') is True:
+                        reset_error, _ = await self._reset_session_locked(prewarm=True, req_id=req_id)
+                        if reset_error is not None:
+                            return reset_error
                     try:
                         await self._ensure_executor()
                     except ConfigStartupError as error:
@@ -1459,36 +1504,13 @@ class DaemonServer:
             }
 
         elif action == 'reset':
-            self._cancel_prewarm()
             async with self._exec_lock:
-                async with self._init_lock:
-                    if self._session:
-                        try:
-                            closed = await self._close_session_bounded(self._session)
-                        except asyncio.CancelledError:
-                            self._cleanup_required = True
-                            raise
-                        if not closed:
-                            self._cleanup_required = True
-                            return self._error_response(
-                                req_id,
-                                'Unable to close the current browser session',
-                                code='reset_failed',
-                                hint=(
-                                    'Run `openbrowser-ai daemon reset` again, then `daemon doctor` '
-                                    'if cleanup remains stuck.'
-                                ),
-                            )
-                    self._cleanup_required = False
-                    self._executor = None
-                    self._session = None
-                    self._tools = None
-                    self._browser_error = None
-                    self._needs_browser_recovery = False
-                    self._browser_generation += 1
-            prewarming = data.get('prewarm') is True and not self._cleanup_required
-            if prewarming:
-                self._schedule_prewarm()
+                reset_error, prewarming = await self._reset_session_locked(
+                    prewarm=data.get('prewarm') is True,
+                    req_id=req_id,
+                )
+            if reset_error is not None:
+                return reset_error
             return {
                 'id': req_id,
                 'success': True,

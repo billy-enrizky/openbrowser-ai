@@ -57,7 +57,13 @@ def build_arm(name, ctx, events, monkeypatch):
     if name == "openbrowser":
         arm = module.OpenBrowserArm(binary="/fake/openbrowser-ai", fast_selectors=True)
         monkeypatch.setattr(module, "_write_config", lambda *a, **k: None)
-        monkeypatch.setattr(arm, "_invoke", lambda *a: events.append(("native", None)))
+
+        def invoke(*args, **kwargs):
+            if kwargs.get("reset_before"):
+                events.append(("reset", None))
+            events.append(("native", None))
+
+        monkeypatch.setattr(arm, "_invoke", invoke)
         monkeypatch.setattr(arm, "_reset_browser", lambda *a: events.append(("reset", None)))
         monkeypatch.setattr(arm, "_parse_last_json", dict)
         monkeypatch.setattr(arm, "_keychain_profile", lambda *a: str(ctx.profile))

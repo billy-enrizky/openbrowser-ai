@@ -541,9 +541,11 @@ class DaemonClient:
         except (OSError, subprocess.TimeoutExpired):
             logger.warning('Daemon child did not exit after kill; it may still hold the owner lock')
 
-    async def execute(self, code: str) -> DaemonResponse:
+    async def execute(self, code: str, *, reset_before: bool = False) -> DaemonResponse:
         """Execute code via the daemon. Auto-starts only before the request is sent."""
-        request = {'id': 1, 'action': 'execute', 'code': code}
+        request: dict[str, object] = {'id': 1, 'action': 'execute', 'code': code}
+        if reset_before:
+            request['reset_before'] = True
         response = await self._execute_once(request)
         if response is not None:
             return response
@@ -1027,7 +1029,7 @@ class DaemonClient:
             return False, f'{type(error).__name__}: {error}'
 
 
-async def execute_code_via_daemon(code: str) -> DaemonResponse:
+async def execute_code_via_daemon(code: str, *, reset_before: bool = False) -> DaemonResponse:
     """Convenience function for CLI usage."""
     client = DaemonClient()
-    return await client.execute(code)
+    return await client.execute(code, reset_before=reset_before)

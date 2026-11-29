@@ -401,9 +401,19 @@ class OpenBrowserArm:
         self._result = ArmResult(ok=False)
         self._launch_proof: LaunchProof | None = None
 
-    def _invoke(self, ctx: RunContext, code: str, timeout: float) -> tuple[int, str, str]:
+    def _invoke(
+        self,
+        ctx: RunContext,
+        code: str,
+        timeout: float,
+        *,
+        reset_before: bool = False,
+    ) -> tuple[int, str, str]:
+        command = [self.binary, "-c", code]
+        if reset_before:
+            command.append("--reset-before")
         returncode, stdout, stderr, _elapsed = run_process(
-            [self.binary, "-c", code],
+            command,
             env=_env(ctx),
             timeout=timeout,
         )
@@ -475,8 +485,12 @@ class OpenBrowserArm:
                 self._invoke(ctx, login(url + "/login", str(ctx.root / "storage_state.json")), 120)
                 if restart_for_auth:
                     browser_launch_checkpoint(self._keychain_profile(ctx))
-                    self._reset_browser(ctx)
-                self._invoke(ctx, _read_account(url + "/account"), 120)
+                self._invoke(
+                    ctx,
+                    _read_account(url + "/account"),
+                    120,
+                    reset_before=restart_for_auth,
+                )
             else:
                 raise ValueError(f"unknown task {ctx.task}")
             if proof is not None:
