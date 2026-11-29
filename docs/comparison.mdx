@@ -32,7 +32,7 @@ icon: "scale-balanced"
 
 {/* toc:end */}
 
-Seven browser automation interfaces measured on the same local fixtures, exact server-side oracles, pinned Chrome for Testing 159.0.8154.6 (revision 1255), and N=5 per task, interface, and lane. Every value comes from the raw JSONL listed in section 7. Lower is better in every table.
+Seven browser automation interfaces measured on the same local fixtures, exact server-side oracles, pinned Chrome for Testing 159.0.8154.6 (revision 1255), and Five planned samples per task, interface, and lane; one browser-use auth resource cell has four eligible samples. Every value comes from the raw JSONL listed in section 7. Lower is better in every latency, memory, and CPU table; fastest-cell counts are totals.
 
 Measured candidate: `2d6205f76 composed with 456a4b109` (wheel `dev253+g2d6205f76`, SHA256 `17262e45372b6f16458ee734ec4e75d5e13fba4550e19a60f05453100c065de5`). One declared cohort, four lanes, 630 planned observations. Inline code, math, and links follow Mintlify defaults.
 
@@ -100,7 +100,7 @@ Milliseconds, lower is better.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | wizard | 467.8 | 843.6 | 3514.5 | 95.1 | 68.3 | 574.1 | 379.4 |
 | modal | 1190.9 | 1387.3 | 2766.0 | 250.2 | 211.5 | 524.9 | 295.1 |
-| download | 414.1 | 687.8 | 780.1 | 375.9 | 350.2 | 568.1 | 385.4 |
+| download | 414.1 | 687.8 | 780.1 | 376.0 | 350.2 | 568.1 | 385.4 |
 | tabs | 391.1 | 308.3 | 1488.2 | 124.7 | 90.8 | 362.9 | 131.7 |
 
 ## 4. Memory
@@ -195,7 +195,7 @@ For each task and metric, the lowest value among all seven interfaces earns one 
 | Lane | Task | Interface | Other interface | Pair value | Other value | Difference |
 | --- | --- | --- | --- | ---: | ---: | ---: |
 | cold | auth | OpenBrowser MCP | Playwright MCP | 1173.228 ms | 1148.434 ms | +24.794 ms |
-| warm | download | OpenBrowser CLI | Playwright MCP | 375.950 ms | 368.017 ms | +7.933 ms |
+| warm | download | OpenBrowser CLI | Playwright MCP | 376.050 ms | 368.017 ms | +7.933 ms |
 
 Every cold and warm time median and p95 is lower for both OpenBrowser interfaces.
 
@@ -218,7 +218,7 @@ CPU pair exceptions against another interface:
 
 ## 7. Scraping and other lanes
 
-The interactive lanes above are the release-bound cohort. Raw evidence:
+The interactive lanes above are the candidate cohort. Raw evidence:
 
 - [Cold latency](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-29-n5.jsonl) and [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-29-n5.provenance.json)
 - [Cold resources](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.jsonl) and [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.provenance.json)
