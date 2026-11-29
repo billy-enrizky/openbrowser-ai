@@ -301,6 +301,8 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 					sys.exit(1)
 			started = time.monotonic()
 			resp = await execute_code_via_daemon(
+				'from openbrowser.browser.events import prebuild_warm_event_schemas; '
+				'prebuild_warm_event_schemas(); '
 				'summary = await browser.get_browser_state_summary(include_screenshot=False); print(summary.url)'
 			)
 			elapsed_ms = (time.monotonic() - started) * 1000.0
