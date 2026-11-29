@@ -867,21 +867,20 @@ def create_namespace(
 			observe(f'popup-wake-{uuid4().hex}', on_target_attached) if callable(observe) else nullcontext()
 		)
 		with observer_scope:
-			await asyncio.gather(
-				cdp_client.send.Input.dispatchMouseEvent(
-					params={'type': 'mouseMoved', 'x': x, 'y': y},
-					session_id=session_id,
-				),
-				cdp_client.send.Input.dispatchMouseEvent(
-					params={
-						'type': 'mousePressed',
-						'x': x,
-						'y': y,
-						'button': 'left',
-						'clickCount': 1,
-					},
-					session_id=session_id,
-				),
+			# Pointer events stay ordered: move, press, release.
+			await cdp_client.send.Input.dispatchMouseEvent(
+				params={'type': 'mouseMoved', 'x': x, 'y': y},
+				session_id=session_id,
+			)
+			await cdp_client.send.Input.dispatchMouseEvent(
+				params={
+					'type': 'mousePressed',
+					'x': x,
+					'y': y,
+					'button': 'left',
+					'clickCount': 1,
+				},
+				session_id=session_id,
 			)
 			release_task = asyncio.create_task(
 				cdp_client.send.Input.dispatchMouseEvent(
