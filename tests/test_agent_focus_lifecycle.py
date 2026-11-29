@@ -1,6 +1,7 @@
 """Behavior tests for explicit agent focus and focus recovery."""
 
 import asyncio
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -448,6 +449,38 @@ async def test_switch_observation_failure_is_typed_after_commit():
         assert error.value.code is FocusTargetCode.OBSERVATION_FAILED
         assert session.agent_focus is replacement
         assert session.focus_snapshot().target_id == replacement.target_id
+    finally:
+        await _stop_bus(session)
+
+
+async def test_initial_focus_notification_does_not_block_startup(caplog):
+    caplog.set_level(logging.WARNING)
+    session, _client, _focus, _manager, _ = _focused_session("PAGE-TARGET-000000", "page-session")
+    session.event_bus = EventBus()
+    session._core_handlers_attached = False
+    session._attach_core_handlers()
+
+    async def failing_observer(event: AgentFocusChangedEvent):
+        raise RuntimeError("initial observer failed")
+
+    session.event_bus.on(AgentFocusChangedEvent, failing_observer)
+    try:
+        snapshot = session.focus_snapshot()
+        started = asyncio.get_running_loop().time()
+        await session._notify_focus_changed(
+            snapshot.target_id,
+            "",
+            FocusChangeReason.INITIAL,
+            FocusTransitionBudget.start(),
+            snapshot,
+            wait=False,
+        )
+        elapsed = asyncio.get_running_loop().time() - started
+        assert elapsed < 0.1
+        assert session._focus_observer_tasks
+        await _drain_focus_tasks(session)
+        assert "initial observer failed" in caplog.text
+        assert session.agent_focus.target_id == snapshot.target_id
     finally:
         await _stop_bus(session)
 

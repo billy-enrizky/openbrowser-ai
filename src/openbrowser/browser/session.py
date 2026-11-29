@@ -1829,8 +1829,16 @@ class BrowserSession(BaseModel):
 		reason: FocusChangeReason,
 		budget: FocusTransitionBudget,
 		snapshot: FocusSnapshot,
+		*,
+		wait: bool = True,
 	) -> None:
-		"""Dispatch and await one generation-stamped focus observation."""
+		"""Dispatch one generation-stamped focus observation.
+
+		The initial browser start may schedule the observation without waiting.
+		Its handler validates the focus state already committed by the
+		transition. Waiting for the event bus before the first action adds a
+		serial task-scheduling delay without changing state.
+		"""
 		remaining = budget.remaining()
 		if remaining <= 0:
 			raise self._focus_timeout_error(target_id, FocusPhase.FOCUSED)
@@ -1847,6 +1855,28 @@ class BrowserSession(BaseModel):
 				event_timeout=max(0.001, event_timeout),
 			)
 		)
+		if not wait:
+			async def observe() -> None:
+				try:
+					await self._await_event_result(
+						event,
+						budget,
+						raise_if_any=True,
+						raise_if_none=False,
+					)
+				except asyncio.CancelledError:
+					raise
+				except Exception as error:
+					self.logger.warning(
+						'Initial focus observation failed after commit: %s: %s',
+						type(error).__name__,
+						error,
+					)
+
+			task = asyncio.create_task(observe())
+			self._focus_observer_tasks.add(task)
+			task.add_done_callback(self._focus_observer_done)
+			return
 		try:
 			await self._await_event_result(
 				event,
@@ -6245,17 +6275,17 @@ class BrowserSession(BaseModel):
 				self.event_bus.dispatch(TabCreatedEvent(url=target_url, target_id=target['targetId']))
 
 			try:
-				initial_focus_url = (
-					'about:blank'
-					if focused_redirected
-					else (getattr(result.session, 'url', 'about:blank') or 'about:blank')
-				)
+				# The initial handler validates state that the focus transition
+				# has already committed. Dispatch it without blocking startup; the
+				# tracked observer task logs any late validation failure and is
+				# cancelled with the other focus observers on reset or close.
 				await self._notify_focus_changed(
 					result.session.target_id,
-					initial_focus_url,
+					'',
 					FocusChangeReason.INITIAL,
 					budget,
 					result.snapshot,
+					wait=False,
 				)
 			except FocusTargetError as error:
 				if error.code not in (FocusTargetCode.OBSERVATION_FAILED, FocusTargetCode.TIMEOUT):
