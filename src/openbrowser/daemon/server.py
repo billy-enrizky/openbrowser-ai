@@ -828,6 +828,14 @@ class DaemonServer:
         if task is not None and not task.done():
             task.cancel()
 
+    async def _retire_prewarm(self) -> None:
+        """Cancel a reset-scheduled prewarm and wait for it before teardown."""
+        task = self._prewarm_task
+        self._prewarm_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     def _schedule_prewarm(self) -> None:
         """Start the replacement browser now so the next execute reuses it."""
         self._cancel_prewarm()
@@ -1477,7 +1485,7 @@ class DaemonServer:
                     self._browser_error = None
                     self._needs_browser_recovery = False
                     self._browser_generation += 1
-            prewarming = bool(data.get('prewarm')) and not self._cleanup_required
+            prewarming = data.get('prewarm') is True and not self._cleanup_required
             if prewarming:
                 self._schedule_prewarm()
             return {
@@ -1704,6 +1712,7 @@ class DaemonServer:
                 if prewarm_task is not None and not prewarm_task.done():
                     prewarm_task.cancel()
                     await asyncio.gather(prewarm_task, return_exceptions=True)
+                await self._retire_prewarm()
                 if idle_task is not None:
                     idle_task.cancel()
                     await asyncio.gather(idle_task, return_exceptions=True)
