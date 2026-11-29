@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import tempfile
 from datetime import datetime
 from functools import cache, lru_cache
@@ -60,6 +61,16 @@ def is_running_in_docker() -> bool:
 			return True
 	except Exception:
 		pass
+
+	if (
+		sys.platform in ('darwin', 'win32')
+		and 'psutil' not in sys.modules
+		and type(psutil) is _LazyPsutilProxy
+		and psutil._module is None
+		and 'Process' not in psutil.__dict__
+		and 'pids' not in psutil.__dict__
+	):
+		return False
 
 	try:
 		# if init proc (PID 1) looks like uvicorn/python/uv/etc. then we're in Docker
@@ -380,6 +391,55 @@ def create_default_config() -> DBStyleConfigJSON:
 # Cache for loaded config files (keyed by the user path)
 FileIdentity = tuple[int, int, int, int, int]
 _config_cache: dict[str, tuple[FileIdentity, ConfigLoadResult]] = {}
+_dotenv_cache: tuple[str, FileIdentity, dict[str, str]] | None = None
+
+
+def _read_dotenv_values(dotenv_path: str = '.env') -> dict[str, str]:
+	"""Parse a simple .env file with stdlib only, avoiding pydantic_settings import."""
+	global _dotenv_cache
+	try:
+		abs_path = os.path.abspath(dotenv_path)
+		st = os.stat(abs_path)
+		identity: FileIdentity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+	except OSError:
+		return {}
+	if _dotenv_cache is not None and _dotenv_cache[0] == abs_path and _dotenv_cache[1] == identity:
+		return _dotenv_cache[2]
+	values: dict[str, str] = {}
+	try:
+		with open(abs_path, encoding='utf-8', errors='replace') as fh:
+			for raw_line in fh:
+				line = raw_line.strip()
+				if not line or line.startswith('#'):
+					continue
+				if line.startswith('export '):
+					line = line[7:].strip()
+				if '=' not in line:
+					continue
+				key, val = line.split('=', 1)
+				key = key.strip()
+				if not key:
+					continue
+				val = val.strip()
+				if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+					val = val[1:-1]
+				elif ' #' in val:
+					val = val.split(' #', 1)[0].rstrip()
+				values[key] = val
+	except OSError:
+		return {}
+	_dotenv_cache = (abs_path, identity, values)
+	return values
+
+
+def _env_or_dotenv(key: str, dotenv_values: dict[str, str] | None = None) -> str | None:
+	"""Read an env var with process env taking precedence over .env."""
+	val = os.getenv(key)
+	if val is not None:
+		return val
+	if dotenv_values is None:
+		dotenv_values = _read_dotenv_values()
+	return dotenv_values.get(key)
 
 
 def _file_identity(path: Path) -> FileIdentity:
@@ -745,19 +805,16 @@ class Config:
 		raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{name}'")
 
 	def _get_config_path(self) -> Path:
-		"""Get config path from environment variables (or FlatEnvConfig if .env is present)."""
-		if (
-			self._env_config is None
-			and not os.path.isfile('.env')
-			and type(self)._get_env_config is _ORIGINAL_GET_ENV_CONFIG
-		):
-			config_path = os.getenv('OPENBROWSER_CONFIG_PATH')
+		"""Get config path from environment variables (or .env without importing pydantic_settings)."""
+		if self._env_config is None and type(self)._get_env_config is _ORIGINAL_GET_ENV_CONFIG:
+			dotenv = _read_dotenv_values()
+			config_path = _env_or_dotenv('OPENBROWSER_CONFIG_PATH', dotenv)
 			if config_path:
 				return Path(config_path).expanduser()
-			config_dir = os.getenv('OPENBROWSER_CONFIG_DIR')
+			config_dir = _env_or_dotenv('OPENBROWSER_CONFIG_DIR', dotenv)
 			if config_dir:
 				return Path(config_dir).expanduser() / 'config.json'
-			xdg_config = Path(os.getenv('XDG_CONFIG_HOME') or '~/.config').expanduser()
+			xdg_config = Path(_env_or_dotenv('XDG_CONFIG_HOME', dotenv) or '~/.config').expanduser()
 			return xdg_config / 'openbrowser' / 'config.json'
 		env_config = self._get_env_config()
 		if env_config.OPENBROWSER_CONFIG_PATH:
@@ -830,6 +887,62 @@ class Config:
 
 	def _apply_env_overrides(self, config: dict[str, Any]) -> dict[str, Any]:
 		"""Apply process environment overrides to one already-selected config."""
+		if self._env_config is None and type(self)._get_env_config is _ORIGINAL_GET_ENV_CONFIG:
+			dotenv = _read_dotenv_values()
+			headless_raw = _env_or_dotenv('OPENBROWSER_HEADLESS', dotenv)
+			if headless_raw is not None:
+				normalized = headless_raw.strip().lower()
+				if normalized in ('1', 'true', 'yes', 'y', 't', 'on'):
+					config['browser_profile']['headless'] = True
+				elif normalized in ('0', 'false', 'no', 'n', 'f', 'off'):
+					config['browser_profile']['headless'] = False
+				else:
+					return self._apply_env_overrides_from_settings(config)
+
+			allowed_domains = _env_or_dotenv('OPENBROWSER_ALLOWED_DOMAINS', dotenv)
+			if allowed_domains:
+				domains = [d.strip() for d in allowed_domains.split(',') if d.strip()]
+				config['browser_profile']['allowed_domains'] = domains
+
+			user_data_dir = _env_or_dotenv('OPENBROWSER_USER_DATA_DIR', dotenv)
+			if user_data_dir:
+				config['browser_profile']['user_data_dir'] = user_data_dir
+
+			storage_state = _env_or_dotenv('OPENBROWSER_STORAGE_STATE', dotenv)
+			if storage_state:
+				config['browser_profile']['storage_state'] = storage_state
+
+			proxy_dict: dict[str, Any] = {}
+			proxy_url = _env_or_dotenv('OPENBROWSER_PROXY_URL', dotenv)
+			if proxy_url:
+				proxy_dict['server'] = proxy_url
+			no_proxy = _env_or_dotenv('OPENBROWSER_NO_PROXY', dotenv)
+			if no_proxy:
+				proxy_dict['bypass'] = ','.join([d.strip() for d in no_proxy.split(',') if d.strip()])
+			proxy_user = _env_or_dotenv('OPENBROWSER_PROXY_USERNAME', dotenv)
+			if proxy_user:
+				proxy_dict['username'] = proxy_user
+			proxy_pass = _env_or_dotenv('OPENBROWSER_PROXY_PASSWORD', dotenv)
+			if proxy_pass:
+				proxy_dict['password'] = proxy_pass
+			if proxy_dict:
+				config.setdefault('browser_profile', {})
+				config['browser_profile']['proxy'] = proxy_dict
+
+			api_key = _env_or_dotenv('OPENAI_API_KEY', dotenv)
+			if api_key:
+				config['llm']['api_key'] = api_key
+
+			llm_model = _env_or_dotenv('OPENBROWSER_LLM_MODEL', dotenv)
+			if llm_model:
+				config['llm']['model'] = llm_model
+
+			return config
+
+		return self._apply_env_overrides_from_settings(config)
+
+	def _apply_env_overrides_from_settings(self, config: dict[str, Any]) -> dict[str, Any]:
+		"""Apply process/.env overrides via FlatEnvConfig."""
 		env_config = self._get_env_config()
 
 		if env_config.OPENBROWSER_HEADLESS is not None:
