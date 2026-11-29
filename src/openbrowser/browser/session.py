@@ -567,6 +567,7 @@ class BrowserSession(BaseModel):
 	_storage_state_warnings: list[str] = PrivateAttr(default_factory=list)
 	_fetch_handled_requests: dict[tuple[str | None, str], None] = PrivateAttr(default_factory=dict)
 	_fetch_interceptor_tasks: set[asyncio.Task[Any]] = PrivateAttr(default_factory=set)
+	_lifecycle_enabled_sessions: set[tuple[int, str]] = PrivateAttr(default_factory=set)
 
 	# Watchdogs
 	_crash_watchdog: Any | None = PrivateAttr(default=None)
@@ -4372,9 +4373,12 @@ class BrowserSession(BaseModel):
 				tree = await root.send.Page.getFrameTree(session_id=operation.session_id)
 				self._check_navigation_owner(operation, root, session)
 				operation.capture_document(tree['frameTree']['frame'])
-				await root.send.Page.setLifecycleEventsEnabled(
-					params={'enabled': True}, session_id=operation.session_id
-				)
+				lifecycle_key = (id(root), str(operation.session_id))
+				if lifecycle_key not in self._lifecycle_enabled_sessions:
+					await root.send.Page.setLifecycleEventsEnabled(
+						params={'enabled': True}, session_id=operation.session_id
+					)
+					self._lifecycle_enabled_sessions.add(lifecycle_key)
 				self._check_navigation_owner(operation, root, session)
 				operation.transition(NavigationPhase.NAVIGATING)
 				self._start_navigation_policy(operation, root, session, policy, event_bus)
@@ -4404,8 +4408,12 @@ class BrowserSession(BaseModel):
 					operation.record_commit(frame)
 					await self._join_navigation_policy(operation)
 					raise NavigationBlockedError(f'Navigation to {operation.observed_url} blocked by security policy')
-				await self._close_extension_options_pages()
+				if self.browser_profile.enable_default_extensions or any(
+					str(arg).startswith('--load-extension') for arg in (self.browser_profile.args or ())
+				):
+					await self._close_extension_options_pages()
 				self._check_navigation_owner(operation, root, session)
+				operation.completion_dispatched = True
 				await self._await_navigation_event(
 					event_bus,
 					NavigationCompleteEvent(
@@ -4591,6 +4599,7 @@ class BrowserSession(BaseModel):
 						if not self._navigation_focus_owns(focus, operation):
 							raise NavigationError('Agent focus changed during navigation')
 						operation.transition(NavigationPhase.NOTIFYING)
+						operation.completion_dispatched = True
 						await self._await_navigation_event(
 							event_bus,
 							NavigationCompleteEvent(
@@ -5172,7 +5181,7 @@ class BrowserSession(BaseModel):
 		if result.get('result', {}).get('value') != 2:
 			raise NavigationError('Navigation focus did not respond to JavaScript')
 		self._tab_registry.update(session.target_id, url=event.url or session.url, title=session.title)
-		if event.url:
+		if event.url and not operation.completion_dispatched:
 			try:
 				await self._await_focus_operation(
 					self._await_navigation_event(
@@ -6090,9 +6099,9 @@ class BrowserSession(BaseModel):
 		try:
 			# Create and store the CDP client for direct CDP communication
 			self._cdp_health.mark_connecting(generation)
-			client_cls = CDPClient
+			client_cls: Any = CDPClient
 			if client_cls is None:
-				from cdp_use import CDPClient as client_cls
+				from openbrowser.browser.fast_cdp import FastCDPClient as client_cls
 			attempt_root = client_cls(self.cdp_url)
 			self._cdp_client_root = attempt_root
 			assert self._cdp_client_root is not None

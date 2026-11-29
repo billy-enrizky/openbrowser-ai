@@ -186,6 +186,30 @@ FILESYSTEM_AVAILABLE = _filesystem_available()
 FileSystem: Any = None
 
 
+class _LazyFileSystemProxy:
+	"""Defer importing and initializing FileSystem until first attribute access."""
+
+	__slots__ = ('_instance', '_workspace_dir')
+
+	def __init__(self, workspace_dir: Path) -> None:
+		self._workspace_dir = workspace_dir
+		self._instance: Any = None
+
+	def _resolve(self) -> Any:
+		if self._instance is None:
+			_ensure_file_system()
+			self._instance = FileSystem(base_dir=str(self._workspace_dir), create_default_files=False)
+		return self._instance
+
+	def __getattr__(self, name: str) -> Any:
+		return getattr(self._resolve(), name)
+
+	def __repr__(self) -> str:
+		if self._instance is not None:
+			return repr(self._instance)
+		return f'<LazyFileSystem base_dir={str(self._workspace_dir)!r}>'
+
+
 def _ensure_file_system() -> None:
 	"""Import the FileSystem class on first use."""
 	global FileSystem
@@ -723,8 +747,10 @@ class _BrowserOwner:
 		if not FILESYSTEM_AVAILABLE:
 			return None
 		if self._file_system is None:
-			_ensure_file_system()
-			self._file_system = FileSystem(base_dir=str(self._workspace_dir), create_default_files=False)
+			if FileSystem is None:
+				self._file_system = _LazyFileSystemProxy(self._workspace_dir)
+			else:
+				self._file_system = FileSystem(base_dir=str(self._workspace_dir), create_default_files=False)
 		return self._file_system
 
 	async def _handle_tool(self, name: str, arguments: dict[str, Any]) -> str:
@@ -1008,11 +1034,14 @@ class _BrowserOwner:
 				)
 				session.seed_generation(self._browser_generation)
 
-				# Create CodeAgent tools and namespace (already warmed while Chrome booted)
+				# Create namespace (CodeAgentTools is materialized lazily unless patched by a caller/test)
 				join_namespace_import(start_namespace_import())
-				_ensure_browser_stack(include_tools=True)
-				self._tools = CodeAgentTools()
-				self._tools_generation = self._browser_generation
+				if CodeAgentTools is not None:
+					self._tools = CodeAgentTools()
+					self._tools_generation = self._browser_generation
+				else:
+					self._tools = None
+					self._tools_generation = self._browser_generation
 
 				self._namespace = create_namespace(
 					browser_session=self.browser_session,
@@ -1495,6 +1524,14 @@ class _BrowserOwner:
 		except Exception:
 			version = None
 
+		if (
+			self._tools is None
+			and self._tools_generation == self._browser_generation
+			and self._namespace is not None
+			and self.browser_session is not None
+		):
+			_ensure_browser_stack(include_tools=True)
+			self._tools = CodeAgentTools()
 		tools_for_status = (
 			self._tools
 			if (

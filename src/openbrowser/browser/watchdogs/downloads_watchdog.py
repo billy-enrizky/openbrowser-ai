@@ -110,6 +110,7 @@ class DownloadsWatchdog(BaseWatchdog):
 	_polling_names: dict[str, int] = PrivateAttr(default_factory=dict)  # Active pollers per name family
 	_ambiguous_paths: set[str] = PrivateAttr(default_factory=set)  # Files seen while two pollers competed
 	_downloads_admission: bool = PrivateAttr(default=True)  # False once shutdown starts
+	_download_progress_wake: dict[str, asyncio.Event] = PrivateAttr(default_factory=dict)
 
 	async def on_BrowserLaunchEvent(self, event: BrowserLaunchEvent) -> None:
 		self.logger.debug(f'[DownloadsWatchdog] Received BrowserLaunchEvent, EventBus ID: {id(self.event_bus)}')
@@ -126,6 +127,7 @@ class DownloadsWatchdog(BaseWatchdog):
 		self._pdf_url_epoch.clear()
 		self._downloads_admission = True
 		self._cdp_downloads_info.clear()
+		self._download_progress_wake.clear()
 
 	async def on_TabCreatedEvent(self, event: TabCreatedEvent) -> None:
 		"""Monitor new tabs for downloads."""
@@ -184,6 +186,7 @@ class DownloadsWatchdog(BaseWatchdog):
 		self._network_monitored_targets.clear()
 		self._detected_downloads.clear()
 		self._native_completion_pending.clear()
+		self._download_progress_wake.clear()
 		self._network_callback_registered = False
 
 	async def on_NavigationCompleteEvent(self, event: NavigationCompleteEvent) -> None:
@@ -306,6 +309,9 @@ class DownloadsWatchdog(BaseWatchdog):
 				return
 			# Check if download is complete
 			if event.get('state') == 'completed':
+				wake = self._download_progress_wake.get(download_id)
+				if wake is not None:
+					wake.set()
 				existing = self._download_registry.get(download_id)
 				if (
 					existing is not None
@@ -1255,13 +1261,38 @@ class DownloadsWatchdog(BaseWatchdog):
 			max_wait = 20  # seconds
 			start_time = asyncio.get_event_loop().time()
 			poll_interval = 0.005
+			wake_event = self._download_progress_wake.setdefault(download_id, asyncio.Event())
 
 			while asyncio.get_event_loop().time() - start_time < max_wait:
 				existing = self._download_registry.get(download_id)
 				if existing is not None and existing.terminal:
 					return
 				try:
-					await asyncio.sleep(poll_interval)
+					if wake_event.is_set():
+						wake_event.clear()
+						await asyncio.sleep(0)
+					else:
+						sleep_task: asyncio.Task[Any] = asyncio.create_task(asyncio.sleep(poll_interval))
+						wake_task: asyncio.Task[Any] = asyncio.create_task(wake_event.wait())
+						try:
+							done, pending = await asyncio.wait(
+								(sleep_task, wake_task),
+								return_when=asyncio.FIRST_COMPLETED,
+							)
+							for task in pending:
+								task.cancel()
+							if pending:
+								await asyncio.gather(*list(pending), return_exceptions=True)
+							for task in done:
+								if task is sleep_task:
+									task.result()
+							if wake_event.is_set():
+								wake_event.clear()
+						except BaseException:
+							sleep_task.cancel()
+							wake_task.cancel()
+							await asyncio.gather(sleep_task, wake_task, return_exceptions=True)
+							raise
 				except asyncio.CancelledError:
 					self._download_registry.cancel(download_id, detail='download polling cancelled')
 					raise
@@ -1377,6 +1408,7 @@ class DownloadsWatchdog(BaseWatchdog):
 			)
 			self.logger.warning(f'[DownloadsWatchdog] Download did not complete within {max_wait} seconds')
 		finally:
+			self._download_progress_wake.pop(download_id, None)
 			remaining = self._polling_names.get(family, 1) - 1
 			if remaining <= 0:
 				self._polling_names.pop(family, None)
@@ -1872,6 +1904,19 @@ class DownloadsWatchdog(BaseWatchdog):
 		self.logger.debug(f'[DownloadsWatchdog] Checking if target {target_id} is PDF viewer...')
 
 		try:
+			if url:
+				cached_mime = self._pdf_document_mime.get((str(target_id), url), '')
+				if self._is_definitive_non_pdf_mime(cached_mime):
+					snapshot = self._pdf_snapshot(
+						PdfDetectionPhase.NOT_PDF,
+						url=url,
+						started_at=started_at,
+						finished_at=time.time(),
+						detail=f'observed non-PDF document mime {cached_mime}',
+					)
+					self._publish_pdf_detection(snapshot, serial)
+					return snapshot
+
 			cdp_client = self.browser_session.cdp_client
 			targets = await cdp_client.send.Target.getTargets()
 			target_info = next((t for t in targets['targetInfos'] if t['targetId'] == target_id), None)
