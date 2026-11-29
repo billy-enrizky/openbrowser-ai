@@ -211,6 +211,31 @@ def test_cli_entry_executes_warm_code_with_reset_before(socket_path):
     assert server.request.get("reset_before") is True
 
 
+def test_direct_cli_module_accepts_reset_before(socket_path):
+    server = OneShotServer({"id": 1, "success": True, "output": "direct-reset", "error": None})
+    server.start(socket_path)
+    result = subprocess.run(
+        [sys.executable, "-m", "openbrowser.cli", "-c", "print(1)", "--reset-before"],
+        check=False,
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(ROOT / "src"),
+            "OPENBROWSER_SOCKET": str(socket_path),
+            "OPENBROWSER_SETUP_LOGGING": "false",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    server.join()
+
+    assert result.returncode == 0, result.stderr
+    assert "direct-reset" in result.stdout
+    assert server.request is not None
+    assert server.request.get("reset_before") is True
+
+
 def test_cli_entry_executes_warm_code_without_loading_full_cli(socket_path):
     server = OneShotServer({"id": 1, "success": True, "output": "thin-path", "error": None})
     server.start(socket_path)
