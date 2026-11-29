@@ -320,9 +320,10 @@ def test_product_telemetry_defers_posthog_import_until_flush(monkeypatch):
     """Initializing ProductTelemetry with telemetry enabled must not eagerly import posthog."""
     from openbrowser.telemetry.service import ProductTelemetry
 
-    closure_cells = getattr(ProductTelemetry, "__closure__", None) or ()
-    if closure_cells and isinstance(closure_cells[0].cell_contents, list):
-        closure_cells[0].cell_contents[0] = None
+    closure_cells = ProductTelemetry.__closure__
+    assert closure_cells is not None
+    closure = dict(zip(ProductTelemetry.__code__.co_freevars, closure_cells, strict=True))
+    instance_cache = closure["instance"].cell_contents
     fake_posthog_client = MagicMock()
     fake_posthog_mod = SimpleNamespace(Posthog=MagicMock(return_value=fake_posthog_client))
 
@@ -334,20 +335,25 @@ def test_product_telemetry_defers_posthog_import_until_flush(monkeypatch):
     monkeypatch.delitem(sys.modules, "posthog", raising=False)
 
     with patch.dict(sys.modules, {"posthog": fake_posthog_mod}):
-        telemetry = ProductTelemetry()
-        # Posthog constructor must not have been called synchronously in __init__.
-        fake_posthog_mod.Posthog.assert_not_called()
-        assert telemetry._posthog_client is None
-        # flush() with no queued events also avoids importing posthog.
-        telemetry.flush()
-        fake_posthog_mod.Posthog.assert_not_called()
+        previous_instance = instance_cache[0]
+        instance_cache[0] = None
+        telemetry = None
+        try:
+            telemetry = ProductTelemetry()
+            # Posthog constructor must not have been called synchronously in __init__.
+            fake_posthog_mod.Posthog.assert_not_called()
+            assert telemetry._posthog_client is None
+            # flush() with no queued events also avoids importing posthog.
+            telemetry.flush()
+            fake_posthog_mod.Posthog.assert_not_called()
 
-        event = SimpleNamespace(name="test_event", properties={"k": "v"})
-        telemetry.capture(event)  # type: ignore[arg-type]
-        telemetry.flush()
-        fake_posthog_mod.Posthog.assert_called_once()
-        fake_posthog_client.capture.assert_called_once()
-        fake_posthog_client.flush.assert_called_once()
-
-    if closure_cells and isinstance(closure_cells[0].cell_contents, list):
-        closure_cells[0].cell_contents[0] = None
+            event = SimpleNamespace(name="test_event", properties={"k": "v"})
+            telemetry.capture(event)  # type: ignore[arg-type]
+            telemetry.flush()
+            fake_posthog_mod.Posthog.assert_called_once()
+            fake_posthog_client.capture.assert_called_once()
+            fake_posthog_client.flush.assert_called_once()
+        finally:
+            if telemetry is not None and telemetry._init_thread is not None and telemetry._init_thread.is_alive():
+                telemetry.flush()
+            instance_cache[0] = previous_instance
