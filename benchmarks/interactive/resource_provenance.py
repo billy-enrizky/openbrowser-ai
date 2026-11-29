@@ -14,6 +14,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -148,15 +149,31 @@ def application_digest(package_dir: Path) -> str:
 def _launcher_interpreter(content: bytes) -> str | None:
     try:
         source = content.decode("utf-8")
-        first_line = source.splitlines()[0]
-        if not first_line.startswith("#!") or ast.dump(ast.parse(source)) not in _ENTRY_TREES:
+        lines = source.splitlines()
+        first_line = lines[0]
+        if not first_line.startswith("#!"):
             return None
-        interpreter = first_line[2:].strip()
+        wrapped = first_line == "#!/bin/sh"
+        if wrapped:
+            if len(lines) < 4 or lines[2] != "' '''":
+                return None
+            arguments = shlex.split(lines[1])
+            if len(arguments) != 4 or arguments[0] != "exec" or arguments[2:] != ["$0", "$@"]:
+                return None
+            interpreter = arguments[1]
+            quoted = "'" + interpreter.replace("'", "'\"'\"'") + "'"
+            if lines[1] != f"'''exec' {quoted} \"$0\" \"$@\"":
+                return None
+            source = "\n".join(lines[3:])
+        else:
+            interpreter = first_line[2:].strip()
+        if ast.dump(ast.parse(source)) not in _ENTRY_TREES:
+            return None
         path = Path(interpreter)
         if (
             not path.is_absolute()
             or re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*)?", path.name) is None
-            or any(character.isspace() for character in interpreter)
+            or (not wrapped and any(character.isspace() for character in interpreter))
             or not path.is_file()
             or not os.access(path, os.X_OK)
         ):
