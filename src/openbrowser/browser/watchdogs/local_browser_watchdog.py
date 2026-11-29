@@ -888,7 +888,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			remaining = deadline - now
 			if remaining <= 0:
 				raise TimeoutError(f'Browser did not start within {timeout} seconds')
-			interval = 0.002 if (now - started) < 0.5 else 0.02
+			interval = 0.005 if (now - started) < 0.5 else 0.02
 			await asyncio.sleep(min(interval, remaining))
 
 	@staticmethod

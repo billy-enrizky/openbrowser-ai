@@ -111,7 +111,7 @@ async def test_incomplete_metadata_retries(discovery, payload):
     discovery.responses.extend([payload, {"webSocketDebuggerUrl": url}])
     assert await module.LocalBrowserWatchdog._wait_for_cdp_url(9222, timeout=5) == url
     assert discovery.calls == [(9222, 2.0), (9222, 2.0)]
-    assert discovery.sleeps == [0.002]
+    assert discovery.sleeps == [0.005]
 
 
 async def test_helper_failures_keep_retrying(discovery):
@@ -125,14 +125,14 @@ async def test_helper_failures_keep_retrying(discovery):
     )
     assert await module.LocalBrowserWatchdog._wait_for_cdp_url(9222, timeout=5) == url
     assert len(discovery.calls) == 3
-    assert discovery.sleeps == [0.002, 0.002]
+    assert discovery.sleeps == [0.005, 0.005]
 
 
 async def test_deadline_is_clamped_and_exhausted(discovery):
     with pytest.raises(TimeoutError, match=r"Browser did not start within 0\.005 seconds"):
         await module.LocalBrowserWatchdog._wait_for_cdp_url(9222, timeout=0.005)
-    assert discovery.calls == [(9222, 0.005), (9222, 0.003), (9222, 0.001)]
-    assert discovery.sleeps == [0.002, 0.002, 0.001]
+    assert discovery.calls == [(9222, 0.005)]
+    assert discovery.sleeps == [0.005]
 
 
 async def test_retry_sleep_is_clamped_to_remaining(discovery):
