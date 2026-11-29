@@ -338,7 +338,26 @@ def test_fast_mcp_auth_uses_selector_helpers_and_preserves_storage_export():
     assert "input_text(index=await find" in indexed._program("auth", "http://fixture.invalid", "/tmp/owned-state.json")
 
 
-def test_cli_auth_restarts_browser_through_official_reset(monkeypatch):
+def test_cli_invoke_appends_reset_before_flag(monkeypatch):
+    from benchmarks.interactive.adapters import openbrowser
+
+    arm = OpenBrowserArm(binary="/fake/openbrowser", fast_selectors=True)
+    commands = []
+
+    def record(command, **kwargs):
+        commands.append(command)
+        return 0, "", "", 0.0
+
+    monkeypatch.setattr(openbrowser, "run_process", record)
+    arm._invoke(_ctx(), "print(1)", 10, reset_before=False)
+    arm._invoke(_ctx(), "print(2)", 10, reset_before=True)
+    assert commands == [
+        ["/fake/openbrowser", "-c", "print(1)"],
+        ["/fake/openbrowser", "-c", "print(2)", "--reset-before"],
+    ]
+
+
+def test_cli_auth_restarts_browser_through_reset_before_execute(monkeypatch):
     from benchmarks.interactive.adapters import openbrowser
     from benchmarks.interactive.fixtures.server import ACCOUNT_SECRET
 
@@ -347,17 +366,15 @@ def test_cli_auth_restarts_browser_through_official_reset(monkeypatch):
     context.task = "auth"
     events = []
 
-    def invoke(ctx, code, timeout):
+    def invoke(ctx, code, timeout, *, reset_before=False):
         stage = "login" if "#username" in code else "account"
-        events.append(stage)
+        events.append((stage, reset_before))
         arm._result.stdout += json.dumps({"secret": ACCOUNT_SECRET}) + "\n"
         arm._result.process_starts += 1
         arm._result.tool_calls += 1
 
     def control(command, **kwargs):
-        assert command == ["/fake/openbrowser", "daemon", "reset", "--prewarm"]
-        events.append("reset")
-        return 0, '{"browser":{"phase":"stopped"}}', "", 0.0
+        raise AssertionError(f"auth must not launch a separate control process: {command}")
 
     def forbidden_stop(ctx):
         raise AssertionError("auth restarted the whole daemon")
@@ -369,10 +386,10 @@ def test_cli_auth_restarts_browser_through_official_reset(monkeypatch):
     monkeypatch.setattr(openbrowser, "verify_mock_keychain", lambda *args, **kwargs: True)
     result = arm.run(context, cleanup=False)
     assert result.ok is True, result.error
-    assert events == ["login", "reset", "account"]
+    assert events == [("login", False), ("account", True)]
     assert result.reported["secret"] == ACCOUNT_SECRET
-    assert result.process_starts == 3
-    assert result.tool_calls == 3
+    assert result.process_starts == 2
+    assert result.tool_calls == 2
 
 
 @pytest.mark.parametrize(

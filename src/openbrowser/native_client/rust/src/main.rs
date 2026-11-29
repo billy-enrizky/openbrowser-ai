@@ -84,7 +84,7 @@ fn main() {
     let arguments: Vec<OsString> = env::args_os().collect();
     match classify(&arguments) {
         Mode::Delegate => delegate_or_exit(&arguments),
-        Mode::Fast(code) => match run_fast_request(&encode_request(&code), &arguments, true) {
+        Mode::Fast(code) => match run_fast_request(&encode_request(&code, false), &arguments, true) {
             Ok(output) => {
                 if !output.is_empty() {
                     println!("{output}");
@@ -92,6 +92,16 @@ fn main() {
             }
             Err(failure) => print_failure(&failure),
         },
+        Mode::FastResetThenExecute(code) => {
+            match run_fast_request(&encode_request(&code, true), &arguments, true) {
+                Ok(output) => {
+                    if !output.is_empty() {
+                        println!("{output}");
+                    }
+                }
+                Err(failure) => print_failure(&failure),
+            }
+        }
         Mode::FastReset => {
             match run_fast_request(&encode_reset_request(false), &arguments, false) {
                 Ok(output) => {
@@ -135,6 +145,7 @@ fn main() {
 
 enum Mode {
     Fast(String),
+    FastResetThenExecute(String),
     FastReset,
     FastResetPrewarm,
     FastStop,
@@ -149,6 +160,13 @@ fn classify(arguments: &[OsString]) -> Mode {
         && arguments[3] == "--prewarm"
     {
         return Mode::FastResetPrewarm;
+    }
+    if arguments.len() == 4 && arguments[1] == "-c" && arguments[3] == "--reset-before" {
+        let code = match arguments[2].to_str() {
+            Some(code) if code != "-" && code != "--mcp" => code,
+            _ => return Mode::Delegate,
+        };
+        return Mode::FastResetThenExecute(code.to_string());
     }
     if arguments.len() != 3 {
         return Mode::Delegate;
@@ -571,10 +589,12 @@ fn try_bootstrap(socket: &Path) -> Option<std::os::unix::net::UnixStream> {
     }
 }
 
-fn encode_request(code: &str) -> Vec<u8> {
-    let mut bytes = json!({"id": 1, "action": "execute", "code": code})
-        .to_string()
-        .into_bytes();
+fn encode_request(code: &str, reset_before: bool) -> Vec<u8> {
+    let mut payload = json!({"id": 1, "action": "execute", "code": code});
+    if reset_before {
+        payload["reset_before"] = json!(true);
+    }
+    let mut bytes = payload.to_string().into_bytes();
     bytes.push(b'\n');
     bytes
 }
@@ -1028,5 +1048,21 @@ mod prewarm_tests {
     fn encode_reset_request_marks_prewarm() {
         let encoded = String::from_utf8(encode_reset_request(true)).unwrap();
         assert!(encoded.contains("\"prewarm\":true"));
+    }
+
+    #[test]
+    fn classify_reset_before_execute_is_fast() {
+        assert!(matches!(
+            classify(&args(&["openbrowser-ai", "-c", "print(1)", "--reset-before"])),
+            Mode::FastResetThenExecute(code) if code == "print(1)"
+        ));
+    }
+
+    #[test]
+    fn encode_request_marks_reset_before_only_when_requested() {
+        let plain = String::from_utf8(encode_request("print(1)", false)).unwrap();
+        let reset = String::from_utf8(encode_request("print(1)", true)).unwrap();
+        assert!(!plain.contains("reset_before"));
+        assert!(reset.contains("\"reset_before\":true"));
     }
 }
