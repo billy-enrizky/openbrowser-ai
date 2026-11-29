@@ -8,8 +8,7 @@ from collections.abc import Iterable
 from typing import Any, ClassVar
 
 from bubus import BaseEvent, EventBus
-from pydantic.fields import FieldInfo, ModelPrivateAttr
-from pydantic_core import PydanticUndefined
+from pydantic import BaseModel, ConfigDict, Field
 
 from openbrowser.browser.focus import FocusChangeReason, FocusTargetError, FocusTransitionBudget
 from openbrowser.browser.navigation import NavigationError
@@ -17,7 +16,6 @@ from openbrowser.browser.session import BrowserSession
 
 _CACHED_EVENT_CLASSES_KEY: tuple[int, tuple[str, ...]] | None = None
 _CACHED_EVENT_CLASSES: dict[str, type[BaseEvent[Any]]] | None = None
-_MISSING = object()
 
 
 def _get_event_classes() -> dict[str, type[BaseEvent[Any]]]:
@@ -35,7 +33,7 @@ def _get_event_classes() -> dict[str, type[BaseEvent[Any]]]:
 	return _CACHED_EVENT_CLASSES
 
 
-class BaseWatchdog:
+class BaseWatchdog(BaseModel):
 	"""Base class for all browser watchdogs.
 
 	Watchdogs monitor browser state and emit events based on changes.
@@ -44,111 +42,22 @@ class BaseWatchdog:
 	Handler methods should be named: on_EventTypeName(self, event: EventTypeName)
 	"""
 
+	model_config = ConfigDict(
+		arbitrary_types_allowed=True,
+		extra='forbid',
+		validate_assignment=False,
+		revalidate_instances='never',
+		defer_build=True,
+	)
+
 	# Class variables to statically define the list of events relevant to each watchdog
 	# (not enforced, just to make it easier to understand the code and debug watchdogs at runtime)
 	LISTENS_TO: ClassVar[list[type[BaseEvent[Any]]]] = []  # Events this watchdog listens to
 	EMITS: ClassVar[list[type[BaseEvent[Any]]]] = []  # Events this watchdog emits
 
 	# Core dependencies
-	event_bus: EventBus
-	browser_session: BrowserSession
-
-	# Precomputed per-subclass descriptors: public fields and private attrs
-	_public_fields: ClassVar[dict[str, tuple[Any, Any]]] = {
-		'event_bus': (_MISSING, None),
-		'browser_session': (_MISSING, None),
-	}
-	_private_attrs: ClassVar[dict[str, tuple[Any, Any]]] = {}
-
-	def __init_subclass__(cls, **kwargs: Any) -> None:
-		super().__init_subclass__(**kwargs)
-		public: dict[str, tuple[Any, Any]] = {}
-		private: dict[str, tuple[Any, Any]] = {}
-		for base in reversed(cls.__mro__):
-			if base is object:
-				continue
-			if base is BaseWatchdog:
-				public['event_bus'] = (_MISSING, None)
-				public['browser_session'] = (_MISSING, None)
-				continue
-			ns = base.__dict__
-			annotations = ns.get('__annotations__', {})
-			for name, value in list(ns.items()):
-				if isinstance(value, ModelPrivateAttr):
-					default = _MISSING if value.default is PydanticUndefined else value.default
-					factory = value.default_factory
-					private[name] = (default, factory)
-				elif isinstance(value, FieldInfo):
-					default = _MISSING if value.default is PydanticUndefined else value.default
-					factory = value.default_factory
-					public[name] = (default, factory)
-			for name in annotations:
-				if name in ('LISTENS_TO', 'EMITS') or name.startswith('__'):
-					continue
-				if name in private or name in public:
-					continue
-				if name in ns:
-					val = ns[name]
-					if callable(val) or isinstance(val, (classmethod, staticmethod, property)):
-						continue
-					if name.startswith('_'):
-						private[name] = (val, None)
-					else:
-						public[name] = (val, None)
-				elif not name.startswith('_'):
-					public[name] = (_MISSING, None)
-		cls._public_fields = public
-		cls._private_attrs = private
-
-	def __init__(self, **data: Any) -> None:
-		allowed = self._public_fields
-		for key in data:
-			if key not in allowed:
-				raise ValueError(f'{type(self).__name__} got unexpected field {key!r}')
-		for name, (default, factory) in allowed.items():
-			if name in data:
-				setattr(self, name, data[name])
-			elif factory is not None:
-				setattr(self, name, factory())
-			elif default is not _MISSING:
-				setattr(self, name, default)
-			else:
-				raise ValueError(f'{type(self).__name__} missing required field {name!r}')
-		self._init_private_attrs()
-		post_init = getattr(self, 'model_post_init', None)
-		if callable(post_init):
-			post_init(None)
-
-	def _init_private_attrs(self) -> None:
-		for name, (default, factory) in self._private_attrs.items():
-			if factory is not None:
-				object.__setattr__(self, name, factory())
-			elif default is not _MISSING:
-				object.__setattr__(self, name, default)
-			else:
-				object.__setattr__(self, name, None)
-
-	@classmethod
-	def model_rebuild(cls, **_kwargs: Any) -> bool:
-		"""No-op compatibility hook replacing Pydantic BaseModel.model_rebuild."""
-		return True
-
-	@classmethod
-	def model_construct(cls, _fields_set: set[str] | None = None, **values: Any) -> Any:
-		"""Construct a watchdog instance bypassing validation (compatible with Pydantic model_construct)."""
-		inst = cls.__new__(cls)
-		for name, (default, factory) in cls._public_fields.items():
-			if name in values:
-				object.__setattr__(inst, name, values[name])
-			elif factory is not None:
-				object.__setattr__(inst, name, factory())
-			elif default is not _MISSING:
-				object.__setattr__(inst, name, default)
-		for key, val in values.items():
-			if key not in cls._public_fields:
-				object.__setattr__(inst, key, val)
-		inst._init_private_attrs()
-		return inst
+	event_bus: EventBus = Field()
+	browser_session: BrowserSession = Field()
 
 	@property
 	def logger(self):
