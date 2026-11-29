@@ -163,6 +163,12 @@ def _inspect_wheel(wheel: Path, expected_package: Path) -> dict[str, object]:
             member_names = archive.namelist()
             if len(member_names) != len(set(member_names)):
                 raise VerifierError("wheel_member_duplicate")
+            if any(
+                name == "openbrowser/native_client/rust/target"
+                or name.startswith("openbrowser/native_client/rust/target/")
+                for name in member_names
+            ):
+                raise VerifierError("package_build_artifact")
             infos = {name: archive.getinfo(name) for name in member_names}
             files = {name: archive.read(name) for name in member_names}
     except (OSError, zipfile.BadZipFile, KeyError):
