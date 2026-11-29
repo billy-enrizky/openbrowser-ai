@@ -500,6 +500,8 @@ def create_namespace(
 		await namespace['navigate'](url='https://google.com')
 		result = await namespace['evaluate']('document.title')
 	"""
+	if tools is None and 'CodeAgentTools' in globals():
+		tools = globals()['CodeAgentTools']()
 	lazy_tools_state: dict[str, Any] = {'tools': tools}
 
 	def _get_or_create_tools() -> Any:
