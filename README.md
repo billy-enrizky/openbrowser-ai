@@ -675,23 +675,27 @@ Measured candidate: `2d6205f76` composed with `456a4b109` (measured wheel `dev25
 | modal | 536.3 | 605.2 | 496.9 | 166.8 | 166.6 | 527.4 | 442.2 |
 | download | 524.4 | 477.2 | 473.8 | 163.6 | 157.8 | 512.2 | 432.7 |
 | tabs | 548.2 | 487.0 | 492.2 | 176.6 | 162.8 | 529.0 | 450.2 |
-| auth | 541.8 | 599.7 | 486.4 | 168.3 | 168.7 | 533.2 | 449.9 |
+| auth | 541.8 | 599.7 (N=4) | 486.4 | 168.3 | 168.7 | 533.2 | 449.9 |
+
+The cold auth resource cell uses N=4 for browser-use because its fifth sample is an environmental unknown; it is marked inline and excluded from complete-N5 counts.
 
 ### 13.3. Fastest-cell counts
 
-For each task and metric, the lowest value among all seven interfaces earns one count. Ties count for every tied interface.
+For each task and metric, the lowest value among all seven interfaces earns one count. Ties count for every tied interface. Time uses all nine tasks. Resource counts use the eight tasks whose resource cells are complete for all seven interfaces; cold auth is excluded.
 
-| Interface | Time median (of 9) | Time p95 (of 9) | RSS median (of 9) | Footprint median (of 9) | CPU median (of 9) |
+| Interface | Time median (of 9) | Time p95 (of 9) | RSS median (of 8) | Footprint median (of 8) | CPU median (of 8) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | agent-browser CLI | 0 | 0 | 0 | 0 | 0 |
 | browser-use CLI | 0 | 0 | 0 | 0 | 0 |
 | Chrome DevTools MCP | 0 | 0 | 0 | 0 | 0 |
-| OpenBrowser CLI | 5 | 5 | 2 | 1 | 1 |
-| OpenBrowser MCP | 4 | 4 | 7 | 8 | 8 |
+| OpenBrowser CLI | 5 | 5 | 1 | 0 | 1 |
+| OpenBrowser MCP | 4 | 4 | 7 | 8 | 7 |
 | Playwright CLI | 0 | 0 | 0 | 0 | 0 |
 | Playwright MCP | 0 | 0 | 0 | 0 | 0 |
 
-Two of 450 time pairs remain: cold auth OpenBrowser MCP 1173.228 ms against Playwright MCP 1148.434 ms (+24.794 ms), and warm download OpenBrowser CLI 375.950 ms against Playwright MCP 368.017 ms (+7.933 ms). Every cold and warm time median and p95 is lower for both OpenBrowser interfaces. RSS and footprint are lower in 88 of 88 complete N5 comparisons for both OpenBrowser interfaces, with 448 wins plus 2 unknown of 450 pairs for each metric. The two remaining comparisons are the browser-use auth cell at N=4; its observed medians are also lower (RSS 570.875 and 569.281 against 1269.109 MiB; footprint 168.695 and 168.304 against 599.695 MiB) but are excluded from complete-N5 wins. CPU is lower in 88 of 88 complete N5 medians and 87 of 88 complete N5 p95s, with 446 wins, 2 losses, and 2 unknown of 450 pairs; the observed N4 medians are also lower (1.596 and 1.685 against 2.844 s), and the cold wizard and cold download exceptions are listed in the comparison page. The cold-resource lane was retried as whole lanes only; attempts 1 and 2 are retained with their unknowns.
+Two of 450 time pairs remain: cold auth OpenBrowser MCP 1173.228 ms against Playwright MCP 1148.434 ms (+24.794 ms), and warm download OpenBrowser CLI 375.950 ms against Playwright MCP 368.017 ms (+7.933 ms). Every cold and warm time median and p95 is lower for both OpenBrowser interfaces. RSS and footprint are lower in 88 of 88 complete N5 comparisons for both OpenBrowser interfaces, with 448 wins plus 2 unknown of 450 pairs for each metric. The two remaining comparisons are the browser-use auth cell at N=4; its observed medians are also lower but are excluded from complete-N5 wins. CPU is lower in 88 of 88 complete N5 medians and 87 of 88 complete N5 p95s, with 446 wins, 2 losses, and 2 unknown of 450 pairs.
+
+Declared cold-resource selection rule: publish the first attempt with all 175 rows eligible. No attempt met that rule: attempts 1 and 2 aborted with environmental unknowns, and attempt 3 recorded 175 rows with 174 eligible and one browser-use unknown. Attempt 3 is therefore published as a non-conforming complete lane with the unmet rule, both rejected attempts, and the unknown kept visible. The continuation controller also raised a finalization FileExistsError on its host-after file after all three lanes had finished; it does not alter lane outputs and is retained in provenance.
 
 Full tables, method, and limits: [docs.openbrowser.me/comparison](https://docs.openbrowser.me/comparison). Raw results: `benchmarks/interactive/results`.
 

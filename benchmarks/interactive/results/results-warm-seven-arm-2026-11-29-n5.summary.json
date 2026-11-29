@@ -2,7 +2,7 @@
   "environment": {
     "methodology": "native-session-readiness-v4",
     "methodology_label": "Warm-session readiness",
-    "cold_results": "/Users/billy/.codex/benchmark-evidence/openbrowser/playwright-expansion/candidate-seven-arm-dev253-20261129T034433Z/cold-latency.jsonl",
+    "cold_results": "cold-latency.jsonl",
     "tasks": [
       "wizard",
       "modal",

@@ -173,19 +173,21 @@ Deterministic local benchmark across seven interfaces: agent-browser CLI, browse
 
 Measured candidate: `2d6205f76` composed with `456a4b109` (measured wheel `dev253+g2d6205f76`, SHA256 `17262e45372b6f16458ee734ec4e75d5e13fba4550e19a60f05453100c065de5`; release wheel `dev254+g00c31f26b`, SHA256 `84f45f5abef7833ac9f8be94e7eda3eafd117825f7133ecdf46c09bae0aca035`, with byte-identical package payload). One declared cohort, four lanes, 630 planned observations.
 
-Fastest-cell counts, one count per lowest task and metric among all seven interfaces:
+Fastest-cell counts, one count per lowest task and metric among all seven interfaces. Time uses all nine tasks. Resource counts use the eight tasks whose resource cells are complete for all seven interfaces; cold auth is excluded because one browser-use sample is unknown.
 
-| Interface | Time median (of 9) | Time p95 (of 9) | RSS median (of 9) | Footprint median (of 9) | CPU median (of 9) |
+| Interface | Time median (of 9) | Time p95 (of 9) | RSS median (of 8) | Footprint median (of 8) | CPU median (of 8) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | agent-browser CLI | 0 | 0 | 0 | 0 | 0 |
 | browser-use CLI | 0 | 0 | 0 | 0 | 0 |
 | Chrome DevTools MCP | 0 | 0 | 0 | 0 | 0 |
-| OpenBrowser CLI | 5 | 5 | 2 | 1 | 1 |
-| OpenBrowser MCP | 4 | 4 | 7 | 8 | 8 |
+| OpenBrowser CLI | 5 | 5 | 1 | 0 | 1 |
+| OpenBrowser MCP | 4 | 4 | 7 | 8 | 7 |
 | Playwright CLI | 0 | 0 | 0 | 0 | 0 |
 | Playwright MCP | 0 | 0 | 0 | 0 | 0 |
 
 Two of 450 time pairs remain: cold auth OpenBrowser MCP 1173.228 ms against Playwright MCP 1148.434 ms (+24.794 ms), and warm download OpenBrowser CLI 375.950 ms against Playwright MCP 368.017 ms (+7.933 ms). Every cold and warm time median and p95 is lower for both OpenBrowser interfaces. RSS and footprint are lower in 88 of 88 complete N5 comparisons for both OpenBrowser interfaces, with 448 wins plus 2 unknown of 450 pairs for each metric. The two remaining comparisons are the browser-use auth cell at N=4, whose observed medians are also lower but are excluded from complete-N5 wins. CPU is lower in 88 of 88 complete N5 medians and 87 of 88 complete N5 p95s, with 446 wins, 2 losses, and 2 unknown of 450 pairs.
+
+Declared cold-resource selection rule: publish the first attempt with all 175 rows eligible. No attempt met that rule: attempts 1 and 2 aborted with environmental unknowns, and attempt 3 recorded 175 rows with 174 eligible and one browser-use unknown. Attempt 3 is therefore published as a non-conforming complete lane with the unmet rule, both rejected attempts, and the unknown kept visible. The continuation controller also raised a finalization FileExistsError on its host-after file after all three lanes had finished; it does not alter lane outputs and is retained in provenance.
 
 Full tables, method, and limits: [docs.openbrowser.me/comparison](https://docs.openbrowser.me/comparison).
 

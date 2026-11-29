@@ -44,7 +44,7 @@ server-side oracle.
 
 ## 2. Current results, 2026-11-29, rotated N=5
 
-Seven interfaces run in both lanes: OpenBrowser MCP, OpenBrowser CLI, Chrome DevTools MCP, agent-browser CLI, browser-use CLI, Playwright MCP, and Playwright CLI. Every cell has N=5, and the arm order rotates between samples. One machine and one pinned browser serve every arm: Chrome for Testing `159.0.8154.6`, revision 1255. Measured OpenBrowser source `2d6205f76` composed with `456a4b109`, wheel `dev253+g2d6205f76`; the release wheel `dev254+g00c31f26b` has a byte-identical package payload.
+Seven interfaces run in both lanes: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. Every cell records five samples; the one browser-use auth resource cell uses four and is marked inline. The arm order rotates between samples. One machine and one pinned browser serve every arm: Chrome for Testing `159.0.8154.6`, revision 1255. Measured OpenBrowser source `2d6205f76` composed with `456a4b109`, wheel `dev253+g2d6205f76`; the release wheel `dev254+g00c31f26b` has a byte-identical package payload.
 
 ### 2.1. Cold interactive
 
@@ -52,15 +52,15 @@ Cold means a fresh process tree, daemon or server, and browser for every task. A
 
 Latency (ms) ↓ **Lower is better**. Each cell is median / p95. N=5, so p95 equals the slowest observation.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| wizard | 595.684 / 885.808 | 525.295 / 566.177 | 4213.994 / 4313.442 | 1639.251 / 2039.583 | 1182.062 / 1245.820 | 926.295 / 989.761 | 1726.639 / 1882.981 |
-| modal | 728.180 / 823.843 | 666.454 / 710.031 | 3459.483 / 3588.904 | 2107.155 / 2153.447 | 1259.555 / 1967.284 | 882.554 / 982.057 | 1717.658 / 1895.406 |
-| download | 855.480 / 944.426 | 785.109 / 792.435 | 1512.914 / 1582.754 | 1544.959 / 1582.098 | 1134.150 / 1175.177 | 961.228 / 968.458 | 1739.751 / 1829.191 |
-| tabs | 649.379 / 703.303 | 530.000 / 571.589 | 2140.269 / 2192.668 | 1563.359 / 2240.913 | 780.808 / 819.711 | 689.139 / 737.950 | 1476.017 / 2074.028 |
-| auth | 1021.856 / 1173.228 | 998.869 / 1082.564 | 3535.779 / 3587.283 | 2449.823 / 2699.763 | 2436.275 / 2482.159 | 1104.571 / 1238.088 | 3104.848 / 3910.062 |
+| wizard | 1639.251 / 2039.583 | 1182.062 / 1245.820 | 4213.994 / 4313.442 | 525.295 / 566.177 | 595.684 / 885.808 | 1726.639 / 1882.981 | 926.295 / 989.761 |
+| modal | 2107.155 / 2153.447 | 1259.555 / 1967.284 | 3459.483 / 3588.904 | 666.454 / 710.031 | 728.180 / 823.843 | 1717.658 / 1895.406 | 882.554 / 982.057 |
+| download | 1544.959 / 1582.098 | 1134.150 / 1175.177 | 1512.914 / 1582.754 | 785.109 / 792.435 | 855.480 / 944.426 | 1739.751 / 1829.191 | 961.228 / 968.458 |
+| tabs | 1563.359 / 2240.913 | 780.808 / 819.711 | 2140.269 / 2192.668 | 530.000 / 571.589 | 649.379 / 703.303 | 1476.017 / 2074.028 | 689.139 / 737.950 |
+| auth | 2449.823 / 2699.763 | 2436.275 / 2482.159 | 3535.779 / 3587.283 | 998.869 / 1082.564 | 1021.856 / 1173.228 | 3104.848 / 3910.062 | 1104.571 / 1238.088 |
 
-Against the two Playwright surfaces, OpenBrowser wins 99 of 100 cold pairs, 20 of 20 median groups, and 20 of 20 p95 groups. Across the five non-OpenBrowser interfaces, OpenBrowser wins 90 of 90 median groups and 90 of 90 p95 groups, and 448 of 450 time pairs. The single retained cold time pair loss is cold `auth`: OpenBrowser MCP 1173.228 ms against Playwright MCP 1148.434 ms (+24.794 ms) on one of five samples.
+Across the five non-OpenBrowser interfaces, OpenBrowser wins 90 of 90 median groups and 90 of 90 p95 groups, and 448 of 450 time pairs. The single retained cold time pair loss is cold `auth`: OpenBrowser MCP 1173.228 ms against Playwright MCP 1148.434 ms (+24.794 ms) on one of five samples.
 
 Raw evidence:
 
@@ -75,14 +75,14 @@ Warm-session readiness keeps each arm started once and gives every task a fresh 
 
 Latency (ms) ↓ **Lower is better**. Each cell is median / p95.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| wizard | 53.542 / 68.288 | 93.219 / 95.133 | 3492.562 / 3514.500 | 444.669 / 467.754 | 567.025 / 843.629 | 360.921 / 379.363 | 563.321 / 574.075 |
-| modal | 203.294 / 211.520 | 238.073 / 250.181 | 2742.065 / 2766.026 | 1157.847 / 1190.892 | 840.946 / 1387.289 | 287.018 / 295.072 | 495.212 / 524.908 |
-| download | 336.445 / 350.184 | 366.278 / 375.950 | 779.124 / 780.099 | 411.919 / 414.084 | 591.114 / 687.789 | 371.001 / 385.410 | 566.558 / 568.131 |
-| tabs | 80.502 / 90.793 | 116.921 / 124.744 | 1484.343 / 1488.166 | 372.067 / 391.086 | 233.882 / 308.265 | 126.747 / 131.695 | 314.533 / 362.937 |
+| wizard | 444.669 / 467.754 | 567.025 / 843.629 | 3492.562 / 3514.500 | 93.219 / 95.133 | 53.542 / 68.288 | 563.321 / 574.075 | 360.921 / 379.363 |
+| modal | 1157.847 / 1190.892 | 840.946 / 1387.289 | 2742.065 / 2766.026 | 238.073 / 250.181 | 203.294 / 211.520 | 495.212 / 524.908 | 287.018 / 295.072 |
+| download | 411.919 / 414.084 | 591.114 / 687.789 | 779.124 / 780.099 | 366.278 / 375.950 | 336.445 / 350.184 | 566.558 / 568.131 | 371.001 / 385.410 |
+| tabs | 372.067 / 391.086 | 233.882 / 308.265 | 1484.343 / 1488.166 | 116.921 / 124.744 | 80.502 / 90.793 | 314.533 / 362.937 | 126.747 / 131.695 |
 
-Against the two Playwright surfaces, OpenBrowser wins 79 of 80 warm pairs, 16 of 16 median groups, and 16 of 16 p95 groups. The single retained warm time pair loss is warm `download`: OpenBrowser CLI 375.950 ms against Playwright MCP 368.017 ms (+7.933 ms) on one of five samples, inside Chrome's shared click-to-download initiation window.
+The single retained warm time pair loss is warm `download`: OpenBrowser CLI 375.950 ms against Playwright MCP 368.017 ms (+7.933 ms) on one of five samples, inside Chrome's shared click-to-download initiation window. Warm time medians and p95s are lower for both OpenBrowser interfaces in all 40 warm groups.
 
 Raw data and method provenance:
 
@@ -98,68 +98,70 @@ The timer runs from the start of `arm.run` to its return. Cleanup runs once afte
 
 Memory and CPU: **Lower is better** ↓.
 
-The cold lane records 175 observations, five tasks by seven interfaces by five samples. The warm lane records 140 observations, four tasks by seven interfaces by five samples. Every OpenBrowser resource row is eligible in both lanes. One browser-use auth cold sample is an environmental unknown: its own child process denied memory reads at capture time, so that cell uses N=4. The launcher binding and application bytes were unchanged before and after each lane. The cold-resource lane was retried as whole lanes only; attempts 1 and 2 are retained with their unknowns.
+The cold lane records 175 observations, five tasks by seven interfaces by five samples. The warm lane records 140 observations, four tasks by seven interfaces by five samples. Every OpenBrowser resource row is eligible in both lanes. One browser-use auth cold sample is an environmental unknown: its own child process denied memory reads at capture time, so that cell uses N=4 and is marked inline. The launcher binding and application bytes were unchanged before and after each lane.
+
+Declared cold-resource selection rule: publish the first attempt with all 175 rows eligible. No attempt met that rule. Attempts 1 and 2 aborted with environmental unknowns; attempt 3 recorded 175 rows with 174 eligible and one browser-use auth unknown, so it is published as a non-conforming complete lane with the unmet rule and both rejected attempts retained. The continuation controller raised a finalization FileExistsError on its host-after file after the three lanes finished; it does not alter lane outputs and stays in provenance.
 
 Cold browser child physical footprint (MiB) ↓ **Lower is better**.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| wizard | 170.9 | 176.3 | 495.5 | 549.1 | 604.8 | 467.3 | 548.2 |
-| modal | 166.6 | 166.8 | 496.9 | 536.3 | 605.2 | 442.2 | 527.4 |
-| download | 157.8 | 163.6 | 473.8 | 524.4 | 477.2 | 432.7 | 512.2 |
-| tabs | 162.8 | 176.6 | 492.2 | 548.2 | 487.0 | 450.2 | 529.0 |
-| auth | 168.7 | 168.3 | 486.4 | 541.8 | 599.7 | 449.9 | 533.2 |
+| wizard | 549.1 | 604.8 | 495.5 | 176.3 | 170.9 | 548.2 | 467.3 |
+| modal | 536.3 | 605.2 | 496.9 | 166.8 | 166.6 | 527.4 | 442.2 |
+| download | 524.4 | 477.2 | 473.8 | 163.6 | 157.8 | 512.2 | 432.7 |
+| tabs | 548.2 | 487.0 | 492.2 | 176.6 | 162.8 | 529.0 | 450.2 |
+| auth | 541.8 | 599.7 (N=4) | 486.4 | 168.3 | 168.7 | 533.2 | 449.9 |
 
 Cold native child-tree RSS (MiB) ↓ **Lower is better**. This is the memory score. The benchmark worker, controller, and fixture server are outside the score.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| wizard | 570.2 | 583.3 | 854.7 | 1288.2 | 1279.2 | 806.8 | 920.0 |
-| modal | 565.3 | 565.8 | 863.2 | 1298.6 | 1275.6 | 788.9 | 902.4 |
-| download | 553.4 | 569.0 | 832.9 | 1274.3 | 1057.6 | 772.5 | 875.8 |
-| tabs | 566.5 | 586.9 | 852.7 | 1284.5 | 1023.4 | 792.6 | 896.8 |
-| auth | 570.9 | 569.3 | 848.6 | 1298.1 | 1269.1 | 802.2 | 920.3 |
+| wizard | 1288.2 | 1279.2 | 854.7 | 583.3 | 570.2 | 920.0 | 806.8 |
+| modal | 1298.6 | 1275.6 | 863.2 | 565.8 | 565.3 | 902.4 | 788.9 |
+| download | 1274.3 | 1057.6 | 832.9 | 569.0 | 553.4 | 875.8 | 772.5 |
+| tabs | 1284.5 | 1023.4 | 852.7 | 586.9 | 566.5 | 896.8 | 792.6 |
+| auth | 1298.1 | 1269.1 (N=4) | 848.6 | 569.3 | 570.9 | 920.3 | 802.2 |
 
 Cold sampled native child CPU time (seconds) ↓ **Lower is better**. This is a sampled lower bound. The benchmark worker, controller, and fixture server are outside the score.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| wizard | 0.972 | 0.999 | 1.905 | 1.763 | 1.772 | 1.251 | 2.029 |
-| modal | 0.893 | 1.018 | 1.736 | 1.597 | 1.631 | 1.113 | 1.891 |
-| download | 0.930 | 0.935 | 1.478 | 1.544 | 1.352 | 1.060 | 1.839 |
-| tabs | 0.949 | 1.026 | 1.674 | 1.736 | 1.383 | 1.132 | 1.945 |
-| auth | 1.596 | 1.685 | 2.687 | 2.904 | 2.844 | 1.852 | 3.706 |
+| wizard | 1.763 | 1.772 | 1.905 | 0.999 | 0.972 | 2.029 | 1.251 |
+| modal | 1.597 | 1.631 | 1.736 | 1.018 | 0.893 | 1.891 | 1.113 |
+| download | 1.544 | 1.352 | 1.478 | 0.935 | 0.930 | 1.839 | 1.060 |
+| tabs | 1.736 | 1.383 | 1.674 | 1.026 | 0.949 | 1.945 | 1.132 |
+| auth | 2.904 | 2.844 (N=4) | 2.687 | 1.685 | 1.596 | 3.706 | 1.852 |
 
 Warm browser child physical footprint (MiB) ↓ **Lower is better**.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| wizard | 172.4 | 173.6 | 480.8 | 469.6 | 577.5 | 455.2 | 524.9 |
-| modal | 172.1 | 174.8 | 474.4 | 450.6 | 548.1 | 439.6 | 527.5 |
-| download | 170.3 | 173.1 | 465.4 | 447.4 | 532.9 | 439.6 | 485.3 |
-| tabs | 174.2 | 175.4 | 478.6 | 469.4 | 546.9 | 457.0 | 520.7 |
+| wizard | 469.6 | 577.5 | 480.8 | 173.6 | 172.4 | 524.9 | 455.2 |
+| modal | 450.6 | 548.1 | 474.4 | 174.8 | 172.1 | 527.5 | 439.6 |
+| download | 447.4 | 532.9 | 465.4 | 173.1 | 170.3 | 485.3 | 439.6 |
+| tabs | 469.4 | 546.9 | 478.6 | 175.4 | 174.2 | 520.7 | 457.0 |
 
 Warm native child-tree RSS (MiB) ↓ **Lower is better**. This is the memory score.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| wizard | 551.4 | 549.3 | 774.2 | 957.1 | 1208.3 | 744.0 | 858.0 |
-| modal | 547.6 | 554.9 | 729.4 | 901.0 | 1109.5 | 719.9 | 839.3 |
-| download | 542.9 | 543.6 | 721.3 | 890.9 | 1063.5 | 721.6 | 832.7 |
-| tabs | 544.2 | 544.7 | 734.5 | 886.0 | 1100.7 | 725.8 | 826.8 |
+| wizard | 957.1 | 1208.3 | 774.2 | 549.3 | 551.4 | 858.0 | 744.0 |
+| modal | 901.0 | 1109.5 | 729.4 | 554.9 | 547.6 | 839.3 | 719.9 |
+| download | 890.9 | 1063.5 | 721.3 | 543.6 | 542.9 | 832.7 | 721.6 |
+| tabs | 886.0 | 1100.7 | 734.5 | 544.7 | 544.2 | 826.8 | 725.8 |
 
 Warm observed task CPU delta (seconds) ↓ **Lower is better**. This is a sampled lower bound.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| wizard | 0.125 | 0.122 | 0.443 | 0.252 | 0.404 | 0.268 | 0.442 |
-| modal | 0.071 | 0.071 | 0.179 | 0.117 | 0.256 | 0.118 | 0.297 |
-| download | 0.054 | 0.058 | 0.097 | 0.073 | 0.200 | 0.079 | 0.253 |
-| tabs | 0.107 | 0.118 | 0.220 | 0.189 | 0.302 | 0.181 | 0.350 |
+| wizard | 0.252 | 0.404 | 0.443 | 0.122 | 0.125 | 0.442 | 0.268 |
+| modal | 0.117 | 0.256 | 0.179 | 0.071 | 0.071 | 0.297 | 0.118 |
+| download | 0.073 | 0.200 | 0.097 | 0.058 | 0.054 | 0.253 | 0.079 |
+| tabs | 0.189 | 0.302 | 0.220 | 0.118 | 0.107 | 0.350 | 0.181 |
 
-Both OpenBrowser surfaces use less median RSS than each of the five other interfaces on every cold and warm task. RSS and footprint are lower in 88 of 88 complete N5 comparisons for both OpenBrowser interfaces, with 448 wins plus 2 unknown of 450 pairs for each metric. The two remaining comparisons are the browser-use auth cell at N=4; its observed medians are also lower (RSS 570.875 and 569.281 against 1269.109 MiB; footprint 168.695 and 168.304 against 599.695 MiB) but are excluded from complete-N5 wins. CPU is lower in 88 of 88 complete N5 medians and 87 of 88 complete N5 p95s, with 446 wins, 2 losses, and 2 unknown of 450 pairs; the observed N4 medians are also lower (1.596 and 1.685 against 2.844 s). The CPU exceptions are cold `wizard` and cold `download` against Playwright MCP: medians stay lower (0.972 s vs 1.251 s and 0.930 s vs 1.060 s), the `download` p95 is 1.214 s against 1.112 s, and both pairs are 4 of 5.
+Both OpenBrowser surfaces use less median RSS than each of the five other interfaces on every cold and warm task. RSS and footprint are lower in 88 of 88 complete N5 comparisons for both OpenBrowser interfaces, with 448 wins plus 2 unknown of 450 pairs for each metric. The two remaining comparisons are the browser-use auth cell at N=4; its observed medians are also lower (RSS 570.875 and 569.281 against 1269.109 MiB; footprint 168.695 and 168.304 against 599.695 MiB) but are excluded from complete-N5 wins. CPU is lower in 88 of 88 complete N5 medians and 87 of 88 complete N5 p95s, with 446 wins, 2 losses, and 2 unknown of 450 pairs; the observed N4 medians are also lower (1.596 and 1.685 against 2.844 s). The two CPU pair exceptions are cold `wizard` (4 of 5, median 0.972 s against 1.251 s) and cold `download` (4 of 5, median 0.930 s against 1.060 s, p95 1.214 s against 1.112 s).
 
-CPU charts: [cold](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-cold-cpu.png) and [warm](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-warm-cpu.png). Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.jsonl), [cold resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.summary.json), [warm resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-29-n5.jsonl), [warm resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-29-n5.summary.json). Retry attempts: [attempt 1](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.attempt1.jsonl), [attempt 2](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.attempt2.jsonl).
+CPU charts: [cold](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-cold-cpu.png) and [warm](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-warm-cpu.png). Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.jsonl), [cold resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.summary.json), [warm resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-29-n5.jsonl), [warm resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-29-n5.summary.json), [warm resource provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-29-n5.provenance.json). Retry attempts: [attempt 1](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.attempt1.jsonl), [attempt 2](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-29-n5.attempt2.jsonl).
 
 ### 3.1. WebMCP capability lane
 

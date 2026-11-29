@@ -115,7 +115,7 @@ MiB, lower is better. Includes shared pages.
 | modal | 1298.6 | 1275.6 | 863.2 | 565.8 | 565.3 | 902.4 | 788.9 |
 | download | 1274.3 | 1057.6 | 832.9 | 569.0 | 553.4 | 875.8 | 772.5 |
 | tabs | 1284.5 | 1023.4 | 852.7 | 586.9 | 566.5 | 896.8 | 792.6 |
-| auth | 1298.1 | 1269.1 | 848.6 | 569.3 | 570.9 | 920.3 | 802.2 |
+| auth | 1298.1 | 1269.1 (N=4) | 848.6 | 569.3 | 570.9 | 920.3 | 802.2 |
 
 ### 4.2. Cold footprint median
 
@@ -127,7 +127,7 @@ MiB, lower is better. Platform-specific physical footprint.
 | modal | 536.3 | 605.2 | 496.9 | 166.8 | 166.6 | 527.4 | 442.2 |
 | download | 524.4 | 477.2 | 473.8 | 163.6 | 157.8 | 512.2 | 432.7 |
 | tabs | 548.2 | 487.0 | 492.2 | 176.6 | 162.8 | 529.0 | 450.2 |
-| auth | 541.8 | 599.7 | 486.4 | 168.3 | 168.7 | 533.2 | 449.9 |
+| auth | 541.8 | 599.7 (N=4) | 486.4 | 168.3 | 168.7 | 533.2 | 449.9 |
 
 ### 4.3. Warm RSS median
 
@@ -163,7 +163,7 @@ Seconds, lower is better. Sampled lower bound over the native process tree.
 | modal | 1.597 | 1.631 | 1.736 | 1.018 | 0.893 | 1.891 | 1.113 |
 | download | 1.544 | 1.352 | 1.478 | 0.935 | 0.930 | 1.839 | 1.060 |
 | tabs | 1.736 | 1.383 | 1.674 | 1.026 | 0.949 | 1.945 | 1.132 |
-| auth | 2.904 | 2.844 | 2.687 | 1.685 | 1.596 | 3.706 | 1.852 |
+| auth | 2.904 | 2.844 (N=4) | 2.687 | 1.685 | 1.596 | 3.706 | 1.852 |
 
 ### 5.2. Warm CPU median
 
@@ -178,15 +178,15 @@ Seconds, lower is better.
 
 ## 6. Fastest-cell counts
 
-For each task and metric, the lowest value among all seven interfaces earns one count. Ties count for every tied interface. A blank cell is not possible here because every interface has a value for every task.
+For each task and metric, the lowest value among all seven interfaces earns one count. Ties count for every tied interface. Time uses all nine tasks. Resource counts use the eight tasks whose resource cells are complete for all seven interfaces; the cold auth resource cell is excluded because one browser-use sample is unknown.
 
-| Interface | Time median (of 9) | Time p95 (of 9) | RSS median (of 9) | Footprint median (of 9) | CPU median (of 9) |
+| Interface | Time median (of 9) | Time p95 (of 9) | RSS median (of 8) | Footprint median (of 8) | CPU median (of 8) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | agent-browser CLI | 0 | 0 | 0 | 0 | 0 |
 | browser-use CLI | 0 | 0 | 0 | 0 | 0 |
 | Chrome DevTools MCP | 0 | 0 | 0 | 0 | 0 |
-| OpenBrowser CLI | 5 | 5 | 2 | 1 | 1 |
-| OpenBrowser MCP | 4 | 4 | 7 | 8 | 8 |
+| OpenBrowser CLI | 5 | 5 | 1 | 0 | 1 |
+| OpenBrowser MCP | 4 | 4 | 7 | 8 | 7 |
 | Playwright CLI | 0 | 0 | 0 | 0 | 0 |
 | Playwright MCP | 0 | 0 | 0 | 0 | 0 |
 
@@ -207,9 +207,9 @@ Every cold and warm time median and p95 is lower for both OpenBrowser interfaces
 | Footprint | 90/90 observed (88 complete N5) | 90/90 observed (88 complete N5) | 448 wins + 2 unknown of 450 |
 | CPU | 90/90 observed (88 complete N5) | 89/90 observed (88 complete N5) | 446 wins + 2 losses + 2 unknown of 450 |
 
-One browser-use auth resource sample could not be read: its own child process denied memory reads at capture time, so that cell uses N=4. Every OpenBrowser resource row is eligible, and the unknown stays visible.
+One browser-use auth resource sample could not be read: its own child process denied memory reads at capture time, so that cell uses N=4 and is marked inline. Every OpenBrowser resource row is eligible, and the unknown stays visible.
 
-Two of the 90 comparisons per metric are N5-versus-N4: the browser-use auth cell uses four samples because one of its rows is the environmental unknown. The observed medians stay lower (RSS 570.875 and 569.281 against 1269.109 MiB; footprint 168.695 and 168.304 against 599.695 MiB; CPU 1.596 and 1.685 against 2.844 s), but those two comparisons are excluded from the complete-N5 counts. Pair totals read 448 wins plus 2 unknown for RSS and footprint, and 446 wins, 2 losses, and 2 unknown for CPU, out of 450.
+Two of the 90 comparisons per metric are N5-versus-N4: the browser-use auth cell uses four samples because one of its rows is the environmental unknown. That cell is marked N=4 in the tables and excluded from complete-N5 counts and from the resource fastest-cell rankings. The observed medians stay lower (RSS 570.875 and 569.281 against 1269.109 MiB; footprint 168.695 and 168.304 against 599.695 MiB; CPU 1.596 and 1.685 against 2.844 s), but those two comparisons are excluded from the complete-N5 counts. Pair totals read 448 wins plus 2 unknown for RSS and footprint, and 446 wins, 2 losses, and 2 unknown for CPU, out of 450.
 
 CPU pair exceptions against another interface:
 
@@ -238,4 +238,4 @@ Scraping, batch, HTTP memory, navigation, and WebMCP are separate cohorts with t
 - Host load is shared. Raw attempts remain in the evidence directory with their load conditions.
 - 2 of 450 time pairs remain above the other interface; every loss and unknown stays visible; no median-only completion claim.
 
-Cold-resource selection rule: every attempt is a fresh whole 175-row lane; no row is replaced individually; attempts 1 and 2 are retained with their unknowns; the published lane is the first attempt with all 175 rows recorded (174 eligible, one other-framework unknown).
+Declared cold-resource selection rule: publish the first attempt with all 175 rows eligible. No attempt met that rule. Attempts 1 and 2 aborted with environmental unknowns; attempt 3 recorded 175 rows with 174 eligible and one other-framework unknown, so it is published as a non-conforming complete lane with the unmet rule and both rejected attempts retained. The continuation controller raised a finalization FileExistsError on its host-after file after the three lanes finished; it does not alter lane outputs and stays in provenance.
