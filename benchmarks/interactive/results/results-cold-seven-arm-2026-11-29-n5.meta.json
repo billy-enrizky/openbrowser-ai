@@ -1,0 +1,34 @@
+{
+  "generated_at": "2026-11-29T03:50:33.860719+00:00",
+  "arms": [
+    "openbrowser-mcp-fast",
+    "openbrowser-fast",
+    "chrome-devtools-mcp",
+    "agent-browser",
+    "browser-use",
+    "playwright-mcp",
+    "playwright-cli"
+  ],
+  "tasks": [
+    "wizard",
+    "modal",
+    "download",
+    "tabs",
+    "auth"
+  ],
+  "samples": 5,
+  "warmups": 0,
+  "rotate_arms": true,
+  "load_before": [
+    5.771,
+    5.707,
+    5.835
+  ],
+  "load_after": [
+    7.232,
+    7.152,
+    6.49
+  ],
+  "mcp_transport": "lean",
+  "playwright_browsers_path_available": true
+}

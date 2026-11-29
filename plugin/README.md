@@ -12,7 +12,7 @@
   - [2.5. Standalone MCP server (without plugin)](#25-standalone-mcp-server-without-plugin)
   - [2.6. Native CLI frontend](#26-native-cli-frontend)
 - [3. Available Tools](#3-available-tools)
-- [4. Benchmark: Native Local Lanes](#4-benchmark-native-local-lanes)
+- [4. Benchmark: Seven-Interface Comparison](#4-benchmark-seven-interface-comparison)
 - [5. Native web search](#5-native-web-search)
 - [6. CLI Execute Mode](#6-cli-execute-mode)
   - [6.1. Large responses and Python CLI](#61-large-responses-and-python-cli)
@@ -167,28 +167,27 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 **Available only if installed**: `matplotlib`, `BeautifulSoup`, `PdfReader` (requires `pip install openbrowser-ai[pdf]`), `tabulate`
 
-## 4. Benchmark: Native Local Lanes
+## 4. Benchmark: Seven-Interface Comparison
 
-The 2026-11-27 interactive lanes include OpenBrowser CLI and MCP, Playwright CLI and MCP, Chrome DevTools MCP, agent-browser, and browser-use.
-All 630 observations passed their task oracles and lane checks. Each task/interface cell has N=5.
+Deterministic local benchmark across seven interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. Exact server-side oracles, Chrome for Testing 159.0.8154.6 revision 1255, N=5 per task, interface, and lane. Lower is better.
 
-The table counts OpenBrowser comparisons against both Playwright interfaces. Lower time and memory values are better.
+Measured candidate: `2d6205f76` composed with `456a4b109` (measured wheel `dev253+g2d6205f76`, SHA256 `17262e45372b6f16458ee734ec4e75d5e13fba4550e19a60f05453100c065de5`; release wheel `dev254+g00c31f26b`, SHA256 `84f45f5abef7833ac9f8be94e7eda3eafd117825f7133ecdf46c09bae0aca035`, with byte-identical package payload). One declared cohort, four lanes, 630 planned observations.
 
-| Metric | Cold wins / comparisons | Warm wins / comparisons |
-| --- | ---: | ---: |
-| Median task time | 13 / 20 | 16 / 16 |
-| p95 task time | 12 / 20 | 16 / 16 |
-| Median peak native process-tree RSS | 20 / 20 | 16 / 16 |
+Fastest-cell counts, one count per lowest task and metric among all seven interfaces:
 
-Seven cold median-time comparisons remain slower than Playwright MCP.
-They cover OpenBrowser CLI on modal, download, tabs, and auth, plus OpenBrowser MCP on download, tabs, and auth.
-At N=5, the harness p95 equals the maximum sample. Resource observations supply separate memory and CPU evidence.
+| Interface | Time median (of 9) | Time p95 (of 9) | RSS median (of 9) | Footprint median (of 9) | CPU median (of 9) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| agent-browser CLI | 0 | 0 | 0 | 0 | 0 |
+| browser-use CLI | 0 | 0 | 0 | 0 | 0 |
+| Chrome DevTools MCP | 0 | 0 | 0 | 0 | 0 |
+| OpenBrowser CLI | 5 | 5 | 2 | 1 | 1 |
+| OpenBrowser MCP | 4 | 4 | 7 | 8 | 8 |
+| Playwright CLI | 0 | 0 | 0 | 0 | 0 |
+| Playwright MCP | 0 | 0 | 0 | 0 | 0 |
 
-OpenBrowser reuses its daemon and MCP context between warm tasks. Code execution batches browser actions and returns text or structured values.
-Other frameworks also reuse sessions and batch actions. The measurements describe the configured interfaces, with each remaining loss visible.
+Two of 450 time pairs remain: cold auth OpenBrowser MCP 1173.228 ms against Playwright MCP 1148.434 ms (+24.794 ms), and warm download OpenBrowser CLI 375.950 ms against Playwright MCP 368.017 ms (+7.933 ms). Every cold and warm time median and p95 is lower for both OpenBrowser interfaces. RSS and footprint are lower in 88 of 88 complete N5 comparisons for both OpenBrowser interfaces, with 448 wins plus 2 unknown of 450 pairs for each metric. The two remaining comparisons are the browser-use auth cell at N=4, whose observed medians are also lower but are excluded from complete-N5 wins. CPU is lower in 88 of 88 complete N5 medians and 87 of 88 complete N5 p95s, with 446 wins, 2 losses, and 2 unknown of 450 pairs.
 
-Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-arm-2026-11-27-n5.scoreboard.md) for the measured values.
-[Benchmark Comparison](https://docs.openbrowser.me/comparison) includes the interactive results and the separate Firecrawl Local and Lightpanda scraping lanes.
+Full tables, method, and limits: [docs.openbrowser.me/comparison](https://docs.openbrowser.me/comparison).
 
 ## 5. Native web search
 
