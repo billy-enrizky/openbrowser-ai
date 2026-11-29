@@ -355,7 +355,7 @@ def test_cli_auth_restarts_browser_through_official_reset(monkeypatch):
         arm._result.tool_calls += 1
 
     def control(command, **kwargs):
-        assert command == ["/fake/openbrowser", "daemon", "reset"]
+        assert command == ["/fake/openbrowser", "daemon", "reset", "--prewarm"]
         events.append("reset")
         return 0, '{"browser":{"phase":"stopped"}}', "", 0.0
 
