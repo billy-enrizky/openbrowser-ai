@@ -162,6 +162,22 @@ def make_wheel(
     return wheel_path
 
 
+@pytest.mark.parametrize(
+    "member_name",
+    [
+        "openbrowser/native_client/rust/target/debug/openbrowser-ai",
+        "openbrowser/native_client/rust/target/.fingerprint/native/output-bin-openbrowser-ai",
+        "openbrowser/native_client/rust/target/debug/deps/libdependency.rlib",
+        "openbrowser/native_client/rust/target/aarch64-apple-darwin/release/openbrowser-ai",
+    ],
+)
+def test_cargo_build_outputs_are_rejected(tmp_path, expected_package, member_name):
+    wheel = make_wheel(tmp_path, expected_package)
+    append_zip_member(wheel, member_name, b"build output must not be packaged")
+    with pytest.raises(verifier.VerifierError, match="package_build_artifact"):
+        verifier._inspect_wheel(wheel, expected_package)
+
+
 def fake_environment(tmp_path: Path):
     root = tmp_path / "environment"
     binary = root / "venv" / "bin"
