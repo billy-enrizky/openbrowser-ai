@@ -102,6 +102,24 @@ def test_execute_code_sync_returns_success_response(socket_path):
     assert server.request == {"id": 1, "action": "execute", "code": "print(42)"}
 
 
+def test_execute_code_sync_marks_reset_before(socket_path):
+    from openbrowser.daemon.thin_client import execute_code_sync
+
+    server = OneShotServer({"id": 1, "success": True, "output": "42", "error": None})
+    server.start(socket_path)
+    response = execute_code_sync("print(42)", reset_before=True)
+    server.join()
+
+    assert response is not None
+    assert response.success is True
+    assert server.request == {
+        "id": 1,
+        "action": "execute",
+        "code": "print(42)",
+        "reset_before": True,
+    }
+
+
 def test_execute_code_sync_returns_none_without_daemon(socket_path):
     from openbrowser.daemon.thin_client import execute_code_sync
 
@@ -175,6 +193,24 @@ def _run_cli(args: list[str], *, env: dict[str, str], timeout: int = 30) -> subp
     )
 
 
+def test_cli_entry_executes_warm_code_with_reset_before(socket_path):
+    server = OneShotServer({"id": 1, "success": True, "output": "reset-thin", "error": None})
+    server.start(socket_path)
+    result = _run_cli(
+        ["-c", 'print("reset-thin")', "--reset-before"],
+        env={
+            "OPENBROWSER_SOCKET": str(socket_path),
+            "OPENBROWSER_SETUP_LOGGING": "false",
+        },
+    )
+    server.join()
+
+    assert result.returncode == 0, result.stderr
+    assert "reset-thin" in result.stdout
+    assert server.request is not None
+    assert server.request.get("reset_before") is True
+
+
 def test_cli_entry_executes_warm_code_without_loading_full_cli(socket_path):
     server = OneShotServer({"id": 1, "success": True, "output": "thin-path", "error": None})
     server.start(socket_path)
@@ -203,10 +239,11 @@ def test_execute_code_fast_path_starts_a_cold_daemon_without_loading_the_cli(mon
     from openbrowser.daemon import client as daemon_client
     from openbrowser.daemon import thin_client
 
-    monkeypatch.setattr(thin_client, "execute_code_sync", lambda _code: None)
+    monkeypatch.setattr(thin_client, "execute_code_sync", lambda _code, **_kwargs: None)
 
-    async def fake_execute(code: str):
+    async def fake_execute(code: str, *, reset_before: bool = False):
         assert code == "print(1)"
+        assert reset_before is True
         return SimpleNamespace(
             success=True,
             output="cold-path",
@@ -216,7 +253,9 @@ def test_execute_code_fast_path_starts_a_cold_daemon_without_loading_the_cli(mon
         )
 
     monkeypatch.setattr(daemon_client, "execute_code_via_daemon", fake_execute)
-    assert cli_entry._execute_code_fast_path(["openbrowser-ai", "-c", "print(1)"]) is True
+    assert cli_entry._execute_code_fast_path(
+        ["openbrowser-ai", "-c", "print(1)", "--reset-before"]
+    ) is True
 
 
 def test_cli_entry_runs_the_full_cli_when_the_fast_path_declines(monkeypatch):

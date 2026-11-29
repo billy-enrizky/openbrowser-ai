@@ -79,10 +79,13 @@ def _read_line(sock: socket.socket, timeout: float) -> bytes | None:
     return bytes(buffer)
 
 
-def _send_and_read(sock: socket.socket, code: str) -> ThinResponse:
+def _send_and_read(sock: socket.socket, code: str, *, reset_before: bool = False) -> ThinResponse:
     """Send one execute request on an already-connected socket and read the reply."""
     read_timeout = _positive_seconds("OPENBROWSER_READ_TIMEOUT", DEFAULT_READ_TIMEOUT)
-    request = json.dumps({"id": 1, "action": "execute", "code": code}).encode() + b"\n"
+    request_payload: dict[str, object] = {"id": 1, "action": "execute", "code": code}
+    if reset_before:
+        request_payload["reset_before"] = True
+    request = json.dumps(request_payload).encode() + b"\n"
     try:
         sock.sendall(request)
         raw = _read_line(sock, read_timeout)
@@ -134,7 +137,7 @@ def _send_and_read(sock: socket.socket, code: str) -> ThinResponse:
     )
 
 
-def execute_code_sync(code: str) -> ThinResponse | None:
+def execute_code_sync(code: str, *, reset_before: bool = False) -> ThinResponse | None:
     """Execute code on a warm daemon, or return None when none is reachable.
 
     A connection failure before the request is sent returns None so the caller
@@ -155,13 +158,13 @@ def execute_code_sync(code: str) -> ThinResponse | None:
         sock.close()
         return None
 
-    return _send_and_read(sock, code)
+    return _send_and_read(sock, code, reset_before=reset_before)
 
 
 _DEFAULT_EXECUTE_CODE_SYNC = execute_code_sync
 
 
-def start_and_execute_sync(code: str) -> ThinResponse | None:
+def start_and_execute_sync(code: str, *, reset_before: bool = False) -> ThinResponse | None:
     """Start a fresh POSIX daemon synchronously without importing asyncio or psutil.
 
     Only runs on a clean cold start (no existing socket or PID file, uncontended
@@ -241,4 +244,4 @@ def start_and_execute_sync(code: str) -> ThinResponse | None:
                 with contextlib.suppress(OSError):
                     fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
-    return _send_and_read(connected, code)
+    return _send_and_read(connected, code, reset_before=reset_before)
