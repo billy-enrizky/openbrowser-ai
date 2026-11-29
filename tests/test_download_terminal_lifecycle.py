@@ -271,6 +271,35 @@ async def test_poll_returns_immediately_for_a_terminal_attempt(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_poll_completes_small_file_without_five_second_delay(tmp_path):
+	watchdog, _ = _make_watchdog(str(tmp_path))
+	download_id = 'fast-poll'
+	watchdog._download_registry.start(download_id, url='https://example.com/report.bin', source='cdp')
+
+	async def create_file():
+		await asyncio.sleep(0.008)
+		(tmp_path / 'report.bin').write_bytes(b'x' * 128)
+
+	creator = asyncio.create_task(create_file())
+	started = asyncio.get_event_loop().time()
+	await watchdog._poll_for_download_file(
+		download_id=download_id,
+		download_url='https://example.com/report.bin',
+		downloads_dir=tmp_path,
+		suggested_filename='report.bin',
+		guid='g-fast',
+	)
+	elapsed = asyncio.get_event_loop().time() - started
+	await creator
+
+	outcome = watchdog._download_registry.get(download_id)
+	assert outcome is not None
+	assert outcome.phase == DownloadPhase.COMPLETED
+	assert outcome.file_size == 128
+	assert elapsed < 0.5
+
+
+@pytest.mark.asyncio
 async def test_remote_completion_is_emitted_once():
 	with tempfile.TemporaryDirectory() as tmpdir:
 		watchdog, session = _make_watchdog(tmpdir)
