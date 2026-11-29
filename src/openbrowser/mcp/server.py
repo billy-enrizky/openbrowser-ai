@@ -1053,6 +1053,12 @@ class _BrowserOwner:
 						self._namespace[key] = value
 				self._pending_variables.clear()
 				self._browser_lifecycle.transition(LifecyclePhase.READY, reason='browser ready')
+				try:
+					from openbrowser.browser.events import prebuild_warm_event_schemas
+
+					asyncio.get_running_loop().call_later(0.05, prebuild_warm_event_schemas)
+				except Exception:
+					pass
 			except BaseException as error:
 				if prelaunched is not None:
 					from openbrowser.browser.prelaunch import PrelaunchCleanupError
@@ -1575,6 +1581,22 @@ class _BrowserOwner:
 			},
 		}
 
+	def _browser_status_snapshot(self) -> dict[str, Any]:
+		"""Build just the browser lifecycle+focus snapshot without loading status extras."""
+		browser = self._browser_lifecycle.snapshot().to_dict()
+		if self.browser_session is not None and hasattr(self.browser_session, 'lifecycle_snapshot'):
+			try:
+				snapshot = self.browser_session.lifecycle_snapshot()
+				if isinstance(snapshot, dict):
+					browser = snapshot
+			except Exception:
+				pass
+		if 'focus' not in browser:
+			from openbrowser.browser.focus import FocusSnapshot
+
+			browser['focus'] = FocusSnapshot.uninitialized().to_dict()
+		return browser
+
 	async def _reset_browser(self, *, clear_variables: bool = False) -> str:
 		"""Close the current browser and preserve scalar user variables by default."""
 		async with self._execution_lock:
@@ -1596,7 +1618,7 @@ class _BrowserOwner:
 							{
 								'ok': False,
 								'error': 'Unable to close the browser session during reset',
-								'browser': self._status_payload()['browser'],
+								'browser': self._browser_status_snapshot(),
 							},
 							indent=2,
 						)
@@ -1629,7 +1651,7 @@ class _BrowserOwner:
 						'message': 'Browser reset',
 						'preserved_variables': len(self._pending_variables),
 						'namespace_transfer': self._last_namespace_transfer,
-						'browser': self._status_payload()['browser'],
+						'browser': self._browser_status_snapshot(),
 					},
 					indent=2,
 				)

@@ -25,7 +25,7 @@ def _get_event_classes() -> dict[str, type[BaseEvent[Any]]]:
 	from openbrowser.browser import events
 
 	key = (id(events), tuple(events.__dict__.keys()))
-	if _CACHED_EVENT_CLASSES is None or _CACHED_EVENT_CLASSES_KEY != key:
+	if _CACHED_EVENT_CLASSES is None or key != _CACHED_EVENT_CLASSES_KEY:
 		_CACHED_EVENT_CLASSES = {
 			name: obj
 			for name, obj in events.__dict__.items()

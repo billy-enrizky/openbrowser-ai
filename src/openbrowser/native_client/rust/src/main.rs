@@ -116,6 +116,20 @@ fn main() {
                 Err(failure) => print_failure(&failure),
             }
         }
+        Mode::FastStop => match run_fast_request(&encode_stop_request(), &arguments, false) {
+            Ok(output) => {
+                if output.is_empty() {
+                    println!("Daemon stopped");
+                } else {
+                    println!("{output}");
+                }
+            }
+            Err(failure) => print_failure(&failure),
+        },
+        Mode::FastForceStop => match run_fast_force_stop(&arguments) {
+            Ok(output) => println!("{output}"),
+            Err(failure) => print_failure(&failure),
+        },
     }
 }
 
@@ -123,6 +137,8 @@ enum Mode {
     Fast(String),
     FastReset,
     FastResetPrewarm,
+    FastStop,
+    FastForceStop,
     Delegate,
 }
 
@@ -139,6 +155,12 @@ fn classify(arguments: &[OsString]) -> Mode {
     }
     if arguments[1] == "daemon" && arguments[2] == "reset" {
         return Mode::FastReset;
+    }
+    if arguments[1] == "daemon" && arguments[2] == "stop" {
+        return Mode::FastStop;
+    }
+    if arguments[1] == "daemon" && arguments[2] == "force-stop" {
+        return Mode::FastForceStop;
     }
     if arguments[1] != "-c" {
         return Mode::Delegate;
@@ -333,6 +355,102 @@ fn backend_path() -> Result<PathBuf, String> {
 #[cfg(unix)]
 extern "C" {
     fn setsid() -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(unix)]
+fn pid_path_for_socket(socket: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+
+    let file_name = socket.file_name().unwrap_or_else(|| OsStr::new("daemon"));
+    let bytes = file_name.as_bytes();
+    let mut stem_end = bytes.len();
+    if let Some(last_dot) = bytes.iter().rposition(|byte| *byte == b'.') {
+        if last_dot > 0 && last_dot + 1 < bytes.len() {
+            stem_end = last_dot;
+        }
+    }
+    let mut name = OsStr::from_bytes(&bytes[..stem_end]).to_os_string();
+    name.push(".pid");
+    socket.parent().unwrap_or_else(|| Path::new(".")).join(name)
+}
+
+#[cfg(unix)]
+fn read_pid_file(path: &Path) -> Option<i32> {
+    let raw = fs::read_to_string(path).ok()?;
+    let pid: i32 = raw.trim().parse().ok()?;
+    if pid > 0 {
+        Some(pid)
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn process_alive(pid: i32) -> bool {
+    let rc = unsafe { kill(pid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    matches!(io::Error::last_os_error().raw_os_error(), Some(1)) // EPERM -> alive
+}
+
+#[cfg(unix)]
+fn run_fast_force_stop(arguments: &[OsString]) -> Result<String, Failure> {
+    let connect_timeout =
+        match parse_timeout("OPENBROWSER_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT) {
+            TimeoutSpec::Delegate => delegate_or_exit(arguments),
+            TimeoutSpec::Value(value) => value,
+        };
+    let path = match socket_path() {
+        Ok(path) => path,
+        Err(()) => delegate_or_exit(arguments),
+    };
+    let pid_path = pid_path_for_socket(&path);
+    let recorded_pid = read_pid_file(&pid_path);
+    let mut stream = match connect(&path, connect_timeout) {
+        Ok(stream) => stream,
+        Err(()) => delegate_or_exit(arguments),
+    };
+    let connect_duration = match duration_from_seconds(connect_timeout) {
+        Some(duration) => duration,
+        None => delegate_or_exit(arguments),
+    };
+    if stream.set_write_timeout(Some(connect_duration)).is_err() {
+        delegate_or_exit(arguments);
+    }
+    let request = encode_stop_request();
+    if write_request(&mut stream, &request, connect_duration, 5.0).is_err() {
+        delegate_or_exit(arguments);
+    }
+    let raw = match read_frame(&mut stream, 5.0, MAX_RESPONSE_BYTES) {
+        Ok(raw) => raw,
+        Err(_) => delegate_or_exit(arguments),
+    };
+    if parse_response(&raw).is_err() {
+        delegate_or_exit(arguments);
+    }
+    drop(stream);
+
+    // Wait up to 5s for the daemon to finish shutting down Chrome and unlink its socket.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let socket_gone = !path.exists();
+        let proc_gone = match recorded_pid {
+            Some(pid) => !process_alive(pid),
+            None => socket_gone && !pid_path.exists(),
+        };
+        if socket_gone && proc_gone {
+            return Ok("Daemon stopped".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    delegate_or_exit(arguments)
+}
+
+#[cfg(not(unix))]
+fn run_fast_force_stop(arguments: &[OsString]) -> Result<String, Failure> {
+    delegate_or_exit(arguments)
 }
 
 #[cfg(unix)]
@@ -467,6 +585,12 @@ fn encode_reset_request(prewarm: bool) -> Vec<u8> {
         payload["prewarm"] = json!(true);
     }
     let mut bytes = payload.to_string().into_bytes();
+    bytes.push(b'\n');
+    bytes
+}
+
+fn encode_stop_request() -> Vec<u8> {
+    let mut bytes = json!({"id": 1, "action": "stop"}).to_string().into_bytes();
     bytes.push(b'\n');
     bytes
 }

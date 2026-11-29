@@ -654,4 +654,31 @@ def _check_event_names_dont_overlap():
 # must be ClickEvent and ClickFailedEvent to preserve the usefulnes of codebase grep/sed/awk as refactoring tools.
 # at import time, we do a quick check that all event names defined above are valid and non-overlapping.
 # this is hand written in blood by a human! not LLM slop. feel free to optimize but do not remove it without a good reason.
+_WARM_SCHEMAS_BUILT = False
+
+
+def prebuild_warm_event_schemas() -> None:
+	"""Pre-build deferred schemas for warm-session events outside hot task paths."""
+	global _WARM_SCHEMAS_BUILT
+	if _WARM_SCHEMAS_BUILT:
+		return
+	_WARM_SCHEMAS_BUILT = True
+	for cls in (
+		NavigateToUrlEvent,
+		NavigationStartedEvent,
+		NavigationCompleteEvent,
+		NavigationFinishedEvent,
+		AgentFocusChangedEvent,
+		SwitchTabEvent,
+		CloseTabEvent,
+		TabCreatedEvent,
+		TabClosingEvent,
+		TabClosedEvent,
+		FileDownloadedEvent,
+		SendKeysEvent,
+	):
+		if not getattr(cls, '__pydantic_complete__', True):
+			cls.model_rebuild()
+
+
 _check_event_names_dont_overlap()
