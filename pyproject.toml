@@ -90,6 +90,9 @@ path = "hatch_native.py"
 [tool.hatch.build.hooks.custom]
 path = "hatch_native.py"
 
+[tool.hatch.build]
+exclude = ["/src/openbrowser/native_client/rust/target/**"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/openbrowser"]
 

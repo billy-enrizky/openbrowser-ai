@@ -6,12 +6,34 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tomllib
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("target", ["wheel", "sdist"])
+def test_build_config_excludes_cargo_output_but_keeps_crate_sources(target):
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    build = config["tool"]["hatch"]["build"]
+    excludes = build.get("targets", {}).get(target, {}).get("exclude", build.get("exclude", []))
+
+    def excluded(relative):
+        return any(fnmatchcase(relative, pattern.lstrip("/")) for pattern in excludes)
+
+    for relative in (
+        "target/debug/openbrowser-ai",
+        "target/.fingerprint/native/output-bin-openbrowser-ai",
+        "target/aarch64-apple-darwin/release/openbrowser-ai",
+        "target/debug/deps/libdependency.rlib",
+    ):
+        assert excluded("src/openbrowser/native_client/rust/" + relative), relative
+    for relative in ("Cargo.toml", "Cargo.lock", "src/main.rs", "tests/transport.rs"):
+        assert not excluded("src/openbrowser/native_client/rust/" + relative), relative
 
 
 @pytest.fixture
