@@ -159,6 +159,18 @@ def run_one(
     ctx = make_context(task, arm_name, sample, server.base_url, workdir)
     arm = None
     timer = None
+    native_spec = None
+    native_cells = [
+        entry.strip() for entry in os.environ.get("OPENBROWSER_BENCH_NATIVE_CELLS", "").split(",") if entry.strip()
+    ]
+    if f"{arm_name}:{task}" in native_cells:
+        from .adapters.native_spec import emit_native_spec
+
+        emitted = emit_native_spec(ctx)
+        os.environ["OPENBROWSER_NATIVE_SPEC"] = str(emitted["path"])
+        native_spec = {"sha256": emitted["sha256"]}
+    else:
+        os.environ.pop("OPENBROWSER_NATIVE_SPEC", None)
     setup_started = time.perf_counter_ns()
     setup_ns = None
     try:
@@ -213,6 +225,7 @@ def run_one(
             "keychain_verified": None,
             "openbrowser_extensions": openbrowser_extensions if arm_name == "openbrowser" else None,
             "binary_version": "",
+            "native_spec": native_spec,
         }
     else:
         oracle = ORACLES[task](state, result.reported, ctx.downloads)
@@ -340,6 +353,7 @@ def main() -> int:
         native_cells = parse_native_cells(args.native_cells)
     except ValueError as error:
         parser.error(str(error))
+    os.environ["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in native_cells)
 
     unknown_tasks = [task for task in args.tasks if task not in TASKS]
     if unknown_tasks:

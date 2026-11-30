@@ -1890,7 +1890,16 @@ def worker_command(root: Path, task: str, arm: str, sample: int) -> list[str]:
     ]
 
 
-def run_sample(task: str, arm: str, sample: int, *, workdir: Path, interval: float, worker_timeout: float) -> dict:
+def run_sample(
+    task: str,
+    arm: str,
+    sample: int,
+    *,
+    workdir: Path,
+    interval: float,
+    worker_timeout: float,
+    native_cells: list[tuple[str, str]] | None = None,
+) -> dict:
     workdir = workdir.resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=SAMPLE_PREFIX, dir=workdir) as directory:
@@ -1899,6 +1908,7 @@ def run_sample(task: str, arm: str, sample: int, *, workdir: Path, interval: flo
         command = worker_command(root, task, arm, sample)
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "src")])
+        env["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in (native_cells or []))
         worker = None
         sampler = None
         timed_out = False
@@ -1963,6 +1973,16 @@ def run_sample(task: str, arm: str, sample: int, *, workdir: Path, interval: flo
                 if timed_out
                 else f"Worker exited with code {worker.returncode if worker else 'unavailable'}"
             )
+        spec_files = sorted(root.glob("c-*/native-spec.json"))
+        if len(spec_files) == 1:
+            from .adapters.native_spec import NativeSpecError, verify_spec_file
+
+            try:
+                record["native_spec_file"] = verify_spec_file(spec_files[0])
+            except (OSError, ValueError, NativeSpecError) as error:
+                record["native_spec_file"] = {"verified": False, "error": type(error).__name__}
+        elif len(spec_files) > 1:
+            record["native_spec_file"] = {"verified": False, "error": "multiple_spec_files"}
         resources = sampler.result() if sampler is not None else {}
         record.update(
             {
@@ -2014,7 +2034,7 @@ def apply_native_gate(
     declared cell must carry a valid receipt proving native execution, bound to one installed
     binary hash, before the cell can support a native claim.
     """
-    from .native_provenance import NativeProvenanceError, attach_receipt
+    from .native_provenance import NativeProvenanceError, attach_receipt, is_hex64
 
     declared = list(dict.fromkeys(native_cells))
     if not declared:
@@ -2042,9 +2062,23 @@ def apply_native_gate(
                 raise NativeProvenanceError("receipt binary_sha256 does not match the bound installed entry")
             if expected_program_sha256 is not None and provenance["action_program_sha256"] != expected_program_sha256:
                 raise NativeProvenanceError("action program hash does not match the pinned program")
+            emitted = record.get("native_spec")
+            if not isinstance(emitted, dict):
+                raise NativeProvenanceError("native row lacks the emitted launch spec hash")
+            emitted_sha = emitted.get("sha256")
+            if not is_hex64(emitted_sha):
+                raise NativeProvenanceError("emitted launch spec hash must be 64 lowercase hex characters")
+            if provenance["spec_sha256"] != emitted_sha:
+                raise NativeProvenanceError("receipt spec hash does not match the emitted launch spec")
             if expected_spec_sha256 is not None and provenance["spec_sha256"] != expected_spec_sha256:
-                raise NativeProvenanceError("launch spec hash does not match the emitted spec")
+                raise NativeProvenanceError("launch spec hash does not match the pinned spec")
             resources = record.get("resources")
+            if isinstance(resources, dict):
+                spec_file = record.get("native_spec_file")
+                if not isinstance(spec_file, dict) or spec_file.get("verified") is not True:
+                    raise NativeProvenanceError("native row does not prove the emitted launch spec file")
+                if spec_file.get("sha256") != emitted_sha:
+                    raise NativeProvenanceError("emitted launch spec file does not match the row spec hash")
             if isinstance(resources, dict) and resources.get("service_identity_observed") is not True:
                 raise NativeProvenanceError("native row does not prove the session service identity was sampled")
             binary_hashes.add(provenance["binary_sha256"])
@@ -2122,7 +2156,13 @@ def run_lane(
         for sample, task, arm, position, order in sample_plan(arms, tasks, samples):
             try:
                 record = run_sample(
-                    task, arm, sample, workdir=workdir, interval=interval, worker_timeout=worker_timeout
+                    task,
+                    arm,
+                    sample,
+                    workdir=workdir,
+                    interval=interval,
+                    worker_timeout=worker_timeout,
+                    native_cells=native_cells,
                 )
             except Exception as error:
                 record = {
