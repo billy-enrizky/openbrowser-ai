@@ -106,8 +106,9 @@ def test_resource_group_falls_back_to_child_maxrss_without_service_roots():
 
 
 def test_cpu_map_skips_children_that_exit_during_the_read():
-    import psutil
     from types import SimpleNamespace
+
+    import psutil
 
     sampler = ResourceSampler(interval=0.01)
 
