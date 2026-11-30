@@ -241,6 +241,8 @@ fn binary_sha() -> String {
     hex::encode(Sha256::digest(fs::read(binary()).unwrap()))
 }
 
+// Native service identity uses macOS process start time; other targets fall back to Python.
+#[cfg(target_os = "macos")]
 #[test]
 fn disabled_activation_refuses_a_live_native_service() {
     let temp = TempDir::new("disabled");
@@ -262,6 +264,8 @@ fn disabled_activation_refuses_a_live_native_service() {
     );
 }
 
+// Native service identity uses macOS process start time; other targets fall back to Python.
+#[cfg(target_os = "macos")]
 #[test]
 fn invalid_spec_refuses_a_live_native_service() {
     let temp = TempDir::new("invalid");
