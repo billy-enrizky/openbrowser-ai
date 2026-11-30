@@ -366,7 +366,7 @@ def test_cli_auth_restarts_browser_through_reset_before_execute(monkeypatch):
     context.task = "auth"
     events = []
 
-    def invoke(ctx, code, timeout, *, reset_before=False):
+    def invoke(ctx, code, timeout, *, reset_before=False, role="execute"):
         stage = "login" if "#username" in code else "account"
         events.append((stage, reset_before))
         arm._result.stdout += json.dumps({"secret": ACCOUNT_SECRET}) + "\n"
