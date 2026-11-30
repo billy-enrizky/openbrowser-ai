@@ -703,10 +703,29 @@ def _gate_message(
 
 
 def run_worker(arm_name: str, workdir: Path) -> int:
+    native_spec: dict | None = None
     try:
         engine_session = EngineSession(configured_engine_pin())
-        arm = make_arm(arm_name)
         root_ctx = make_owned_context(workdir, arm_name)
+        if arm_name in {"openbrowser", "openbrowser-fast", "openbrowser-mcp", "openbrowser-mcp-fast"}:
+            from .adapters.openbrowser import _write_config
+
+            _write_config(root_ctx, extensions=False)
+        if os.environ.get("OPENBROWSER_WARM_NATIVE_CLI") == "1" and arm_name == "openbrowser-fast":
+            from .adapters.native_spec import emit_native_spec
+
+            emitted = emit_native_spec(root_ctx, blank_page_policy="pristine")
+            os.environ["OPENBROWSER_NATIVE_SPEC"] = str(emitted["path"])
+            native_spec = {"sha256": emitted["sha256"], "surface": "cli"}
+        elif os.environ.get("OPENBROWSER_WARM_NATIVE_MCP") == "1" and arm_name == "openbrowser-mcp-fast":
+            from .adapters.native_spec import emit_mcp_spec
+
+            emitted = emit_mcp_spec(root_ctx)
+            os.environ["OPENBROWSER_NATIVE_SPEC"] = str(emitted["path"])
+            native_spec = {"sha256": emitted["sha256"], "surface": "mcp"}
+        else:
+            os.environ.pop("OPENBROWSER_NATIVE_SPEC", None)
+        arm = make_arm(arm_name)
     except Exception as error:
         _emit({"type": "fatal", "error": f"worker setup failed: {type(error).__name__}"})
         return 2
@@ -811,7 +830,18 @@ def run_worker(arm_name: str, workdir: Path) -> int:
                     "browser_version": result.browser_version,
                     "stdout": result.stdout,
                     "stderr": result.stderr,
+                    "native_spec": native_spec,
                 }
+                if native_spec is not None:
+                    from .native_provenance import receipts_from_output
+
+                    receipts = receipts_from_output(result.stdout)
+                    roles = list(result.invocation_roles)
+                    record["native_receipts"] = [
+                        {"role": roles[index] if index < len(roles) else None, "receipt": receipt}
+                        for index, receipt in enumerate(receipts)
+                    ]
+                    record["native_invocation_roles"] = roles
                 engine_session.stamp(record, engine_after, before=engine_before)
             except Exception as error:
                 record = {
@@ -1995,6 +2025,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-workdir", type=Path, default=Path("/tmp/obib-warm-resource-runs"))
     parser.add_argument("--interval", type=float, default=0.02)
     parser.add_argument("--worker-timeout", type=float, default=180.0)
+    parser.add_argument("--native-cli", action="store_true", help="Warm resource rows for openbrowser-fast use the CLI spec")
+    parser.add_argument("--native-mcp", action="store_true", help="Warm resource rows for openbrowser-mcp-fast use the MCP spec")
     args = parser.parse_args(argv)
     if args.worker:
         if not args.arm or not args.workdir:
@@ -2004,6 +2036,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--output is required for a lane run")
     if args.samples < 1 or not (0 < args.interval < args.worker_timeout):
         raise SystemExit("samples, interval, and worker timeout are invalid")
+    if args.native_cli:
+        os.environ["OPENBROWSER_WARM_NATIVE_CLI"] = "1"
+    if args.native_mcp:
+        os.environ["OPENBROWSER_WARM_NATIVE_MCP"] = "1"
     records = run_warm_lane(
         args.arms,
         args.tasks,
