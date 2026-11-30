@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::pipe;
@@ -36,6 +36,7 @@ pub const SPEC_SCHEMA_V2: &str = "openbrowser-native-spec-v2";
 pub const MARKER_SCHEMA: &str = "openbrowser-native-service-v1";
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(25);
+const DOWNLOAD_POLL: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchSpec {
@@ -58,6 +59,8 @@ pub struct LaunchSpec {
     pub owner_id: Option<String>,
     #[serde(default)]
     pub server_version: Option<String>,
+    #[serde(default)]
+    pub storage_state: Option<String>,
     pub spec_sha256: String,
 }
 
@@ -318,72 +321,6 @@ pub fn created_at_secs() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs_f64())
         .unwrap_or(0.0)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PrintValue {
-    pub key: String,
-    pub source: PrintSource,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PrintSource {
-    Js { expression: String },
-    Value { name: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum Action {
-    Navigate {
-        url: String,
-    },
-    Click {
-        selector: String,
-        #[serde(default)]
-        timeout_ms: u64,
-    },
-    Fill {
-        selector: String,
-        text: String,
-    },
-    WaitSelector {
-        selector: String,
-        timeout_ms: u64,
-    },
-    WaitJs {
-        expression: String,
-        timeout_ms: u64,
-    },
-    Evaluate {
-        expression: String,
-        store_as: Option<String>,
-    },
-    SendKeys {
-        keys: String,
-    },
-    DownloadArm {
-        task: String,
-        timeout_ms: u64,
-    },
-    DownloadAwait {
-        task: String,
-        store_as: String,
-    },
-    Guard {
-        name: String,
-        message: String,
-    },
-    ExportStorageState {
-        path: String,
-    },
-    Print {
-        values: Vec<PrintValue>,
-    },
-    Sleep {
-        ms: u64,
-    },
 }
 
 pub struct ProfileLease {
@@ -823,6 +760,9 @@ impl Browser {
             start_time,
             executable_sha256,
         };
+        if let Some(storage_state) = &spec.storage_state {
+            apply_storage_state(&browser.cdp, storage_state).await;
+        }
         browser
             .cdp
             .send(
@@ -848,198 +788,6 @@ impl Browser {
 
     pub fn chrome_pid(&self) -> Option<u32> {
         self.child.as_ref().and_then(|child| child.id())
-    }
-
-    pub async fn execute(&mut self, actions: &[Action]) -> Result<Value, String> {
-        let mut state = ExecState::default();
-        for action in actions {
-            self.run_action(action, &mut state).await?;
-        }
-        Ok(Value::Object(state.printed))
-    }
-
-    async fn run_action(&mut self, action: &Action, state: &mut ExecState) -> Result<(), String> {
-        match action {
-            Action::Navigate { url } => self.navigate(url).await,
-            Action::Click {
-                selector,
-                timeout_ms,
-            } => {
-                let selector = resolve_selector(selector, &state.stored);
-                click_selector(
-                    &self.cdp,
-                    &self.session,
-                    &selector,
-                    Duration::from_millis(*timeout_ms),
-                )
-                .await
-            }
-            Action::Fill { selector, text } => {
-                let selector = resolve_selector(selector, &state.stored);
-                fill_selector(&self.cdp, &self.session, &selector, text).await
-            }
-            Action::WaitSelector {
-                selector,
-                timeout_ms,
-            } => {
-                let selector = resolve_selector(selector, &state.stored);
-                wait_selector(
-                    &self.cdp,
-                    &self.session,
-                    &selector,
-                    Duration::from_millis(*timeout_ms),
-                )
-                .await
-            }
-            Action::WaitJs {
-                expression,
-                timeout_ms,
-            } => {
-                wait_js(
-                    &self.cdp,
-                    &self.session,
-                    expression,
-                    Duration::from_millis(*timeout_ms),
-                )
-                .await
-            }
-            Action::Evaluate {
-                expression,
-                store_as,
-            } => {
-                let value = self.cdp.evaluate(&self.session, expression).await?;
-                if let Some(name) = store_as {
-                    state.stored.insert(name.clone(), value);
-                }
-                Ok(())
-            }
-            Action::SendKeys { keys } => send_keys(&self.cdp, &self.session, keys).await,
-            Action::DownloadArm { task, timeout_ms } => {
-                let baseline = download_baseline(&self.spec.downloads_dir);
-                let event_index = self.download_events.lock().await.len();
-                state.downloads.insert(
-                    task.clone(),
-                    DownloadWaiter {
-                        baseline,
-                        timeout: Duration::from_millis(*timeout_ms),
-                        armed: Instant::now(),
-                        requested_at: created_at_secs(),
-                        event_index,
-                    },
-                );
-                Ok(())
-            }
-            Action::DownloadAwait { task, store_as } => {
-                let waiter = state
-                    .downloads
-                    .get(task)
-                    .ok_or_else(|| format!("download task is not armed: {task}"))?;
-                let outcome = wait_download(&self.spec.downloads_dir, waiter).await?;
-                let events = self.download_events.lock().await;
-                let begun = events[waiter.event_index.min(events.len())..]
-                    .iter()
-                    .find(|event| {
-                        event.get("method").and_then(|item| item.as_str())
-                            == Some("Browser.downloadWillBegin")
-                    })
-                    .cloned();
-                drop(events);
-                let params = begun
-                    .as_ref()
-                    .and_then(|event| event.get("params"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let guid = params
-                    .get("guid")
-                    .and_then(|item| item.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let download_id = if guid.is_empty() {
-                    format!("native-{:016x}", (waiter.requested_at * 1e6) as u64)
-                } else {
-                    guid
-                };
-                let url = params
-                    .get("url")
-                    .and_then(|item| item.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let suggested = params
-                    .get("suggestedFilename")
-                    .and_then(|item| item.as_str())
-                    .map(str::to_string);
-                let finished_at = created_at_secs();
-                let file_name = suggested
-                    .or_else(|| {
-                        outcome
-                            .get("file_name")
-                            .and_then(|item| item.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_default();
-                let path = outcome.get("path").cloned().unwrap_or(Value::Null);
-                let file_size = outcome.get("file_size").cloned().unwrap_or(Value::Null);
-                let file_type = Path::new(&file_name)
-                    .extension()
-                    .map(|ext| ext.to_string_lossy().to_lowercase());
-                let full = json!({
-                    "download_id": download_id,
-                    "phase": "completed",
-                    "terminal": true,
-                    "url": url,
-                    "path": path,
-                    "file_name": file_name,
-                    "file_size": file_size,
-                    "file_type": file_type,
-                    "mime_type": Value::Null,
-                    "source": "cdp",
-                    "stage": Value::Null,
-                    "error": Value::Null,
-                    "detail": Value::Null,
-                    "from_cache": false,
-                    "auto_download": false,
-                    "rejected": false,
-                    "requested_at": waiter.requested_at,
-                    "finished_at": finished_at,
-                    "duration_ms": (finished_at - waiter.requested_at).max(0.0) * 1000.0,
-                });
-                state.stored.insert(store_as.clone(), full);
-                Ok(())
-            }
-            Action::Guard { name, message } => {
-                let value = state
-                    .stored
-                    .get(name)
-                    .ok_or_else(|| format!("guard name is not assigned: {name}"))?;
-                if !truthy(value) {
-                    return Err(message.clone());
-                }
-                Ok(())
-            }
-            Action::ExportStorageState { path } => self.export_storage_state(path).await,
-            Action::Print { values } => {
-                let mut printed = Map::new();
-                for item in values {
-                    let value = match &item.source {
-                        PrintSource::Js { expression } => {
-                            self.cdp.evaluate(&self.session, expression).await?
-                        }
-                        PrintSource::Value { name } => state
-                            .stored
-                            .get(name)
-                            .cloned()
-                            .ok_or_else(|| format!("print value is not assigned: {name}"))?,
-                    };
-                    printed.insert(item.key.clone(), value);
-                }
-                state.printed = printed;
-                Ok(())
-            }
-            Action::Sleep { ms } => {
-                tokio::time::sleep(Duration::from_millis(*ms)).await;
-                Ok(())
-            }
-        }
     }
 
     async fn navigate(&self, url: &str) -> Result<(), String> {
@@ -1137,19 +885,13 @@ impl Browser {
     }
 }
 
-#[derive(Default)]
-struct ExecState {
-    stored: HashMap<String, Value>,
-    downloads: HashMap<String, DownloadWaiter>,
-    printed: Map<String, Value>,
-}
-
 struct DownloadWaiter {
     baseline: HashMap<String, (u64, f64)>,
     timeout: Duration,
     armed: Instant,
     requested_at: f64,
     event_index: usize,
+    receiver: tokio::sync::broadcast::Receiver<Value>,
 }
 
 fn download_baseline(directory: &str) -> HashMap<String, (u64, f64)> {
@@ -1171,9 +913,10 @@ fn download_baseline(directory: &str) -> HashMap<String, (u64, f64)> {
     baseline
 }
 
-async fn wait_download(directory: &str, waiter: &DownloadWaiter) -> Result<Value, String> {
+async fn wait_download(directory: &str, waiter: &mut DownloadWaiter) -> Result<Value, String> {
     let deadline = waiter.armed + waiter.timeout;
     let mut last_size: HashMap<String, u64> = HashMap::new();
+    let mut completed = false;
     loop {
         if Instant::now() >= deadline {
             return Err("download timeout".to_string());
@@ -1205,7 +948,7 @@ async fn wait_download(directory: &str, waiter: &DownloadWaiter) -> Result<Value
                 if !is_new {
                     continue;
                 }
-                if last_size.get(&name) == Some(&metadata.len()) {
+                if completed || last_size.get(&name) == Some(&metadata.len()) {
                     return Ok(json!({
                         "path": entry.path().to_string_lossy(),
                         "file_name": name,
@@ -1216,32 +959,74 @@ async fn wait_download(directory: &str, waiter: &DownloadWaiter) -> Result<Value
                 last_size.insert(name, metadata.len());
             }
         }
-        tokio::time::sleep(POLL).await;
+        tokio::select! {
+            event = waiter.receiver.recv() => {
+                if let Ok(value) = event {
+                    if value
+                        .get("method")
+                        .and_then(|item| item.as_str())
+                        == Some("Browser.downloadProgress")
+                        && value
+                            .get("params")
+                            .and_then(|item| item.get("state"))
+                            .and_then(|item| item.as_str())
+                            == Some("completed")
+                    {
+                        completed = true;
+                    }
+                }
+            }
+            _ = tokio::time::sleep(DOWNLOAD_POLL) => {}
+        }
     }
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(item) => *item,
-        Value::Number(item) => item.as_f64().map(|number| number != 0.0).unwrap_or(true),
-        Value::String(item) => !item.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
+async fn apply_storage_state(cdp: &Cdp, path: &str) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return;
+    };
+    if let Some(cookies) = value.get("cookies").and_then(|item| item.as_array()) {
+        if !cookies.is_empty() {
+            let _ = cdp
+                .send("Storage.setCookies", json!({"cookies": cookies}), None)
+                .await;
+        }
     }
-}
-
-fn resolve_selector(selector: &str, stored: &HashMap<String, Value>) -> String {
-    let mut resolved = selector.to_string();
-    for (key, value) in stored {
-        let needle = format!("{{{{{key}}}}}");
-        let replacement = value
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| value.to_string());
-        resolved = resolved.replace(&needle, &replacement);
+    if let Some(origins) = value.get("origins").and_then(|item| item.as_array()) {
+        let _ = cdp.send("DOMStorage.enable", json!({}), None).await;
+        for origin in origins {
+            let Some(name) = origin.get("origin").and_then(|item| item.as_str()) else {
+                continue;
+            };
+            let Some(items) = origin.get("localStorage").and_then(|item| item.as_array()) else {
+                continue;
+            };
+            for item in items {
+                let key = item
+                    .get("name")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let value = item
+                    .get("value")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let _ = cdp
+                    .send(
+                        "DOMStorage.setDOMStorageItem",
+                        json!({
+                            "storageId": {"securityOrigin": name, "isLocalStorage": true},
+                            "key": key,
+                            "value": value,
+                        }),
+                        None,
+                    )
+                    .await;
+            }
+        }
     }
-    resolved
 }
 
 async fn attach_page(cdp: &Cdp) -> Result<(String, String), String> {
@@ -1375,64 +1160,6 @@ async fn click_selector(
     )
     .await?;
     Ok(())
-}
-
-async fn fill_selector(cdp: &Cdp, session: &str, selector: &str, text: &str) -> Result<(), String> {
-    let selector_json = serde_json::to_string(selector).map_err(|error| error.to_string())?;
-    let text_json = serde_json::to_string(text).map_err(|error| error.to_string())?;
-    let script = format!(
-        "(function(){{const el=document.querySelector({selector_json});if(!el)return {{status:'missing'}};if(!(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement))return {{status:'unsupported'}};const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(!setter)return {{status:'unsupported'}};setter.call(el,{text_json});el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));return {{status:'ok'}};}})()"
-    );
-    let value = cdp.evaluate(session, &script).await?;
-    match value.get("status").and_then(|item| item.as_str()) {
-        Some("ok") => Ok(()),
-        Some(status) => Err(format!("fill failed for {selector}: {status}")),
-        None => Err("fill returned an invalid result".to_string()),
-    }
-}
-
-async fn wait_selector(
-    cdp: &Cdp,
-    session: &str,
-    selector: &str,
-    timeout: Duration,
-) -> Result<(), String> {
-    let selector_json = serde_json::to_string(selector).map_err(|error| error.to_string())?;
-    let script = format!(
-        "(function(){{try{{return document.querySelectorAll({selector_json}).length;}}catch(error){{return -1;}}}})()"
-    );
-    let deadline = Instant::now() + timeout;
-    loop {
-        let value = cdp.evaluate(session, &script).await?;
-        match value.as_i64() {
-            Some(count) if count > 0 => return Ok(()),
-            Some(count) if count < 0 => return Err(format!("invalid selector: {selector}")),
-            _ => {}
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("selector timeout: {selector}"));
-        }
-        tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
-    }
-}
-
-async fn wait_js(
-    cdp: &Cdp,
-    session: &str,
-    expression: &str,
-    timeout: Duration,
-) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let value = cdp.evaluate(session, expression).await?;
-        if truthy(&value) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("timeout waiting for: {expression}"));
-        }
-        tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
-    }
 }
 
 async fn send_keys(cdp: &Cdp, session: &str, keys: &str) -> Result<(), String> {
@@ -1595,17 +1322,19 @@ impl Browser {
     }
 
     pub async fn helper_wait_download(&self, timeout_ms: u64) -> Result<PyValue, PyException> {
-        let baseline = download_baseline(&self.spec.downloads_dir);
-        let event_index = self.download_events.lock().await.len();
-        let requested_at = created_at_secs();
-        let waiter = DownloadWaiter {
+        let arm = arm_download(self, timeout_ms).await;
+        let baseline = arm.baseline;
+        let event_index = arm.event_index;
+        let requested_at = arm.requested_at;
+        let mut waiter = DownloadWaiter {
             baseline,
             timeout: Duration::from_millis(timeout_ms),
             armed: Instant::now(),
             requested_at,
             event_index,
+            receiver: self.cdp.subscribe(),
         };
-        let outcome = wait_download(&self.spec.downloads_dir, &waiter)
+        let outcome = wait_download(&self.spec.downloads_dir, &mut waiter)
             .await
             .map_err(|error| PyException {
                 class: "TimeoutError",
@@ -1663,7 +1392,7 @@ impl Browser {
             "auto_download": false,
             "detail": Value::Null,
             "download_ref": redacted_ref,
-            "duration_ms": (finished_at - requested_at).max(0.0) * 1000.0,
+            "duration_ms": (finished_at - waiter.requested_at).max(0.0) * 1000.0,
             "error": Value::Null,
             "file_name": truncate(&file_name, 300),
             "file_size": file_size,
@@ -1674,7 +1403,7 @@ impl Browser {
             "path": truncate(path.as_str().unwrap_or(""), 300),
             "phase": "completed",
             "rejected": false,
-            "requested_at": requested_at,
+            "requested_at": waiter.requested_at,
             "source": "cdp",
             "stage": Value::Null,
             "terminal": true,
@@ -2361,22 +2090,39 @@ impl Browser {
     }
 }
 
-pub async fn wait_download_redacted(
+pub struct DownloadArm {
+    baseline: HashMap<String, (u64, f64)>,
+    event_index: usize,
+    requested_at: f64,
+    timeout_ms: u64,
+    receiver: tokio::sync::broadcast::Receiver<Value>,
+}
+
+pub async fn arm_download(browser: &Browser, timeout_ms: u64) -> DownloadArm {
+    DownloadArm {
+        baseline: download_baseline(&browser.spec.downloads_dir),
+        event_index: browser.download_events.lock().await.len(),
+        requested_at: created_at_secs(),
+        timeout_ms,
+        receiver: browser.cdp.subscribe(),
+    }
+}
+
+pub async fn wait_download_redacted_armed(
     downloads_dir: &str,
     download_events: Arc<Mutex<Vec<serde_json::Value>>>,
-    timeout_ms: u64,
+    arm: DownloadArm,
 ) -> Result<PyValue, PyException> {
-    let baseline = download_baseline(downloads_dir);
-    let event_index = download_events.lock().await.len();
-    let requested_at = created_at_secs();
-    let waiter = DownloadWaiter {
-        baseline,
+    let timeout_ms = arm.timeout_ms;
+    let mut waiter = DownloadWaiter {
+        baseline: arm.baseline,
         timeout: Duration::from_millis(timeout_ms),
         armed: Instant::now(),
-        requested_at,
-        event_index,
+        requested_at: arm.requested_at,
+        event_index: arm.event_index,
+        receiver: arm.receiver,
     };
-    let outcome = wait_download(downloads_dir, &waiter)
+    let outcome = wait_download(downloads_dir, &mut waiter)
         .await
         .map_err(|error| PyException {
             class: "TimeoutError",
@@ -2433,7 +2179,7 @@ pub async fn wait_download_redacted(
         "auto_download": false,
         "detail": Value::Null,
         "download_ref": redacted_ref,
-        "duration_ms": (finished_at - requested_at).max(0.0) * 1000.0,
+        "duration_ms": (finished_at - waiter.requested_at).max(0.0) * 1000.0,
         "error": Value::Null,
         "file_name": truncate(&file_name, 300),
         "file_size": file_size,
@@ -2444,7 +2190,7 @@ pub async fn wait_download_redacted(
         "path": truncate(path.as_str().unwrap_or(""), 300),
         "phase": "completed",
         "rejected": false,
-        "requested_at": requested_at,
+        "requested_at": waiter.requested_at,
         "source": "cdp",
         "stage": Value::Null,
         "terminal": true,
@@ -2704,6 +2450,7 @@ mod tests {
             surface: None,
             owner_id: None,
             server_version: None,
+            storage_state: None,
             spec_sha256: "0".repeat(64),
         }
     }
@@ -2728,18 +2475,20 @@ mod download_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let baseline = download_baseline(dir.to_str().unwrap());
-        let waiter = DownloadWaiter {
+        let (_events, receiver) = tokio::sync::broadcast::channel(4);
+        let mut waiter = DownloadWaiter {
             baseline,
             timeout: Duration::from_secs(5),
             armed: Instant::now(),
             requested_at: created_at_secs(),
             event_index: 0,
+            receiver,
         };
         std::fs::write(dir.join("report.csv"), vec![7u8; 100]).unwrap();
         let started = Instant::now();
         let outcome = tokio::time::timeout(
             Duration::from_secs(2),
-            wait_download(dir.to_str().unwrap(), &waiter),
+            wait_download(dir.to_str().unwrap(), &mut waiter),
         )
         .await;
         let elapsed = started.elapsed();
