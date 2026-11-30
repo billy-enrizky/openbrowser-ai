@@ -190,3 +190,43 @@ def test_goldens_artifact_is_frozen_and_consistent() -> None:
     assert _sha(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)) == data["digest"]
     assert sidecar == data["digest"]
     assert reference.RECOGNIZER_VERSION == data["recognizer_version"]
+
+
+def test_engine_overhead_attribution_excludes_browser_and_worker() -> None:
+    from benchmarks.interactive import m2_engine_overhead as overhead
+
+    row = {
+        "resources": {
+            "processes": [
+                {"name": "python3.12", "role": "worker", "observed_cpu_seconds": 1.0},
+                {"name": "openbrowser-ai", "role": "child", "observed_cpu_seconds": 0.02},
+                {"name": "Google Chrome for Testing", "role": "child", "browser_main": True, "observed_cpu_seconds": 5.0},
+                {"name": "Google Chrome for Testing Helper", "role": "child", "observed_cpu_seconds": 3.0},
+                {"name": "node", "role": "child", "observed_cpu_seconds": 0.26},
+            ]
+        }
+    }
+    names = [process["name"] for process in overhead.engine_processes(row)]
+    assert names == ["openbrowser-ai", "node"]
+
+
+def test_engine_overhead_lane_filters_to_the_requested_arm(tmp_path: Path) -> None:
+    from benchmarks.interactive import m2_engine_overhead as overhead
+
+    def sample(arm: str, sample: int) -> str:
+        return json.dumps(
+            {
+                "record_type": "sample",
+                "arm": arm,
+                "task": "wizard",
+                "sample": sample,
+                "ok": True,
+                "resource_ok": True,
+                "resources": {"processes": [{"name": "openbrowser-ai", "role": "child", "observed_cpu_seconds": 0.01}]},
+            }
+        )
+
+    lane = tmp_path / "lane.jsonl"
+    lane.write_text("\n".join([sample("openbrowser-fast", 0), sample("playwright-mcp", 0), sample("openbrowser-fast", 1)]))
+    loaded = overhead.load_lane(lane, "openbrowser-fast")
+    assert [row["sample"] for row in loaded["wizard"]] == [0, 1]
