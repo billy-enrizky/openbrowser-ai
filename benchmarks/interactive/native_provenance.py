@@ -76,7 +76,8 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     program = receipt.get("action_program")
     program_sha = receipt.get("action_program_sha256")
     spec_sha = receipt.get("spec_sha256")
-    browser_identity = _validated_browser_identity(receipt.get("browser_identity"))
+    browser_identity = _validated_browser_identity(receipt.get("browser") or receipt.get("browser_identity"))
+    effective_launch = _validated_effective_launch(receipt.get("effective_launch"))
     if native:
         _require(fallback is None, "native receipt must not carry a fallback reason")
         _require(_hex64(spec_sha, "spec_sha256") == spec_sha, "native receipt needs the launch spec hash")
@@ -102,28 +103,52 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
         "action_program_sha256": program_sha,
         "spec_sha256": spec_sha,
         "browser_identity": browser_identity,
+        "effective_launch": effective_launch,
         "native_executed": native,
         "fallback_reason": fallback,
     }
 
 
 def _validated_browser_identity(value: Any) -> dict[str, Any] | None:
-    """Validate an optional per-invocation browser identity block."""
+    """Validate an optional per-invocation browser identity block (receipt key `browser`)."""
     if value is None:
         return None
-    _require(isinstance(value, Mapping), "browser_identity must be an object")
+    _require(isinstance(value, Mapping), "browser must be an object")
     pid = value.get("pid")
-    _require(isinstance(pid, int) and not isinstance(pid, bool) and pid > 0, "browser_identity.pid must be positive")
+    _require(isinstance(pid, int) and not isinstance(pid, bool) and pid > 0, "browser.pid must be positive")
     start = value.get("start_time")
     _require(
         isinstance(start, (int, float)) and not isinstance(start, bool) and math.isfinite(start) and start > 0,
-        "browser_identity.start_time must be finite and positive",
+        "browser.start_time must be finite and positive",
     )
     executable = value.get("executable")
-    _require(isinstance(executable, str) and executable.strip() != "", "browser_identity.executable must be non-empty")
+    executable_sha = value.get("executable_sha256")
+    _require(
+        (isinstance(executable, str) and executable.strip() != "") or is_hex64(executable_sha),
+        "browser needs an executable name or executable_sha256",
+    )
     transport = value.get("transport")
-    _require(transport in ("pipe", "port"), "browser_identity.transport must be pipe or port")
-    return {"pid": pid, "start_time": float(start), "executable": executable, "transport": transport}
+    _require(transport in ("pipe", "port"), "browser.transport must be pipe or port")
+    return {
+        "pid": pid,
+        "start_time": float(start),
+        "executable": executable if isinstance(executable, str) else None,
+        "executable_sha256": executable_sha if is_hex64(executable_sha) else None,
+        "transport": transport,
+    }
+
+
+def _validated_effective_launch(value: Any) -> dict[str, Any] | None:
+    """Validate the effective launch block (argv digest plus the policy outcome)."""
+    if value is None:
+        return None
+    _require(isinstance(value, Mapping), "effective_launch must be an object")
+    argv_sha = _hex64(value.get("argv_sha256"), "effective_launch.argv_sha256")
+    appended = value.get("blank_page_appended")
+    pristine = value.get("profile_pristine")
+    _require(isinstance(appended, bool), "effective_launch.blank_page_appended must be a boolean")
+    _require(isinstance(pristine, bool), "effective_launch.profile_pristine must be a boolean")
+    return {"argv_sha256": argv_sha, "blank_page_appended": appended, "profile_pristine": pristine}
 
 
 def validate_invocation_receipts(
@@ -183,6 +208,10 @@ def validate_invocation_receipts(
             _require(isinstance(identity, Mapping), f"invocation {phase['role']} has no browser identity")
             identity = cast("Mapping[str, Any]", identity)
             identities.append((identity["pid"], identity["start_time"]))
+            _require(
+                isinstance(phase.get("effective_launch"), Mapping),
+                f"invocation {phase['role']} has no effective launch block",
+            )
         _require(len(set(identities)) == len(identities), "invocations must run on distinct browser identities")
     return validated_phases
 
