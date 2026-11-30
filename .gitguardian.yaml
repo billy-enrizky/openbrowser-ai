@@ -1,0 +1,11 @@
+version: 2
+secret:
+  # Authentication Tuple false positives: Python tuples of tool, role, and cell
+  # names in CDP registration data and benchmark fixtures. No credentials.
+  ignored_paths:
+    - src/openbrowser/_cdp_lazy/v1_4_4/registration_library.py
+    - src/openbrowser/_cdp_lazy/v1_4_4/library.py
+    - src/openbrowser/_cdp_lazy/v1_4_5/registration_library.py
+    - src/openbrowser/_cdp_lazy/v1_4_5/library.py
+    - benchmarks/interactive/native_preflight.py
+    - tests/test_interactive_native_gate.py
