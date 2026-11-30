@@ -59,6 +59,8 @@ pub struct LaunchSpec {
     pub owner_id: Option<String>,
     #[serde(default)]
     pub server_version: Option<String>,
+    #[serde(default)]
+    pub storage_state: Option<String>,
     pub spec_sha256: String,
 }
 
@@ -758,6 +760,9 @@ impl Browser {
             start_time,
             executable_sha256,
         };
+        if let Some(storage_state) = &spec.storage_state {
+            apply_storage_state(&browser.cdp, storage_state).await;
+        }
         browser
             .cdp
             .send(
@@ -972,6 +977,54 @@ async fn wait_download(directory: &str, waiter: &mut DownloadWaiter) -> Result<V
                 }
             }
             _ = tokio::time::sleep(DOWNLOAD_POLL) => {}
+        }
+    }
+}
+
+async fn apply_storage_state(cdp: &Cdp, path: &str) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return;
+    };
+    if let Some(cookies) = value.get("cookies").and_then(|item| item.as_array()) {
+        if !cookies.is_empty() {
+            let _ = cdp
+                .send("Storage.setCookies", json!({"cookies": cookies}), None)
+                .await;
+        }
+    }
+    if let Some(origins) = value.get("origins").and_then(|item| item.as_array()) {
+        let _ = cdp.send("DOMStorage.enable", json!({}), None).await;
+        for origin in origins {
+            let Some(name) = origin.get("origin").and_then(|item| item.as_str()) else {
+                continue;
+            };
+            let Some(items) = origin.get("localStorage").and_then(|item| item.as_array()) else {
+                continue;
+            };
+            for item in items {
+                let key = item
+                    .get("name")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let value = item
+                    .get("value")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let _ = cdp
+                    .send(
+                        "DOMStorage.setDOMStorageItem",
+                        json!({
+                            "storageId": {"securityOrigin": name, "isLocalStorage": true},
+                            "key": key,
+                            "value": value,
+                        }),
+                        None,
+                    )
+                    .await;
+            }
         }
     }
 }
@@ -2397,6 +2450,7 @@ mod tests {
             surface: None,
             owner_id: None,
             server_version: None,
+            storage_state: None,
             spec_sha256: "0".repeat(64),
         }
     }
