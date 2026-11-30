@@ -1099,7 +1099,20 @@ impl WriteBudget for SocketWriter<'_> {
     }
 
     fn budget_timeout(&mut self, timeout: Duration) -> io::Result<()> {
-        self.0.set_write_timeout(Some(timeout))
+        self.0.set_write_timeout(Some(so_timeout(timeout)))
+    }
+}
+
+#[cfg(unix)]
+/// macOS returns EINVAL for SO_SNDTIMEO/SO_RCVTIMEO values that round down to
+/// zero microseconds, which happens when a deadline is nearly exhausted. The
+/// loops still enforce the real deadline, so a 1 ms floor is safe and removes
+/// the spurious connection-lost class.
+fn so_timeout(duration: Duration) -> Duration {
+    if duration < Duration::from_millis(1) {
+        Duration::from_millis(1)
+    } else {
+        duration
     }
 }
 
@@ -1169,7 +1182,7 @@ fn read_frame(
         None => return Err(Failure::timeout(read_timeout)),
     };
     stream
-        .set_read_timeout(Some(duration))
+        .set_read_timeout(Some(so_timeout(duration)))
         .map_err(|error| Failure::connection_lost(format!("Daemon connection lost: {error}")))?;
     let deadline = Instant::now() + duration;
     let mut bytes = Vec::new();
@@ -1179,7 +1192,7 @@ fn read_frame(
             .checked_duration_since(Instant::now())
             .filter(|remaining| !remaining.is_zero())
             .ok_or_else(|| Failure::timeout(read_timeout))?;
-        match stream.set_read_timeout(Some(remaining)) {
+        match stream.set_read_timeout(Some(so_timeout(remaining))) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
             Err(error) => {

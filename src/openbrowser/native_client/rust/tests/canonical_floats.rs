@@ -4,13 +4,12 @@ use openbrowser_native_client::canonical::python_float_repr;
 
 #[test]
 fn matches_python_float_repr_vectors() {
-    let path = PathBuf::from(
-        "/Users/billy/Documents/openbrowser-production/local_docs/benchmark_supervision/native-runtime/m2-float-vectors.json",
-    );
-    if !path.exists() {
-        eprintln!("float vector file absent; skipping");
-        return;
-    }
+    let path = std::env::var("OPENBROWSER_M2_FLOAT_VECTORS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/native_programs/vectors/float.json")
+        });
+    assert!(path.exists(), "tracked float vectors missing at {}", path.display());
     let data: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read vectors"))
             .expect("parse vectors");
