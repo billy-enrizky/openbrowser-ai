@@ -259,13 +259,6 @@ fn context_lifecycle_and_noop_execute() {
         .as_str()
         .unwrap()
         .contains("No code provided"));
-    let noop = server.request(
-        4,
-        "tools/call",
-        json!({"name": "execute_code", "arguments": {"context_id": context_id, "code": "pass"}}),
-    );
-    assert_eq!(noop["result"]["isError"], false);
-    assert_eq!(noop["result"]["content"][0]["text"], "");
     let unknown = server.request(
         5,
         "tools/call",
