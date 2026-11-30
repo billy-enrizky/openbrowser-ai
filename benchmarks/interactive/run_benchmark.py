@@ -165,7 +165,9 @@ def run_one(
     ]
     if f"{arm_name}:{task}" in native_cells:
         from .adapters.native_spec import emit_native_spec
+        from .adapters.openbrowser import _write_config
 
+        _write_config(ctx, extensions=openbrowser_extensions)
         emitted = emit_native_spec(ctx)
         os.environ["OPENBROWSER_NATIVE_SPEC"] = str(emitted["path"])
         native_spec = {"sha256": emitted["sha256"]}
@@ -257,6 +259,7 @@ def run_one(
             if record_binary_version
             else None,
         }
+    record["native_spec"] = native_spec
     if not keep:
         shutil.rmtree(ctx.root, ignore_errors=True)
     record["measurement_method"] = MEASUREMENT_METHOD
@@ -343,6 +346,10 @@ def main() -> int:
         help="Comma-separated arm:task cells that must carry a valid native receipt",
     )
     parser.add_argument("--native-program-sha256", help="Pin the canonical action program hash for native rows")
+    parser.add_argument(
+        "--native-program-template-sha256",
+        help="Pin the fixture-normalized action program hash for native rows",
+    )
     parser.add_argument("--native-spec-sha256", help="Pin the launch spec hash for native rows")
     parser.add_argument("--native-binary-sha256", help="Pin the installed native entry hash for native rows")
     args = parser.parse_args()
@@ -413,6 +420,7 @@ def main() -> int:
         native_cells,
         expected_binary_sha256=args.native_binary_sha256,
         expected_program_sha256=args.native_program_sha256,
+        expected_program_template_sha256=args.native_program_template_sha256,
         expected_spec_sha256=args.native_spec_sha256,
     )
     with args.output.open("w", encoding="utf-8") as handle:
@@ -440,6 +448,7 @@ def main() -> int:
                 "playwright_browsers_path_available": host_playwright_cache() is not None,
                 "native_cells": [f"{arm}:{task}" for arm, task in native_cells],
                 "native_program_sha256": args.native_program_sha256,
+                "native_program_template_sha256": args.native_program_template_sha256,
                 "native_spec_sha256": args.native_spec_sha256,
                 "native_binary_sha256": args.native_binary_sha256,
                 "native_gate": native_gate,

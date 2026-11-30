@@ -1514,10 +1514,18 @@ class ProcessTreeSampler:
         """Register the session service identity from the run-owned daemon pid file."""
         if self._ownership_marker is None:
             return
-        pid_path = Path(self._ownership_marker) / "home" / ".openbrowser" / "daemon.pid"
-        try:
-            text = pid_path.read_text().strip()
-        except OSError:
+        marker = Path(self._ownership_marker)
+        candidates = [marker / "home" / ".openbrowser" / "daemon.pid"]
+        candidates.extend(sorted(marker.glob("*/home/.openbrowser/daemon.pid")))
+        text = ""
+        for pid_path in candidates:
+            try:
+                text = pid_path.read_text().strip()
+            except OSError:
+                continue
+            if text:
+                break
+        if not text:
             return
         if not text.isdigit():
             return
@@ -1771,7 +1779,11 @@ def arm_versions(arms: list[str]) -> dict:
 def run_worker(task: str, arm: str, sample: int, workdir: Path, output: Path) -> None:
     from .run_benchmark import run_one
 
-    record = run_one(task, arm, sample, workdir, False, record_binary_version=False)
+    native_cells = [
+        entry.strip() for entry in os.environ.get("OPENBROWSER_BENCH_NATIVE_CELLS", "").split(",") if entry.strip()
+    ]
+    keep = f"{arm}:{task}" in native_cells
+    record = run_one(task, arm, sample, workdir, keep, record_binary_version=False)
     output.write_text(json.dumps(record) + "\n")
 
 
@@ -2026,6 +2038,7 @@ def apply_native_gate(
     *,
     expected_binary_sha256: str | None = None,
     expected_program_sha256: str | None = None,
+    expected_program_template_sha256: str | None = None,
     expected_spec_sha256: str | None = None,
 ) -> dict:
     """Fail closed when a native-declared cell lacks a valid native receipt.
@@ -2034,7 +2047,12 @@ def apply_native_gate(
     declared cell must carry a valid receipt proving native execution, bound to one installed
     binary hash, before the cell can support a native claim.
     """
-    from .native_provenance import NativeProvenanceError, attach_receipt, is_hex64
+    from .native_provenance import (
+        NativeProvenanceError,
+        attach_receipt,
+        canonical_program_template_sha256,
+        is_hex64,
+    )
 
     declared = list(dict.fromkeys(native_cells))
     if not declared:
@@ -2062,6 +2080,11 @@ def apply_native_gate(
                 raise NativeProvenanceError("receipt binary_sha256 does not match the bound installed entry")
             if expected_program_sha256 is not None and provenance["action_program_sha256"] != expected_program_sha256:
                 raise NativeProvenanceError("action program hash does not match the pinned program")
+            if (
+                expected_program_template_sha256 is not None
+                and canonical_program_template_sha256(provenance["action_program"]) != expected_program_template_sha256
+            ):
+                raise NativeProvenanceError("action program template hash does not match the pre-registered program")
             emitted = record.get("native_spec")
             if not isinstance(emitted, dict):
                 raise NativeProvenanceError("native row lacks the emitted launch spec hash")
@@ -2110,6 +2133,7 @@ def apply_native_gate(
         "program_sha256s": sorted(program_hashes),
         "expected_binary_sha256": expected_binary_sha256,
         "expected_program_sha256": expected_program_sha256,
+        "expected_program_template_sha256": expected_program_template_sha256,
         "expected_spec_sha256": expected_spec_sha256,
     }
 
@@ -2125,6 +2149,7 @@ def run_lane(
     worker_timeout: float,
     native_cells: list[tuple[str, str]] | None = None,
     native_program_sha256: str | None = None,
+    native_program_template_sha256: str | None = None,
     native_spec_sha256: str | None = None,
     gate_out: dict | None = None,
 ) -> list[dict]:
@@ -2148,6 +2173,7 @@ def run_lane(
             "arm_versions": arm_versions(arms),
             "native_cells": [f"{arm}:{task}" for arm, task in (native_cells or [])],
             "native_program_sha256": native_program_sha256,
+            "native_program_template_sha256": native_program_template_sha256,
             "native_spec_sha256": native_spec_sha256,
         }
         handle.write(json.dumps(metadata) + "\n")
@@ -2214,6 +2240,7 @@ def run_lane(
             native_cells or [],
             expected_binary_sha256=expected_binary,
             expected_program_sha256=native_program_sha256,
+            expected_program_template_sha256=native_program_template_sha256,
             expected_spec_sha256=native_spec_sha256,
         )
         if native_cells and not expected_binary:
@@ -2260,6 +2287,16 @@ def run_lane(
         if aborted:
             terminal.update({"aborted": True, "abort_reason": "cleanup_unverified"})
         handle.write(json.dumps(terminal) + "\n")
+    if native_cells:
+        # The per-row gate fields are computed after the lane; rewrite the file atomically so the raw
+        # evidence carries them. A crash before this point keeps the streamed, unannotated rows intact.
+        temporary = output.with_suffix(output.suffix + ".tmp")
+        with temporary.open("x") as rewrite:
+            rewrite.write(json.dumps(metadata) + "\n")
+            for record in records:
+                rewrite.write(json.dumps(record) + "\n")
+            rewrite.write(json.dumps(terminal) + "\n")
+        os.replace(temporary, output)
     return records
 
 
@@ -2281,6 +2318,10 @@ def main() -> int:
     parser.add_argument(
         "--native-program-sha256",
         help="Pin the canonical action program hash for every native row",
+    )
+    parser.add_argument(
+        "--native-program-template-sha256",
+        help="Pin the fixture-normalized action program hash for every native row",
     )
     parser.add_argument(
         "--native-spec-sha256",
@@ -2324,6 +2365,7 @@ def main() -> int:
         worker_timeout=args.worker_timeout,
         native_cells=native_cells,
         native_program_sha256=args.native_program_sha256,
+        native_program_template_sha256=args.native_program_template_sha256,
         native_spec_sha256=args.native_spec_sha256,
         gate_out=native_gate,
     )
