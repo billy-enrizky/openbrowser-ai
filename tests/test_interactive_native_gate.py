@@ -306,6 +306,7 @@ def _fake_benchmark_record(task, arm, sample, receipt):
         "process_starts": 1,
         "output_bytes": 1,
         "native_spec": {"sha256": SPEC},
+        "native_spec_file": {"sha256": SPEC, "declared_sha256": SPEC, "verified": True},
         "reported": {},
     }
     if receipt is not None:
