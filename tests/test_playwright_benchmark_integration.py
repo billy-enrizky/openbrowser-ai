@@ -9,13 +9,13 @@ from types import ModuleType
 import pytest
 
 EXPECTED_CANONICAL = (
-    "openbrowser-mcp-fast",
-    "openbrowser-fast",
-    "chrome-devtools-mcp",
     "agent-browser",
     "browser-use",
-    "playwright-mcp",
+    "chrome-devtools-mcp",
+    "openbrowser-fast",
+    "openbrowser-mcp-fast",
     "playwright-cli",
+    "playwright-mcp",
 )
 
 
