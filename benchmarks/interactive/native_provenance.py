@@ -24,6 +24,26 @@ class NativeProvenanceError(ValueError):
     """A row cannot support a native claim."""
 
 
+def receipts_from_output(stdout: str) -> list[dict[str, Any]]:
+    """Return every native receipt printed by one measured arm, in invocation order.
+
+    A task may invoke the CLI more than once (auth login + reset-before read); each invocation prints its own JSON
+    line, and the row must be able to prove every invocation was native.
+    """
+    receipts: list[dict[str, Any]] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, Mapping) and isinstance(payload.get("_native_runtime"), Mapping):
+            receipts.append(dict(payload["_native_runtime"]))
+    return receipts
+
+
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise NativeProvenanceError(message)

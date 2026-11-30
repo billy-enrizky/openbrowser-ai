@@ -260,6 +260,10 @@ def run_one(
             else None,
         }
     record["native_spec"] = native_spec
+    if result is not None:
+        from .native_provenance import receipts_from_output
+
+        record["native_receipts"] = receipts_from_output(result.stdout)
     if not keep:
         shutil.rmtree(ctx.root, ignore_errors=True)
     record["measurement_method"] = MEASUREMENT_METHOD

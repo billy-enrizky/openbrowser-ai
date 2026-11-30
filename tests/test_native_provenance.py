@@ -225,3 +225,27 @@ def test_rows_gate_accepts_a_matching_template_with_different_ports():
         rows.append(attach_receipt({"arm": "openbrowser-fast", "sample": index}, receipt, declared_native=True))
     pin = canonical_program_template_sha256(programs[0])
     assert_rows_native(rows, declared_native=True, expected_program_template_sha256=pin)
+
+
+def test_receipts_from_output_returns_every_invocation_in_order():
+    from benchmarks.interactive.native_provenance import receipts_from_output
+
+    first = native_receipt()
+    first["action_program"] = [{"op": "login"}]
+    second = native_receipt()
+    second["action_program"] = [{"op": "read"}]
+    stdout = (
+        "warning text\n"
+        + __import__("json").dumps({"_native_runtime": first, "secret": "a"})
+        + "\n"
+        + __import__("json").dumps({"_native_runtime": second, "secret": "b"})
+        + "\n"
+    )
+    receipts = receipts_from_output(stdout)
+    assert [receipt["action_program"] for receipt in receipts] == [[{"op": "login"}], [{"op": "read"}]]
+
+
+def test_receipts_from_output_is_empty_for_python_rows():
+    from benchmarks.interactive.native_provenance import receipts_from_output
+
+    assert receipts_from_output('{"secret": "a"}\nnoise\n') == []
