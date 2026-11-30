@@ -750,12 +750,19 @@ async fn service_request(
     let response: Value = serde_json::from_slice(trim_line(&buffer))
         .map_err(|error| format!("service response parse: {error}"))?;
     if response.get("success").and_then(|item| item.as_bool()) != Some(true) {
-        let detail = response
+        let error = response
             .get("error")
-            .and_then(|item| item.get("detail"))
             .and_then(|item| item.as_str())
             .unwrap_or("service failure");
-        return Err(detail.to_string());
+        let code = response
+            .get("error_code")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        return Err(if code.is_empty() {
+            error.to_string()
+        } else {
+            format!("{code}: {error}")
+        });
     }
     Ok(response
         .get("output")
