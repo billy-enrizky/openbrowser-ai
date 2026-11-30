@@ -1468,6 +1468,8 @@ class TestOpenBrowserFormatterLine164_165:
         """Lines 164-165: _result_level_added flag prevents double add."""
         import openbrowser.logging_config as lc
 
+        if not hasattr(logging, "RESULT"):
+            lc.addLoggingLevel("RESULT", lc._RESULT_LEVEL)
         original = lc._result_level_added
         try:
             lc._result_level_added = True
