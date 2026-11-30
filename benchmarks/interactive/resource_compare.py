@@ -2111,6 +2111,8 @@ def apply_native_gate(
     expected_invocation_argv: dict[str, dict[str, str]] | None = None,
     expected_recognizer_version: str | None = None,
     expected_spec_sha256: str | None = None,
+    require_browser_identity: bool = False,
+    required_transport: str | None = None,
 ) -> dict:
     """Fail closed when a native-declared cell lacks a valid native receipt.
 
@@ -2148,6 +2150,12 @@ def apply_native_gate(
                 raise NativeProvenanceError("missing _native_runtime receipt")
             attach_receipt(record, receipt, declared_native=True)
             provenance = record["native_runtime"]
+            if require_browser_identity and provenance.get("browser_identity") is None:
+                raise NativeProvenanceError("native row lacks the browser identity block")
+            if required_transport is not None:
+                identity = provenance.get("browser_identity")
+                if not isinstance(identity, dict) or identity.get("transport") != required_transport:
+                    raise NativeProvenanceError(f"native row transport must be {required_transport}")
             if expected_recognizer_version is not None and (
                 provenance["recognizer_version"] != expected_recognizer_version
             ):
@@ -2164,6 +2172,8 @@ def apply_native_gate(
             roles = record.get("native_invocation_roles") or []
             if len(roles) > 1 and not invocation_pins:
                 raise NativeProvenanceError(f"cell {cell} has {len(roles)} invocations but no per-role pins")
+            if invocation_pins and not (expected_invocation_argv or {}).get(cell):
+                raise NativeProvenanceError(f"cell {cell} has per-role pins but no per-role launch argv pins")
             if expected_cell_program_templates is not None and not invocation_pins:
                 pinned = expected_cell_program_templates.get(cell)
                 if pinned is None:
@@ -2215,6 +2225,9 @@ def apply_native_gate(
     for arm, task in declared:
         if not any(record.get("arm") == arm and record.get("task") == task for record in records):
             failures.append({"task": task, "arm": arm, "error": "native cell produced no rows"})
+    for cell in sorted((expected_invocation_argv or {}).keys()):
+        if cell not in (expected_invocation_templates or {}):
+            failures.append({"error": f"launch argv pins for {cell} have no matching invocation template pins"})
     if len(binary_hashes) > 1:
         failures.append({"error": "native rows span multiple binary hashes"})
     return {
@@ -2237,6 +2250,8 @@ def apply_native_gate(
         },
         "expected_recognizer_version": expected_recognizer_version,
         "expected_spec_sha256": expected_spec_sha256,
+        "require_browser_identity": require_browser_identity,
+        "required_transport": required_transport,
     }
 
 
@@ -2256,6 +2271,8 @@ def run_lane(
     native_invocation_program_templates: dict[str, dict[str, str]] | None = None,
     native_invocation_argv: dict[str, dict[str, str]] | None = None,
     native_recognizer_version: str | None = None,
+    require_browser_identity: bool = False,
+    required_transport: str | None = None,
     native_spec_sha256: str | None = None,
     gate_out: dict | None = None,
 ) -> list[dict]:
@@ -2289,6 +2306,8 @@ def run_lane(
             },
             "native_recognizer_version": native_recognizer_version,
             "native_spec_sha256": native_spec_sha256,
+            "require_browser_identity": require_browser_identity,
+            "required_transport": required_transport,
         }
         handle.write(json.dumps(metadata) + "\n")
         handle.flush()
@@ -2360,6 +2379,8 @@ def run_lane(
             expected_invocation_argv=native_invocation_argv,
             expected_recognizer_version=native_recognizer_version,
             expected_spec_sha256=native_spec_sha256,
+            require_browser_identity=require_browser_identity,
+            required_transport=required_transport,
         )
         if native_cells and not expected_binary:
             native_gate["verified"] = False
@@ -2467,6 +2488,16 @@ def main() -> int:
         help="Pin the native engine recognizer version for every native row",
     )
     parser.add_argument(
+        "--native-require-browser-identity",
+        action="store_true",
+        help="Require a validated browser identity block on every native row",
+    )
+    parser.add_argument(
+        "--native-required-transport",
+        choices=("pipe",),
+        help="Require one transport value on every native browser identity",
+    )
+    parser.add_argument(
         "--native-spec-sha256",
         help="Pin the launch spec hash emitted for every native row",
     )
@@ -2526,6 +2557,8 @@ def main() -> int:
         native_invocation_argv=invocation_argv,
         native_recognizer_version=args.native_recognizer_version,
         native_spec_sha256=args.native_spec_sha256,
+        require_browser_identity=args.native_require_browser_identity,
+        required_transport=args.native_required_transport,
         gate_out=native_gate,
     )
     with args.output.with_suffix(".summary.json").open("x") as handle:
