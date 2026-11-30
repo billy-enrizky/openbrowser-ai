@@ -229,6 +229,10 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
         .get("reset_before")
         .and_then(|item| item.as_bool())
         .unwrap_or(false);
+    let context_id = request
+        .get("context_id")
+        .and_then(|item| item.as_str())
+        .map(str::to_string);
     let program = match ir::recognize_program(code) {
         Ok(program) => program,
         Err(reason) => {
@@ -242,6 +246,12 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
     };
     let template_sha256 = ir::program_template_sha256(&program.ir);
     let mut guard = state.lock().await;
+    let surface_mcp = guard.spec.surface.as_deref() == Some("mcp");
+    let receipt_context = if surface_mcp {
+        context_id.as_deref()
+    } else {
+        None
+    };
     if reset_before {
         if let Some(mut browser) = guard.browser.take() {
             browser.close().await;
@@ -278,6 +288,7 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
                 &template_sha256,
                 ir::RECOGNIZER_VERSION,
                 browser,
+                receipt_context,
             );
             success(
                 id,
