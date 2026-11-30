@@ -830,6 +830,7 @@ def _environment(
         "machine": platform.machine(),
         "python": platform.python_version(),
         "openbrowser": openbrowser_version,
+        "source_commit": _source_commit(),
         "chrome_path": chrome_path,
         "chrome_version": _chrome_version(chrome_path),
         "firecrawl": None,
@@ -889,6 +890,23 @@ def make_scrape_arm(
             raise SystemExit("Lightpanda arm needs a binary. Pass --lightpanda-bin or set LIGHTPANDA_BIN.")
         return LightpandaArm(binary)
     raise SystemExit(f"unknown arm: {name}")
+
+
+def _source_commit() -> str:
+    """Return the exact product source commit the harness imports, not the installed metadata."""
+    import subprocess
+
+    override = os.environ.get("OPENBROWSER_SOURCE_COMMIT")
+    if override:
+        return override
+    root = Path(__file__).resolve().parents[2]
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, timeout=15
+        )
+        return completed.stdout.strip() if completed.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 async def main() -> int:

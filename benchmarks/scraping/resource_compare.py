@@ -375,6 +375,7 @@ async def _run(args: argparse.Namespace) -> int:
             "machine": platform.machine(),
             "python": sys.version.split()[0],
             "chrome_path": args.chrome or "",
+            "source_commit": os.environ.get("OPENBROWSER_SOURCE_COMMIT", ""),
             "load_average": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
             "arms": environments,
             "method": METHOD_VERSION,
