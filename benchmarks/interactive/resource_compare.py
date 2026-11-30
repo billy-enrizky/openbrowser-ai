@@ -999,8 +999,46 @@ class ProcessTreeSampler:
                 resolution, error, "memory_task_fence", verification, operation="memory_info", current_ctime=ctime
             )
         except psutil.AccessDenied as error:
+            # A dying child can deny memory_info while it is still running. Re-probe a bounded window:
+            # if it exits or is replaced, resolve the read as an expected exit (its unobserved memory
+            # understates the arm, never inflates it); a persistent denial stays fatal.
+            last_error: BaseException = error
+            deadline = time.monotonic() + 0.05
+            while time.monotonic() < deadline:
+                time.sleep(0.01)
+                resolution, resolution_error = self._identity_resolution(identity, probe_sink=probe_sink)
+                if resolution != "alive":
+                    return resolution, resolution_error, "identity_fence", "not_run"
+                try:
+                    process.memory_info()
+                except psutil.AccessDenied as again:
+                    last_error = again
+                    continue
+                except psutil.NoSuchProcess as gone:
+                    return finish(
+                        "gone", gone, "memory_task_fence", "no_such_process", operation="memory_info", current_ctime=ctime
+                    )
+                except psutil.ZombieProcess as zombie:
+                    return finish(
+                        "zombie",
+                        zombie,
+                        "memory_task_fence",
+                        "zombie_process",
+                        operation="memory_info",
+                        current_ctime=ctime,
+                    )
+                except OSError as other:
+                    return finish(
+                        "alive", other, "memory_task_fence", "oserror", operation="memory_info", current_ctime=ctime
+                    )
+                return finish("alive", None, "memory_task_fence", "success", operation="memory_info", current_ctime=ctime)
             return finish(
-                "alive", error, "memory_task_fence", "access_denied", operation="memory_info", current_ctime=ctime
+                "alive",
+                last_error,
+                "memory_task_fence",
+                "access_denied",
+                operation="memory_info",
+                current_ctime=ctime,
             )
         except OSError as error:
             return finish("alive", error, "memory_task_fence", "oserror", operation="memory_info", current_ctime=ctime)
