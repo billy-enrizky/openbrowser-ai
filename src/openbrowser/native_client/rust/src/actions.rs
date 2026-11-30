@@ -30,7 +30,9 @@ extern "C" {
 }
 
 pub const RECEIPT_SCHEMA: &str = "openbrowser-native-runtime-receipt-v2";
+pub const RECEIPT_SCHEMA_V3: &str = "openbrowser-native-runtime-receipt-v3";
 pub const SPEC_SCHEMA: &str = "openbrowser-native-spec-v1";
+pub const SPEC_SCHEMA_V2: &str = "openbrowser-native-spec-v2";
 pub const MARKER_SCHEMA: &str = "openbrowser-native-service-v1";
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(25);
@@ -50,6 +52,12 @@ pub struct LaunchSpec {
     pub blank_page: Option<bool>,
     #[serde(default)]
     pub blank_page_policy: Option<String>,
+    #[serde(default)]
+    pub surface: Option<String>,
+    #[serde(default)]
+    pub owner_id: Option<String>,
+    #[serde(default)]
+    pub server_version: Option<String>,
     pub spec_sha256: String,
 }
 
@@ -80,8 +88,39 @@ impl LaunchSpec {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.schema != SPEC_SCHEMA {
+        if self.schema != SPEC_SCHEMA && self.schema != SPEC_SCHEMA_V2 {
             return Err(format!("unexpected spec schema: {}", self.schema));
+        }
+        let surface = self.surface.as_deref().unwrap_or("cli");
+        if !matches!(surface, "cli" | "mcp") {
+            return Err(format!("unsupported spec surface: {surface}"));
+        }
+        if self.schema == SPEC_SCHEMA_V2 {
+            if surface == "mcp" {
+                if self.owner_id.as_deref().unwrap_or("").len() < 8 {
+                    return Err("spec v2 mcp surface requires owner_id".to_string());
+                }
+                if self.server_version.as_deref().unwrap_or("").is_empty() {
+                    return Err("spec v2 mcp surface requires server_version".to_string());
+                }
+                let owner = self.owner_id.as_deref().unwrap_or("");
+                let expected_suffix = format!("/profiles/mcp-{owner}");
+                if !self.profile_dir.ends_with(&expected_suffix) {
+                    return Err(format!(
+                        "spec v2 mcp profile_dir must end with {expected_suffix}"
+                    ));
+                }
+                let expected_marker = format!("--openbrowser-instance-id={owner}");
+                if self.ownership_marker != expected_marker {
+                    return Err(
+                        "spec v2 mcp ownership_marker must equal --openbrowser-instance-id=<owner_id>"
+                            .to_string(),
+                    );
+                }
+            }
+        } else if self.surface.is_some() || self.owner_id.is_some() || self.server_version.is_some()
+        {
+            return Err("surface/owner_id/server_version require spec v2".to_string());
         }
         for (name, value) in [
             ("chrome_executable", &self.chrome_executable),
@@ -797,6 +836,14 @@ impl Browser {
             )
             .await?;
         Ok(browser)
+    }
+
+    pub async fn current_url(&self) -> Option<String> {
+        self.cdp
+            .evaluate(&self.session, "location.href")
+            .await
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
     }
 
     pub fn chrome_pid(&self) -> Option<u32> {
@@ -2418,8 +2465,9 @@ pub fn native_receipt(
     program_template_sha256: &str,
     recognizer_version: &str,
     browser: &Browser,
+    context_id: Option<&str>,
 ) -> Value {
-    json!({
+    let mut receipt = json!({
         "schema": RECEIPT_SCHEMA,
         "recognizer_version": recognizer_version,
         "program_sha256": program_sha256,
@@ -2441,7 +2489,13 @@ pub fn native_receipt(
             "executable_sha256": browser.executable_sha256,
             "transport": "pipe",
         },
-    })
+    });
+    if let Some(context_id) = context_id {
+        receipt["schema"] = json!(RECEIPT_SCHEMA_V3);
+        receipt["surface"] = json!("mcp");
+        receipt["context_id"] = json!(context_id);
+    }
+    receipt
 }
 
 pub fn attach_native_receipt(
@@ -2450,6 +2504,7 @@ pub fn attach_native_receipt(
     program_template_sha256: &str,
     recognizer_version: &str,
     browser: &Browser,
+    context_id: Option<&str>,
 ) -> Value {
     if let Some(map) = result.as_object_mut() {
         map.insert(
@@ -2459,6 +2514,7 @@ pub fn attach_native_receipt(
                 program_template_sha256,
                 recognizer_version,
                 browser,
+                context_id,
             ),
         );
     }
@@ -2563,24 +2619,91 @@ mod tests {
         );
     }
 
+    #[test]
+    fn spec_v2_mcp_surface_requires_owner_and_version() {
+        std::env::set_var("CHROME_BIN", "/usr/bin/true");
+        let mut spec = minimal_spec();
+        spec.schema = SPEC_SCHEMA_V2.to_string();
+        spec.surface = Some("mcp".to_string());
+        assert!(spec.validate().unwrap_err().contains("requires owner_id"));
+        spec.owner_id = Some("owner1234".to_string());
+        assert!(spec
+            .validate()
+            .unwrap_err()
+            .contains("requires server_version"));
+        spec.server_version = Some("0.1.61".to_string());
+        let profile = format!("/tmp/profiles/mcp-{}", spec.owner_id.as_deref().unwrap());
+        spec.profile_dir = profile.clone();
+        spec.argv = vec![
+            format!("--user-data-dir={profile}"),
+            "--use-mock-keychain".to_string(),
+        ];
+        spec.ownership_marker = format!(
+            "--openbrowser-instance-id={}",
+            spec.owner_id.as_deref().unwrap()
+        );
+        assert!(spec.validate().is_ok(), "{:?}", spec.validate());
+        spec.surface = Some("cli".to_string());
+        assert!(spec.validate().is_ok());
+        spec.surface = Some("other".to_string());
+        assert!(spec
+            .validate()
+            .unwrap_err()
+            .contains("unsupported spec surface"));
+    }
+
+    #[test]
+    fn spec_v2_mcp_binds_owner_profile_and_marker() {
+        std::env::set_var("CHROME_BIN", "/usr/bin/true");
+        let mut spec = minimal_spec();
+        spec.schema = SPEC_SCHEMA_V2.to_string();
+        spec.surface = Some("mcp".to_string());
+        spec.owner_id = Some("owner1234".to_string());
+        spec.server_version = Some("0.1.61".to_string());
+        assert!(spec
+            .validate()
+            .unwrap_err()
+            .contains("profile_dir must end with"));
+        spec.profile_dir = "/tmp/profiles/mcp-owner1234".to_string();
+        spec.argv = vec![
+            "--user-data-dir=/tmp/profiles/mcp-owner1234".to_string(),
+            "--use-mock-keychain".to_string(),
+        ];
+        spec.ownership_marker = "--openbrowser-instance-id=wrong".to_string();
+        assert!(spec.validate().unwrap_err().contains("ownership_marker"));
+        spec.ownership_marker = "--openbrowser-instance-id=owner1234".to_string();
+        assert!(spec.validate().is_ok(), "{:?}", spec.validate());
+    }
+
+    #[test]
+    fn v1_spec_rejects_v2_fields() {
+        std::env::set_var("CHROME_BIN", "/usr/bin/true");
+        let mut spec = minimal_spec();
+        spec.surface = Some("cli".to_string());
+        assert!(spec.validate().unwrap_err().contains("require spec v2"));
+    }
+
     fn minimal_spec() -> LaunchSpec {
         LaunchSpec {
             schema: SPEC_SCHEMA.to_string(),
-            chrome_executable: "/bin/true".to_string(),
+            chrome_executable: "/usr/bin/true".to_string(),
             argv: vec![
-                "--user-data-dir=/tmp/profile".to_string(),
+                "--user-data-dir=/tmp".to_string(),
                 "--use-mock-keychain".to_string(),
             ],
-            profile_dir: "/tmp/profile".to_string(),
+            profile_dir: "/tmp".to_string(),
             downloads_dir: "/tmp/downloads".to_string(),
             config_dir: "/tmp/config".to_string(),
             cwd: "/tmp".to_string(),
-            engine_pin: [("CHROME_BIN".to_string(), "/bin/true".to_string())]
+            engine_pin: [("CHROME_BIN".to_string(), "/usr/bin/true".to_string())]
                 .into_iter()
                 .collect(),
             ownership_marker: "--openbrowser-instance-id=12345678".to_string(),
             blank_page: None,
             blank_page_policy: None,
+            surface: None,
+            owner_id: None,
+            server_version: None,
             spec_sha256: "0".repeat(64),
         }
     }
