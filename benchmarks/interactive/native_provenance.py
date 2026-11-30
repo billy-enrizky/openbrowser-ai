@@ -157,6 +157,7 @@ def validate_invocation_receipts(
     expected_templates: Mapping[str, str],
     expected_binary_sha256: str | None = None,
     expected_recognizer_version: str | None = None,
+    expected_argv_sha256: Mapping[str, str] | None = None,
     require_distinct_identities: bool = False,
 ) -> list[dict[str, Any]]:
     """Validate a multi-invocation cell sequence (for example auth login then reset-before read).
@@ -199,6 +200,17 @@ def validate_invocation_receipts(
         binary_hashes.add(validated["binary_sha256"])
         spec_hashes.add(validated["spec_sha256"])
         validated_phases.append({"role": role, **validated})
+    if expected_argv_sha256 is not None:
+        for phase in validated_phases:
+            pinned = expected_argv_sha256.get(phase["role"])
+            _require(pinned is not None, f"invocation {phase['role']} has no pinned effective argv hash")
+            launch = phase.get("effective_launch")
+            _require(isinstance(launch, Mapping), f"invocation {phase['role']} has no effective launch block")
+            launch = cast("Mapping[str, Any]", launch)
+            _require(
+                launch["argv_sha256"] == pinned,
+                f"invocation {phase['role']} effective argv hash does not match its pin",
+            )
     _require(len(binary_hashes) == 1, "invocations span multiple binary hashes")
     _require(len(spec_hashes) == 1, "invocations span multiple launch specs")
     if require_distinct_identities:

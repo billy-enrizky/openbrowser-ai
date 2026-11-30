@@ -588,6 +588,7 @@ def test_invocation_pinned_cell_does_not_need_a_cell_pin_in_a_combined_lane() ->
                 "read": canonical_program_template_sha256(read),
             }
         },
+        expected_invocation_argv={"openbrowser-fast:auth": {"login": "1" * 64, "read": "2" * 64}},
     )
     assert gate["verified"] is True
 
@@ -647,3 +648,44 @@ def test_invocation_pins_require_an_effective_launch_block() -> None:
     )
     assert gate["verified"] is False
     assert "effective launch" in row["native_error"]
+
+
+def test_invocation_launch_argv_pins_are_enforced() -> None:
+    from benchmarks.interactive.native_provenance import canonical_program_template_sha256
+
+    login = [{"op": "login"}]
+    read = [{"op": "read"}]
+    launch = {"blank_page_appended": True, "profile_pristine": True}
+    receipts = []
+    for role, program, pid, argv in (("login", login, 101, "4" * 64), ("read", read, 202, "5" * 64)):
+        receipt = make_receipt(program=program)
+        receipt["browser"] = {"pid": pid, "start_time": float(pid), "executable": "chrome", "transport": "pipe"}
+        receipt["effective_launch"] = {"argv_sha256": argv, **launch}
+        receipts.append({"role": role, "receipt": receipt})
+    row = make_row(task="auth", receipt=receipts[-1]["receipt"])
+    row["native_invocation_roles"] = ["login", "read"]
+    row["native_receipts"] = receipts
+    templates = {
+        "openbrowser-fast:auth": {
+            "login": canonical_program_template_sha256(login),
+            "read": canonical_program_template_sha256(read),
+        }
+    }
+    good = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "auth")],
+        expected_invocation_templates=templates,
+        expected_invocation_argv={"openbrowser-fast:auth": {"login": "4" * 64, "read": "5" * 64}},
+    )
+    assert good["verified"] is True
+    bad_row = make_row(task="auth", receipt=receipts[-1]["receipt"])
+    bad_row["native_invocation_roles"] = ["login", "read"]
+    bad_row["native_receipts"] = receipts
+    bad = module.apply_native_gate(
+        [bad_row],
+        [("openbrowser-fast", "auth")],
+        expected_invocation_templates=templates,
+        expected_invocation_argv={"openbrowser-fast:auth": {"login": "6" * 64, "read": "5" * 64}},
+    )
+    assert bad["verified"] is False
+    assert "effective argv hash" in bad_row["native_error"]
