@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "bytes": 12460,
+      "path": "float.json",
+      "sha256": "30848693e558c985f02daf42cc1ed9f23bbb9047f999e9c5a421601f7180f063"
+    },
+    {
+      "bytes": 5096,
+      "path": "interpreter.json",
+      "sha256": "47695d03f9548689d76f0d109360eebba5ced52557d77a8e5e77cf679e46aad3"
+    }
+  ],
+  "schema": "openbrowser-native-vector-manifest-v1"
+}

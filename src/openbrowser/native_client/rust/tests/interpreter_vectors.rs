@@ -1,8 +1,7 @@
 //! CPython-computed vectors for the documented Python subset.
 //!
-//! The vectors live under the untracked `local_docs` tree. When the file is
-//! absent (for example a clean CI checkout), the test reports a skip instead of
-//! failing; local development and the M2 gate run it with the file present.
+//! The vectors are tracked beside the fixtures so a clean checkout and CI run
+//! them. A missing file is a failure, never a skip.
 
 use std::path::PathBuf;
 
@@ -13,16 +12,14 @@ fn vectors_path() -> PathBuf {
     if let Ok(path) = std::env::var("OPENBROWSER_M2_VECTORS") {
         return PathBuf::from(path);
     }
-    PathBuf::from("/Users/billy/Documents/openbrowser-production/local_docs/benchmark_supervision/native-runtime/m2-interpreter-vectors.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/native_programs/vectors/interpreter.json")
 }
 
 #[test]
 fn cpython_expression_and_program_vectors() {
     let path = vectors_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        eprintln!("skipping interpreter vectors: {} is absent", path.display());
-        return;
-    };
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("tracked interpreter vectors missing at {}: {error}", path.display()));
     let vectors: Value = serde_json::from_str(&text).expect("vectors json");
     let mut failures = Vec::new();
     for case in vectors["expressions"].as_array().expect("expressions") {
