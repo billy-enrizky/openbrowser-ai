@@ -102,8 +102,21 @@ def capture(crate: Path, binary: Path, artifact: Path) -> int:
         "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "failures": failures,
     }
-    digest = hashlib.sha256(reference.canonical_json(artifact_data).encode()).hexdigest()
+    digest_payload = {
+        key: artifact_data[key]
+        for key in (
+            "schema",
+            "recognizer_version",
+            "entries",
+            "entry_count",
+            "distinct_template_hashes",
+            "per_program_equal",
+            "node_fixtures",
+        )
+    }
+    digest = hashlib.sha256(reference.canonical_json(digest_payload).encode()).hexdigest()
     artifact_data["digest"] = digest
+    artifact_data["digest_scope"] = sorted(digest_payload)
     artifact.parent.mkdir(parents=True, exist_ok=True)
     artifact.write_text(json.dumps(artifact_data, indent=2, sort_keys=True) + "\n")
     artifact.with_name(artifact.name + ".sha256").write_text(digest + "\n")
