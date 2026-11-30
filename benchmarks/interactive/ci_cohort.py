@@ -124,6 +124,13 @@ def capture_payload():
     capture_started = datetime.now(timezone.utc)
     capture_clock = time.monotonic_ns()
     roots = payload_roots()
+    if not getattr(capture_payload, 'roots_checked', False):
+        for label, path in roots.items():
+            try:
+                snapshot_payload({label: path})
+            except Exception as error:
+                raise RuntimeError(f'payload_root_failed:{label}:{path}:{error}') from error
+        capture_payload.roots_checked = True
     payload = snapshot_payload(roots)
     manifest_bytes = json.dumps(payload, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
     compressed = gzip.compress(manifest_bytes, compresslevel=9, mtime=0)
