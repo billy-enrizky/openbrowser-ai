@@ -44,7 +44,7 @@ Overview chart covering all seven configured scraping interfaces from the 2026-1
 
 ### 2.1. Scraping latency, 2026-11-30
 
-Each cell is **p50 / p95 task time in milliseconds**. **Lower is better** ↓. Seven interfaces, five scored samples after one runner warmup, interleaved arm order. All 175 measured samples passed the complete ordered oracles. The lane ran on the shipped wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel).
+Each cell is **p50 / p95 task time in milliseconds**. **Lower is better** ↓. Seven interfaces, five scored samples after one runner warmup, interleaved arm order. All 175 measured samples passed the complete ordered oracles. The lane ran on the measured candidate wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel). The published `0.1.61` wheels are built from the same product source with the pinned CI toolchain; these identifiers describe the measured candidate wheel.
 
 | Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -64,7 +64,7 @@ Host load was 4.28/5.68/5.89 at lane start on 18 logical cores. Background appli
 
 ### 2.2. Scraping resource lane, method v4, 2026-11-30
 
-Method v4 measures each interface's own service process tree on the shipped wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d`). OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. Method v3 measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; v3 is retained only for audit.
+Method v4 measures each interface's own service process tree on the measured candidate wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d`). OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. Method v3 measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; v3 is retained only for audit.
 
 Native RSS, median / maximum MiB, service tree where the arm declares one, lower is better ↓.
 
