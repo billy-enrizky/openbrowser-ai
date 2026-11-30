@@ -10,6 +10,20 @@ from typing import Any, Literal, cast
 from openbrowser.cli_modes import CliMode, select_cli_mode
 
 
+def parse_daemon_reset_prewarm(args: list[str]) -> bool:
+	"""Parse the daemon reset argument tail shared by both CLI entry paths.
+
+	Accepts exactly ``reset`` or ``reset --prewarm`` and rejects any other
+	trailing argument with exit 2, matching ``cli_entry``.
+	"""
+	if args == ['reset']:
+		return False
+	if args == ['reset', '--prewarm']:
+		return True
+	print('Usage: openbrowser-ai daemon reset [--prewarm]', file=sys.stderr)
+	raise SystemExit(2)
+
+
 def run_http_scrape_sync(*args, **kwargs):
 	"""Resolve the HTTP scrape runner on first use."""
 	from openbrowser.scrape.http import run_http_scrape_sync as implementation
@@ -345,7 +359,7 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 			sys.exit(1)
 		print(resp.output)
 	elif sub == 'reset':
-		resp = asyncio.run(client.reset())
+		resp = asyncio.run(client.reset(prewarm=parse_daemon_reset_prewarm(sys.argv[2:])))
 		if not resp.success:
 			_print_daemon_error(resp)
 			sys.exit(1)

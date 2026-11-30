@@ -405,3 +405,16 @@ def test_cli_version_path_skips_click(monkeypatch, capsys):
     monkeypatch.setattr(cli_entry.runpy, "run_module", fail_run_module)
     cli_entry.cli()
     assert capsys.readouterr().out.strip() == version("openbrowser-ai")
+
+
+def test_parse_daemon_reset_prewarm_accepts_only_exact_tail():
+    import pytest
+
+    from openbrowser.cli import parse_daemon_reset_prewarm
+
+    assert parse_daemon_reset_prewarm(["reset"]) is False
+    assert parse_daemon_reset_prewarm(["reset", "--prewarm"]) is True
+    for args in (["reset", "--other"], ["reset", "--prewarm", "extra"], ["stop", "--prewarm"]):
+        with pytest.raises(SystemExit) as excinfo:
+            parse_daemon_reset_prewarm(args)
+        assert excinfo.value.code == 2
