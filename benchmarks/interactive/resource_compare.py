@@ -2619,6 +2619,11 @@ def main() -> int:
         help="Pin the native engine recognizer version for every native row",
     )
     parser.add_argument(
+        "--native-m3-mcp",
+        action="store_true",
+        help="M3 native MCP mode: emit the MCP spec, require arm-keyed preflight, and accept only the fast MCP arm",
+    )
+    parser.add_argument(
         "--native-m2",
         action="store_true",
         help="M2 native mode: preflight programs before the lane, then require browser identity, pipe transport, recognizer, cell template, and per-role argv template pins",
@@ -2714,20 +2719,27 @@ def main() -> int:
     if lane_error:
         parser.error(lane_error)
     preflight_undeclared: list[dict[str, str]] = []
-    if args.native_m2:
+    surface = "mcp" if args.native_m3_mcp else "cli"
+    if args.native_m2 or args.native_m3_mcp:
         if not args.native_recognizer_version:
             args.native_recognizer_version = "native-program-v2"
         args.native_require_browser_identity = True
         args.native_required_transport = "pipe"
-        os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
+        if args.native_m3_mcp:
+            os.environ["OPENBROWSER_BENCH_NATIVE_M3"] = "1"
+            for arm, _task in native_cells:
+                if arm != "openbrowser-mcp-fast":
+                    parser.error("--native-m3-mcp declares only the openbrowser-mcp-fast arm")
+        else:
+            os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
         for arm, task in native_cells:
             cell = f"{arm}:{task}"
             has_cell_template = cell_templates is not None and cell in cell_templates
             has_invocation_template = invocation_templates is not None and cell in invocation_templates
             if not (has_cell_template or has_invocation_template):
-                parser.error(f"--native-m2 requires a cell or per-role template pin for {cell}")
+                parser.error(f"--native-{surface} requires a cell or per-role template pin for {cell}")
             if invocation_argv is None or cell not in invocation_argv:
-                parser.error(f"--native-m2 requires per-role argv template pins for {cell}")
+                parser.error(f"--native-{surface} requires per-role argv template pins for {cell}")
         from .adapters.openbrowser import _default_binary
         from .native_preflight import declared_cells, run_preflight
 
@@ -2742,7 +2754,7 @@ def main() -> int:
         preflight_path.write_text(json.dumps(preflight_results, sort_keys=True) + "\n")
         os.environ["OPENBROWSER_NATIVE_PREFLIGHT"] = str(preflight_path)
         for entry in preflight_undeclared:
-            print(f"[native-m2] cell stays Python: {entry['cell']}: {entry['reason']}", flush=True)
+            print(f"[native-{surface}] cell stays Python: {entry['cell']}: {entry['reason']}", flush=True)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     native_gate: dict = {}
     records = run_lane(

@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_V1 = "openbrowser-native-runtime-receipt-v1"
 SCHEMA_V2 = "openbrowser-native-runtime-receipt-v2"
+SCHEMA_V3 = "openbrowser-native-runtime-receipt-v3"
 SCHEMA = SCHEMA_V1  # frozen M1 flat-path schema
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -69,8 +70,9 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     rejected because it cannot be part of a native-claimed cell.
     """
     schema = receipt.get("schema")
-    _require(schema in (SCHEMA_V1, SCHEMA_V2), f"unexpected receipt schema: {schema!r}")
-    is_v2 = schema == SCHEMA_V2
+    _require(schema in (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3), f"unexpected receipt schema: {schema!r}")
+    is_v3 = schema == SCHEMA_V3
+    is_v2 = schema in (SCHEMA_V2, SCHEMA_V3)
     binary_sha = _hex64(receipt.get("binary_sha256"), "binary_sha256")
     recognizer = receipt.get("recognizer_version")
     _require(isinstance(recognizer, str) and recognizer.strip() != "", "recognizer_version must be non-empty")
@@ -87,6 +89,16 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
         program_sha = receipt.get("program_sha256")
         program_template_sha = receipt.get("program_template_sha256")
         _require(program is None, "v2 receipts identify the program by hash, not by an embedded action program")
+    surface: str | None = None
+    context_id: str | None = None
+    if is_v3:
+        surface = receipt.get("surface")
+        _require(surface == "mcp", "v3 receipts are MCP-surface receipts")
+        context_id = receipt.get("context_id")
+        _require(
+            isinstance(context_id, str) and len(context_id) == 32 and all(c in "0123456789abcdef" for c in context_id),
+            "v3 receipts need a 32-hex context_id",
+        )
     if native:
         _require(fallback is None, "native receipt must not carry a fallback reason")
         _require(_hex64(spec_sha, "spec_sha256") == spec_sha, "native receipt needs the launch spec hash")
@@ -118,7 +130,7 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
         _require(spec_sha is None, "fallback receipt must not carry a launch spec hash")
     if declared_native:
         _require(bool(native), f"native cell contains a Python fallback row: {fallback}")
-    return {
+    result = {
         "schema": schema,
         "binary_sha256": binary_sha,
         "recognizer_version": cast(str, recognizer).strip(),
@@ -131,6 +143,10 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
         "native_executed": native,
         "fallback_reason": fallback,
     }
+    if is_v3:
+        result["surface"] = surface
+        result["context_id"] = context_id
+    return result
 
 
 def _validated_browser_identity(value: Any) -> dict[str, Any] | None:
