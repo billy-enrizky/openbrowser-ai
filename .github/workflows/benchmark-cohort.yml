@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -101,7 +102,7 @@ jobs:
         shell: bash
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
-          OPENBROWSER_BENCH_EXPECTED_SOURCE: ${{ github.sha }}
+          OPENBROWSER_BENCH_EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           WHEEL=$(ls dist/*.whl)
@@ -116,11 +117,30 @@ jobs:
             --samples 1 \
             --max-load 100 \
             --measure
+      - name: Validate N=1 evidence before N=5
+        shell: bash
+        env:
+          OPENBROWSER_BENCH_EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          .venv/bin/python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["RUNNER_TEMP"]) / "n1/controller-end.json"
+          data = json.loads(path.read_text())
+          assert data.get("valid") is True, data.get("guard_violations")
+          expected = os.environ["OPENBROWSER_BENCH_EXPECTED_SOURCE"]
+          source = data["lanes"][0]["before"]["source"]["source_commit"]
+          assert source.startswith(expected), (source, expected)
+          print("N=1 evidence valid and source-bound")
+          PY
       - name: Run whole N=5 cohort
         shell: bash
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
-          OPENBROWSER_BENCH_EXPECTED_SOURCE: ${{ github.sha }}
+          OPENBROWSER_BENCH_EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           WHEEL=$(ls dist/*.whl)
@@ -139,7 +159,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark-cohort-${{ github.sha }}
+          name: benchmark-cohort-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             dist/*.whl
             ${{ runner.temp }}/n1
