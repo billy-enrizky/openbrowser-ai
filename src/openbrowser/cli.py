@@ -10,6 +10,20 @@ from typing import Any, Literal, cast
 from openbrowser.cli_modes import CliMode, select_cli_mode
 
 
+def parse_daemon_reset_prewarm(args: list[str]) -> bool:
+	"""Parse the daemon reset argument tail shared by both CLI entry paths.
+
+	Accepts exactly ``reset`` or ``reset --prewarm`` and rejects any other
+	trailing argument with exit 2, matching ``cli_entry``.
+	"""
+	if args == ['reset']:
+		return False
+	if args == ['reset', '--prewarm']:
+		return True
+	print('Usage: openbrowser-ai daemon reset [--prewarm]', file=sys.stderr)
+	raise SystemExit(2)
+
+
 def run_http_scrape_sync(*args, **kwargs):
 	"""Resolve the HTTP scrape runner on first use."""
 	from openbrowser.scrape.http import run_http_scrape_sync as implementation
@@ -110,6 +124,16 @@ if _mode is CliMode.EXECUTE_CODE:
 
 	c_idx = sys.argv.index('-c')
 	code = sys.argv[c_idx + 1] if c_idx + 1 < len(sys.argv) else None
+	trailing = sys.argv[c_idx + 2 :]
+	if '--reset-before' in sys.argv[1:c_idx]:
+		sys.stderr.write('Error: --reset-before must follow -c CODE\n')
+		sys.exit(2)
+	if trailing not in ([], ['--reset-before']):
+		sys.stderr.write(
+			"Error: unexpected arguments after -c CODE: " + ' '.join(trailing) + "\n"
+		)
+		sys.exit(2)
+	reset_before = trailing == ['--reset-before']
 	if code == '-':
 		code = sys.stdin.read().strip()
 	if code is None:
@@ -146,7 +170,10 @@ if _mode is CliMode.EXECUTE_CODE:
 
 	from openbrowser.daemon.client import execute_code_via_daemon
 
-	result = asyncio.run(execute_code_via_daemon(code))
+	if reset_before:
+		result = asyncio.run(execute_code_via_daemon(code, reset_before=True))
+	else:
+		result = asyncio.run(execute_code_via_daemon(code))
 	if result.success:
 		if result.output:
 			print(result.output)
@@ -301,6 +328,8 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 					sys.exit(1)
 			started = time.monotonic()
 			resp = await execute_code_via_daemon(
+				'from openbrowser.browser.events import prebuild_warm_event_schemas; '
+				'prebuild_warm_event_schemas(); '
 				'summary = await browser.get_browser_state_summary(include_screenshot=False); print(summary.url)'
 			)
 			elapsed_ms = (time.monotonic() - started) * 1000.0
@@ -330,7 +359,7 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 			sys.exit(1)
 		print(resp.output)
 	elif sub == 'reset':
-		resp = asyncio.run(client.reset())
+		resp = asyncio.run(client.reset(prewarm=parse_daemon_reset_prewarm(sys.argv[2:])))
 		if not resp.success:
 			_print_daemon_error(resp)
 			sys.exit(1)
@@ -1327,7 +1356,7 @@ def search_compat_command(
 @click.option(
 	'--wait-until',
 	type=click.Choice(['load', 'domcontentloaded', 'networkidle', 'commit']),
-	default='load',
+	default='domcontentloaded',
 	show_default=True,
 	help='Navigation readiness state.',
 )

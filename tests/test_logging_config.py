@@ -341,3 +341,25 @@ class TestModuleConstants:
     def test_cdp_loggers_is_tuple(self):
         assert isinstance(_CDP_LOGGERS, tuple)
         assert "cdp_use" in _CDP_LOGGERS
+
+
+def test_setup_logging_reads_cdp_level_without_settings_model(monkeypatch):
+    """CDP_LOGGING_LEVEL must resolve from the environment, not FlatEnvConfig."""
+    monkeypatch.setenv("CDP_LOGGING_LEVEL", "debug")
+    setup_logging(force_setup=True)
+    assert logging.getLogger("cdp_use").level == logging.DEBUG
+
+
+def test_daemon_module_import_does_not_load_pydantic_settings():
+    """The daemon fast path must not pay the pydantic_settings import."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "import openbrowser.daemon.server\n"
+        "print('pydantic_settings' in sys.modules)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False", result.stdout + result.stderr

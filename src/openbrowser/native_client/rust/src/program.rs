@@ -1,0 +1,298 @@
+//! Executes one recognized program through the interpreter and live helpers.
+//!
+//! The interpreter runs on a blocking thread; the async request server below
+//! performs helper calls on the Browser it owns. Background helper requests
+//! (asyncio.create_task) run on the runtime with owned data, so the download
+//! waiter can arm before the next foreground click.
+
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value as JsonValue;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+
+use std::collections::HashSet;
+
+use crate::actions::Browser;
+use crate::helper_bridge::{ChannelHelpers, HelperReply, HelperRequest, SendValue};
+use crate::interp::{exception, Interp, PyException, Value as PyValue};
+
+pub struct ProgramOutcome {
+    pub output: Vec<String>,
+}
+
+pub async fn run_program(
+    browser: &mut Browser,
+    source: &str,
+    reachable: HashSet<String>,
+) -> Result<ProgramOutcome, String> {
+    let (request_tx, request_rx) = unbounded_channel::<HelperRequest>();
+    let (reply_tx, reply_rx) = channel::<HelperReply>();
+    let helpers = ChannelHelpers::with_tokio(request_tx, reply_rx);
+    let program = source.to_string();
+    let interpreter = tokio::task::spawn_blocking(move || {
+        let mut interp = Interp::new()
+            .with_reachable(reachable)
+            .with_helpers(Box::new(helpers));
+        match interp.run_module(&program, "<program>") {
+            Ok(_) => Ok(interp.output().to_vec()),
+            Err(crate::interp::ExecError::Py(error)) => {
+                Err(format!("{}: {}", error.class, error.message))
+            }
+            Err(crate::interp::ExecError::Unsupported(reason)) => {
+                Err(format!("unsupported: {reason}"))
+            }
+        }
+    });
+    let server = serve_helpers(browser, request_rx, reply_tx);
+    let (interpreted, served) = tokio::join!(interpreter, server);
+    let outcome = interpreted.map_err(|error| format!("interpreter task: {error}"))?;
+    served.map_err(|error| format!("helper server: {error}"))?;
+    let output = outcome?;
+    Ok(ProgramOutcome { output })
+}
+
+async fn serve_helpers(
+    browser: &mut Browser,
+    mut requests: UnboundedReceiver<HelperRequest>,
+    replies: Sender<HelperReply>,
+) -> Result<(), String> {
+    while let Some(request) = requests.recv().await {
+        if request.background {
+            spawn_background(browser, request, replies.clone()).await?;
+        } else {
+            let reply = run_helper(browser, request).await;
+            replies
+                .send(reply)
+                .map_err(|_| "reply channel closed".to_string())?;
+        }
+    }
+    Ok(())
+}
+
+async fn spawn_background(
+    browser: &Browser,
+    request: HelperRequest,
+    replies: Sender<HelperReply>,
+) -> Result<(), String> {
+    let id = request.id;
+    match request.method.as_str() {
+        "wait_for_download" => {
+            let downloads = browser.downloads_dir();
+            let events = browser.download_events();
+            let timeout_ms = int_arg(&request.args, 0).unwrap_or(30_000);
+            let arm = crate::actions::arm_download(browser, timeout_ms).await;
+            tokio::spawn(async move {
+                let result =
+                    crate::actions::wait_download_redacted_armed(&downloads, events, arm).await;
+                let result = match result {
+                    Ok(value) => SendValue::from_value(&value),
+                    Err(error) => Err(error),
+                };
+                let _ = replies.send(HelperReply { id, result });
+            });
+        }
+        "asyncio.sleep" => {
+            let seconds = float_arg(&request.args, 0).unwrap_or(0.0);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs_f64(seconds.max(0.0))).await;
+                let _ = replies.send(HelperReply {
+                    id,
+                    result: Ok(SendValue::None),
+                });
+            });
+        }
+        other => {
+            let _ = replies.send(HelperReply {
+                id,
+                result: Err(exception(
+                    "RuntimeError",
+                    format!("background helper not supported: {other}"),
+                )),
+            });
+        }
+    }
+    Ok(())
+}
+
+async fn run_helper(browser: &mut Browser, request: HelperRequest) -> HelperReply {
+    let id = request.id;
+    let result = dispatch(browser, &request).await;
+    HelperReply {
+        id,
+        result: result
+            .map(|value| SendValue::from_value(&value))
+            .and_then(|value| value),
+    }
+}
+
+async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyValue, PyException> {
+    match request.method.as_str() {
+        "navigate" => browser.helper_navigate(&str_arg(&request.args, 0)?).await,
+        "click_selector" => {
+            let selector = str_arg(&request.args, 0)?;
+            let timeout_ms = int_kwarg(&request.kwargs, "timeout")
+                .or_else(|| int_arg(&request.args, 1))
+                .unwrap_or(0);
+            let visible_only = bool_kwarg(&request.kwargs, "visible_only").unwrap_or(true);
+            browser
+                .helper_click(&selector, timeout_ms, visible_only, timeout_ms)
+                .await
+        }
+        "fill_selector" => {
+            let selector = str_arg(&request.args, 0)?;
+            let text = str_arg(&request.args, 1)?;
+            let timeout_ms = int_kwarg(&request.kwargs, "timeout")
+                .or_else(|| int_arg(&request.args, 2))
+                .unwrap_or(0);
+            browser.helper_fill(&selector, &text, timeout_ms).await
+        }
+        "wait_for_selector" => {
+            let selector = str_arg(&request.args, 0)?;
+            let timeout_ms = int_kwarg(&request.kwargs, "timeout")
+                .or_else(|| int_arg(&request.args, 1))
+                .unwrap_or(10_000);
+            browser.helper_wait_selector(&selector, timeout_ms).await
+        }
+        "evaluate" => browser.helper_evaluate(&str_arg(&request.args, 0)?).await,
+        "send_keys" => {
+            let keys = str_kwarg(&request.kwargs, "keys")
+                .or_else(|| str_arg(&request.args, 0).ok())
+                .unwrap_or_default();
+            browser.helper_send_keys(&keys).await
+        }
+        "export_storage_state" => {
+            browser
+                .helper_export_storage_state(&str_arg(&request.args, 0)?)
+                .await
+        }
+        "wait_for_download" => {
+            let timeout_ms = int_kwarg(&request.kwargs, "timeout").unwrap_or(30_000);
+            browser.helper_wait_download(timeout_ms).await
+        }
+        "get_tabs" => browser.helper_get_tabs().await,
+        "switch" => {
+            let tab_id = str_kwarg(&request.kwargs, "tab_id")
+                .or_else(|| str_arg(&request.args, 0).ok())
+                .ok_or_else(|| exception("TypeError", "switch requires a tab_id string"))?;
+            browser.helper_switch(&tab_id).await
+        }
+        "close" => {
+            let tab_id = str_kwarg(&request.kwargs, "tab_id")
+                .or_else(|| str_arg(&request.args, 0).ok())
+                .ok_or_else(|| exception("TypeError", "close requires a tab_id string"))?;
+            browser.helper_close(&tab_id).await
+        }
+        "click_selector_and_wait_for_new_tab" => {
+            let selector = str_kwarg(&request.kwargs, "selector")
+                .or_else(|| str_arg(&request.args, 0).ok())
+                .ok_or_else(|| {
+                    exception(
+                        "TypeError",
+                        "click_selector_and_wait_for_new_tab requires a selector string",
+                    )
+                })?;
+            let timeout_ms = float_kwarg(&request.kwargs, "timeout")
+                .or_else(|| float_arg(&request.args, 1))
+                .map(|seconds| (seconds.max(0.0) * 1000.0) as u64)
+                .unwrap_or(5_000);
+            browser.helper_click_new_tab(&selector, timeout_ms).await
+        }
+        "asyncio.sleep" => {
+            let seconds = float_arg(&request.args, 0).unwrap_or(0.0);
+            tokio::time::sleep(Duration::from_secs_f64(seconds.max(0.0))).await;
+            Ok(PyValue::None)
+        }
+        other => Err(exception(
+            "RuntimeError",
+            format!("helper not implemented in this engine build: {other}"),
+        )),
+    }
+}
+
+fn str_arg(args: &[SendValue], index: usize) -> Result<String, PyException> {
+    match args.get(index) {
+        Some(SendValue::Str(text)) => Ok(text.clone()),
+        _ => Err(exception(
+            "TypeError",
+            format!("argument {index} must be a string"),
+        )),
+    }
+}
+
+fn str_kwarg(kwargs: &[(String, SendValue)], name: &str) -> Option<String> {
+    kwargs
+        .iter()
+        .find(|(key, _)| key == name)
+        .and_then(|(_, value)| match value {
+            SendValue::Str(text) => Some(text.clone()),
+            _ => None,
+        })
+}
+
+fn int_arg(args: &[SendValue], index: usize) -> Option<u64> {
+    match args.get(index) {
+        Some(SendValue::Int(value)) if *value >= 0 => Some(*value as u64),
+        _ => None,
+    }
+}
+
+fn int_kwarg(kwargs: &[(String, SendValue)], name: &str) -> Option<u64> {
+    kwargs
+        .iter()
+        .find(|(key, _)| key == name)
+        .and_then(|(_, value)| match value {
+            SendValue::Int(item) if *item >= 0 => Some(*item as u64),
+            _ => None,
+        })
+}
+
+fn float_kwarg(kwargs: &[(String, SendValue)], name: &str) -> Option<f64> {
+    kwargs
+        .iter()
+        .find(|(key, _)| key == name)
+        .and_then(|(_, value)| match value {
+            SendValue::Float(bits) => Some(f64::from_bits(*bits)),
+            SendValue::Int(item) => Some(*item as f64),
+            _ => None,
+        })
+}
+
+fn float_arg(args: &[SendValue], index: usize) -> Option<f64> {
+    match args.get(index) {
+        Some(SendValue::Float(bits)) => Some(f64::from_bits(*bits)),
+        Some(SendValue::Int(value)) => Some(*value as f64),
+        _ => None,
+    }
+}
+
+fn bool_kwarg(kwargs: &[(String, SendValue)], name: &str) -> Option<bool> {
+    kwargs
+        .iter()
+        .find(|(key, _)| key == name)
+        .and_then(|(_, value)| match value {
+            SendValue::Bool(item) => Some(*item),
+            _ => None,
+        })
+}
+
+pub fn last_json_line(outcome: &ProgramOutcome) -> Option<JsonValue> {
+    outcome
+        .output
+        .iter()
+        .rev()
+        .find_map(|line| serde_json::from_str::<JsonValue>(line.trim()).ok())
+}
+
+pub fn output_value(value: &PyValue) -> JsonValue {
+    serde_json::to_value(crate::interp::value_to_json(value).unwrap_or(JsonValue::Null))
+        .unwrap_or(JsonValue::Null)
+}
+
+pub fn py_to_json(value: &PyValue) -> Result<JsonValue, String> {
+    crate::interp::value_to_json(value).map_err(|error| format!("{error:?}"))
+}
+
+#[allow(dead_code)]
+fn _pin(_: Arc<()>) {}

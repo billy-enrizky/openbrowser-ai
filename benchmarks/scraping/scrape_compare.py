@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import html
 import json
 import os
@@ -51,28 +50,30 @@ TABLE_COLS = 6
 ASSET_COUNT = 20
 
 EXPECTED_JS_SKUS = [f"SKU-{index:03d}" for index in range(JS_ITEMS)]
-EXPECTED_PAGINATION_IDS = [
-    f"page-{page}-row-{row}" for page in range(1, PAGE_COUNT + 1) for row in range(PAGE_SIZE)
-]
+EXPECTED_PAGINATION_IDS = [f"page-{page}-row-{row}" for page in range(1, PAGE_COUNT + 1) for row in range(PAGE_SIZE)]
 EXPECTED_TABLE_CELLS = [
-    [str(index)] + [f"cell-{index}-{column}" for column in range(1, TABLE_COLS)]
-    for index in range(TABLE_ROWS)
+    [str(index)] + [f"cell-{index}-{column}" for column in range(1, TABLE_COLS)] for index in range(TABLE_ROWS)
 ]
-EXPECTED_TABLE_ROWS = [
-    [f"table-{index}", *EXPECTED_TABLE_CELLS[index]] for index in range(TABLE_ROWS)
-]
+EXPECTED_TABLE_ROWS = [[f"table-{index}", *EXPECTED_TABLE_CELLS[index]] for index in range(TABLE_ROWS)]
 
 
 def exact_static(content: str) -> bool:
-    """Require every static item in order and no decoy text."""
-    items = [int(value) for value in re.findall(r"Item (\d+)", content)]
-    return items == list(range(STATIC_ROWS)) and "DO NOT INCLUDE" not in content
+    """Require every article label and value in order, with no decoy text."""
+    if not isinstance(content, str):
+        return False
+    fields = re.findall(r"\b(Item|Value)\s+([0-9]+)(?![\w.+-])", content)
+    expected = [
+        (label, str(value)) for index in range(STATIC_ROWS) for label, value in (("Item", index), ("Value", index * 7))
+    ]
+    return fields == expected and "DO NOT INCLUDE" not in content
 
 
 def exact_assets(content: str) -> bool:
     """Require every rendered headline exactly once in order."""
-    headlines = [int(value) for value in re.findall(r"Headline (\d+)", content)]
-    return headlines == list(range(1, ASSET_COUNT + 1))
+    if not isinstance(content, str):
+        return False
+    headlines = re.findall(r"\bHeadline\s+([0-9]+)(?![\w.+-])", content)
+    return headlines == [str(index) for index in range(1, ASSET_COUNT + 1)]
 
 
 def exact_js_list(skus: list[str]) -> bool:
@@ -307,6 +308,43 @@ class TaskResult:
     detail: str = ""
 
 
+def static_outcome(result: dict):
+    content = result.get("content") or ""
+    return exact_static(content), content, ""
+
+
+def js_list_outcome(result: dict):
+    skus = _skus_from_json(result)
+    return exact_js_list(skus), json.dumps(skus), ""
+
+
+def pagination_outcome(results: list[dict]):
+    ids: list[str] = []
+    for result in results:
+        for item in result.get("content") or []:
+            row_id = (item.get("attributes") or {}).get("data-id")
+            if row_id:
+                ids.append(row_id)
+    return exact_pagination(ids), json.dumps(ids), ""
+
+
+def table_outcome(result: dict):
+    items = result.get("content") or []
+    rows = [
+        [
+            str((item.get("attributes") or {}).get("data-id") or ""),
+            *[_cell_text(cell) for cell in re.findall(r"<td>(.*?)</td>", item.get("html") or "", re.S)],
+        ]
+        for item in items
+    ]
+    return exact_table(rows), json.dumps(rows), ""
+
+
+def assets_outcome(result: dict):
+    content = result.get("content") or ""
+    return exact_assets(content), content, ""
+
+
 class BrowserArm:
     def __init__(self, name: str, render_mode: str, engine: str = "auto", chrome_path: str | None = None):
         self.name = name
@@ -336,6 +374,8 @@ class BrowserArm:
         self.namespace = create_namespace(browser_session=self.session, tools=CodeAgentTools())
 
     async def _ensure_started(self) -> None:
+        if self.session is None:
+            raise RuntimeError("start() must complete before browser use")
         if not self._started:
             await self.session.start()
             self._started = True
@@ -347,71 +387,58 @@ class BrowserArm:
 
     async def stop(self) -> None:
         if self.session is not None:
-            with contextlib.suppress(Exception):
-                await self.session.kill()
+            await self.session.kill()
+
+    def resource_root_pids(self) -> list[int]:
+        """Return roots that constitute this in-process arm's service tree."""
+        return [os.getpid()]
 
     async def scrape(self, **kwargs):
+        if self.namespace is None:
+            raise RuntimeError("start() must complete before scraping")
         kwargs.setdefault("engine", self.engine)
         result = await self.namespace["scrape_page"](**kwargs)
         self.last_engine = result.get("engine_used", "browser")
         return result
 
     async def run_static(self, base: str):
-        result = await self.scrape(url=f"{base}/static", format="markdown")
-        content = result.get("content") or ""
-        ok = exact_static(content)
-        return ok, content, ""
+        return static_outcome(await self.scrape(url=f"{base}/static", format="markdown"))
 
     async def run_js_list(self, base: str):
         await self._ensure_started()
-        result = await self.scrape(
-            url=f"{base}/js-list",
-            format="json",
-            selector="#items [data-sku]",
-            wait_for='#items[data-count="30"]',
+        return js_list_outcome(
+            await self.scrape(
+                url=f"{base}/js-list",
+                format="json",
+                selector="#items [data-sku]",
+                wait_for='#items[data-count="30"]',
+            )
         )
-        skus = _skus_from_json(result)
-        ok = exact_js_list(skus)
-        return ok, json.dumps(skus), ""
 
     async def run_pagination(self, base: str):
-        ids: list[str] = []
+        results = []
         for page in range(1, PAGE_COUNT + 1):
-            result = await self.scrape(
-                url=f"{base}/pagination?page={page}",
-                format="json",
-                selector="tbody tr",
+            results.append(
+                await self.scrape(
+                    url=f"{base}/pagination?page={page}",
+                    format="json",
+                    selector="tbody tr",
+                )
             )
-            for item in result.get("content") or []:
-                row_id = (item.get("attributes") or {}).get("data-id")
-                if row_id:
-                    ids.append(row_id)
-        ok = exact_pagination(ids)
-        return ok, json.dumps(ids), ""
+        return pagination_outcome(results)
 
     async def run_table(self, base: str):
-        result = await self.scrape(url=f"{base}/table", format="json", selector="tbody tr")
-        items = result.get("content") or []
-        rows = [
-            [
-                str((item.get("attributes") or {}).get("data-id") or ""),
-                *[_cell_text(cell) for cell in re.findall(r"<td>(.*?)</td>", item.get("html") or "", re.S)],
-            ]
-            for item in items
-        ]
-        ok = exact_table(rows)
-        return ok, json.dumps(rows), ""
+        return table_outcome(await self.scrape(url=f"{base}/table", format="json", selector="tbody tr"))
 
     async def run_assets(self, base: str):
         await self._ensure_started()
-        result = await self.scrape(
-            url=f"{base}/assets",
-            format="text",
-            wait_for='#headlines[data-count="20"]',
+        return assets_outcome(
+            await self.scrape(
+                url=f"{base}/assets",
+                format="text",
+                wait_for='#headlines[data-count="20"]',
+            )
         )
-        content = result.get("content") or ""
-        ok = exact_assets(content)
-        return ok, content, ""
 
 
 # Firecrawl Local arms. Firecrawl Local serves the Firecrawl v2 API on loopback
@@ -544,6 +571,10 @@ class FirecrawlArm:
     async def stop(self) -> None:
         self.client.close()
 
+    def resource_root_pids(self) -> list[int]:
+        process = getattr(self.server, "process", None)
+        return [process.pid] if process is not None and process.poll() is None else []
+
     def _scrape(self, url: str, wait_ms: int | None = None) -> tuple[str, str]:
         payload: dict = {"url": url, "formats": ["markdown"], "maxAge": 0, "storeInCache": False}
         if wait_ms is not None:
@@ -642,6 +673,10 @@ class LightpandaArm:
 
     async def stop(self) -> None:
         return
+
+    def resource_root_pids(self) -> list[int]:
+        """Lightpanda runs one short-lived child; its RSS is recorded from rusage."""
+        return []
 
     def _fetch(
         self,
@@ -748,6 +783,7 @@ async def _measure(arm, task_name: str, method: str, base: str, state: FixtureSt
     error = ""
     try:
         ok, output, detail = await getattr(arm, method)(base)
+        error = detail if not ok else ""
     except Exception as exc:
         ok, output, detail = False, "", f"{type(exc).__name__}: {exc}"
         error = detail
@@ -813,6 +849,7 @@ def _environment(
         "machine": platform.machine(),
         "python": platform.python_version(),
         "openbrowser": openbrowser_version,
+        "source_commit": _source_commit(),
         "chrome_path": chrome_path,
         "chrome_version": _chrome_version(chrome_path),
         "firecrawl": None,
@@ -841,6 +878,54 @@ def _environment(
             "wait_ms_by_arm": firecrawl_waits,
         }
     return environment
+
+
+def make_scrape_arm(
+    name: str,
+    *,
+    chrome_path: str | None = None,
+    firecrawl_server: FirecrawlServer | None = None,
+    firecrawl_waits: dict[str, dict[str, int]] | None = None,
+    lightpanda_bin: str | None = None,
+):
+    """Construct the requested native scraping surface without starting it."""
+    modes = {"openbrowser-full": "full", "openbrowser-lightweight": "lightweight", "openbrowser-no-render": "no-render"}
+    if name in modes:
+        return BrowserArm(name, modes[name], chrome_path=chrome_path)
+    if name in {"playwright-mcp", "playwright-cli"}:
+        from benchmarks.interactive.adapters.playwright_scrape_bridge import build_scrape_arm
+
+        return build_scrape_arm(name)
+    if name in {"firecrawl-local", "firecrawl-local-auto"}:
+        if firecrawl_server is None:
+            raise ValueError("Firecrawl scraping needs a configured service")
+        waits = {"asset_heavy": FIRECRAWL_ASSET_WAIT_MS} if name == "firecrawl-local" else {}
+        if firecrawl_waits is not None:
+            firecrawl_waits[name] = waits
+        return FirecrawlArm(name, firecrawl_server, waits)
+    if name == "lightpanda":
+        binary = lightpanda_bin or os.environ.get("LIGHTPANDA_BIN") or shutil.which("lightpanda")
+        if not binary:
+            raise SystemExit("Lightpanda arm needs a binary. Pass --lightpanda-bin or set LIGHTPANDA_BIN.")
+        return LightpandaArm(binary)
+    raise SystemExit(f"unknown arm: {name}")
+
+
+def _source_commit() -> str:
+    """Return the exact product source commit the harness imports, not the installed metadata."""
+    import subprocess
+
+    override = os.environ.get("OPENBROWSER_SOURCE_COMMIT")
+    if override:
+        return override
+    root = Path(__file__).resolve().parents[2]
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, timeout=15
+        )
+        return completed.stdout.strip() if completed.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 async def main() -> int:
@@ -887,6 +972,18 @@ async def main() -> int:
     results: list[TaskResult] = []
     raw_samples: list[dict] = []
     environment: dict = {}
+    cleanup_errors: list[str] = []
+    stopped: set[str] = set()
+
+    async def stop_arm(arm) -> None:
+        if arm.name in stopped:
+            return
+        stopped.add(arm.name)
+        try:
+            await arm.stop()
+        except Exception as error:
+            cleanup_errors.append(f"{arm.name}: {type(error).__name__}")
+
     try:
         if any(name.startswith("firecrawl") for name in args.arms):
             if args.firecrawl_url:
@@ -904,25 +1001,15 @@ async def main() -> int:
             print(f"firecrawl-local {firecrawl_server.version} at {firecrawl_server.url}")
 
         for name in args.arms:
-            if name == "openbrowser-full":
-                arms.append(BrowserArm(name, "full", chrome_path=args.chrome))
-            elif name == "openbrowser-lightweight":
-                arms.append(BrowserArm(name, "lightweight", chrome_path=args.chrome))
-            elif name == "openbrowser-no-render":
-                arms.append(BrowserArm(name, "no-render", chrome_path=args.chrome))
-            elif name == "firecrawl-local":
-                firecrawl_waits[name] = {"asset_heavy": FIRECRAWL_ASSET_WAIT_MS}
-                arms.append(FirecrawlArm(name, firecrawl_server, firecrawl_waits[name]))
-            elif name == "firecrawl-local-auto":
-                firecrawl_waits[name] = {}
-                arms.append(FirecrawlArm(name, firecrawl_server, firecrawl_waits[name]))
-            elif name == "lightpanda":
-                binary = args.lightpanda_bin or os.environ.get("LIGHTPANDA_BIN") or shutil.which("lightpanda")
-                if not binary:
-                    raise SystemExit("Lightpanda arm needs a binary. Pass --lightpanda-bin or set LIGHTPANDA_BIN.")
-                arms.append(LightpandaArm(binary))
-            else:
-                raise SystemExit(f"unknown arm: {name}")
+            arms.append(
+                make_scrape_arm(
+                    name,
+                    chrome_path=args.chrome,
+                    firecrawl_server=firecrawl_server,
+                    firecrawl_waits=firecrawl_waits,
+                    lightpanda_bin=args.lightpanda_bin,
+                )
+            )
 
         lightpanda_arm = next((arm for arm in arms if isinstance(arm, LightpandaArm)), None)
         environment = _environment(firecrawl_server, firecrawl_waits, args.chrome, lightpanda_arm)
@@ -970,13 +1057,21 @@ async def main() -> int:
                                 **asdict(result),
                             }
                         )
-                await arm.stop()
+                await stop_arm(arm)
     finally:
-        await asyncio.gather(*(arm.stop() for arm in arms), return_exceptions=True)
-        if firecrawl_server is not None:
-            firecrawl_server.stop()
-        server.shutdown()
-        server.server_close()
+        await asyncio.gather(*(stop_arm(arm) for arm in arms))
+        for name, stop in (
+            ("firecrawl-service", firecrawl_server.stop if firecrawl_server is not None else None),
+            ("fixture-shutdown", server.shutdown),
+            ("fixture-close", server.server_close),
+        ):
+            if stop is not None:
+                try:
+                    stop()
+                except Exception as error:
+                    cleanup_errors.append(f"{name}: {type(error).__name__}")
+        environment["cleanup_completed"] = not cleanup_errors
+        environment["cleanup_errors"] = cleanup_errors
 
     grouped: dict[tuple[str, str], list[TaskResult]] = {}
     for result in results:
@@ -1011,9 +1106,11 @@ async def main() -> int:
         }
         report["groups"].append(entry)
         engine = ",".join(entry["engines"])
+        p50 = f"{summary['p50_ms']:8.1f}" if summary.get("p50_ms") is not None else f"{'n/a':>8}"
+        p95 = f"{summary['p95_ms']:8.1f}" if summary.get("p95_ms") is not None else f"{'n/a':>8}"
         print(
             f"{task:18} {arm_name:24} {ok_count}/{len(group):<2} "
-            f"{summary.get('p50_ms', 0):8.1f} {summary.get('p95_ms', 0):8.1f} "
+            f"{p50} {p95} "
             f"{entry['mean_output_bytes']:8.0f} {entry['mean_requests']:4.1f} {engine:<12}"
         )
 
@@ -1034,7 +1131,8 @@ async def main() -> int:
         lines = [json.dumps(record, separators=(",", ":"), sort_keys=True) for record in [raw_run, *raw_samples]]
         args.raw_jsonl.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"Wrote {args.raw_jsonl}")
-    return 0
+    expected = len(args.arms) * len(args.tasks) * args.samples
+    return 0 if results and len(results) == expected and all(item.ok for item in results) and not cleanup_errors else 1
 
 
 if __name__ == "__main__":

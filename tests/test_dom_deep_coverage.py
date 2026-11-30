@@ -807,7 +807,7 @@ class TestDaemonServerEnsureExecutor:
 
         with patch.object(daemon, "_build_browser_profile", return_value=mock_profile), \
              patch("openbrowser.browser.BrowserSession", return_value=mock_session), \
-             patch("openbrowser.tools.service.CodeAgentTools", side_effect=RuntimeError("fail")), \
+             patch("openbrowser.code_use.namespace.create_namespace", side_effect=RuntimeError("fail")), \
              patch("openbrowser.code_use.executor.DEFAULT_MAX_OUTPUT_CHARS", 50000):
 
             with pytest.raises(RuntimeError, match="fail"):

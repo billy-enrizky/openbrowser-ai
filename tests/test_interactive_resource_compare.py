@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
+import os
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -18,6 +21,32 @@ def resource_module():
         if error.name == "benchmarks.interactive.resource_compare":
             pytest.fail("The standalone interactive resource lane has not been implemented")
         raise
+
+
+@pytest.fixture(autouse=True)
+def _no_native_io(monkeypatch):
+    import socket
+
+    module = resource_module()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("fake test attempted native I/O")
+
+    monkeypatch.setattr(module.psutil, "Process", forbidden)
+    monkeypatch.setattr(module.psutil, "process_iter", forbidden)
+    monkeypatch.setattr(module.subprocess, "Popen", forbidden)
+    monkeypatch.setattr(module.subprocess, "run", forbidden)
+    monkeypatch.setattr(socket, "socket", forbidden)
+    monkeypatch.setattr(socket, "create_connection", forbidden)
+
+
+def test_native_io_guard_is_not_swallowed_by_identity_probe():
+    module = resource_module()
+    sampler = object.__new__(module.ProcessTreeSampler)
+    sampler._process = module.psutil.Process
+
+    with pytest.raises(pytest.fail.Exception):
+        sampler._probe_identity(90)
 
 
 def test_accounting_keeps_simultaneous_peaks_and_exited_child_cpu():
@@ -93,19 +122,23 @@ class FakeProcess:
         self.descendants = []
         self.state = "running"
         self.executable = "python"
+        self.name_value: str | None = None
         self.terminate: Callable[[], object] = lambda: pytest.fail("Unexpected fake terminate")
         self.kill: Callable[[], object] = lambda: pytest.fail("Unexpected fake kill")
 
     def create_time(self):
         return self.created_at
 
-    def is_running(self):
+    def is_running(self) -> Any:
         return True
 
     def status(self):
         return self.state
 
     def name(self):
+        return self.name_value or self.executable
+
+    def exe(self):
         return self.executable
 
     def cmdline(self):
@@ -120,6 +153,37 @@ class FakeProcess:
 
     def cpu_times(self):
         return SimpleNamespace(user=self.cpu, system=0.0)
+
+    def uids(self):
+        return SimpleNamespace(effective=getattr(os, "geteuid", lambda: 0)())
+
+
+class DiscoveryProcess:
+    def __init__(self, pid, command, created_at: Any = 1.0, uids_value: Any = None):
+        self.pid = pid
+        self._command = command
+        self._created_at = created_at
+        self._uids_value = uids_value
+
+    def cmdline(self):
+        if callable(self._command):
+            return self._command()
+        return list(self._command)
+
+    def create_time(self):
+        if callable(self._created_at):
+            return self._created_at()
+        return self._created_at
+
+    def uids(self):
+        value = self._uids_value
+        if value is None:
+            return SimpleNamespace(effective=getattr(os, "geteuid", lambda: 0)())
+        if callable(value):
+            return value()
+        if isinstance(value, int):
+            return SimpleNamespace(effective=value)
+        return value
 
 
 def fake_sampler(module, processes, root=10, marker=None):
@@ -292,7 +356,7 @@ def test_worker_uses_the_existing_native_runner_without_changing_its_result(monk
     module.run_worker("tabs", "browser-use", 2, tmp_path / "runs", destination)
 
     assert json.loads(destination.read_text()) == native
-    assert calls == [(("tabs", "browser-use", 2, tmp_path / "runs", False), {})]
+    assert calls == [(("tabs", "browser-use", 2, tmp_path / "runs", False), {"record_binary_version": False})]
 
 
 def test_lane_writes_every_attempt_and_never_overwrites_evidence(monkeypatch, tmp_path):
@@ -362,7 +426,7 @@ def test_parent_preserves_oracles_and_rejects_unobserved_product_work(
         def sample(self, *, phase="native_run"):
             return None
 
-        def live_processes(self):
+        def live_processes(self, *, phase="native_run"):
             return {}
 
         def discover_orphans(self):
@@ -435,7 +499,7 @@ def test_worker_deadline_is_a_failed_observation_and_kills_only_its_worker(monke
         def sample(self, *, phase="native_run"):
             return None
 
-        def live_processes(self):
+        def live_processes(self, *, phase="native_run"):
             return {}
 
         def discover_orphans(self):
@@ -611,6 +675,12 @@ def test_lane_persists_a_parent_failure_and_stops_if_cleanup_is_unverified(monke
     assert raw[-1]["record_type"] == "end"
     assert raw[-1]["aborted"] is True
     assert raw[-1]["abort_reason"] == "cleanup_unverified"
+    assert raw[0]["expected_observations"] == 2
+    assert raw[-1]["expected_observations"] == 2
+    assert raw[-1]["valid"] is False
+    assert raw[-1]["terminal"] is True
+    assert raw[-1]["cleanup_verified"] is False
+    assert raw[-1]["fixture_errors"] == []
 
 
 def test_spawn_failure_is_a_durable_failed_attempt_without_live_measurements(monkeypatch, tmp_path):
@@ -688,7 +758,12 @@ def test_binding_uses_the_adapter_environment_without_starting_application(monke
 
     monkeypatch.setenv("OPENBROWSER_BIN", "/fake/openbrowser-ai")
     monkeypatch.setenv("PYTHONPATH", "/unrelated/source")
-    monkeypatch.setattr(resource_provenance, "bind_openbrowser", bind)
+    monkeypatch.setattr(resource_provenance, "bind_console_entry", bind)
+
+    def legacy_must_not_run(*args, **kwargs):
+        raise AssertionError("Resource binding must dispatch through the native-aware facade")
+
+    monkeypatch.setattr(resource_provenance, "bind_openbrowser", legacy_must_not_run)
 
     assert module.binding_snapshot(["openbrowser-fast"])["verified"] is True
     assert observed[0][0] == "/fake/openbrowser-ai"
@@ -715,6 +790,9 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 8
+    assert first["configuration_digest"] == second["configuration_digest"]
+    assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
 
 def test_cleanup_finds_a_marked_orphan_created_as_its_parent_exits(monkeypatch):
@@ -738,20 +816,19 @@ def test_cleanup_finds_a_marked_orphan_created_as_its_parent_exits(monkeypatch):
     child.terminate = terminate
     orphan.terminate = lambda: None
     orphan.kill = lambda: processes.pop(30, None)
-    monkeypatch.setattr(
-        module.psutil,
-        "process_iter",
-        lambda attrs: [
-            SimpleNamespace(
-                pid=pid,
-                info={
-                    "create_time": process.created_at,
-                    "cmdline": [process.executable, "--user-data-dir=" + (marker if pid == 30 else "/other")],
-                },
+
+    def process_iter(attrs):
+        assert attrs == ["pid"]
+        return [
+            DiscoveryProcess(
+                pid,
+                [process.executable, "--user-data-dir=" + (marker if pid == 30 else "/other")],
+                process.created_at,
             )
             for pid, process in processes.items()
-        ],
-    )
+        ]
+
+    monkeypatch.setattr(module.psutil, "process_iter", process_iter)
     fake_clock(monkeypatch, module)
 
     result = module.cleanup_owned(sampler, interval=0.1, timeout=1.0)
@@ -762,8 +839,762 @@ def test_cleanup_finds_a_marked_orphan_created_as_its_parent_exits(monkeypatch):
     assert evidence["observed_during_native_run"] is False
 
 
+def test_discover_orphans_latches_iterator_oserror_as_unknown(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+
+    def fail_iter(attrs):
+        assert attrs == ["pid"]
+        if False:
+            yield None
+        raise OSError(0, "Undefined error: 0 (originated from sysctl(KERN_PROCARGS2))")
+
+    monkeypatch.setattr(module.psutil, "process_iter", fail_iter)
+    sampler.discover_orphans()
+    first = sampler.result()
+
+    assert first["fatal_read_errors"] == 1
+    assert first["unverified_processes"] == 1
+    assert first["cleanup_unverified_processes"] == 1
+    assert first["fatal_read_identities"] == [{"pid": None, "created_at": None}]
+    detail = first["read_error_details"][0]
+    assert detail["pid"] is None
+    assert detail["created_at"] is None
+    assert detail["operation"] == "process_iter"
+    assert detail["phase"] == "orphan_discovery"
+    assert detail["error_type"] == "OSError"
+    assert detail["errno"] == 0
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "discovery_scan"
+    assert "error" not in detail
+
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    sampler.discover_orphans()
+    second = sampler.result()
+    assert second["fatal_read_errors"] == 1
+    assert second["unverified_processes"] == 1
+    assert second["cleanup_unverified_processes"] == 0
+
+
+def test_discover_orphans_records_cmdline_oserror_with_known_pid(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+
+    def fail_cmdline():
+        raise OSError(0, "Undefined error: 0 (originated from sysctl(KERN_PROCARGS2))")
+
+    process = DiscoveryProcess(20, fail_cmdline, lambda: pytest.fail("create_time must not run"))
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["cleanup_unverified_processes"] == 1
+    assert result["fatal_read_identities"] == [{"pid": 20, "created_at": None}]
+    assert 20 in sampler._marker_unverified
+    assert all(pid != 20 for pid, _ in sampler._known)
+    detail = result["read_error_details"][0]
+    assert detail["pid"] == 20
+    assert detail["created_at"] is None
+    assert detail["operation"] == "cmdline"
+    assert detail["effective_uid"] == os.geteuid()
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "discovery_scan"
+
+
+def test_discover_orphans_records_owned_create_time_failure(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+
+    def fail_time():
+        raise OSError(0, "create time unavailable")
+
+    process = DiscoveryProcess(30, ["Chrome", f"--user-data-dir={marker}"], fail_time)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["cleanup_unverified_processes"] == 1
+    assert 30 in sampler._marker_unverified
+    assert all(pid != 30 for pid, _ in sampler._known)
+    detail = result["read_error_details"][0]
+    assert detail["pid"] == 30
+    assert detail["created_at"] is None
+    assert detail["operation"] == "create_time"
+    assert detail["effective_uid"] == os.geteuid()
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "discovery_scan"
+
+
+def test_discover_orphans_accepts_only_marker_matches(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+    matched = DiscoveryProcess(40, ["Chrome", f"--user-data-dir={marker}"], 4.5)
+    unrelated = DiscoveryProcess(41, ["Chrome", "--user-data-dir=/other"], 5.0)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [matched, unrelated])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert (40, 4.5) in sampler._known
+    assert (41, 5.0) not in sampler._known
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+    assert result["discovery_uid_stats"]["same_uid"] == 2
+
+
+def test_discover_orphans_skips_exact_integer_pid_zero(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+    process = DiscoveryProcess(
+        0,
+        lambda: pytest.fail("pid zero must not read cmdline"),
+        lambda: pytest.fail("pid zero must not read create_time"),
+        lambda: pytest.fail("pid zero must not read uids"),
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["discovery_uid_stats"]["pid_zero_skipped"] == 1
+    assert all(pid != 0 for pid, _ in sampler._known)
+
+
+@pytest.mark.parametrize("pid", [False, -1, None, 0.0])
+def test_discover_orphans_rejects_malformed_pid(monkeypatch, pid):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+    process = DiscoveryProcess(
+        pid,
+        lambda: pytest.fail("malformed pid must not read cmdline"),
+        lambda: pytest.fail("malformed pid must not read create_time"),
+        lambda: pytest.fail("malformed pid must not read uids"),
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["discovery_uid_stats"]["invalid_pid"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "pid"
+    assert detail["pid"] is None
+    assert detail["created_at"] is None
+    assert detail["effective_uid"] is None
+
+
+def test_discover_orphans_skips_foreign_uid_before_cmdline(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+    process = DiscoveryProcess(
+        60,
+        lambda: pytest.fail("foreign uid must not read cmdline"),
+        lambda: pytest.fail("foreign uid must not read create_time"),
+        os.geteuid() + 1,
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["discovery_uid_stats"]["foreign_uid"] == 1
+    assert all(pid != 60 for pid, _ in sampler._known)
+
+
+@pytest.mark.parametrize(
+    ("uids_value", "error_type"),
+    [
+        (lambda: (_ for _ in ()).throw(OSError(0, "uid unavailable")), "OSError"),
+        (SimpleNamespace(effective=None), "ValueError"),
+        (SimpleNamespace(effective="501"), "ValueError"),
+    ],
+)
+def test_discover_orphans_unknown_uid_is_fatal(monkeypatch, uids_value, error_type):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+    process = DiscoveryProcess(
+        70,
+        lambda: pytest.fail("unknown uid must not read cmdline"),
+        lambda: pytest.fail("unknown uid must not read create_time"),
+        uids_value,
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_uid_stats"]["unknown_uid"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "uids"
+    assert detail["pid"] == 70
+    assert detail["created_at"] is None
+    assert detail["effective_uid"] is None
+    assert detail["error_type"] == error_type
+
+
+def test_discover_orphans_keeps_conservative_policy_off_posix(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+    process = DiscoveryProcess(
+        80,
+        ["Chrome", f"--user-data-dir={marker}"],
+        8.5,
+        lambda: pytest.fail("non-POSIX discovery must not read uids"),
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+    monkeypatch.setattr(module.os, "name", "nt")
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert (80, 8.5) in sampler._known
+    assert result["read_errors"] == 0
+    assert result["discovery_uid_stats"]["unfiltered"] == 1
+
+
+def test_foreign_uid_does_not_remove_known_descendant():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0, rss=50, cpu=0.2)
+    child.uids = lambda: SimpleNamespace(effective=os.geteuid() + 1)
+    root.descendants = [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["peak_tree_rss_bytes"] == 150
+    assert result["observed_child_processes"] == 1
+    assert result["fatal_read_errors"] == 0
+
+
+def test_discover_orphans_same_uid_cmdline_denied_is_fatal(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+
+    def fail_cmdline():
+        raise module.psutil.AccessDenied(50)
+
+    process = DiscoveryProcess(50, fail_cmdline, lambda: pytest.fail("create_time must not run"))
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["cleanup_unverified_processes"] == 1
+    assert result["discovery_uid_stats"]["same_uid"] == 1
+    assert 50 in sampler._marker_unverified
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "cmdline"
+    assert detail["error_type"] == "AccessDenied"
+    assert detail["effective_uid"] == os.geteuid()
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "discovery_scan"
+
+
 @pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
-def test_expected_process_exit_race_is_visible_but_not_a_fatal_access_error(exception_name):
+def test_discover_orphans_preserves_authoritative_exit_policy(monkeypatch, exception_name):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+
+    def fail_cmdline():
+        raise getattr(module.psutil, exception_name)(50)
+
+    process = DiscoveryProcess(50, fail_cmdline, lambda: pytest.fail("create_time must not run"))
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert 50 not in sampler._marker_unverified
+    assert result["cleanup_unverified_processes"] == 0
+
+
+def discovery_probe_sampler(module, monkeypatch, fresh_sequence, *, pids=(90,), cmdline_error=None):
+    marker = "/tmp/resource-owned-abcdef/runs"
+    processes = []
+    for pid in pids:
+
+        def fail_cmdline(pid=pid):
+            if cmdline_error is not None:
+                raise cmdline_error
+            raise module.psutil.AccessDenied(pid)
+
+        processes.append(
+            DiscoveryProcess(
+                pid,
+                fail_cmdline,
+                lambda: pytest.fail("iterator create_time must not run"),
+                os.geteuid(),
+            )
+        )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: list(processes))
+    factory_calls = []
+
+    def process_factory(pid):
+        if pid == 10:
+            return FakeProcess(10, 1.0)
+        factory_calls.append(pid)
+        if fresh_sequence:
+            value = fresh_sequence.pop(0)
+            if isinstance(value, BaseException):
+                raise value
+            return value
+        return FakeProcess(pid, 2.0)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=process_factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=marker,
+    )
+    return sampler, factory_calls
+
+
+def test_discovery_probe_uses_fresh_identity_and_keeps_fatal(monkeypatch):
+    module = resource_module()
+    sampler, calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0)],
+    )
+    sampler.set_capture_phase("baseline")
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert calls == [90, 90]
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["cleanup_unverified_processes"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["created_at"] is None
+    probe = detail["discovery_probe"]
+    assert probe["cause_tag"] == "access_denied_underlying_cause_unavailable"
+    assert probe["capture_phase"] == "baseline"
+    assert probe["before"]["ctime"] == 2.0
+    assert probe["before"]["status"] == "running"
+    assert probe["immediate"]["ctime"] == 2.0
+    assert probe["immediate"]["same_identity"] is True
+    assert probe["immediate"]["state"] == "same_alive"
+    payload = json.dumps(result)
+    assert "EINVAL" not in payload
+    assert "EIO" not in payload
+    assert "force permission denied" not in payload
+    with pytest.raises(ValueError):
+        sampler.set_capture_phase("bogus")
+
+
+@pytest.mark.parametrize(
+    ("after_value", "expected_state", "expected_same_identity"),
+    [
+        ("gone", "gone", None),
+        ("reused", "reused", False),
+        ("malformed", "unknown", None),
+    ],
+)
+def test_discovery_immediate_fence_distinguishes_identity_states(
+    monkeypatch, after_value, expected_state, expected_same_identity
+):
+    module = resource_module()
+    if after_value == "gone":
+        after = module.psutil.NoSuchProcess(90)
+    elif after_value == "reused":
+        after = FakeProcess(90, 99.0)
+    else:
+        after = FakeProcess(90, None)
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), after],
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    immediate = result["read_error_details"][0]["discovery_probe"]["immediate"]
+    assert immediate["state"] == expected_state
+    assert immediate["same_identity"] is expected_same_identity
+    if after_value == "gone":
+        assert immediate["ctime"] is None
+        assert immediate["status"] is None
+        assert immediate["running"] is False
+    if after_value == "malformed":
+        assert immediate["ctime"] is None
+        assert immediate["error_type"] == "ValueError"
+
+
+def test_discovery_malformed_running_is_unknown(monkeypatch):
+    module = resource_module()
+    after = FakeProcess(90, 2.0)
+    after.is_running = lambda: 1
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), after],
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    immediate = result["read_error_details"][0]["discovery_probe"]["immediate"]
+    assert immediate["running"] is None
+    assert immediate["error_type"] == "ValueError"
+    assert immediate["same_identity"] is True
+    assert immediate["state"] == "unknown"
+
+
+def test_discovery_wrong_factory_pid_is_unknown(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(91, 2.0), FakeProcess(90, 2.0)],
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    probe = result["read_error_details"][0]["discovery_probe"]
+    assert probe["before"]["ctime"] is None
+    assert probe["before"]["status"] is None
+    assert probe["before"]["error_type"] == "ValueError"
+    assert probe["immediate"]["same_identity"] is None
+    assert probe["immediate"]["state"] == "unknown"
+
+
+def test_discovery_mismatched_exit_pid_is_not_authoritative(monkeypatch):
+    module = resource_module()
+    after = FakeProcess(90, 2.0)
+
+    def wrong_pid():
+        raise module.psutil.NoSuchProcess(91)
+
+    after.create_time = wrong_pid
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), after],
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    immediate = result["read_error_details"][0]["discovery_probe"]["immediate"]
+    assert immediate["ctime"] is None
+    assert immediate["error_type"] == "NoSuchProcess"
+    assert immediate["running"] is None
+    assert immediate["same_identity"] is None
+    assert immediate["state"] == "unknown"
+    assert result["fatal_read_errors"] == 1
+
+
+def test_discovery_authoritative_exit_stops_later_reads(monkeypatch):
+    module = resource_module()
+    after = FakeProcess(90, 2.0)
+    after.create_time = lambda: (_ for _ in ()).throw(module.psutil.NoSuchProcess(90))
+    after.status = lambda: pytest.fail("status must not run after authoritative exit")
+    after.is_running = lambda: pytest.fail("running must not run after authoritative exit")
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), after],
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    immediate = result["read_error_details"][0]["discovery_probe"]["immediate"]
+    assert immediate["ctime"] is None
+    assert immediate["status"] is None
+    assert immediate["running"] is False
+    assert immediate["error_type"] == "NoSuchProcess"
+    assert immediate["state"] == "gone"
+    assert result["fatal_read_errors"] == 1
+
+
+@pytest.mark.parametrize(
+    ("after_ctime", "expected_state", "expected_same_identity"),
+    [(2.0, "unknown", True), (99.0, "reused", False)],
+)
+def test_discovery_status_denied_uses_only_complete_identity_proof(
+    monkeypatch, after_ctime, expected_state, expected_same_identity
+):
+    module = resource_module()
+    after = FakeProcess(90, after_ctime)
+
+    def denied_status():
+        raise module.psutil.AccessDenied(90)
+
+    after.status = denied_status
+    after.is_running = lambda: True
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), after],
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    immediate = result["read_error_details"][0]["discovery_probe"]["immediate"]
+    assert immediate["running"] is None
+    assert immediate["status"] is None
+    assert immediate["error_type"] == "AccessDenied"
+    assert immediate["same_identity"] is expected_same_identity
+    assert immediate["state"] == expected_state
+    assert result["fatal_read_errors"] == 1
+
+
+@pytest.mark.parametrize("invalid_status", ["", "garbage"])
+def test_discovery_unsupported_status_string_is_unknown(monkeypatch, invalid_status):
+    module = resource_module()
+    after = FakeProcess(90, 2.0)
+    after.status = lambda: invalid_status
+    after.is_running = lambda: True
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), after],
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    immediate = result["read_error_details"][0]["discovery_probe"]["immediate"]
+    assert immediate["status"] is None
+    assert immediate["running"] is None
+    assert immediate["error_type"] == "ValueError"
+    assert immediate["same_identity"] is True
+    assert immediate["state"] == "unknown"
+    assert result["fatal_read_errors"] == 1
+
+
+def test_discovery_before_identity_denied_keeps_primary_fatal(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [module.psutil.AccessDenied(90), FakeProcess(90, 2.0)],
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    probe = result["read_error_details"][0]["discovery_probe"]
+    assert probe["before"]["ctime"] is None
+    assert probe["before"]["status"] is None
+    assert probe["before"]["error_type"] == "AccessDenied"
+    assert probe["immediate"]["same_identity"] is None
+    assert probe["immediate"]["state"] == "unknown"
+
+
+def test_discovery_oserror_cause_tag_and_errno_are_preserved(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0)],
+        cmdline_error=OSError(0, "sysctl(KERN_PROCARGS2)"),
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["errno"] == 0
+    assert detail["discovery_probe"]["cause_tag"] == "oserror"
+    payload = json.dumps(result)
+    assert "EINVAL" not in payload
+    assert "EIO" not in payload
+
+
+def test_diagnostic_probe_denied_does_not_change_primary_success(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    iterator_process = DiscoveryProcess(
+        90,
+        ["Chrome", f"--user-data-dir={marker}"],
+        3.0,
+        os.geteuid(),
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [iterator_process])
+
+    def process_factory(pid):
+        if pid == 10:
+            return FakeProcess(10, 1.0)
+        raise module.psutil.AccessDenied(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=process_factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=marker,
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert (90, 3.0) in sampler._known
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+    assert result["discovery_end_fences"] == []
+
+
+def test_discovery_end_fence_is_linked_and_can_show_gone(monkeypatch):
+    module = resource_module()
+    sampler, calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+    )
+    sampler.set_capture_phase("final")
+    clock = iter([100.123456789, 100.987654321])
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    sampler.discover_orphans()
+    probe = sampler.result()["read_error_details"][0]["discovery_probe"]
+    baseline_probe = json.loads(json.dumps(probe))
+
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert calls == [90, 90, 90]
+    assert len(result["discovery_end_fences"]) == 1
+    fence = result["discovery_end_fences"][0]
+    assert fence["probe_id"] == probe["probe_id"]
+    assert fence["pid"] == 90
+    assert fence["capture_phase"] == "final"
+    assert fence["barrier_phase"] == "final"
+    assert isinstance(fence["barrier_sample_index"], int)
+    assert fence["barrier_epoch"] >= 1
+    assert fence["validated_exit"] is True
+    assert fence["error_pid"] == 90
+    assert fence["error_pid_match"] is True
+    assert fence["state"] == "gone"
+    assert fence["same_identity"] is None
+    assert fence["fence"]["ctime"] is None
+    assert fence["fence"]["status"] is None
+    assert fence["fence"]["running"] is False
+    assert fence["fence"]["error_type"] == "NoSuchProcess"
+    expected_elapsed = 100.987654321 - 100.123456789
+    assert fence["elapsed_s"] == pytest.approx(expected_elapsed, abs=1e-12)
+    assert fence["elapsed_s"] != round(expected_elapsed, 6)
+    assert result["raw_fatal_read_errors"] == 1
+    assert result["fatal_read_errors"] == 0
+    assert len(result["discovery_lifecycle_resolutions"]) == 1
+    assert result["raw_fatal_read_errors"] == result["fatal_read_errors"] + len(
+        result["discovery_lifecycle_resolutions"]
+    )
+    assert result["discovery_end_fences_dropped"] == 0
+    assert result["read_error_details"][0]["discovery_probe"] == baseline_probe
+    assert result["read_error_details"][0]["resolution"] == "unknown"
+    detail = result["read_error_details"][0]
+    assert detail["error_pid"] == 90
+    assert detail["error_pid_match"] is True
+    assert detail["effective_uid"] == os.geteuid()
+    disposition = result["discovery_lifecycle_resolutions"][0]
+    assert disposition["effective_uid"] == os.geteuid()
+    assert detail["current_effective_uid"] == os.geteuid()
+    assert disposition["effective_uid"] == os.geteuid()
+    assert disposition["current_effective_uid"] == os.geteuid()
+    assert fence["effective_uid"] == os.geteuid()
+    assert fence["current_effective_uid"] == os.geteuid()
+    before = detail["discovery_probe"]["before"]
+    assert before["factory_pid"] == 90
+    assert before["error_pid"] is None
+
+    sampler.record_discovery_end_fences()
+    assert len(sampler.result()["discovery_end_fences"]) == 1
+    assert len(sampler.result()["discovery_lifecycle_resolutions"]) == 1
+
+
+def test_discovery_end_fences_are_bounded_and_results_are_immutable(monkeypatch):
+    module = resource_module()
+    monkeypatch.setattr(module, "MAX_DISCOVERY_END_FENCES", 2)
+    sampler, _calls = discovery_probe_sampler(module, monkeypatch, [], pids=(90, 91, 92))
+
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+    first = sampler.result()
+
+    assert len(first["discovery_end_fences"]) == 2
+    assert first["discovery_end_fences_dropped"] == 1
+    assert first["raw_fatal_read_errors"] == 3
+    assert first["fatal_read_errors"] == 3
+    assert first["discovery_lifecycle_resolutions"] == []
+    detail_probe = first["read_error_details"][0]["discovery_probe"]
+    end_state = first["discovery_end_fences"][0]["state"]
+    assert detail_probe["immediate"]["same_identity"] is True
+    assert end_state == "same_alive"
+    first["read_error_details"][0]["discovery_probe"]["immediate"]["ctime"] = 999.0
+    first["discovery_end_fences"][0]["state"] = "tampered"
+    second = sampler.result()
+    assert second["read_error_details"][0]["discovery_probe"]["immediate"]["ctime"] == 2.0
+    assert second["discovery_end_fences"][0]["state"] == end_state
+
+
+def test_cleanup_reports_discovery_oserror_without_escaping(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+
+    def fail_iter(attrs):
+        assert attrs == ["pid"]
+        if False:
+            yield None
+        raise OSError(0, "Undefined error: 0 (originated from sysctl(KERN_PROCARGS2))")
+
+    monkeypatch.setattr(module.psutil, "process_iter", fail_iter)
+    fake_clock(monkeypatch, module)
+
+    result = module.cleanup_owned(sampler, interval=0.05, timeout=0.1)
+
+    assert result["verified"] is False
+    assert result["unverified_processes"] == 1
+    assert sampler.result()["fatal_read_errors"] >= 1
+
+
+@pytest.mark.parametrize(
+    ("exception_name", "expected_resolution"),
+    [("NoSuchProcess", "gone"), ("ZombieProcess", "zombie")],
+)
+def test_authoritative_process_exit_is_expected(exception_name, expected_resolution):
     module = resource_module()
     root = FakeProcess(10, 1.0)
     child = FakeProcess(20, 2.0, rss=200, cpu=0.2)
@@ -783,9 +1614,459 @@ def test_expected_process_exit_race_is_visible_but_not_a_fatal_access_error(exce
     assert result["expected_exit_races"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["read_error_types"] == {exception_name: 1}
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == expected_resolution
+    assert detail["resolution_source"] == "read_exception"
+    assert detail["resolution_error_type"] == exception_name
     assert result["peak_tree_rss_bytes"] == 300
     assert result["observed_browser_during_native_run"] == 1
     assert result["cpu_accounting"] == "sampled_lower_bound"
+
+
+@pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
+def test_access_denied_after_process_exit_is_expected_by_identity_fence(exception_name):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.executable = "Google Chrome"
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+    sampler.sample()
+
+    def denied():
+        if exception_name == "NoSuchProcess":
+            processes.pop(20)
+        else:
+            child.state = module.psutil.STATUS_ZOMBIE
+        raise module.psutil.AccessDenied(20)
+
+    child.memory_info = denied
+    sampler.sample()
+    result = sampler.result()
+
+    assert result["expected_exit_races"] == 1
+    assert result["fatal_read_errors"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["error_type"] == "AccessDenied"
+    assert detail["resolution"] in {"gone", "zombie"}
+    assert detail["resolution_source"] == "identity_fence"
+
+
+def test_no_such_process_from_cmdline_is_authoritative_exit():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    browser = FakeProcess(20, 2.0)
+    browser.executable = "Google Chrome"
+
+    def missing():
+        raise module.psutil.NoSuchProcess(20)
+
+    browser.cmdline = missing
+    root.descendants = [browser]
+    sampler = fake_sampler(module, {10: root, 20: browser})
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["expected_exit_races"] == 1
+    assert result["fatal_read_errors"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "cmdline"
+    assert detail["resolution"] == "gone"
+    assert detail["resolution_source"] == "read_exception"
+
+
+def test_authoritative_exit_with_malformed_identity_stays_fatal():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root})
+
+    sampler._note_read_error(
+        module.psutil.NoSuchProcess(20),
+        identity=(20, math.nan),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "identity_fence"
+
+
+@pytest.mark.parametrize("error_name", ["NoSuchProcess", "ZombieProcess"])
+def test_authoritative_exit_does_not_call_identity_fence(error_name):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root})
+
+    def fail(_identity, **_kwargs):
+        pytest.fail("authoritative exit must not call the identity fence")
+
+    sampler._identity_resolution = fail  # type: ignore[method-assign]
+    sampler._note_read_error(
+        getattr(module.psutil, error_name)(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    assert result["expected_exit_races"] == 1
+    assert result["fatal_read_errors"] == 0
+    assert result["read_error_details"][0]["resolution_source"] == "read_exception"
+
+
+@pytest.mark.parametrize(
+    ("error_name", "operation"),
+    [("AccessDenied", "cmdline"), ("OSError", "memory_info")],
+)
+def test_ambiguous_read_error_uses_identity_fence(error_name, operation):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root})
+    calls = []
+
+    def fence(identity, **_kwargs):
+        calls.append(identity)
+        return "alive", None
+
+    sampler._identity_resolution = fence  # type: ignore[method-assign]
+    error = module.psutil.AccessDenied(20) if error_name == "AccessDenied" else OSError(0, "ambiguous")
+    sampler._note_read_error(
+        error,
+        identity=(20, 2.0),
+        operation=operation,
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    assert calls == [(20, 2.0)]
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "not_run"
+
+
+def memory_task_sampler(module, second):
+    root = FakeProcess(10, 1.0, rss=100)
+    child = FakeProcess(20, 2.0, rss=200)
+    root.descendants = [child]
+    calls = []
+
+    def memory_info():
+        calls.append(None)
+        if len(calls) == 1:
+            raise module.psutil.AccessDenied(20)
+        return second()
+
+    child.memory_info = memory_info
+    sampler = fake_sampler(module, {10: root, 20: child})
+    return sampler, calls
+
+
+def raise_error(error):
+    def second():
+        raise error
+
+    return second
+
+
+@pytest.mark.parametrize(
+    ("error_name", "resolution", "verification"),
+    [("NoSuchProcess", "gone", "no_such_process"), ("ZombieProcess", "zombie", "zombie_process")],
+)
+def test_memory_task_proof_accepts_authoritative_exit(error_name, resolution, verification):
+    module = resource_module()
+    sampler, calls = memory_task_sampler(module, raise_error(getattr(module.psutil, error_name)(20)))
+    sampler.sample()
+
+    result = sampler.result()
+    assert len(calls) == 2
+    assert result["expected_exit_races"] == 1
+    assert result["fatal_read_errors"] == 0
+    assert result["peak_tree_rss_bytes"] == 100
+    detail = result["read_error_details"][0]
+    assert detail["error_type"] == "AccessDenied"
+    assert detail["resolution"] == resolution
+    assert detail["resolution_source"] == "memory_task_fence"
+    assert detail["memory_task_verification"] == verification
+
+
+def test_memory_task_proof_success_stays_fatal():
+    module = resource_module()
+    sampler, calls = memory_task_sampler(module, lambda: SimpleNamespace(rss=999))
+    sampler.sample()
+
+    result = sampler.result()
+    assert len(calls) == 2
+    assert result["expected_exit_races"] == 0
+    assert result["fatal_read_errors"] == 1
+    assert result["peak_tree_rss_bytes"] == 100
+    detail = result["read_error_details"][0]
+    assert detail["error_type"] == "AccessDenied"
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "memory_task_fence"
+    assert detail["memory_task_verification"] == "success"
+
+
+def test_memory_task_proof_access_denied_then_exit_resolves_as_gone():
+    module = resource_module()
+    calls = []
+
+    def sequence():
+        calls.append(len(calls))
+        if len(calls) <= 2:
+            raise module.psutil.AccessDenied(20)
+        raise module.psutil.NoSuchProcess(20)
+
+    sampler, memory_calls = memory_task_sampler(module, sequence)
+    sampler.sample()
+
+    result = sampler.result()
+    assert len(memory_calls) >= 3
+    assert result["expected_exit_races"] == 1
+    assert result["fatal_read_errors"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["error_type"] == "AccessDenied"
+    assert detail["resolution"] == "gone"
+    assert detail["memory_task_verification"] == "no_such_process"
+
+
+def test_memory_task_proof_access_denied_stays_fatal():
+    module = resource_module()
+    sampler, calls = memory_task_sampler(module, raise_error(module.psutil.AccessDenied(20)))
+    sampler.sample()
+
+    result = sampler.result()
+    assert len(calls) >= 2
+    assert result["expected_exit_races"] == 0
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "memory_task_fence"
+    assert detail["memory_task_verification"] == "access_denied"
+
+
+def test_memory_task_proof_oserror_stays_fatal():
+    module = resource_module()
+    sampler, calls = memory_task_sampler(module, raise_error(OSError(0, "ambiguous")))
+    sampler.sample()
+
+    result = sampler.result()
+    assert len(calls) == 2
+    assert result["expected_exit_races"] == 0
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "memory_task_fence"
+    assert detail["memory_task_verification"] == "oserror"
+
+
+def test_memory_task_proof_unknown_error_stays_fatal():
+    module = resource_module()
+    sampler, calls = memory_task_sampler(module, raise_error(RuntimeError("ambiguous")))
+    sampler.sample()
+
+    result = sampler.result()
+    assert len(calls) == 2
+    assert result["expected_exit_races"] == 0
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "memory_task_fence"
+    assert detail["memory_task_verification"] == "unknown"
+
+
+@pytest.mark.parametrize("error_name", ["NoSuchProcess", "ZombieProcess"])
+def test_memory_task_proof_mismatched_pid_stays_fatal(error_name):
+    module = resource_module()
+    sampler, calls = memory_task_sampler(module, raise_error(getattr(module.psutil, error_name)(21)))
+    sampler.sample()
+
+    result = sampler.result()
+    assert len(calls) == 2
+    assert result["expected_exit_races"] == 0
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "memory_task_fence"
+    assert detail["memory_task_verification"] == "pid_mismatch"
+
+
+def test_memory_task_proof_pid_reuse_is_replaced():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    replacement = FakeProcess(20, 99.0)
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+    sampler._identity_resolution = lambda identity, **_kwargs: ("alive", None)  # type: ignore[method-assign]
+    processes[20] = replacement
+
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    assert result["expected_exit_races"] == 1
+    assert result["fatal_read_errors"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "replaced"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "pid_reused"
+
+
+def test_memory_task_proof_malformed_time_is_fatal():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    replacement = FakeProcess(20, 2.0)
+    replacement.create_time = lambda: math.nan
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+    sampler._identity_resolution = lambda identity, **_kwargs: ("alive", None)  # type: ignore[method-assign]
+    processes[20] = replacement
+
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "malformed_identity"
+
+
+def test_memory_task_proof_skips_other_operations():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+    sampler._identity_resolution = lambda identity, **_kwargs: ("alive", None)  # type: ignore[method-assign]
+    child.memory_info = lambda: pytest.fail("memory_info verification must not run for cmdline")
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="cmdline",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "not_run"
+
+
+def test_memory_task_proof_initial_pid_mismatch_skips_verification():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+    sampler._identity_resolution = lambda identity, **_kwargs: ("alive", None)  # type: ignore[method-assign]
+    child.memory_info = lambda: pytest.fail("memory_info verification must not run for a mismatched PID")
+    sampler._note_read_error(
+        module.psutil.AccessDenied(21),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "not_run"
+
+
+@pytest.mark.parametrize("error_name", ["NoSuchProcess", "ZombieProcess"])
+@pytest.mark.parametrize("bad_pid", [21, None])
+def test_authoritative_exit_requires_matching_pid(error_name, bad_pid):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+    sampler.sample()
+
+    error = getattr(module.psutil, error_name)(bad_pid)
+    child.memory_info = raise_error(error)
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "not_run"
+
+
+def test_authoritative_exit_does_not_retry_memory_info():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    calls = []
+
+    def memory_info():
+        calls.append(None)
+        raise module.psutil.NoSuchProcess(20)
+
+    child.memory_info = memory_info
+    sampler = fake_sampler(module, {10: root, 20: child})
+    sampler.sample()
+
+    result = sampler.result()
+    assert len(calls) == 1
+    assert result["expected_exit_races"] == 1
+    assert result["fatal_read_errors"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution_source"] == "read_exception"
+    assert detail["memory_task_verification"] == "not_run"
+
+
+@pytest.mark.parametrize("kwargs", [{"resolution_source": "bad"}, {"memory_task_verification": "bad"}])
+def test_note_read_error_rejects_unknown_provenance(kwargs):
+    module = resource_module()
+    ledger = module.ResourceLedger((10, 1.0), footprint_supported=False)
+
+    with pytest.raises(ValueError):
+        ledger.note_read_error(
+            module.psutil.AccessDenied(10),
+            identity=(10, 1.0),
+            operation="cmdline",
+            phase="native_run",
+            sample_index=0,
+            **kwargs,
+        )
 
 
 def test_short_worker_layout_stays_inside_macos_socket_budget_for_all_pilot_tasks():
@@ -804,3 +2085,2183 @@ def test_short_worker_layout_stays_inside_macos_socket_budget_for_all_pilot_task
                 else (context_root / "home" / ".openbrowser" / "daemon.sock")
             )
             assert len(str(socket).encode()) <= 103, (task, arm, socket)
+
+
+def test_sampler_skips_cmdline_for_non_browser_processes():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.executable = "python3.12"
+    calls = []
+
+    def denied():
+        calls.append(True)
+        raise module.psutil.AccessDenied(10)
+
+    root.cmdline = denied
+    sampler = fake_sampler(module, {10: root})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert calls == []
+    assert result["fatal_read_errors"] == 0
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 8
+
+
+def test_sampler_skips_cmdline_for_helper_and_crashpad():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.executable = "python3.12"
+    helper = FakeProcess(20, 2.0)
+    helper.executable = "Google Chrome Helper (Aperitif)"
+    crashpad = FakeProcess(30, 3.0)
+    crashpad.executable = "chrome_crashpad_handler"
+    helper.cmdline = lambda: pytest.fail("helper cmdline must not be read")
+    crashpad.cmdline = lambda: pytest.fail("crashpad cmdline must not be read")
+    root.descendants = [helper, crashpad]
+    sampler = fake_sampler(module, {10: root, 20: helper, 30: crashpad})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["observed_browser_processes"] == 0
+
+
+def test_sampler_caches_helper_role_across_transient_name_flip():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    helper = FakeProcess(20, 2.0)
+    helper.name_value = "Google Chrome Helper (Aperitif)"
+    helper.cmdline = lambda: pytest.fail("cached helper cmdline must not be read")
+    root.descendants = [helper]
+    sampler = fake_sampler(module, {10: root, 20: helper})
+
+    sampler.sample()
+    helper.name_value = "Google Chrome"
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["observed_browser_processes"] == 0
+
+
+def test_sampler_caches_main_role_across_transient_cmdline_denial():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    browser = FakeProcess(20, 2.0)
+    browser.executable = "Google Chrome"
+    browser.cmdline = lambda: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    root.descendants = [browser]
+    sampler = fake_sampler(module, {10: root, 20: browser})
+
+    sampler.sample()
+    browser.cmdline = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20))
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["observed_browser_during_native_run"] == 1
+
+
+def test_sampler_classifies_truncated_helper_with_exe_before_cmdline():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    helper = FakeProcess(20, 2.0)
+    helper.name_value = "Google Chrome He"
+    helper.executable = "/Applications/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
+    helper.cmdline = lambda: pytest.fail("truncated helper cmdline must not be read")
+    root.descendants = [helper]
+    sampler = fake_sampler(module, {10: root, 20: helper})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["observed_browser_processes"] == 0
+
+
+def test_sampler_classifies_truncated_main_with_exe_then_cmdline():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    browser = FakeProcess(20, 2.0)
+    browser.name_value = "Google Chrome Be"
+    browser.executable = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    browser.cmdline = lambda: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    root.descendants = [browser]
+    sampler = fake_sampler(module, {10: root, 20: browser})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["observed_browser_during_native_run"] == 1
+
+
+def test_sampler_exe_access_denied_on_live_identity_is_fatal():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    helper = FakeProcess(20, 2.0)
+    helper.name_value = "Google Chrome He"
+    helper.executable = "/Applications/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
+    helper.exe = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20))
+    helper.cmdline = lambda: pytest.fail("cmdline must not run after exe denial")
+    root.descendants = [helper]
+    sampler = fake_sampler(module, {10: root, 20: helper})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "exe"
+    assert detail["error_type"] == "AccessDenied"
+    assert detail["resolution"] == "alive"
+
+
+def test_sampler_does_not_reuse_role_after_pid_reuse():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    browser = FakeProcess(20, 2.0)
+    browser.executable = "Google Chrome"
+    browser.cmdline = lambda: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    processes = {10: root, 20: browser}
+    root.descendants = [browser]
+    sampler = fake_sampler(module, processes)
+    sampler.sample()
+
+    replacement = FakeProcess(20, 99.0)
+    replacement.executable = "Google Chrome"
+    replacement.cmdline = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20))
+    processes[20] = replacement
+    root.descendants = [replacement]
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["pid"] == 20
+    assert detail["created_at"] == 99.0
+    assert detail["resolution"] == "alive"
+
+
+def test_sampler_does_not_cache_generic_non_browser_name():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.executable = "python3.12"
+    root.cmdline = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(10))
+    sampler = fake_sampler(module, {10: root})
+    sampler.sample()
+
+    root.name_value = "Google Chrome"
+    root.executable = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["resolution"] == "alive"
+
+
+def test_sampler_replaced_pid_after_access_denied_is_expected():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    browser = FakeProcess(20, 2.0)
+    browser.executable = "Google Chrome"
+    processes = {10: root, 20: browser}
+    root.descendants = [browser]
+    sampler = fake_sampler(module, processes)
+
+    replacement = FakeProcess(20, 99.0)
+    replacement.executable = "Google Chrome"
+
+    def denied():
+        processes[20] = replacement
+        raise module.psutil.AccessDenied(20)
+
+    browser.cmdline = denied
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["error_type"] == "AccessDenied"
+    assert detail["resolution"] == "replaced"
+    assert detail["resolution_source"] == "identity_fence"
+
+
+def test_sampler_unknown_fence_resolution_is_fatal():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    browser = FakeProcess(20, 2.0)
+    browser.executable = "Google Chrome"
+
+    def denied_cmdline():
+        browser.create_time = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20))
+        raise module.psutil.AccessDenied(20)
+
+    browser.cmdline = denied_cmdline
+    root.descendants = [browser]
+    sampler = fake_sampler(module, {10: root, 20: browser})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "cmdline"
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "identity_fence"
+
+
+@pytest.mark.parametrize("pid", [True, False, 0, -1, 20.5, "20", None])
+def test_identity_resolution_rejects_malformed_pid(pid: Any):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root})
+
+    resolution, error = sampler._identity_resolution((pid, 2.0))  # type: ignore[arg-type]
+
+    assert resolution == "unknown"
+    assert isinstance(error, ValueError)
+
+
+@pytest.mark.parametrize(
+    "created",
+    [0.0, 0, -1.0, math.nan, math.inf, -math.inf, True, False, "2.0", None],
+)
+def test_identity_resolution_rejects_malformed_expected_create_time(created: Any):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    resolution, error = sampler._identity_resolution((20, created))  # type: ignore[arg-type]
+
+    assert resolution == "unknown"
+    assert isinstance(error, ValueError)
+
+
+@pytest.mark.parametrize(
+    "created",
+    [0.0, 0, -1.0, math.nan, math.inf, -math.inf, True, False, "2.0", None],
+)
+def test_identity_resolution_rejects_malformed_current_create_time(created: Any):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.create_time = lambda: created
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    resolution, error = sampler._identity_resolution((20, 2.0))
+
+    assert resolution == "unknown"
+    assert isinstance(error, ValueError)
+
+
+@pytest.mark.parametrize(
+    "created",
+    [0.0, 0, -1.0, math.nan, math.inf, -math.inf, True, False, "2.0", None],
+)
+def test_sampler_malformed_current_create_time_is_fatal(created: Any):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+
+    def denied():
+        child.create_time = lambda: created
+        raise module.psutil.AccessDenied(20)
+
+    child.memory_info = denied
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["resolution_error_type"] == "ValueError"
+
+
+def test_sampler_child_identity_failure_keeps_sentinel_unknown():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.create_time = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20))
+    root.descendants = [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["resolution_error_type"] == "ValueError"
+
+
+def test_browser_cmdline_failure_is_fatal_and_unverified():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.executable = "python3.12"
+    browser = FakeProcess(20, 2.0)
+    browser.executable = "Google Chrome"
+
+    def denied():
+        raise module.psutil.AccessDenied(20)
+
+    browser.cmdline = denied
+    root.descendants = [browser]
+    sampler = fake_sampler(module, {10: root, 20: browser})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    assert result["unverified_processes"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["pid"] == 20
+    assert detail["created_at"] == 2.0
+    assert detail["operation"] == "cmdline"
+    assert detail["phase"] == "native_run"
+    assert detail["error_type"] == "AccessDenied"
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "identity_fence"
+    assert "error" not in detail
+    assert detail["errno"] is None
+    assert result["cleanup_unverified_processes"] == 0
+
+
+def test_required_read_failure_records_operation_and_unverified():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.executable = "python3.12"
+
+    def denied():
+        raise module.psutil.AccessDenied(10)
+
+    root.memory_info = denied
+    sampler = fake_sampler(module, {10: root})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["peak_tree_rss_bytes"] is None
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "memory_info"
+    assert detail["pid"] == 10
+    assert detail["created_at"] == 1.0
+    assert detail["resolution"] == "alive"
+    assert detail["resolution_source"] == "memory_task_fence"
+    assert detail["memory_task_verification"] == "access_denied"
+
+
+def test_live_process_lookup_failure_records_operation():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.executable = "python3.12"
+
+    def denied():
+        raise module.psutil.AccessDenied(10)
+
+    root.is_running = denied
+    sampler = fake_sampler(module, {10: root})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "is_running"
+    assert detail["pid"] == 10
+    assert detail["created_at"] == 1.0
+    assert detail["resolution"] == "unknown"
+    assert detail["resolution_source"] == "identity_fence"
+
+
+def test_read_error_details_are_bounded():
+    module = resource_module()
+    ledger = module.ResourceLedger((10, 1.0), footprint_supported=False)
+
+    for index in range(module.MAX_READ_ERROR_DETAILS + 5):
+        ledger.note_read_error(
+            module.psutil.AccessDenied(10),
+            identity=(10, 1.0),
+            operation="cmdline",
+            phase="native_run",
+            sample_index=index,
+        )
+
+    result = ledger.result()
+    assert result["read_error_details"][0]["resolution_source"] == "identity_fence"
+    assert len(result["read_error_details"]) == module.MAX_READ_ERROR_DETAILS
+    assert result["read_error_details_truncated"] == 5
+    assert result["fatal_read_errors"] == module.MAX_READ_ERROR_DETAILS + 5
+
+
+def test_fatal_access_denied_is_not_reclassified_after_exit():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.executable = "python3.12"
+    browser = FakeProcess(20, 2.0)
+    browser.executable = "Google Chrome"
+
+    def denied():
+        raise module.psutil.AccessDenied(20)
+
+    browser.cmdline = denied
+    root.descendants = [browser]
+    processes = {10: root, 20: browser}
+    sampler = fake_sampler(module, processes)
+
+    sampler.sample()
+    first = sampler.result()
+    processes.pop(10)
+    processes.pop(20)
+    second = sampler.result()
+
+    assert first["fatal_read_errors"] == second["fatal_read_errors"] == 1
+    assert second["cleanup_unverified_processes"] == 0
+    assert second["expected_exit_races"] == 0
+    assert second["unverified_processes"] == 1
+    assert second["read_error_details"][0]["operation"] == "cmdline"
+    assert second["read_error_details"][0]["resolution"] == "alive"
+    assert second["read_error_details"][0]["resolution_source"] == "identity_fence"
+
+
+def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
+    module = resource_module()
+    output = tmp_path / "results.jsonl"
+
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {
+            "verified": True,
+            "entry_sha256": "entry",
+            "actual_app_digest": "app",
+            "expected_app_digest": "app",
+            "dist_version": "v",
+        },
+    )
+
+    def run_sample(task, arm, sample, **kwargs):
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": {
+                "verified": True,
+                "remaining": [],
+                "unverified_processes": 0,
+                "errors": [],
+            },
+            "worker_timed_out": False,
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+
+    module.run_lane(["a", "b"], ["tabs"], 2, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=10)
+    raw = [json.loads(line) for line in output.read_text().splitlines()]
+
+    assert raw[0]["expected_observations"] == 4
+    assert raw[-1]["sampler_method_version"] == 8
+    assert raw[-1]["expected_observations"] == 4
+    assert raw[-1]["observations"] == 4
+    assert raw[-1]["valid"] is True
+    assert raw[-1]["terminal"] is True
+    assert raw[-1]["cleanup_verified"] is True
+    assert raw[-1]["fixture_errors"] == []
+    assert raw[-1]["failures"] == 0
+
+
+def test_oserror_errno_is_closed_and_recorded():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.executable = "python3.12"
+
+    def denied():
+        raise OSError(0, "Undefined error: 0 (originated from sysctl(KERN_PROCARGS2))")
+
+    root.memory_info = denied
+    sampler = fake_sampler(module, {10: root})
+
+    sampler.sample()
+
+    detail = sampler.result()["read_error_details"][0]
+    assert detail["error_type"] == "OSError"
+    assert detail["errno"] == 0
+    assert "error" not in detail
+
+
+def test_cleanup_verifies_after_fatal_read_identity_is_gone():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.executable = "python3.12"
+    browser = FakeProcess(20, 2.0)
+    browser.executable = "Google Chrome"
+
+    def denied():
+        raise module.psutil.AccessDenied(20)
+
+    browser.cmdline = denied
+    root.descendants = [browser]
+    processes = {10: root, 20: browser}
+    sampler = fake_sampler(module, processes)
+
+    sampler.sample()
+    processes.pop(10)
+    processes.pop(20)
+    cleanup = module.cleanup_owned(sampler, interval=0.1, timeout=1.0)
+    resources = sampler.result()
+
+    assert resources["fatal_read_errors"] == 1
+    assert resources["unverified_processes"] == 1
+    assert resources["cleanup_unverified_processes"] == 0
+    assert cleanup["verified"] is True
+    assert cleanup["unverified_processes"] == 0
+    assert module.observation_ok(resources, cleanup) is False
+
+
+def test_observation_ok_rejects_fatal_read_even_with_verified_cleanup():
+    module = resource_module()
+    resources = {
+        "peak_tree_rss_bytes": 100,
+        "fatal_read_errors": 1,
+        "observed_child_processes": 1,
+        "observed_browser_during_native_run": 1,
+    }
+
+    assert module.observation_ok(resources, {"verified": True}) is False
+    assert module.observation_ok({**resources, "fatal_read_errors": 0}, {"verified": True}) is True
+
+
+@pytest.mark.parametrize("changed_key", ["backend_entry_sha", "native_manifest_sha", "native_source_digest", "target"])
+def test_lane_rejects_any_native_binding_change(monkeypatch, tmp_path, changed_key):
+    module = resource_module()
+    before = {
+        "verified": True,
+        "entry_sha256": "entry",
+        "actual_app_digest": "app",
+        "expected_app_digest": "app",
+        "dist_version": "v",
+        changed_key: "before",
+    }
+    after = {**before, changed_key: "after"}
+    bindings = iter([before, after])
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(module, "binding_snapshot", lambda arms: next(bindings))
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+    monkeypatch.setattr(
+        module,
+        "run_sample",
+        lambda task, arm, sample, **kw: {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "resources": {"peak_tree_rss_bytes": 100},
+        },
+    )
+    output = tmp_path / "native-drift.jsonl"
+    rows = module.run_lane(["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1)
+    end = json.loads(output.read_text().splitlines()[-1])
+    assert end["binding_unchanged"] is False
+    assert end["provenance_verified"] is False
+    assert rows[0]["provenance_verified"] is False
+
+
+# ---------------------------------------------------------------------------
+# Sampler 7: end-fenced discovery dispositions
+# ---------------------------------------------------------------------------
+
+
+def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert module.SAMPLER_METHOD_VERSION == 8
+    assert result["sampler_method_version"] == 8
+    assert result["raw_fatal_read_errors"] == 1
+    assert result["fatal_read_errors"] == 0
+    assert result["fatal_read_identities"] == []
+    assert result["raw_fatal_read_identities"] == [{"pid": 90, "created_at": None}]
+    assert len(result["discovery_lifecycle_resolutions"]) == 1
+    disposition = result["discovery_lifecycle_resolutions"][0]
+    assert disposition["probe_id"] == 1
+    assert disposition["barrier_phase"] == "final"
+    assert disposition["failure_phase"] == "final"
+    assert disposition["validated_exit"] is True
+    assert disposition["error_pid"] == 90
+    assert disposition["error_pid_match"] is True
+    fence = result["discovery_end_fences"][0]
+    assert fence["barrier_phase"] == "final"
+    assert isinstance(fence["barrier_sample_index"], int)
+    assert fence["barrier_epoch"] >= 1
+    assert fence["validated_exit"] is True
+    assert fence["error_pid"] == 90
+    assert fence["error_pid_match"] is True
+    assert disposition["effective_uid"] == os.geteuid()
+    assert disposition["current_effective_uid"] == os.geteuid()
+    assert fence["effective_uid"] == os.geteuid()
+    assert fence["current_effective_uid"] == os.geteuid()
+    detail = result["read_error_details"][0]
+    assert detail["effective_uid"] == os.geteuid()
+    assert detail["current_effective_uid"] == os.geteuid()
+    assert result["unverified_processes"] == 0
+    assert detail["resolution"] == "unknown"
+
+
+def test_sampler7_resolves_oserror_without_error_pid(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+        cmdline_error=OSError(0, "sysctl(KERN_PROCARGS2)"),
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["raw_fatal_read_errors"] == 1
+    assert result["fatal_read_errors"] == 0
+    disposition = result["discovery_lifecycle_resolutions"][0]
+    assert disposition["error_type"] == "OSError"
+    assert disposition["error_pid"] is None
+    assert disposition["error_pid_match"] is None
+    assert result["read_error_details"][0]["error_pid"] is None
+    assert result["read_error_details"][0]["error_pid_match"] is None
+
+
+def test_sampler7_keeps_access_denied_without_pid_fatal(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+        cmdline_error=module.psutil.AccessDenied(),
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["raw_fatal_read_errors"] == 1
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+
+
+def test_sampler7_keeps_unsupported_exception_fatal(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+        cmdline_error=TypeError("malformed command"),
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+
+
+def test_sampler7_keeps_mismatched_exception_pid_fatal(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+        cmdline_error=module.psutil.AccessDenied(91),
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+    assert result["read_error_details"][0]["error_pid"] == 91
+    assert result["read_error_details"][0]["error_pid_match"] is False
+    assert result["read_error_details"][0]["discovery_probe"]["cause_tag"].startswith("access_denied")
+
+
+def test_sampler7_resolves_reused_identity(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), FakeProcess(90, 99.0)],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    disposition = result["discovery_lifecycle_resolutions"][0]
+    assert disposition["resolved_state"] == "reused"
+    assert disposition["validated_exit"] is True
+
+
+def test_sampler7_keeps_end_alive_fatal(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), FakeProcess(90, 2.0)],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+    assert result["discovery_end_fences"][0]["state"] == "same_alive"
+
+
+def test_sampler7_keeps_end_denied_or_unknown_fatal(monkeypatch):
+    module = resource_module()
+    for end in (module.psutil.AccessDenied(90), FakeProcess(90, 2.0)):
+        if isinstance(end, FakeProcess):
+            end.status = lambda: "bogus"
+        sampler, _calls = discovery_probe_sampler(
+            module,
+            monkeypatch,
+            [FakeProcess(90, 2.0), FakeProcess(90, 2.0), end],
+        )
+        sampler.set_capture_phase("final")
+        sampler.discover_orphans()
+        sampler.record_discovery_end_fences()
+        result = sampler.result()
+        assert result["fatal_read_errors"] == 1
+        assert result["discovery_lifecycle_resolutions"] == []
+
+
+def test_sampler7_keeps_malformed_before_identity_fatal(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, None), FakeProcess(90, None), module.psutil.NoSuchProcess(90)],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+
+
+@pytest.mark.parametrize("mutate", ["not_running", "bad_status"])
+def test_sampler7_requires_live_known_before_status(monkeypatch, mutate):
+    module = resource_module()
+    before = FakeProcess(90, 2.0)
+    immediate = FakeProcess(90, 2.0)
+    if mutate == "not_running":
+        before.is_running = lambda: False
+        immediate.is_running = lambda: False
+    else:
+        before.status = lambda: "bogus"
+        immediate.status = lambda: "bogus"
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [before, immediate, module.psutil.NoSuchProcess(90)],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+
+
+def test_sampler7_requires_final_barrier(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0)],
+    )
+    sampler.discover_orphans()
+    with pytest.raises(ValueError, match="final capture phase"):
+        sampler.record_discovery_end_fences()
+    assert sampler.result()["fatal_read_errors"] == 1
+
+
+def test_sampler7_repeated_same_pid_events_resolve_independently(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [
+            FakeProcess(90, 2.0),
+            FakeProcess(90, 2.0),
+            FakeProcess(90, 2.0),
+            FakeProcess(90, 2.0),
+            module.psutil.NoSuchProcess(90),
+            module.psutil.NoSuchProcess(90),
+        ],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["raw_fatal_read_errors"] == 2
+    assert result["fatal_read_errors"] == 0
+    assert len(result["discovery_lifecycle_resolutions"]) == 2
+    assert result["fatal_read_identities"] == []
+    assert result["unverified_processes"] == 0
+
+
+def test_sampler7_truncated_detail_stays_unresolved(monkeypatch):
+    module = resource_module()
+    monkeypatch.setattr(module, "MAX_READ_ERROR_DETAILS", 1)
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [
+            FakeProcess(90, 2.0),
+            FakeProcess(90, 2.0),
+            FakeProcess(91, 2.0),
+            FakeProcess(91, 2.0),
+            module.psutil.NoSuchProcess(90),
+            module.psutil.NoSuchProcess(91),
+        ],
+        pids=(90, 91),
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["raw_fatal_read_errors"] == 2
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details_truncated"] == 1
+    assert len(result["discovery_lifecycle_resolutions"]) == 1
+
+
+def test_sampler7_bounded_fences_stay_unresolved(monkeypatch):
+    module = resource_module()
+    monkeypatch.setattr(module, "MAX_DISCOVERY_END_FENCES", 1)
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [
+            FakeProcess(90, 2.0),
+            FakeProcess(90, 2.0),
+            FakeProcess(91, 2.0),
+            FakeProcess(91, 2.0),
+            module.psutil.NoSuchProcess(90),
+        ],
+        pids=(90, 91),
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["raw_fatal_read_errors"] == 2
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_end_fences_dropped"] >= 1
+    assert len(result["discovery_lifecycle_resolutions"]) == 1
+
+
+def test_sampler7_resolution_is_idempotent(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+    first = sampler.result()
+    sampler.record_discovery_end_fences()
+    second = sampler.result()
+    assert len(first["discovery_lifecycle_resolutions"]) == 1
+    assert second["discovery_lifecycle_resolutions"] == first["discovery_lifecycle_resolutions"]
+
+
+def test_sampler7_metric_failure_same_pid_stays_fatal():
+    module = resource_module()
+    ledger = module.ResourceLedger((10, 1.0), footprint_supported=True)
+    ledger.note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=1,
+    )
+    before = module._IdentityProbe(2.0, "running", True, None, None, pid=20, factory_pid=20)
+    probe = {
+        "probe_id": 1,
+        "capture_phase": "final",
+        "cause_tag": "access_denied_underlying_cause_unavailable",
+        "before": before.as_dict(),
+        "immediate": {**before.as_dict(), "same_identity": True, "state": "same_alive"},
+    }
+    ledger.note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, None),
+        operation="cmdline",
+        phase="orphan_discovery",
+        sample_index=2,
+        effective_uid=os.geteuid(),
+        discovery_probe_id=1,
+        discovery_probe=probe,
+        resolution="unknown",
+        resolution_source="discovery_scan",
+    )
+    proof = {"validated_exit": True}
+    assert ledger.resolve_discovery_event(1, detail_index=1, proof=proof) is True
+    result = ledger.result()
+    assert result["raw_fatal_read_errors"] == 2
+    assert result["fatal_read_errors"] == 1
+    assert result["fatal_read_identities"] == [{"pid": 20, "created_at": 2.0}]
+
+
+def test_sampler7_cold_finalizer_orders_phase_sample_end():
+    module = resource_module()
+
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def set_capture_phase(self, phase):
+            self.calls.append(("phase", phase))
+
+        def sample(self, *, phase="native_run"):
+            self.calls.append(("sample", phase))
+
+        def record_discovery_end_fences(self):
+            self.calls.append(("end", None))
+
+    sampler = Recorder()
+    module.finalize_resource_capture(sampler)
+    assert sampler.calls == [("phase", "final"), ("sample", "final"), ("end", None)]
+
+
+def test_sampler7_observation_ok_uses_effective_count():
+    module = resource_module()
+    resources = {
+        "peak_tree_rss_bytes": 1,
+        "fatal_read_errors": 0,
+        "raw_fatal_read_errors": 1,
+        "observed_child_processes": 1,
+        "observed_browser_during_native_run": 1,
+    }
+    assert module.observation_ok(resources, {"verified": True})
+    resources["fatal_read_errors"] = 1
+    assert not module.observation_ok(resources, {"verified": True})
+
+
+def test_sampler7_discovery_resolution_does_not_clear_same_identity_noncmdline_fatal():
+    module = resource_module()
+    ledger = module.ResourceLedger((10, 1.0), footprint_supported=True)
+    ledger.note_read_error(
+        ValueError("bad uid"),
+        identity=(20, None),
+        operation="uids",
+        phase="orphan_discovery",
+        sample_index=0,
+        resolution="unknown",
+        resolution_source="discovery_scan",
+    )
+    probe = {
+        "probe_id": 1,
+        "capture_phase": "final",
+        "before": {"ctime": 2.0},
+        "immediate": {"ctime": 2.0},
+    }
+    ledger.note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, None),
+        operation="cmdline",
+        phase="orphan_discovery",
+        sample_index=1,
+        effective_uid=os.geteuid(),
+        discovery_probe_id=1,
+        discovery_probe=probe,
+        resolution="unknown",
+        resolution_source="discovery_scan",
+    )
+    assert ledger.resolve_discovery_event(1, detail_index=1, proof={}) is True
+    result = ledger.result()
+    assert result["raw_fatal_read_errors"] == 2
+    assert result["fatal_read_errors"] == 1
+    assert result["fatal_read_identities"] == [{"pid": 20, "created_at": None}]
+
+
+def test_sampler7_run_sample_calls_final_barrier_before_cleanup(monkeypatch, tmp_path):
+    module = resource_module()
+    events: list[tuple[str, str | None]] = []
+
+    class Worker:
+        pid = 123
+        returncode = 0
+
+        def __init__(self, command, **kwargs):
+            destination = Path(command[command.index("--worker-output") + 1])
+            destination.write_text(json.dumps({"task": "tabs", "arm": "a", "ok": True, "oracle_ok": True, "error": ""}))
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    class Sampler:
+        def __init__(self, pid, *, ownership_marker=None):
+            assert pid == 123
+
+        def set_capture_phase(self, phase):
+            events.append(("phase", phase))
+
+        def sample(self, *, phase="native_run"):
+            events.append(("sample", phase))
+
+        def record_discovery_end_fences(self):
+            events.append(("end", None))
+
+        def discover_orphans(self):
+            events.append(("discover", None))
+
+        def live_processes(self, *, phase="native_run"):
+            events.append(("live", phase))
+            return {}
+
+        def result(self):
+            return {
+                "peak_tree_rss_bytes": 100,
+                "observed_child_processes": 1,
+                "observed_browser_during_native_run": 1,
+                "read_errors": 0,
+                "fatal_read_errors": 0,
+                "unverified_processes": 0,
+                "cleanup_unverified_processes": 0,
+            }
+
+    monkeypatch.setattr(module.subprocess, "Popen", Worker)
+    monkeypatch.setattr(module, "ProcessTreeSampler", Sampler)
+
+    record = module.run_sample("tabs", "a", 0, workdir=tmp_path, interval=0.02, worker_timeout=10)
+
+    assert record["resource_ok"] is True
+    assert ("phase", "final") in events
+    assert ("sample", "final") in events
+    end_index = events.index(("end", None))
+    cleanup_index = events.index(("live", "cleanup"))
+    assert end_index < cleanup_index
+
+
+def _raise_from(error):
+    def raiser():
+        raise error
+
+    return raiser
+
+
+@pytest.mark.parametrize("pid_value", ["90", None, True])
+def test_sampler7_rejects_oserror_malformed_pid(monkeypatch, pid_value):
+    module = resource_module()
+    error = OSError(0, "sysctl(KERN_PROCARGS2)")
+    vars(error)["pid"] = pid_value
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+        cmdline_error=error,
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+    detail = result["read_error_details"][0]
+    assert detail["error_pid_present"] is True
+    assert detail["error_pid_valid"] is False
+    assert detail["error_pid_match"] is False
+
+
+@pytest.mark.parametrize("pid_value", ["90", None, True])
+def test_sampler7_rejects_access_denied_malformed_pid(monkeypatch, pid_value):
+    module = resource_module()
+    error = module.psutil.AccessDenied(90)
+    error.pid = pid_value
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+        cmdline_error=error,
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+    detail = result["read_error_details"][0]
+    assert detail["error_pid_present"] is True
+    assert detail["error_pid_valid"] is False
+    assert detail["error_pid_match"] is False
+
+
+def test_sampler7_short_circuits_closing_after_first_status_error(monkeypatch):
+    module = resource_module()
+    calls: list[str] = []
+    end = FakeProcess(90, 3.0)
+    end.status = _raise_from(OSError(0, "status read failed"))
+
+    def bad_running():
+        calls.append("is_running")
+        raise module.psutil.NoSuchProcess(91)
+
+    end.is_running = bad_running
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), end],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert calls == []
+    fence = result["discovery_end_fences"][0]
+    assert fence["fence"]["error_type"] == "OSError"
+    assert fence["fence"]["error_pid_present"] is False
+    assert fence["state"] == "reused"
+    assert fence["validated_exit"] is True
+    assert result["fatal_read_errors"] == 0
+
+
+def test_sampler7_short_circuits_after_matching_status_exception(monkeypatch):
+    module = resource_module()
+    calls: list[str] = []
+    end = FakeProcess(90, 3.0)
+    end.status = _raise_from(module.psutil.AccessDenied(90))
+
+    def bad_running():
+        calls.append("is_running")
+        raise OSError(0, "later malformed read")
+
+    bad_running.pid = "90"
+    end.is_running = bad_running
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), end],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert calls == []
+    fence = result["discovery_end_fences"][0]
+    assert fence["fence"]["error_type"] == "AccessDenied"
+    assert fence["fence"]["error_pid"] == 90
+    assert fence["fence"]["error_pid_present"] is True
+    assert fence["fence"]["error_pid_valid"] is True
+    assert fence["fence"]["error_pid_match"] is True
+    assert fence["state"] == "reused"
+    assert fence["validated_exit"] is True
+    assert result["fatal_read_errors"] == 0
+
+
+def test_sampler7_short_circuits_after_mismatched_status_exception(monkeypatch):
+    module = resource_module()
+    calls: list[str] = []
+    end = FakeProcess(90, 3.0)
+    end.status = _raise_from(module.psutil.AccessDenied(91))
+
+    def later_read():
+        calls.append("is_running")
+        return True
+
+    end.is_running = later_read
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), end],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert calls == []
+    fence = result["discovery_end_fences"][0]
+    assert fence["fence"]["error_pid"] == 91
+    assert fence["fence"]["error_pid_present"] is True
+    assert fence["fence"]["error_pid_valid"] is True
+    assert fence["fence"]["error_pid_match"] is False
+    assert fence["validated_exit"] is False
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+
+
+def test_sampler7_short_circuits_after_authoritative_status_exit(monkeypatch):
+    module = resource_module()
+    calls: list[str] = []
+    end = FakeProcess(90, 2.0)
+    end.status = _raise_from(module.psutil.NoSuchProcess(90))
+
+    def later_read():
+        calls.append("is_running")
+        return True
+
+    end.is_running = later_read
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), end],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert calls == []
+    fence = result["discovery_end_fences"][0]
+    assert fence["exit_signal"] == "exit_exception"
+    assert fence["validated_exit"] is True
+    assert fence["error_pid"] == 90
+    assert result["fatal_read_errors"] == 0
+
+
+@pytest.mark.parametrize(
+    ("closing_pid", "new_ctime", "status"),
+    [
+        (91, 2.0, "zombie"),
+        ("90", 2.0, "zombie"),
+        (91, 99.0, "running"),
+        ("90", 99.0, "running"),
+    ],
+)
+def test_sampler7_rejects_wrong_or_malformed_closing_pid(monkeypatch, closing_pid, new_ctime, status):
+    module = resource_module()
+    end = FakeProcess(90, new_ctime)
+    end.status = lambda: status
+    if isinstance(closing_pid, str):
+        error = module.psutil.AccessDenied(90)
+        error.pid = closing_pid
+    else:
+        error = module.psutil.AccessDenied(closing_pid)
+    end.is_running = _raise_from(error)
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), end],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["discovery_lifecycle_resolutions"] == []
+    fence = result["discovery_end_fences"][0]
+    assert fence["validated_exit"] is False
+    assert fence["fence"]["error_pid_present"] is True
+
+
+PROBE_KEYS = {
+    "stage",
+    "operation",
+    "expected_pid",
+    "expected_pid_present",
+    "expected_pid_valid",
+    "expected_ctime",
+    "expected_ctime_present",
+    "expected_ctime_valid",
+    "factory_pid",
+    "factory_pid_present",
+    "factory_pid_valid",
+    "factory_pid_match",
+    "ctime",
+    "status",
+    "running",
+    "error_type",
+    "errno",
+    "error_pid",
+    "error_pid_present",
+    "error_pid_valid",
+    "error_pid_match",
+    "resolution",
+    "verification",
+}
+
+
+@pytest.mark.parametrize(
+    ("exception_name", "resolution"),
+    [("NoSuchProcess", "gone"), ("ZombieProcess", "zombie")],
+)
+def test_read_exception_serializes_original_error_pid_facts(exception_name, resolution):
+    module = resource_module()
+    sampler = fake_sampler(module, {10: FakeProcess(10, 1.0)})
+
+    sampler._note_read_error(
+        getattr(module.psutil, exception_name)(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    detail = sampler.result()["read_error_details"][0]
+    assert detail["resolution"] == resolution
+    assert detail["resolution_source"] == "read_exception"
+    assert detail["resolution_error_type"] == exception_name
+    assert detail["error_pid"] == 20
+    assert detail["error_pid_present"] is True
+    assert detail["error_pid_valid"] is True
+    assert detail["error_pid_match"] is True
+    assert detail["resolution_probe"] is None
+    assert detail["memory_probe"] is None
+
+
+def native_enrollment_setup(tmp_path, *, worker_created=1.0, service_created=7.3, controller_created=9.0):
+    from benchmarks.interactive.adapters.native_service_readers import (
+        HostReaders,
+        NativeArm,
+        NativeRunScope,
+        NativeServiceRequest,
+        capture_native_service,
+    )
+    from benchmarks.interactive.adapters.service_roots import ServiceIdentity
+
+    module = resource_module()
+    scope = NativeRunScope(tmp_path, tmp_path / "home", tmp_path / "config", tmp_path / "profile", "b123456789")
+
+    class Daemon(FakeProcess):
+        def environ(self):
+            return {"BH_RUNTIME_DIR": str(tmp_path / "bu-runtime"), "BH_TMP_DIR": str(tmp_path / "bu-tmp")}
+
+        def cmdline(self):
+            return [self.executable, "-m", "browser_harness.daemon"]
+
+    worker = FakeProcess(10, worker_created, rss=100, cpu=0.1)
+    daemon = Daemon(73, service_created, rss=300, cpu=0.5)
+    daemon.executable = "/usr/bin/python3"
+    controller = FakeProcess(90, controller_created, rss=9999, cpu=90.0)
+    processes = {10: worker, 73: daemon, 90: controller}
+
+    def factory(pid):
+        return processes[pid]
+
+    controller_identity = ServiceIdentity(90, controller_created)
+    request = NativeServiceRequest(NativeArm.BROWSER_USE, scope, daemon.executable)
+    service = capture_native_service(
+        request,
+        HostReaders(read_bytes=lambda path, limit: b"73", process_factory=factory),
+        controller=controller_identity,
+        worker=ServiceIdentity(10, 1.0),
+    )
+    assert service.eligible
+    return module, processes, factory, controller_identity, service
+
+
+def enrolled_sampler(tmp_path, *, worker_created=1.0, service_created=7.3, controller_created=9.0):
+    module, processes, factory, controller, service = native_enrollment_setup(
+        tmp_path, worker_created=worker_created, service_created=service_created, controller_created=controller_created
+    )
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=lambda pid: processes[pid].rss - 1,
+        ownership_marker=str(tmp_path),
+        controller_identity=controller,
+    )
+    return sampler, processes, controller, service
+
+
+def test_explicit_reparented_service_contributes_native_child_cost(tmp_path):
+    sampler, _, controller, service = enrolled_sampler(tmp_path)
+    sampler.enroll_native_service(service, controller=controller)
+    sampler.sample()
+    result = sampler.result()
+    assert result["peak_child_tree_rss_bytes"] == 300
+    assert result["observed_child_cpu_seconds"] == pytest.approx(0.5)
+    assert result["peak_worker_rss_bytes"] == 100
+    assert result["native_service_method_version"] == 1
+    assert result["native_service_roots_observed"] is True
+    assert result["native_service_roots"][0]["pid"] == 73
+    assert result["native_service_roots"][0]["observed"] is True
+
+
+def test_service_seen_through_ancestry_and_enrollment_counts_once(tmp_path):
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+    processes[10].descendants = [processes[73]]
+    sampler.enroll_native_service(service, controller=controller)
+    sampler.enroll_native_service(service, controller=controller)
+    sampler.sample()
+    result = sampler.result()
+    assert result["peak_tree_rss_bytes"] == 400
+    assert result["observed_processes"] == 2
+    assert len(result["native_service_roots"]) == 1
+
+
+def test_controller_cannot_enter_traversal_accounting_or_cleanup(tmp_path):
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+    processes[10].descendants = [processes[90]]
+    processes[73].descendants = [processes[90]]
+    sampler.enroll_native_service(service, controller=controller)
+    sampler.sample()
+    result = sampler.result()
+    assert result["peak_tree_rss_bytes"] == 400
+    assert all(item["pid"] != 90 for item in result["processes"])
+    assert all(identity[0] != 90 for identity in sampler.live_processes(phase="cleanup"))
+    assert result["native_controller_excluded"] is True
+
+
+def test_unenrolled_sampler_never_claims_complete_native_roots(tmp_path):
+    sampler, _, _, _ = enrolled_sampler(tmp_path)
+    sampler.sample()
+    assert sampler.result()["native_service_roots_observed"] is False
+    assert sampler.result()["native_service_roots"] == []
+
+
+@pytest.mark.parametrize("field,value", [("created_at", 8.0), ("executable", "/other/python"), ("state", "zombie")])
+def test_stale_or_changed_root_is_rejected_before_enrollment(tmp_path, field, value):
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+    setattr(processes[73], field, value)
+    with pytest.raises(ValueError, match="native_service"):
+        sampler.enroll_native_service(service, controller=controller)
+    assert sampler.result()["native_service_roots"] == []
+
+
+def test_ineligible_host_proof_never_seeds_the_sampler(tmp_path):
+    from dataclasses import replace
+
+    from benchmarks.interactive.adapters.native_service_readers import ReadFailure
+
+    sampler, _, controller, service = enrolled_sampler(tmp_path)
+    invalid = replace(service, failure=ReadFailure.UNKNOWN)
+    with pytest.raises(ValueError, match="native_service"):
+        sampler.enroll_native_service(invalid, controller=controller)
+    assert (73, 7.3) not in sampler._known
+
+
+def test_invalid_worker_identity_blocks_native_enrollment(tmp_path):
+    sampler, _, controller, service = enrolled_sampler(tmp_path, worker_created=0.0)
+    with pytest.raises(ValueError, match="worker"):
+        sampler.enroll_native_service(service, controller=controller)
+
+
+def test_enrollment_public_metadata_has_no_executable_or_scope_paths(tmp_path):
+    sampler, _, controller, service = enrolled_sampler(tmp_path)
+    sampler.enroll_native_service(service, controller=controller)
+    sampler.sample()
+    public = json.dumps(sampler.result()["native_service_roots"])
+    assert str(tmp_path) not in public
+    assert "/usr/bin" not in public
+    assert "scope_digest" in public
+
+
+def test_enrollment_closing_fence_uses_fresh_process_identity(tmp_path):
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+    changed = []
+
+    def factory(pid):
+        process = processes[pid]
+        cached_time = process.create_time()
+
+        def executable():
+            value = process.exe()
+            if pid == 73 and not changed:
+                changed.append(pid)
+                process.created_at = 8.0
+            return value
+
+        return SimpleNamespace(
+            pid=pid,
+            create_time=lambda: cached_time,
+            is_running=process.is_running,
+            status=process.status,
+            exe=executable,
+        )
+
+    sampler._process = factory
+    with pytest.raises(ValueError, match="native_service"):
+        sampler.enroll_native_service(service, controller=controller)
+    assert sampler.result()["native_service_roots"] == []
+
+
+def test_controller_marker_discovery_does_not_enroll_controller(tmp_path, monkeypatch):
+    module = resource_module()
+    sampler, _processes, _, _ = enrolled_sampler(tmp_path)
+    candidate = DiscoveryProcess(90, ["python", str(tmp_path)], created_at=9.0)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+    sampler.discover_orphans()
+    assert (90, 9.0) not in sampler._known
+    assert all(identity[0] != 90 for identity in sampler.live_processes())
+
+
+def test_marker_discovery_keeps_raw_large_integer_create_time(tmp_path, monkeypatch):
+    module = resource_module()
+    sampler, processes, _, _ = enrolled_sampler(tmp_path)
+    created = 2**54 + 1
+    processes[73].created_at = created
+    candidate = DiscoveryProcess(73, ["python", str(tmp_path)], created_at=created)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+    sampler.discover_orphans()
+    assert (73, created) in sampler._known
+    assert any(pid == 73 and type(value) is int and value == created for pid, value in sampler._known)
+
+
+def test_cleanup_never_signals_excluded_controller(tmp_path, monkeypatch):
+    module = resource_module()
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+    processes[10].descendants = [processes[73], processes[90]]
+    sampler.enroll_native_service(service, controller=controller)
+    sampler.sample()
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    for pid in (10, 73):
+        processes[pid].terminate = lambda pid=pid: setattr(processes[pid], "state", module.psutil.STATUS_ZOMBIE)
+    processes[90].terminate = lambda: pytest.fail("Controller was signaled")
+    result = module.cleanup_owned(sampler, interval=0.0, timeout=1.0)
+    assert result["verified"] is True
+    assert processes[90].state == "running"
+
+
+def test_verified_controller_is_excluded_before_command_reads(tmp_path, monkeypatch):
+    module = resource_module()
+    sampler, _processes, _, _ = enrolled_sampler(tmp_path)
+
+    def forbidden():
+        pytest.fail("Controller command line was inspected")
+
+    candidate = DiscoveryProcess(90, forbidden, created_at=9.0)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+    sampler.discover_orphans()
+    assert sampler.result()["read_errors"] == 0
+    assert (90, 9.0) not in sampler._known
+
+
+@pytest.mark.parametrize("pid", [10, 73, 90])
+@pytest.mark.parametrize("value", [True, None, "1.0", float("nan"), float("inf"), [], {}])
+def test_native_enrollment_rejects_malformed_live_create_times(tmp_path, pid, value):
+    sampler, processes, controller, service = enrolled_sampler(tmp_path, service_created=1.0, controller_created=1.0)
+    processes[pid].created_at = value
+    with pytest.raises(ValueError, match="native_service"):
+        sampler.enroll_native_service(service, controller=controller)
+
+
+@pytest.mark.parametrize("value", [None, True, 12, [], {}, "", "relative", Path("/usr/bin/python3"), "/bad\x00exe"])
+def test_native_enrollment_rejects_malformed_live_executable(tmp_path, value):
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+    processes[73].executable = value
+    with pytest.raises(ValueError, match="native_service_executable"):
+        sampler.enroll_native_service(service, controller=controller)
+
+
+@pytest.mark.parametrize("value", [None, True, [], {}, "garbage", "stopped", "zombie", "dead"])
+def test_native_enrollment_requires_a_known_live_status(tmp_path, value):
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+    processes[73].state = value
+    with pytest.raises(ValueError, match="native_service"):
+        sampler.enroll_native_service(service, controller=controller)
+
+
+@pytest.mark.parametrize(
+    ("present", "expected_operation", "expected_resolution"),
+    [(False, "factory", "gone"), (True, "status", "zombie")],
+)
+def test_identity_fence_serializes_existing_probe_without_extra_query(present, expected_operation, expected_resolution):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.state = module.psutil.STATUS_ZOMBIE if present else "running"
+    calls = []
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        calls.append(pid)
+        if not present:
+            raise module.psutil.NoSuchProcess(20)
+        return child
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_supported=False)
+    calls.clear()
+
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    detail = result["read_error_details"][0]
+    probe = detail["resolution_probe"]
+    assert calls == [20]
+    assert result["expected_exit_races"] == 1
+    assert result["fatal_read_errors"] == 0
+    assert detail["resolution"] == expected_resolution
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "not_run"
+    assert detail["error_pid"] == 20
+    assert detail["error_pid_present"] is True
+    assert detail["error_pid_valid"] is True
+    assert detail["error_pid_match"] is True
+    assert set(probe) == PROBE_KEYS
+    assert probe["stage"] == "identity"
+    assert probe["operation"] == expected_operation
+    assert probe["resolution"] == expected_resolution
+    assert probe["expected_pid"] == 20
+    assert probe["expected_pid_valid"] is True
+    assert probe["expected_ctime"] == 2.0
+    assert detail["memory_probe"] is None
+
+
+@pytest.mark.parametrize(
+    ("second_error", "verification", "resolution"),
+    [
+        (None, "success", "alive"),
+        ("NoSuchProcess", "no_such_process", "gone"),
+        ("ZombieProcess", "zombie_process", "zombie"),
+        ("AccessDenied", "access_denied", "alive"),
+        ("OSError", "oserror", "alive"),
+        ("RuntimeError", "unknown", "unknown"),
+        ("pid_mismatch", "pid_mismatch", "alive"),
+    ],
+)
+def test_memory_task_probes_serialize_all_existing_branches(second_error, verification, resolution):
+    module = resource_module()
+
+    def second():
+        if second_error is None:
+            return SimpleNamespace(rss=999)
+        if second_error == "pid_mismatch":
+            raise module.psutil.NoSuchProcess(21)
+        error = {
+            "NoSuchProcess": module.psutil.NoSuchProcess(20),
+            "ZombieProcess": module.psutil.ZombieProcess(20),
+            "AccessDenied": module.psutil.AccessDenied(20),
+            "OSError": OSError(0, "ambiguous"),
+            "RuntimeError": RuntimeError("ambiguous"),
+        }[second_error]
+        raise error
+
+    sampler, calls = memory_task_sampler(module, second)
+    sampler.sample()
+
+    result = sampler.result()
+    detail = result["read_error_details"][0]
+    identity_probe = detail["resolution_probe"]
+    memory_probe = detail["memory_probe"]
+    assert len(calls) >= 2
+    assert detail["error_pid"] == 20
+    assert detail["error_pid_present"] is True
+    assert detail["error_pid_valid"] is True
+    assert detail["error_pid_match"] is True
+    assert set(identity_probe) == PROBE_KEYS
+    assert identity_probe["stage"] == "identity"
+    assert identity_probe["resolution"] == "alive"
+    assert identity_probe["factory_pid"] == 20
+    assert set(memory_probe) == PROBE_KEYS
+    assert memory_probe["stage"] == "memory"
+    assert memory_probe["operation"] == "memory_info"
+    assert memory_probe["verification"] == verification
+    assert memory_probe["resolution"] == resolution
+    assert memory_probe["factory_pid"] == 20
+    assert detail["memory_task_verification"] == verification
+
+
+@pytest.mark.parametrize(
+    ("exception_name", "resolution"),
+    [("NoSuchProcess", "gone"), ("ZombieProcess", "zombie")],
+)
+def test_memory_task_second_factory_failure_serializes_memory_probe(exception_name, resolution):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    calls = []
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        calls.append(pid)
+        if len(calls) == 1:
+            return child
+        raise getattr(module.psutil, exception_name)(20)
+
+    child.memory_info = lambda: pytest.fail("memory_info must not be called after the second factory failure")
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_supported=False)
+    calls.clear()
+
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    detail = result["read_error_details"][0]
+    identity_probe = detail["resolution_probe"]
+    memory_probe = detail["memory_probe"]
+    assert calls == [20, 20]
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    assert detail["resolution"] == resolution
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "not_run"
+    assert identity_probe["stage"] == "identity"
+    assert identity_probe["resolution"] == "alive"
+    assert memory_probe["stage"] == "memory"
+    assert memory_probe["operation"] == "factory"
+    assert memory_probe["resolution"] == resolution
+    assert memory_probe["factory_pid_present"] is False
+    assert memory_probe["error_type"] == exception_name
+    assert memory_probe["error_pid"] == 20
+    assert memory_probe["error_pid_present"] is True
+    assert memory_probe["error_pid_valid"] is True
+    assert memory_probe["error_pid_match"] is True
+
+
+def test_factory_pid_mismatch_is_recorded_without_extra_query():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    wrong = FakeProcess(21, 2.0)
+    calls = []
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        calls.append(pid)
+        return wrong
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_supported=False)
+    calls.clear()
+
+    sampler._note_read_error(
+        OSError(0, "ambiguous"),
+        identity=(20, 2.0),
+        operation="cmdline",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    detail = result["read_error_details"][0]
+    probe = detail["resolution_probe"]
+    assert calls == [20]
+    assert result["fatal_read_errors"] == 1
+    assert detail["resolution_source"] == "identity_fence"
+    assert probe["factory_pid"] == 21
+    assert probe["factory_pid_present"] is True
+    assert probe["factory_pid_valid"] is True
+    assert probe["factory_pid_match"] is False
+    assert probe["expected_pid"] == 20
+    assert probe["resolution"] == "alive"
+    assert detail["memory_probe"] is None
+
+
+def test_malformed_identity_probe_is_explicit_and_has_no_factory_call():
+    module = resource_module()
+    sampler = fake_sampler(module, {10: FakeProcess(10, 1.0)})
+
+    sampler._note_read_error(
+        module.psutil.NoSuchProcess(20),
+        identity=(20, math.nan),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    detail = result["read_error_details"][0]
+    probe = detail["resolution_probe"]
+    assert result["fatal_read_errors"] == 1
+    assert probe["stage"] == "identity"
+    assert probe["operation"] == "expected_ctime"
+    assert probe["expected_pid"] == 20
+    assert probe["expected_pid_present"] is True
+    assert probe["expected_pid_valid"] is True
+    assert probe["expected_ctime"] is None
+    assert probe["expected_ctime_present"] is True
+    assert probe["expected_ctime_valid"] is False
+    assert probe["factory_pid_present"] is False
+    assert probe["error_type"] == "ValueError"
+    assert probe["resolution"] == "unknown"
+    assert detail["memory_probe"] is None
+
+
+def test_resolution_probe_snapshot_is_immutable():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=lambda pid: root if pid == 10 else child,
+        footprint_supported=False,
+    )
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    first = sampler.result()
+    first["read_error_details"][0]["resolution_probe"]["factory_pid"] = 999
+    second = sampler.result()
+    assert second["read_error_details"][0]["resolution_probe"]["factory_pid"] == 20
+
+
+@pytest.mark.parametrize(
+    ("exception_name", "resolution"),
+    [("NoSuchProcess", "gone"), ("ZombieProcess", "zombie")],
+)
+def test_memory_task_second_create_time_failure_serializes_memory_probe(exception_name, resolution):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    second = FakeProcess(20, 2.0)
+    second.create_time = _raise_from(getattr(module.psutil, exception_name)(20))
+    calls = []
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        calls.append(pid)
+        return child if len(calls) == 1 else second
+
+    child.memory_info = lambda: pytest.fail("memory_info must not be called after create_time fails")
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_supported=False)
+    calls.clear()
+
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    detail = result["read_error_details"][0]
+    identity_probe = detail["resolution_probe"]
+    memory_probe = detail["memory_probe"]
+    assert calls == [20, 20]
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    assert detail["resolution"] == resolution
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "not_run"
+    assert identity_probe["stage"] == "identity"
+    assert identity_probe["resolution"] == "alive"
+    assert memory_probe["stage"] == "memory"
+    assert memory_probe["operation"] == "create_time"
+    assert memory_probe["resolution"] == resolution
+    assert memory_probe["factory_pid"] == 20
+    assert memory_probe["factory_pid_match"] is True
+    assert memory_probe["ctime"] is None
+    assert memory_probe["error_type"] == exception_name
+    assert memory_probe["error_pid"] == 20
+    assert memory_probe["error_pid_match"] is True
+
+
+def test_identity_resolution_preserves_raw_large_ctime_equality():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    large = 2**54 + 1
+    child = FakeProcess(20, large)
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=lambda pid: root if pid == 10 else child,
+        footprint_supported=False,
+    )
+
+    sampler._note_read_error(
+        OSError(0, "ambiguous"),
+        identity=(20, large),
+        operation="cmdline",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    detail = sampler.result()["read_error_details"][0]
+    probe = detail["resolution_probe"]
+    assert detail["resolution"] == "alive"
+    assert sampler.result()["fatal_read_errors"] == 1
+    assert probe["expected_ctime"] == large
+    assert probe["ctime"] == large
+    assert probe["resolution"] == "alive"
+
+
+def test_memory_task_proof_preserves_raw_large_ctime_equality():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    large = 2**54 + 1
+    child = FakeProcess(20, large)
+    calls = []
+
+    def memory_info():
+        calls.append(None)
+        if len(calls) == 1:
+            raise module.psutil.AccessDenied(20)
+        return SimpleNamespace(rss=999)
+
+    child.memory_info = memory_info
+    with pytest.raises(module.psutil.AccessDenied):
+        child.memory_info()
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=lambda pid: root if pid == 10 else child,
+        footprint_supported=False,
+    )
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, large),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    detail = sampler.result()["read_error_details"][0]
+    identity_probe = detail["resolution_probe"]
+    memory_probe = detail["memory_probe"]
+    assert len(calls) == 2
+    assert detail["resolution"] == "alive"
+    assert detail["memory_task_verification"] == "success"
+    assert identity_probe["ctime"] == large
+    assert memory_probe["ctime"] == large
+    assert memory_probe["verification"] == "success"
+
+
+def test_identity_resolution_continues_when_factory_pid_metadata_fails():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+
+    class BrokenPid:
+        def __init__(self):
+            self.calls = []
+
+        def create_time(self):
+            self.calls.append("create_time")
+            return 2.0
+
+        def is_running(self):
+            self.calls.append("is_running")
+            return True
+
+        def status(self):
+            self.calls.append("status")
+            return "running"
+
+        @property
+        def pid(self):
+            raise RuntimeError("pid metadata unavailable")
+
+    broken = BrokenPid()
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=lambda pid: root if pid == 10 else broken,
+        footprint_supported=False,
+    )
+
+    sampler._note_read_error(
+        OSError(0, "ambiguous"),
+        identity=(20, 2.0),
+        operation="cmdline",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    detail = sampler.result()["read_error_details"][0]
+    probe = detail["resolution_probe"]
+    assert detail["resolution"] == "alive"
+    assert probe["factory_pid"] is None
+    assert probe["factory_pid_present"] is False
+    assert probe["factory_pid_valid"] is False
+    assert probe["factory_pid_match"] is None
+    assert probe["resolution"] == "alive"
+    assert broken.calls == ["is_running", "create_time", "status"]
+
+
+def test_memory_task_proof_continues_when_second_factory_pid_metadata_fails():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    calls = []
+
+    class BrokenPid:
+        def __init__(self):
+            self.calls = []
+
+        def create_time(self):
+            self.calls.append("create_time")
+            return 2.0
+
+        def memory_info(self):
+            calls.append(None)
+            return SimpleNamespace(rss=999)
+
+        @property
+        def pid(self):
+            raise RuntimeError("pid metadata unavailable")
+
+    broken = BrokenPid()
+    child.memory_info = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20))
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        calls.append(pid)
+        return child if len(calls) == 1 else broken
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_supported=False)
+    calls.clear()
+
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    detail = sampler.result()["read_error_details"][0]
+    memory_probe = detail["memory_probe"]
+    assert detail["resolution"] == "alive"
+    assert detail["memory_task_verification"] == "success"
+    assert memory_probe["factory_pid_present"] is False
+    assert memory_probe["operation"] == "memory_info"
+    assert memory_probe["verification"] == "success"
+    assert broken.calls == ["create_time"]
+
+
+class DeadStatusProcess:
+    def __init__(self):
+        self.pid = 20
+        self.calls = []
+
+    def create_time(self):
+        self.calls.append("create_time")
+        return 2.0
+
+    def is_running(self):
+        self.calls.append("is_running")
+        return True
+
+    def status(self):
+        self.calls.append("status")
+        return "dead"
+
+    def memory_info(self):
+        pytest.fail("memory_info must not run for a dead first identity")
+
+
+def test_identity_dead_status_after_matching_fence_is_gone():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    dead = DeadStatusProcess()
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=lambda pid: root if pid == 10 else dead,
+        footprint_supported=False,
+    )
+
+    sampler._note_read_error(
+        OSError(0, "ambiguous"),
+        identity=(20, 2.0),
+        operation="cmdline",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    detail = sampler.result()["read_error_details"][0]
+    probe = detail["resolution_probe"]
+    assert dead.calls == ["is_running", "create_time", "status"]
+    assert detail["resolution"] == "gone"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "not_run"
+    assert detail["memory_probe"] is None
+    assert probe["operation"] == "status"
+    assert probe["status"] == "dead"
+    assert probe["resolution"] == "gone"
+
+
+def test_memory_task_does_not_run_second_phase_for_dead_first_identity():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    dead = DeadStatusProcess()
+    factory_calls = []
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        factory_calls.append(pid)
+        return dead
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_supported=False)
+    factory_calls.clear()
+
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    detail = sampler.result()["read_error_details"][0]
+    assert factory_calls == [20]
+    assert dead.calls == ["is_running", "create_time", "status"]
+    assert detail["resolution"] == "gone"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["memory_task_verification"] == "not_run"
+    assert detail["memory_probe"] is None

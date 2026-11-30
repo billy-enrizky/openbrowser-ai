@@ -81,6 +81,29 @@ def test_framework_names_are_rebuilt_and_not_carried():
 	assert result.dropped == {}
 
 
+def test_modern_namespace_helpers_are_classified_as_framework_names():
+	async def helper():
+		return None
+
+	old = {
+		'click_selector': helper,
+		'click_selector_and_wait_for_new_tab': helper,
+		'click_text': helper,
+		'fill_selector': helper,
+		'fill_by_label': helper,
+		'wait_for_selector': helper,
+		'get_tabs': helper,
+		'scrape_page': helper,
+		'user_code': 'ok',
+	}
+
+	result = transfer_namespace(old)
+
+	assert result.variables == {'user_code': 'ok'}
+	assert result.dropped == {}
+	assert result.warnings == []
+
+
 def test_direct_old_browser_value_is_dropped_with_a_stale_reason():
 	old_browser = FakeBrowserSession()
 	old = {'handle': old_browser, 'count': 1}

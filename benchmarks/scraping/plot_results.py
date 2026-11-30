@@ -46,9 +46,9 @@ from benchmarks.interactive.plot_common import (
 )
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_FIRECRAWL = HERE / "results" / "results-firecrawl-final6-2026-11-25-n10-interleaved.json"
-DEFAULT_LIGHTPANDA = HERE / "results" / "results-lightpanda-final6-2026-11-25-n10-interleaved.json"
-DEFAULT_PLAYWRIGHT = HERE / "results" / "results-playwright-configured-2026-11-28-n5.json"
+DEFAULT_FIRECRAWL = HERE / "results" / "results-scraping-latency-seven-arm-2026-11-30-n5.json"
+DEFAULT_LIGHTPANDA = HERE / "results" / "results-scraping-latency-seven-arm-2026-11-30-n5.json"
+DEFAULT_PLAYWRIGHT = HERE / "results" / "results-scraping-latency-seven-arm-2026-11-30-n5.json"
 DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images"
 TASKS = ("static_article", "pagination", "table", "js_list", "asset_heavy")
 TASK_LABELS = {
@@ -140,22 +140,21 @@ def main() -> int:
         styles=styles,
         title="Configured scraping: task time \u2193 Lower is better",
         note=(
-            "OpenBrowser and Playwright: 2026-11-28, N=5, ready sessions. "
-            "Firecrawl Local and Lightpanda: 2026-11-25 reference lanes, N=10, different lifecycle scopes. "
-            "OpenBrowser selects HTTP or browser; Playwright uses Chrome."
+            "2026-11-30, seven interfaces, five scored samples after one warmup, interleaved. "
+            "OpenBrowser selects HTTP or browser; Firecrawl Local uses its local service; Lightpanda uses its own engine; Playwright uses Chrome."
         ),
         output=args.output_dir / "native-scraping-current-p50.png",
     )
 
     _plot(
         groups=merge_groups([current]),
-        styles=scraping_styles(tuple(current["arms"])),
-        title="Ready-session scraping \u2193 Lower is better",
+        styles=scraping_styles(("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render", "playwright-cli", "playwright-mcp")),
+        title="Scraping, OpenBrowser and Playwright \u2193 Lower is better",
         note=(
-            "2026-11-28, N=5, Chrome 159.0.8154.6. Session startup, warmup and cleanup are outside timing. "
-            "OpenBrowser selects HTTP or browser; Playwright uses Chrome. Memory and CPU are unmeasured."
+            "2026-11-30, five scored samples after one warmup, Chrome 159.0.8154.6. Session startup, warmup and cleanup are outside timing. "
+            "OpenBrowser selects HTTP or browser; Playwright uses Chrome. Memory and CPU are measured in the separate resource lane."
         ),
-        output=args.output_dir / "native-scraping-playwright-2026-11-28-p50.png",
+        output=args.output_dir / "native-scraping-playwright-2026-11-30-p50.png",
     )
 
     lightpanda = _load(args.lightpanda_results)
