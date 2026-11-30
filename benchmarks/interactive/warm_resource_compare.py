@@ -347,7 +347,13 @@ def _worker_native_source(arm_name: str, arm: Any) -> dict:
         created_at = psutil.Process(pid).create_time()
         if not _valid_service_time(created_at):
             raise ValueError("native_service_create_time")
-        return {"kind": "popen", "binary": binary, "pid": pid, "created_at": created_at}
+        return {
+            "kind": "popen",
+            "binary": binary,
+            "pid": pid,
+            "created_at": created_at,
+            "service": "native" if os.environ.get("OPENBROWSER_NATIVE_SPEC") else "python",
+        }
     if arm_name == "playwright-cli":
         pid = getattr(arm, "session_pid", None)
         if type(pid) is not int or pid <= 0:
