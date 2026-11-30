@@ -103,3 +103,17 @@ def test_resource_group_falls_back_to_child_maxrss_without_service_roots():
     assert group["service_tree_rss_mb_p50"] is None
     assert group["primary_rss_mb_p50"] == 42.0
     assert group["primary_cpu_ms_p50"] == 7.0
+
+
+def test_cpu_map_skips_children_that_exit_during_the_read():
+    import psutil
+    from types import SimpleNamespace
+
+    sampler = ResourceSampler(interval=0.01)
+
+    def gone():
+        raise psutil.NoSuchProcess(2)
+
+    alive = SimpleNamespace(pid=1, cpu_times=lambda: SimpleNamespace(user=0.5, system=0.25))
+    exited = SimpleNamespace(pid=2, cpu_times=gone)
+    assert sampler._cpu_map([alive, exited]) == {1: 0.75}

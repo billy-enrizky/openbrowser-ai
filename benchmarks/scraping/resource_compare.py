@@ -107,6 +107,16 @@ class ResourceSampler:
         times = process.cpu_times()
         return float(times.user + times.system)
 
+    def _cpu_map(self, processes: list[psutil.Process]) -> dict[int, float]:
+        """Read start/end CPU without crashing when a child exits between the walk and the read."""
+        values: dict[int, float] = {}
+        for process in processes:
+            try:
+                values[process.pid] = self._cpu_seconds(process)
+            except psutil.Error:
+                continue
+        return values
+
     def _sample_once(self) -> None:
         total = 0
         for process in self._tree():
@@ -132,8 +142,8 @@ class ResourceSampler:
 
     def start(self) -> None:
         self._sample_once()
-        self._start_cpu = {process.pid: self._cpu_seconds(process) for process in self._tree()}
-        self._start_service_cpu = {process.pid: self._cpu_seconds(process) for process in self._service_processes()}
+        self._start_cpu = self._cpu_map(self._tree())
+        self._start_service_cpu = self._cpu_map(self._service_processes())
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
@@ -142,12 +152,12 @@ class ResourceSampler:
         if self._thread is not None:
             self._thread.join(timeout=2)
         self._sample_once()
-        end_cpu = {process.pid: self._cpu_seconds(process) for process in self._tree()}
+        end_cpu = self._cpu_map(self._tree())
         live_cpu = 0.0
         for pid, started in self._start_cpu.items():
             if pid in end_cpu:
                 live_cpu += max(0.0, end_cpu[pid] - started)
-        end_service_cpu = {process.pid: self._cpu_seconds(process) for process in self._service_processes()}
+        end_service_cpu = self._cpu_map(self._service_processes())
         service_cpu = 0.0
         for pid, started in self._start_service_cpu.items():
             if pid in end_service_cpu:
