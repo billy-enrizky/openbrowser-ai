@@ -103,6 +103,20 @@ impl LaunchSpec {
                 if self.server_version.as_deref().unwrap_or("").is_empty() {
                     return Err("spec v2 mcp surface requires server_version".to_string());
                 }
+                let owner = self.owner_id.as_deref().unwrap_or("");
+                let expected_suffix = format!("/profiles/mcp-{owner}");
+                if !self.profile_dir.ends_with(&expected_suffix) {
+                    return Err(format!(
+                        "spec v2 mcp profile_dir must end with {expected_suffix}"
+                    ));
+                }
+                let expected_marker = format!("--openbrowser-instance-id={owner}");
+                if self.ownership_marker != expected_marker {
+                    return Err(
+                        "spec v2 mcp ownership_marker must equal --openbrowser-instance-id=<owner_id>"
+                            .to_string(),
+                    );
+                }
             }
         } else if self.surface.is_some() || self.owner_id.is_some() || self.server_version.is_some()
         {
@@ -2610,6 +2624,16 @@ mod tests {
             .unwrap_err()
             .contains("requires server_version"));
         spec.server_version = Some("0.1.61".to_string());
+        let profile = format!("/tmp/profiles/mcp-{}", spec.owner_id.as_deref().unwrap());
+        spec.profile_dir = profile.clone();
+        spec.argv = vec![
+            format!("--user-data-dir={profile}"),
+            "--use-mock-keychain".to_string(),
+        ];
+        spec.ownership_marker = format!(
+            "--openbrowser-instance-id={}",
+            spec.owner_id.as_deref().unwrap()
+        );
         assert!(spec.validate().is_ok(), "{:?}", spec.validate());
         spec.surface = Some("cli".to_string());
         assert!(spec.validate().is_ok());
@@ -2618,6 +2642,29 @@ mod tests {
             .validate()
             .unwrap_err()
             .contains("unsupported spec surface"));
+    }
+
+    #[test]
+    fn spec_v2_mcp_binds_owner_profile_and_marker() {
+        std::env::set_var("CHROME_BIN", "/usr/bin/true");
+        let mut spec = minimal_spec();
+        spec.schema = SPEC_SCHEMA_V2.to_string();
+        spec.surface = Some("mcp".to_string());
+        spec.owner_id = Some("owner1234".to_string());
+        spec.server_version = Some("0.1.61".to_string());
+        assert!(spec
+            .validate()
+            .unwrap_err()
+            .contains("profile_dir must end with"));
+        spec.profile_dir = "/tmp/profiles/mcp-owner1234".to_string();
+        spec.argv = vec![
+            "--user-data-dir=/tmp/profiles/mcp-owner1234".to_string(),
+            "--use-mock-keychain".to_string(),
+        ];
+        spec.ownership_marker = "--openbrowser-instance-id=wrong".to_string();
+        assert!(spec.validate().unwrap_err().contains("ownership_marker"));
+        spec.ownership_marker = "--openbrowser-instance-id=owner1234".to_string();
+        assert!(spec.validate().is_ok(), "{:?}", spec.validate());
     }
 
     #[test]
