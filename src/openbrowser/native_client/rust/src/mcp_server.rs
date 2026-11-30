@@ -29,6 +29,8 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const EXECUTE_TIMEOUT: Duration = Duration::from_secs(110);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
 const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
+const REQUEST_LINE_LIMIT: usize = 4 * 1024 * 1024;
+const CODE_LIMIT: usize = 1024 * 1024;
 
 pub fn catalog() -> Value {
     serde_json::from_str(include_str!("mcp_catalog.json")).expect("embedded catalog")
@@ -123,6 +125,10 @@ pub async fn run() -> Result<(), String> {
         tokio::select! {
             line = line_rx.recv() => {
                 let Some(line) = line else { break };
+                if line.len() > REQUEST_LINE_LIMIT {
+                    write_message(&error_response(Value::Null, -32700, "Parse error"));
+                    continue;
+                }
                 let text = String::from_utf8_lossy(&line).to_string();
                 let message: Value = match serde_json::from_str(text.trim()) {
                     Ok(message) => message,
@@ -482,6 +488,9 @@ async fn dispatch_tool(
                 .unwrap_or("");
             if code.trim().is_empty() {
                 return ("Error: No code provided".to_string(), true, None);
+            }
+            if code.len() > CODE_LIMIT {
+                return ("Error: code exceeds 1 MiB".to_string(), true, None);
             }
             if code.trim() == "pass" {
                 if let Err(error) = context_id_of(arguments, &state).await {

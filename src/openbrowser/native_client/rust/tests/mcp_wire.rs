@@ -238,6 +238,17 @@ fn context_lifecycle_and_noop_execute() {
         json!({"name": "create_context", "arguments": {}}),
     );
     assert_eq!(second["result"]["isError"], true);
+    let huge = "x".repeat(1024 * 1024 + 1);
+    let oversized = server.request(
+        8,
+        "tools/call",
+        json!({"name": "execute_code", "arguments": {"context_id": context_id, "code": huge}}),
+    );
+    assert_eq!(oversized["result"]["isError"], true);
+    assert!(oversized["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("exceeds 1 MiB"));
     let empty = server.request(
         3,
         "tools/call",
