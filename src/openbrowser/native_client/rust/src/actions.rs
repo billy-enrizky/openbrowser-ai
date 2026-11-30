@@ -1304,7 +1304,7 @@ impl Browser {
         }
     }
 
-    pub async fn helper_send_keys(&self, keys: &str) -> Result<PyValue, PyException> {
+    pub async fn helper_send_keys(&mut self, keys: &str) -> Result<PyValue, PyException> {
         let normalized = keys.to_ascii_lowercase();
         if normalized != "escape" && normalized != "esc" {
             return Err(PyException {
@@ -1312,6 +1312,11 @@ impl Browser {
                 message: format!("unsupported key for the native subset: {keys}"),
             });
         }
+        // The Python helper resolves the session with focus=True, so a key press always lands on the
+        // active page. Activating first keeps that parity and avoids input acknowledged by a
+        // background target.
+        let target_id = self.target_id.clone();
+        self.focus_target(&target_id).await?;
         send_keys(&self.cdp, &self.session, "Escape")
             .await
             .map_err(|error| PyException {
