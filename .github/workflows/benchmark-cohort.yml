@@ -45,8 +45,10 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
           rustc -vV
+      - name: Install uv-managed Python
+        run: uv python install 3.12.12
       - name: Install Python dependencies
-        run: uv sync --locked --all-extras --no-install-project
+        run: uv sync --locked --all-extras --no-install-project --python 3.12.12
       - name: Build native wheel
         shell: bash
         env:
@@ -59,7 +61,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv venv --python "$PYTHON_VERSION" "$RUNNER_TEMP/prefix"
+          uv venv --python 3.12.12 "$RUNNER_TEMP/prefix"
           uv pip install --python "$RUNNER_TEMP/prefix/bin/python" dist/*.whl
           "$RUNNER_TEMP/prefix/bin/openbrowser-ai" --version
       - name: Install pinned comparison tools
