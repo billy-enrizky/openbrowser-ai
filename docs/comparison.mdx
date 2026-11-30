@@ -20,12 +20,12 @@ icon: "scale-balanced"
   - [4.1. Published context from other scopes](#41-published-context-from-other-scopes)
 - [5. Configured scraping and local reference lanes](#5-configured-scraping-and-local-reference-lanes)
   - [5.1. Scraping latency, 2026-11-30](#51-scraping-latency-2026-11-30)
-    - [5.1.1. Scraping resource lane, method v4, 2026-11-30](#511-scraping-resource-lane-method-v4-2026-11-30)
-  - [5.2. Scraping latency against Firecrawl Local](#52-scraping-latency-against-firecrawl-local)
-  - [5.3. Firecrawl Local batch](#53-firecrawl-local-batch)
-  - [5.4. Render asset policy](#54-render-asset-policy)
-  - [5.5. Lightpanda no-render latency](#55-lightpanda-no-render-latency)
-  - [5.6. Discovery: map and crawl](#56-discovery-map-and-crawl)
+  - [5.2. Scraping resource lane, method v4, 2026-11-30](#52-scraping-resource-lane-method-v4-2026-11-30)
+  - [5.3. Scraping latency against Firecrawl Local](#53-scraping-latency-against-firecrawl-local)
+  - [5.4. Firecrawl Local batch](#54-firecrawl-local-batch)
+  - [5.5. Render asset policy](#55-render-asset-policy)
+  - [5.6. Lightpanda no-render latency](#56-lightpanda-no-render-latency)
+  - [5.7. Discovery: map and crawl](#57-discovery-map-and-crawl)
 - [6. Why OpenBrowser is faster and more efficient](#6-why-openbrowser-is-faster-and-more-efficient)
   - [6.1. What each area changes](#61-what-each-area-changes)
   - [6.2. Scope](#62-scope)
@@ -321,7 +321,7 @@ Raw data: [results-scraping-latency-seven-arm-2026-11-30-n5.json](https://github
 
 <a id="scraping-resources-current"></a>
 
-### 5.1.1. Scraping resource lane, method v4, 2026-11-30
+### 5.2. Scraping resource lane, method v4, 2026-11-30
 
 Method v4 measures each interface's own service process tree on the shipped wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d`). OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. This replaces method v3, whose in-process OpenBrowser root also charged the sampler and fixture to the OpenBrowser arm. See [the resource method section](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/README.md#211-scraping-resource-lane-method-v4-2026-11-30) for the measurement boundary.
 
@@ -351,7 +351,7 @@ Raw data: [results-scraping-resources-seven-arm-2026-11-30-n5-v4.json](https://g
 
 <a id="scraping-latency"></a>
 
-### 5.2. Scraping latency against Firecrawl Local
+### 5.3. Scraping latency against Firecrawl Local
 
 The Firecrawl table below uses N=10 per arm and task, 1 warmup, interleaved arm order (2026-11-25). All 150 measured runs passed the complete ordered oracle. HTTP-only tasks do not start a browser. Browser tasks start their browser before the timed sample. Interfaces marked `n/a` were outside this 2026-11-25 cohort.
 
@@ -371,7 +371,7 @@ Raw data: [results-firecrawl-final6-2026-11-25-n10-interleaved.json](https://git
 
 <a id="firecrawl-batch"></a>
 
-### 5.3. Firecrawl Local batch
+### 5.4. Firecrawl Local batch
 
 Task time (ms) ↓ **Lower is better**.
 
@@ -390,7 +390,7 @@ Raw data: [results-batch-firecrawl-final-2026-11-24-n10.json](https://github.com
 
 <a id="render-policy"></a>
 
-### 5.4. Render asset policy
+### 5.5. Render asset policy
 
 Requests, bytes, and scrape time: **Lower is better** ↓. Screenshots describe capability. The score uses requests, bytes, and scrape time.
 
@@ -420,7 +420,7 @@ openbrowser-ai --render-mode full --no-css --no-images -c "await navigate('https
 
 <a id="lightpanda"></a>
 
-### 5.5. Lightpanda no-render latency
+### 5.6. Lightpanda no-render latency
 
 N=10 per arm and task, 1 warmup, interleaved (2026-11-25). Lightpanda `1.0.5`. All 100 measured runs passed. Interfaces marked `n/a` were outside this 2026-11-25 cohort.
 
@@ -440,7 +440,7 @@ Raw data: [results-lightpanda-final6-2026-11-25-n10-interleaved.json](https://gi
 
 <a id="discovery"></a>
 
-### 5.6. Discovery: map and crawl
+### 5.7. Discovery: map and crawl
 
 Firecrawl users build site pipelines on `map` and `crawl`. OpenBrowser has both, and neither starts a browser.
 

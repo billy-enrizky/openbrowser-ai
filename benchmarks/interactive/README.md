@@ -4,7 +4,7 @@
 ## Contents
 
 - [1. How to read these numbers](#1-how-to-read-these-numbers)
-- [2. Current results, 2026-11-30, rotated N=5](#2-current-results-2026-11-30-rotated-n5)
+- [2. Current results, 2026-11-30, rotated, five scored samples](#2-current-results-2026-11-30-rotated-five-scored-samples)
   - [2.1. Cold interactive](#21-cold-interactive)
   - [2.2. Warm interactive](#22-warm-interactive)
   - [2.3. Timer and cleanup boundary](#23-timer-and-cleanup-boundary)

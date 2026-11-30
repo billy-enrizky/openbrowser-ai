@@ -6,11 +6,11 @@
 - [1. How to read these numbers](#1-how-to-read-these-numbers)
 - [2. Current results, 2026-11-30, and reference lanes](#2-current-results-2026-11-30-and-reference-lanes)
   - [2.1. Scraping latency, 2026-11-30](#21-scraping-latency-2026-11-30)
-  - [2.1.1. Scraping resource lane, method v4, 2026-11-30](#211-scraping-resource-lane-method-v4-2026-11-30)
-  - [2.2. OpenBrowser no-browser MCP scrape_web memory lane, 2026-11-26](#22-openbrowser-no-browser-mcp-scrape_web-memory-lane-2026-11-26)
-  - [2.3. Firecrawl Local sequential, 2026-11-25, N=10](#23-firecrawl-local-sequential-2026-11-25-n10)
-  - [2.4. Firecrawl Local batch, 2026-11-24, N=10](#24-firecrawl-local-batch-2026-11-24-n10)
-  - [2.5. Lightpanda no-render latency, 2026-11-25, N=10](#25-lightpanda-no-render-latency-2026-11-25-n10)
+  - [2.2. Scraping resource lane, method v4, 2026-11-30](#22-scraping-resource-lane-method-v4-2026-11-30)
+  - [2.3. OpenBrowser no-browser MCP scrape_web memory lane, 2026-11-26](#23-openbrowser-no-browser-mcp-scrape_web-memory-lane-2026-11-26)
+  - [2.4. Firecrawl Local sequential, 2026-11-25, N=10](#24-firecrawl-local-sequential-2026-11-25-n10)
+  - [2.5. Firecrawl Local batch, 2026-11-24, N=10](#25-firecrawl-local-batch-2026-11-24-n10)
+  - [2.6. Lightpanda no-render latency, 2026-11-25, N=10](#26-lightpanda-no-render-latency-2026-11-25-n10)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -62,7 +62,7 @@ Host load was 4.28/5.68/5.89 at lane start on 18 logical cores. Background appli
 
 [Raw observations](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-11-30-n5.jsonl), [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-11-30-n5.json), and [source and scope](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-11-30-n5.provenance.json).
 
-### 2.1.1. Scraping resource lane, method v4, 2026-11-30
+### 2.2. Scraping resource lane, method v4, 2026-11-30
 
 Method v4 measures each interface's own service process tree on the shipped wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d`). OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. Method v3 measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; v3 is retained only for audit.
 
@@ -90,7 +90,7 @@ Lightpanda declares no service root, so its RSS is primary-process RSS and its C
 
 Raw data: [results-scraping-resources-seven-arm-2026-11-30-n5-v4.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-11-30-n5-v4.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-11-30-n5-v4.provenance.json).
 
-### 2.2. OpenBrowser no-browser MCP scrape_web memory lane, 2026-11-26
+### 2.3. OpenBrowser no-browser MCP scrape_web memory lane, 2026-11-26
 
 The `scrape_web` MCP tool runs without Chromium, Blink, or V8. It performs an HTTP fetch and parses the response. It does not run JavaScript, take screenshots, or use browser cookies.
 
@@ -126,7 +126,7 @@ Scope rules:
 - The no-browser mode cannot execute JavaScript, take screenshots, or use browser cookies.
 - State our numbers only as OpenBrowser process-tree RSS for this local fixture.
 
-### 2.3. Firecrawl Local sequential, 2026-11-25, N=10
+### 2.4. Firecrawl Local sequential, 2026-11-25, N=10
 
 OpenBrowser lightweight won 50 of 50 paired samples across five tasks. The full arm won 49 of 50, with one static sample 0.13 ms slower. Each task used 10 pairs. All 150 measured runs passed the complete ordered oracle. HTTP-only tasks do not start a browser. Browser tasks start their browser before the timed sample. A zero-warmup run also passed all 150 correctness checks, but the first static sample per arm pays the HTTP client setup and can lose one pair. The published lane keeps one warmup so both arms compare steady-state task work.
 
@@ -147,7 +147,7 @@ Raw evidence:
 - [results-firecrawl-final6-2026-11-25-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-2026-11-25-n10-interleaved.json)
 - [results-firecrawl-final6-2026-11-25-n10-interleaved.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-2026-11-25-n10-interleaved.jsonl)
 
-### 2.4. Firecrawl Local batch, 2026-11-24, N=10
+### 2.5. Firecrawl Local batch, 2026-11-24, N=10
 
 Lower is better for latency ↓.
 
@@ -160,7 +160,7 @@ OpenBrowser won 10 of 10 pairs and was 4.75 times faster at p50. Raw evidence:
 
 - [results-batch-firecrawl-final-2026-11-24-n10.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-batch-firecrawl-final-2026-11-24-n10.json)
 
-### 2.5. Lightpanda no-render latency, 2026-11-25, N=10
+### 2.6. Lightpanda no-render latency, 2026-11-25, N=10
 
 Lower is better for latency ↓ (p50 ms). Interfaces marked `n/a` were outside this 2026-11-25 cohort.
 
