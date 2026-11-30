@@ -149,6 +149,14 @@ def test_all_seven_sources_require_a_live_proof(arm):
     assert result.before.candidate.pid == result.after.candidate.pid == SERVICE.pid
 
 
+def test_openbrowser_cli_accepts_native_serve_argv():
+    target = request(readers.NativeArm.OPENBROWSER_CLI)
+    host, process, _ = fake_readers(target)
+    process.argv = ["service", "__native-serve"]
+    result = capture(target, host)
+    assert result.eligible is True
+
+
 @pytest.mark.parametrize(
     "arm", [readers.NativeArm.OPENBROWSER_CLI, readers.NativeArm.AGENT_BROWSER, readers.NativeArm.BROWSER_USE]
 )

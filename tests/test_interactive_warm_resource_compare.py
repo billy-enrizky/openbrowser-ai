@@ -1362,7 +1362,7 @@ def test_expected_executable_rejects_unknown_arm(tmp_path):
 
 
 def test_native_request_maps_all_seven_native_sources(monkeypatch):
-    monkeypatch.setattr(warm, "_expected_service_executable", lambda arm, binary: "/expected/native")
+    monkeypatch.setattr(warm, "_expected_service_executable", lambda arm, binary, service="python": "/expected/native")
     monkeypatch.setattr(warm, "_playwright_cli_daemon_entry", lambda binary: "/expected/cliDaemon.js")
     scope = warm._native_run_scope("/tmp/owned", "session-1")
     for arm in warm.DEFAULT_ARMS:
@@ -1382,7 +1382,7 @@ def test_native_request_maps_all_seven_native_sources(monkeypatch):
 
 @pytest.mark.parametrize("arm", sorted(set(warm.DEFAULT_ARMS) - warm._FILE_SERVICE_ARMS))
 def test_native_request_requires_direct_pid_and_create_time(arm, monkeypatch):
-    monkeypatch.setattr(warm, "_expected_service_executable", lambda arm, binary: "/expected/native")
+    monkeypatch.setattr(warm, "_expected_service_executable", lambda arm, binary, service="python": "/expected/native")
     monkeypatch.setattr(warm, "_playwright_cli_daemon_entry", lambda binary: "/expected/cliDaemon.js")
     scope = warm._native_run_scope("/tmp/owned", "session-1")
     kind = "popen" if arm in warm._MCP_ARMS else "native_status"
@@ -1404,7 +1404,7 @@ def test_worker_native_source_serializes_mcp_popen(monkeypatch):
 
     source = warm._worker_native_source("openbrowser-mcp-fast", arm)
 
-    assert source == {"kind": "popen", "binary": "/fake/server", "pid": 123, "created_at": 10.5}
+    assert source == {"kind": "popen", "binary": "/fake/server", "pid": 123, "created_at": 10.5, "service": "python"}
 
 
 def test_worker_native_source_serializes_playwright_cli(monkeypatch):
@@ -1425,6 +1425,7 @@ def test_worker_native_source_leaves_file_sources_for_parent_reader():
 
     assert warm._worker_native_source("agent-browser", arm) == {
         "kind": "pid_file",
+        "service": "python",
         "binary": "/fake/agent-browser",
     }
 
@@ -2629,7 +2630,7 @@ def test_unknown_native_continuity_aborts_later_tasks(tmp_path):
 
 
 def test_native_request_rejects_kind_mismatch(monkeypatch):
-    monkeypatch.setattr(warm, "_expected_service_executable", lambda arm, binary: "/expected/native")
+    monkeypatch.setattr(warm, "_expected_service_executable", lambda arm, binary, service="python": "/expected/native")
     scope = warm._native_run_scope("/tmp/owned", "session-1")
     with pytest.raises(ValueError, match="native_service_source"):
         warm._native_request(
@@ -2642,7 +2643,7 @@ def test_native_request_rejects_kind_mismatch(monkeypatch):
 def test_native_request_nested_binary_wins_over_top_level(monkeypatch):
     seen = {}
 
-    def capture(arm, binary):
+    def capture(arm, binary, service="python"):
         seen["binary"] = binary
         return "/expected/native"
 
@@ -2739,6 +2740,9 @@ def test_run_worker_ready_roundtrips_through_native_request(tmp_path, monkeypatc
     ctx = SimpleNamespace(
         root=Path(tmp_path),
         downloads=Path(tmp_path) / "downloads",
+        config=Path(tmp_path) / "config",
+        home=Path(tmp_path) / "home",
+        profile=Path(tmp_path) / "profile",
         session="session-1",
         task="",
         sample=0,
