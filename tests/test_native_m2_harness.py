@@ -243,3 +243,31 @@ def test_mcp_auth_stdout_keeps_login_and_read_on_separate_lines() -> None:
     arm._result.stdout = login.rstrip("\n") + "\n" + read.rstrip("\n") + "\n"
     assert len(receipts_from_output(arm._result.stdout)) == 2
     assert arm._parse_last_json()["secret"] == "ACCOUNT-SECRET-42"
+
+
+def test_resource_sample_root_is_short_for_deep_workdirs(tmp_path: Path) -> None:
+    """The transient sample root must stay short enough for Playwright CLI sockets."""
+    import tempfile
+
+    from benchmarks.interactive import resource_compare
+
+    deep = tmp_path / ("d" * 60)
+    deep.mkdir(parents=True)
+    observed = {}
+    original = resource_compare.tempfile.TemporaryDirectory
+
+    def spy(*args, **kwargs):
+        observed["dir"] = kwargs.get("dir")
+        return original(*args, **kwargs)
+
+    resource_compare.tempfile.TemporaryDirectory = spy
+    try:
+        try:
+            resource_compare.run_sample(
+                "wizard", "openbrowser-fast", 0, workdir=deep, interval=0.05, worker_timeout=5
+            )
+        except Exception:
+            pass
+    finally:
+        resource_compare.tempfile.TemporaryDirectory = original
+    assert observed.get("dir") == Path("/tmp")
