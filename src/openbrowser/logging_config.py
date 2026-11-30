@@ -236,9 +236,12 @@ def setup_logging(stream=None, log_level=None, force_setup=False, debug_log_file
 	bubus_logger.setLevel(logging.INFO if log_type == 'result' else root_effective_level)
 
 	# Configure CDP logging using cdp_use's setup function
-	# This enables the formatted CDP output using CDP_LOGGING_LEVEL environment variable
-	# Convert CDP_LOGGING_LEVEL string to logging level
-	cdp_level_str = CONFIG.CDP_LOGGING_LEVEL.upper()
+	# This enables the formatted CDP output using CDP_LOGGING_LEVEL environment variable.
+	# Read the raw environment value so the daemon fast path does not import
+	# pydantic_settings and build FlatEnvConfig just to resolve one log level.
+	# load_dotenv() above keeps .env values in os.environ, and the default matches
+	# FlatEnvConfig.CDP_LOGGING_LEVEL.
+	cdp_level_str = os.getenv('CDP_LOGGING_LEVEL', 'WARNING').upper()
 	cdp_level = getattr(logging, cdp_level_str, logging.WARNING)
 
 	try:
