@@ -490,3 +490,91 @@ def test_run_benchmark_requires_binary_and_program_pins_for_native_cells(monkeyp
     )
     with pytest.raises(SystemExit):
         runner.main()
+
+
+def test_native_lane_argument_error_is_none_without_native_cells() -> None:
+    class Args:
+        native_binary_sha256 = None
+        native_program_template_sha256 = None
+        native_program_sha256 = None
+        native_recognizer_version = None
+
+    assert (
+        module.native_lane_argument_error(
+            Args(), [], cell_templates=None, invocation_templates=None, require_binary=True
+        )
+        is None
+    )
+
+
+def test_native_lane_argument_error_reports_each_missing_pin() -> None:
+    class Args:
+        native_binary_sha256 = None
+        native_program_template_sha256 = None
+        native_program_sha256 = None
+        native_recognizer_version = None
+
+    cells = [("openbrowser-fast", "download")]
+    assert "binary" in module.native_lane_argument_error(
+        Args(), cells, cell_templates=None, invocation_templates=None, require_binary=True
+    )
+    args = Args()
+    args.native_binary_sha256 = BINARY
+    assert "program" in module.native_lane_argument_error(
+        args, cells, cell_templates=None, invocation_templates=None, require_binary=True
+    )
+    args.native_program_template_sha256 = "1" * 64
+    assert "recognizer" in module.native_lane_argument_error(
+        args, cells, cell_templates=None, invocation_templates=None, require_binary=True
+    )
+    args.native_recognizer_version = "native-program-v1"
+    assert (
+        module.native_lane_argument_error(
+            args, cells, cell_templates=None, invocation_templates=None, require_binary=True
+        )
+        is None
+    )
+
+
+def test_multi_invocation_row_requires_per_role_pins() -> None:
+    row = make_row(task="auth", receipt=make_receipt())
+    row["native_invocation_roles"] = ["login", "read"]
+    row["native_receipts"] = [
+        {"role": "login", "receipt": make_receipt()},
+        {"role": "read", "receipt": make_receipt()},
+    ]
+    gate = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "auth")],
+        expected_cell_program_templates={"openbrowser-fast:auth": SPEC},
+    )
+    assert gate["verified"] is False
+    assert "per-role pins" in row["native_error"]
+
+
+def test_invocation_pinned_cell_does_not_need_a_cell_pin_in_a_combined_lane() -> None:
+    from benchmarks.interactive.native_provenance import canonical_program_template_sha256
+
+    login = [{"op": "login", "path": "/tmp/c-a/storage_state.json"}]
+    read = [{"op": "read"}]
+    auth = make_row(task="auth", receipt=make_receipt(program=read))
+    auth["native_invocation_roles"] = ["login", "read"]
+    auth["native_receipts"] = [
+        {"role": "login", "receipt": make_receipt(program=login)},
+        {"role": "read", "receipt": make_receipt(program=read)},
+    ]
+    wizard = make_row(task="wizard", receipt=make_receipt(program=[{"op": "wizard"}]))
+    gate = module.apply_native_gate(
+        [auth, wizard],
+        [("openbrowser-fast", "auth"), ("openbrowser-fast", "wizard")],
+        expected_cell_program_templates={
+            "openbrowser-fast:wizard": canonical_program_template_sha256([{"op": "wizard"}])
+        },
+        expected_invocation_templates={
+            "openbrowser-fast:auth": {
+                "login": canonical_program_template_sha256(login),
+                "read": canonical_program_template_sha256(read),
+            }
+        },
+    )
+    assert gate["verified"] is True

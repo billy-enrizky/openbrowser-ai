@@ -403,15 +403,17 @@ def main() -> int:
         invocation_templates = parse_invocation_templates(args.native_invocation_program_template) or None
     except ValueError as error:
         parser.error(str(error))
-    if native_cells:
-        if not args.native_binary_sha256:
-            parser.error("native cells require --native-binary-sha256 from the verified installed entry")
-        if not (
-            cell_templates or invocation_templates or args.native_program_template_sha256 or args.native_program_sha256
-        ):
-            parser.error("native cells require --native-program-template-sha256 or --native-cell-program-template")
-        if not args.native_recognizer_version:
-            parser.error("native cells require --native-recognizer-version from the frozen engine")
+    from .resource_compare import native_lane_argument_error
+
+    lane_error = native_lane_argument_error(
+        args,
+        native_cells,
+        cell_templates=cell_templates,
+        invocation_templates=invocation_templates,
+        require_binary=True,
+    )
+    if lane_error:
+        parser.error(lane_error)
     os.environ["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in native_cells)
 
     unknown_tasks = [task for task in args.tasks if task not in TASKS]
