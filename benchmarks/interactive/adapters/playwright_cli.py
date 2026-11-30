@@ -92,6 +92,9 @@ class PlaywrightCliArm:
     def _run(self, ctx: RunContext, *args: str, timeout: float | None = None) -> str:
         env = ctx.env
         env[SECRETS_ENV] = str(self.secrets_file or write_secrets(ctx))
+        # The CLI daemon rejects socket directories over 84 bytes; keep its sockets in a short,
+        # per-session directory regardless of how deep the run root is.
+        env.setdefault("PWTEST_SOCKETS_DIR", f"/tmp/pwtest-{ctx.session[:12]}")
         command = [self.binary, "-s", ctx.session, *args, "--raw"]
         returncode, stdout, stderr, _elapsed = run_process(
             command, env=env, cwd=ctx.root, timeout=timeout or self.timeout

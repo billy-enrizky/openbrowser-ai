@@ -2021,7 +2021,10 @@ def run_sample(
 ) -> dict:
     workdir = workdir.resolve()
     workdir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=SAMPLE_PREFIX, dir=workdir) as directory:
+    # Playwright's CLI daemon refuses socket directories over 84 bytes, so the transient sample root
+    # stays short even when the operator's workdir is deep.
+    sample_root = workdir if len(str(workdir)) <= 24 else Path("/tmp")
+    with tempfile.TemporaryDirectory(prefix=SAMPLE_PREFIX, dir=sample_root) as directory:
         root = Path(directory)
         destination = root / "record.json"
         command = worker_command(root, task, arm, sample)
@@ -2619,6 +2622,11 @@ def main() -> int:
         help="Pin the native engine recognizer version for every native row",
     )
     parser.add_argument(
+        "--native-mixed",
+        action="store_true",
+        help="Seven-arm mode: native CLI spec for openbrowser-fast and MCP spec for openbrowser-mcp-fast in one lane",
+    )
+    parser.add_argument(
         "--native-m3-mcp",
         action="store_true",
         help="M3 native MCP mode: emit the MCP spec, require arm-keyed preflight, and accept only the fast MCP arm",
@@ -2719,8 +2727,8 @@ def main() -> int:
     if lane_error:
         parser.error(lane_error)
     preflight_undeclared: list[dict[str, str]] = []
-    surface = "mcp" if args.native_m3_mcp else "cli"
-    if args.native_m2 or args.native_m3_mcp:
+    surface = "mixed" if getattr(args, "native_mixed", False) else ("mcp" if args.native_m3_mcp else "cli")
+    if args.native_m2 or args.native_m3_mcp or getattr(args, "native_mixed", False):
         if not args.native_recognizer_version:
             args.native_recognizer_version = "native-program-v2"
         args.native_require_browser_identity = True
@@ -2730,6 +2738,11 @@ def main() -> int:
             for arm, _task in native_cells:
                 if arm != "openbrowser-mcp-fast":
                     parser.error("--native-m3-mcp declares only the openbrowser-mcp-fast arm")
+        elif getattr(args, "native_mixed", False):
+            os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
+            for arm, _task in native_cells:
+                if arm not in ("openbrowser-fast", "openbrowser-mcp-fast"):
+                    parser.error("--native-mixed declares only the two OpenBrowser arms")
         else:
             os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
         for arm, task in native_cells:
