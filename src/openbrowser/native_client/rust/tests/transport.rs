@@ -114,6 +114,9 @@ fn serve_once(socket: &Path, response: Option<Vec<u8>>, delay: Duration) -> Peer
         if let Some(bytes) = response {
             let _ = stream.write_all(&bytes);
             let _ = stream.flush();
+            // Keep the stream open while the client reads. Dropping it immediately
+            // can surface EINVAL on macOS x86_64 under load.
+            thread::sleep(Duration::from_millis(10));
         }
         request
     });

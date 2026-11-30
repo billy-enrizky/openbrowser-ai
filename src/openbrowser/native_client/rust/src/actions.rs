@@ -298,7 +298,28 @@ pub fn process_start_time(pid: i32) -> Option<f64> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub fn process_start_time(pid: i32) -> Option<f64> {
+    // /proc/<pid>/stat field 22 is the process start time in USER_HZ ticks since boot.
+    // /proc/stat btime is the boot time in epoch seconds. USER_HZ is 100 for /proc.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.rsplit_once(')')?.1;
+    let start_ticks: f64 = rest.split_whitespace().nth(19)?.parse().ok()?;
+    let btime: f64 = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            if fields.next() == Some("btime") {
+                fields.next()?.parse().ok()
+            } else {
+                None
+            }
+        })?;
+    Some(btime + start_ticks / 100.0)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn process_start_time(pid: i32) -> Option<f64> {
     let _ = pid;
     None
