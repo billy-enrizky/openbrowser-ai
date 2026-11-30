@@ -102,11 +102,35 @@ pub async fn run() -> Result<(), String> {
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|error| format!("signal handler: {error}"))?;
 
+    let (parent_tx, parent_rx) = tokio::sync::watch::channel(false);
+    let parent_watch = match std::env::var("OPENBROWSER_PARENT_FD")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+    {
+        Some(fd) => {
+            tokio::task::spawn_blocking(move || {
+                let mut buffer = [0u8; 1];
+                loop {
+                    let read =
+                        unsafe { libc::read(fd, buffer.as_mut_ptr() as *mut libc::c_void, 1) };
+                    if read <= 0 {
+                        break;
+                    }
+                }
+                let _ = parent_tx.send(true);
+            });
+            Some(parent_rx)
+        }
+        None => None,
+    };
+
     loop {
+        let mut parent_check = parent_watch.clone();
         let accepted = tokio::select! {
             biased;
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
+            _ = wait_parent(&mut parent_check) => break,
             accepted = listener.accept() => accepted,
         };
         let (stream, _) = match accepted {
@@ -115,10 +139,12 @@ pub async fn run() -> Result<(), String> {
         };
         let state = state.clone();
         let mut handling = tokio::spawn(async move { handle_connection(stream, state).await });
+        let mut parent_check = parent_watch.clone();
         let stop_requested = tokio::select! {
             biased;
             _ = terminate.recv() => { handling.abort(); true }
             _ = interrupt.recv() => { handling.abort(); true }
+            _ = wait_parent(&mut parent_check) => { handling.abort(); true }
             result = &mut handling => matches!(result, Ok(Ok(Outcome::Stop))),
         };
         if stop_requested {
@@ -132,6 +158,15 @@ pub async fn run() -> Result<(), String> {
     let _ = std::fs::remove_file(&lock_path);
     drop(lock);
     Ok(())
+}
+
+async fn wait_parent(watch: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match watch {
+        Some(receiver) => {
+            let _ = receiver.changed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
 }
 
 async fn shutdown(state: &Arc<Mutex<ServiceState>>) {

@@ -91,6 +91,20 @@ fn main() {
         run_recognize_program(&arguments[2]);
         return;
     }
+    if arguments.len() == 2 && arguments[1] == "__mcp-catalog" {
+        println!(
+            "{}",
+            serde_json::json!({
+                "hash": openbrowser_native_client::mcp_server::catalog_hash(),
+                "tools": openbrowser_native_client::mcp_server::catalog(),
+            })
+        );
+        return;
+    }
+    if arguments.len() == 2 && arguments[1] == "--mcp" {
+        run_mcp_mode(&arguments);
+        return;
+    }
     if arguments.len() == 3 && arguments[1] == "__spec-check" {
         run_spec_check(&arguments[2]);
         return;
@@ -300,6 +314,64 @@ fn run_recognize_program(path: &OsStr) {
             println!("{value}");
         }
     }
+}
+
+fn run_mcp_mode(arguments: &[OsString]) {
+    match mcp_native_requested() {
+        Ok(true) => {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("mcp runtime: {error}");
+                    std::process::exit(2);
+                }
+            };
+            match runtime.block_on(openbrowser_native_client::mcp_server::run()) {
+                Ok(()) => std::process::exit(0),
+                Err(error) => {
+                    eprintln!("native mcp: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Ok(false) => delegate_or_exit(arguments),
+        Err(error) => {
+            if let Ok(socket) = socket_path() {
+                if native_owner_alive(&marker_path(&socket), None) {
+                    native_failure(
+                        "native_identity_mismatch",
+                        &format!("native MCP activation is invalid while a native service is live: {error}"),
+                        "Run `openbrowser-ai daemon force-stop` and retry.",
+                    );
+                }
+            }
+            delegate_or_exit(arguments)
+        }
+    }
+}
+
+fn mcp_native_requested() -> Result<bool, String> {
+    if env_truthy("OPENBROWSER_NATIVE_DISABLE") {
+        return Ok(false);
+    }
+    let Some(path) = env::var_os("OPENBROWSER_NATIVE_SPEC") else {
+        return Ok(false);
+    };
+    let spec = LaunchSpec::load(Path::new(&path))?;
+    if spec.surface.as_deref() != Some("mcp") {
+        return Ok(false);
+    }
+    let transport = env::var("OPENBROWSER_MCP_TRANSPORT").unwrap_or_default();
+    if !transport.is_empty() && transport != "lean" {
+        return Ok(false);
+    }
+    if env_truthy("OPENBROWSER_COMPACT_DESCRIPTION") {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn run_native_service() {

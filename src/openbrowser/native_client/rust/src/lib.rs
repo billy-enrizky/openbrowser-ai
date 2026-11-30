@@ -7,5 +7,6 @@ pub mod canonical;
 pub mod helper_bridge;
 pub mod interp;
 pub mod ir;
+pub mod mcp_server;
 pub mod program;
 pub mod service;
