@@ -395,6 +395,16 @@ def main() -> int:
         help="Pin the native engine recognizer version for native rows",
     )
     parser.add_argument(
+        "--native-goldens",
+        type=Path,
+        help="Path to m2-ir-goldens.json for gate-2 pin capture",
+    )
+    parser.add_argument(
+        "--native-pin-capture",
+        type=Path,
+        help="Gate-2 capture: run the lane, then write native-pins.json from the verified receipts",
+    )
+    parser.add_argument(
         "--native-m2",
         action="store_true",
         help="M2 native mode: preflight programs before the lane, then require browser identity, pipe transport, recognizer, cell template, and per-role argv template pins",
@@ -408,6 +418,11 @@ def main() -> int:
         "--native-required-transport",
         choices=("pipe",),
         help="Require one transport value on every native browser identity",
+    )
+    parser.add_argument(
+        "--native-pins",
+        type=Path,
+        help="native-pins.json captured by gate 2; supplies recognizer, binary, cell, and per-role argv pins",
     )
     parser.add_argument("--native-spec-sha256", help="Pin the launch spec hash for native rows")
     parser.add_argument("--native-binary-sha256", help="Pin the installed native entry hash for native rows")
@@ -428,6 +443,36 @@ def main() -> int:
         invocation_argv = parse_invocation_argv_pins(args.native_invocation_launch_template) or None
     except ValueError as error:
         parser.error(str(error))
+    if getattr(args, "native_pins", None) is not None:
+        from .native_pins import cell_templates as pins_cell_templates
+        from .native_pins import load_pins, role_argv_templates
+
+        loaded = load_pins(args.native_pins)
+        if args.native_binary_sha256 and args.native_binary_sha256 != loaded["binary_sha256"]:
+            parser.error("--native-binary-sha256 disagrees with the pins file")
+        if args.native_recognizer_version and args.native_recognizer_version != loaded["recognizer_version"]:
+            parser.error("--native-recognizer-version disagrees with the pins file")
+        args.native_binary_sha256 = loaded["binary_sha256"]
+        args.native_recognizer_version = loaded["recognizer_version"]
+        pins_cells = pins_cell_templates(loaded)
+        pins_roles = role_argv_templates(loaded)
+        if cell_templates is None:
+            cell_templates = {
+                cell: digest for cell, digest in pins_cells.items() if len(pins_roles.get(cell, {})) == 1
+            } or None
+        if invocation_templates is None:
+            invocation_templates = {
+                cell: {
+                    role: loaded["programs"][
+                        "auth-login" if role == "login" else "auth-read" if role == "read" else cell.split(":", 1)[1]
+                    ]["template_sha256"]
+                    for role in roles
+                }
+                for cell, roles in pins_roles.items()
+                if len(roles) > 1
+            } or None
+        if invocation_argv is None:
+            invocation_argv = pins_roles or None
     from .resource_compare import native_lane_argument_error
 
     lane_error = native_lane_argument_error(
@@ -454,7 +499,10 @@ def main() -> int:
             if cell_templates is None and (invocation_templates is None or cell not in invocation_templates):
                 parser.error(f"--native-m2 requires a cell or per-role template pin for {cell}")
             if invocation_argv is None or cell not in invocation_argv:
-                parser.error(f"--native-m2 requires per-role argv template pins for {cell}")
+                if args.native_pin_capture is None:
+                    parser.error(f"--native-m2 requires per-role argv template pins for {cell}")
+        if args.native_pin_capture is not None and args.native_goldens is None:
+            parser.error("--native-pin-capture requires --native-goldens from the gate-1 capture")
         from .adapters.openbrowser import _default_binary
         from .native_preflight import declared_cells, run_preflight
 
@@ -546,10 +594,92 @@ def main() -> int:
         expected_spec_sha256=args.native_spec_sha256,
         require_browser_identity=args.native_require_browser_identity,
         required_transport=args.native_required_transport,
+        allow_missing_argv_pins=args.native_pin_capture is not None,
     )
     with args.output.open("w", encoding="utf-8") as handle:
         for record in records:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    if args.native_pin_capture is not None:
+        from .native_pins import build_pins, write_pins
+
+        goldens = json.loads(args.native_goldens.read_text())
+        if goldens.get("all_match") is not True:
+            parser.error("gate-1 goldens artifact is not all_match")
+        programs: dict[str, dict[str, str]] = {}
+        for entry in goldens["entries"]:
+            programs.setdefault(entry["program"], {})[entry["variant"]] = entry["template_sha256"]
+        roles: dict[str, dict[str, str]] = {}
+        pin_problems: list[str] = []
+        for arm, task in native_cells:
+            cell = f"{arm}:{task}"
+            cell_rows = [row for row in records if f"{row.get('arm')}:{row.get('task')}" == cell]
+            if not cell_rows:
+                pin_problems.append(f"{cell} has no rows")
+                continue
+            if task == "auth":
+                expected_by_role = {
+                    "login": programs.get("auth-login"),
+                    "read": programs.get("auth-read"),
+                }
+            else:
+                expected_by_role = {"execute": programs.get(task)}
+            if any(entry is None for entry in expected_by_role.values()):
+                pin_problems.append(f"{cell} has no goldens entry for program {task}")
+                continue
+            observed_templates = set()
+            observed_raw: dict[str, set[str]] = {}
+            role_argv: dict[str, set[str]] = {}
+            for row in cell_rows:
+                receipts = row.get("native_receipts") or []
+                if not receipts:
+                    pin_problems.append(f"{cell} sample {row.get('sample')} has no receipts")
+                    continue
+                for entry in receipts:
+                    receipt = entry.get("receipt") or {}
+                    role = entry.get("role") or "execute"
+                    template = receipt.get("program_template_sha256")
+                    raw = receipt.get("program_sha256")
+                    launch = receipt.get("effective_launch") or {}
+                    argv_template = launch.get("argv_template_sha256")
+                    if template is None or raw is None or argv_template is None:
+                        pin_problems.append(f"{cell} sample {row.get('sample')} role {role} lacks v2 receipt fields")
+                        continue
+                    if template != (expected_by_role.get(role) or {}).get("a"):
+                        pin_problems.append(
+                            f"{cell} sample {row.get('sample')} role {role} template does not match its goldens program"
+                        )
+                    observed_templates.add(template)
+                    observed_raw.setdefault(role, set()).add(raw)
+                    role_argv.setdefault(role, set()).add(argv_template)
+            if task != "auth" and len(observed_templates) != 1:
+                pin_problems.append(f"{cell} receipts disagree on the program template: {sorted(observed_templates)}")
+                continue
+            for role, raws in observed_raw.items():
+                if len(raws) < 2:
+                    pin_problems.append(f"{cell} role {role} has no two-sample raw hash variation")
+            for role, templates in role_argv.items():
+                if len(templates) != 1:
+                    pin_problems.append(f"{cell} role {role} argv templates are unstable: {sorted(templates)}")
+            roles[cell] = {role: next(iter(values)) for role, values in role_argv.items()}
+        if pin_problems:
+            for problem in pin_problems:
+                print(f"[native-pins] {problem}", flush=True)
+            parser.error("native pin capture failed; no pins written")
+        pins = build_pins(
+            recognizer_version=args.native_recognizer_version,
+            binary_sha256=args.native_binary_sha256,
+            spec_sha256=next(
+                receipt["receipt"]["spec_sha256"]
+                for row in records
+                for receipt in (row.get("native_receipts") or [])
+                if receipt.get("receipt", {}).get("spec_sha256")
+            ),
+            goldens_digest=goldens["digest"],
+            program_templates=programs,
+            role_argv_templates=roles,
+        )
+        write_pins(args.native_pin_capture, pins)
+        print(f"[native-pins] wrote {args.native_pin_capture} for {len(roles)} cells", flush=True)
     if native_gate.get("declared"):
         gate_path = args.output.with_suffix(".native.json")
         gate_path.write_text(json.dumps(native_gate, indent=2, sort_keys=True) + "\n")

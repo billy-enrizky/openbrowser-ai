@@ -726,7 +726,7 @@ def test_browser_identity_and_pipe_transport_can_be_required() -> None:
     assert gate["verified"] is True
 
 
-def test_launch_argv_pins_without_invocation_templates_fail_closed() -> None:
+def test_launch_argv_pins_without_any_program_template_pin_fail_closed() -> None:
     row = make_row(receipt=make_receipt())
     gate = module.apply_native_gate(
         [row],
@@ -734,4 +734,26 @@ def test_launch_argv_pins_without_invocation_templates_fail_closed() -> None:
         expected_invocation_argv={"openbrowser-fast:download": {"execute": "1" * 64}},
     )
     assert gate["verified"] is False
-    assert any("no matching invocation template" in failure["error"] for failure in gate["failures"])
+    assert any("no matching program template pins" in failure["error"] for failure in gate["failures"])
+
+
+def test_launch_argv_pins_with_a_single_role_cell_template_are_accepted() -> None:
+    receipt = make_receipt()
+    receipt["effective_launch"] = {
+        "argv_sha256": "2" * 64,
+        "argv_template_sha256": "1" * 64,
+        "blank_page_appended": False,
+        "profile_pristine": False,
+    }
+    row = make_row(receipt=receipt)
+    gate = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "download")],
+        expected_cell_program_templates={
+            "openbrowser-fast:download": __import__(
+                "benchmarks.interactive.native_provenance", fromlist=["canonical_program_template_sha256"]
+            ).canonical_program_template_sha256(receipt["action_program"])
+        },
+        expected_invocation_argv={"openbrowser-fast:download": {"execute": "1" * 64}},
+    )
+    assert gate["verified"] is True, gate["failures"]

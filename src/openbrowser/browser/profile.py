@@ -766,7 +766,8 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 		"""Get the list of all Chrome CLI launch args for this profile (compiled from defaults, user-provided, and system-specific)."""
 
 		if isinstance(self.ignore_default_args, list):
-			default_args = set(CHROME_DEFAULT_ARGS) - set(self.ignore_default_args)
+			ignored = set(self.ignore_default_args)
+			default_args = [argument for argument in CHROME_DEFAULT_ARGS if argument not in ignored]
 		elif self.ignore_default_args is True:
 			default_args = []
 		elif not self.ignore_default_args:
