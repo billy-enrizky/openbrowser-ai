@@ -322,9 +322,7 @@ def test_execute_code_fast_path_starts_a_cold_daemon_without_loading_the_cli(mon
         )
 
     monkeypatch.setattr(daemon_client, "execute_code_via_daemon", fake_execute)
-    assert cli_entry._execute_code_fast_path(
-        ["openbrowser-ai", "-c", "print(1)", "--reset-before"]
-    ) is True
+    assert cli_entry._execute_code_fast_path(["openbrowser-ai", "-c", "print(1)", "--reset-before"]) is True
 
 
 def test_cli_entry_runs_the_full_cli_when_the_fast_path_declines(monkeypatch):
