@@ -383,6 +383,13 @@ def main() -> int:
         help="Pin one invocation's template in a multi-invocation native cell; repeat per role in order",
     )
     parser.add_argument(
+        "--native-invocation-launch-template",
+        action="append",
+        default=[],
+        metavar="ARM:TASK:ROLE:SHA256",
+        help="Pin one invocation's effective launch argv hash; repeat per role in order",
+    )
+    parser.add_argument(
         "--native-recognizer-version",
         help="Pin the native engine recognizer version for native rows",
     )
@@ -393,6 +400,7 @@ def main() -> int:
     from .resource_compare import (
         apply_native_gate,
         parse_cell_templates,
+        parse_invocation_argv_pins,
         parse_invocation_templates,
         parse_native_cells,
     )
@@ -401,6 +409,7 @@ def main() -> int:
         native_cells = parse_native_cells(args.native_cells)
         cell_templates = parse_cell_templates(args.native_cell_program_template) or None
         invocation_templates = parse_invocation_templates(args.native_invocation_program_template) or None
+        invocation_argv = parse_invocation_argv_pins(args.native_invocation_launch_template) or None
     except ValueError as error:
         parser.error(str(error))
     from .resource_compare import native_lane_argument_error
@@ -477,6 +486,7 @@ def main() -> int:
         expected_program_template_sha256=args.native_program_template_sha256,
         expected_cell_program_templates=cell_templates,
         expected_invocation_templates=invocation_templates,
+        expected_invocation_argv=invocation_argv,
         expected_recognizer_version=args.native_recognizer_version,
         expected_spec_sha256=args.native_spec_sha256,
     )
@@ -509,6 +519,9 @@ def main() -> int:
                 "native_cell_program_templates": dict(sorted((cell_templates or {}).items())),
                 "native_invocation_program_templates": {
                     cell: dict(roles) for cell, roles in sorted((invocation_templates or {}).items())
+                },
+                "native_invocation_argv": {
+                    cell: dict(roles) for cell, roles in sorted((invocation_argv or {}).items())
                 },
                 "native_recognizer_version": args.native_recognizer_version,
                 "native_spec_sha256": args.native_spec_sha256,

@@ -2071,6 +2071,20 @@ def parse_cell_templates(values: list[str] | None) -> dict[str, str]:
     return pins
 
 
+def parse_invocation_argv_pins(values: list[str] | None) -> dict[str, dict[str, str]]:
+    """Parse repeatable ARM:TASK:ROLE:SHA256 effective-argv pins into an ordered per-cell role map."""
+    pins: dict[str, dict[str, str]] = {}
+    for raw in values or []:
+        parts = raw.split(":", 3)
+        if len(parts) != 4 or not all(parts):
+            raise ValueError(f"invocation argv pin must be ARM:TASK:ROLE:SHA256, got {raw!r}")
+        arm, task, role, digest = (part.strip() for part in parts)
+        if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
+            raise ValueError(f"invocation argv pin digest must be 64 lowercase hex characters: {raw!r}")
+        pins.setdefault(f"{arm}:{task}", {})[role] = digest
+    return pins
+
+
 def parse_invocation_templates(values: list[str] | None) -> dict[str, dict[str, str]]:
     """Parse repeatable ARM:TASK:ROLE:SHA256 pins into an ordered per-cell role map."""
     pins: dict[str, dict[str, str]] = {}
@@ -2094,6 +2108,7 @@ def apply_native_gate(
     expected_program_template_sha256: str | None = None,
     expected_cell_program_templates: dict[str, str] | None = None,
     expected_invocation_templates: dict[str, dict[str, str]] | None = None,
+    expected_invocation_argv: dict[str, dict[str, str]] | None = None,
     expected_recognizer_version: str | None = None,
     expected_spec_sha256: str | None = None,
 ) -> dict:
@@ -2171,6 +2186,7 @@ def apply_native_gate(
                     expected_templates=invocation_pins,
                     expected_binary_sha256=expected_binary_sha256,
                     expected_recognizer_version=expected_recognizer_version,
+                    expected_argv_sha256=(expected_invocation_argv or {}).get(cell),
                     require_distinct_identities=True,
                 )
                 record["native_invocation_phases"] = phases
@@ -2216,6 +2232,9 @@ def apply_native_gate(
         "expected_invocation_templates": {
             cell: dict(roles) for cell, roles in sorted((expected_invocation_templates or {}).items())
         },
+        "expected_invocation_argv": {
+            cell: dict(roles) for cell, roles in sorted((expected_invocation_argv or {}).items())
+        },
         "expected_recognizer_version": expected_recognizer_version,
         "expected_spec_sha256": expected_spec_sha256,
     }
@@ -2235,6 +2254,7 @@ def run_lane(
     native_program_template_sha256: str | None = None,
     native_cell_program_templates: dict[str, str] | None = None,
     native_invocation_program_templates: dict[str, dict[str, str]] | None = None,
+    native_invocation_argv: dict[str, dict[str, str]] | None = None,
     native_recognizer_version: str | None = None,
     native_spec_sha256: str | None = None,
     gate_out: dict | None = None,
@@ -2263,6 +2283,9 @@ def run_lane(
             "native_cell_program_templates": dict(sorted((native_cell_program_templates or {}).items())),
             "native_invocation_program_templates": {
                 cell: dict(roles) for cell, roles in sorted((native_invocation_program_templates or {}).items())
+            },
+            "native_invocation_argv": {
+                cell: dict(roles) for cell, roles in sorted((native_invocation_argv or {}).items())
             },
             "native_recognizer_version": native_recognizer_version,
             "native_spec_sha256": native_spec_sha256,
@@ -2334,6 +2357,7 @@ def run_lane(
             expected_program_template_sha256=native_program_template_sha256,
             expected_cell_program_templates=native_cell_program_templates,
             expected_invocation_templates=native_invocation_program_templates,
+            expected_invocation_argv=native_invocation_argv,
             expected_recognizer_version=native_recognizer_version,
             expected_spec_sha256=native_spec_sha256,
         )
@@ -2432,6 +2456,13 @@ def main() -> int:
         help="Pin one invocation's template in a multi-invocation native cell; repeat per role in order",
     )
     parser.add_argument(
+        "--native-invocation-launch-template",
+        action="append",
+        default=[],
+        metavar="ARM:TASK:ROLE:SHA256",
+        help="Pin one invocation's effective launch argv hash; repeat per role in order",
+    )
+    parser.add_argument(
         "--native-recognizer-version",
         help="Pin the native engine recognizer version for every native row",
     )
@@ -2465,6 +2496,7 @@ def main() -> int:
         native_cells = parse_native_cells(args.native_cells)
         cell_templates = parse_cell_templates(args.native_cell_program_template) or None
         invocation_templates = parse_invocation_templates(args.native_invocation_program_template) or None
+        invocation_argv = parse_invocation_argv_pins(args.native_invocation_launch_template) or None
     except ValueError as error:
         parser.error(str(error))
     lane_error = native_lane_argument_error(
@@ -2491,6 +2523,7 @@ def main() -> int:
         native_program_template_sha256=args.native_program_template_sha256,
         native_cell_program_templates=cell_templates,
         native_invocation_program_templates=invocation_templates,
+        native_invocation_argv=invocation_argv,
         native_recognizer_version=args.native_recognizer_version,
         native_spec_sha256=args.native_spec_sha256,
         gate_out=native_gate,
