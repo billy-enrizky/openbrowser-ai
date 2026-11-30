@@ -45,9 +45,9 @@ def test_comparison_page_has_current_sections_only():
     assert _sections(_page('comparison.mdx')) == [
         '1. Benchmark index',
         '2. How to read this page',
-        '3. Current interactive lanes, 2026-11-27',
+        '3. Current interactive lanes, 2026-11-30',
         '4. OpenBrowser no-browser memory, 2026-11-26',
-        '5. Other native local lanes, 2026-11-24',
+        '5. Configured scraping and local reference lanes',
         '6. Why OpenBrowser is faster and more efficient',
         '7. How to choose a surface',
         '8. What these lanes show',
@@ -96,8 +96,8 @@ def test_benchmark_readmes_have_current_sections_only():
     scraping = (ROOT / 'benchmarks' / 'scraping' / 'README.md').read_text()
     assert _sections(interactive) == [
         '1. How to read these numbers',
-        '2. Current results, 2026-11-27, rotated N=5',
-        '3. Interactive resource lane, 2026-11-27',
+        '2. Current results, 2026-11-30, rotated, five scored samples',
+        '3. Interactive resource lane, 2026-11-30',
         '4. Arms',
         '5. Tasks',
         '6. Fair-run procedure',
@@ -111,7 +111,7 @@ def test_benchmark_readmes_have_current_sections_only():
     ]
     assert _sections(scraping) == [
         '1. How to read these numbers',
-        '2. Current results, 2026-11-26, and reference lanes',
+        '2. Current results, 2026-11-30, and reference lanes',
         '3. Arms',
         '4. Tasks',
         '5. Run',
