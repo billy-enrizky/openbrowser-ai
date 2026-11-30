@@ -1,0 +1,240 @@
+"""Focused tests for the fail-closed native gate in the resource lane."""
+
+from __future__ import annotations
+
+import pytest
+
+from benchmarks.interactive import native_provenance
+from benchmarks.interactive import resource_compare as module
+
+BINARY = "a" * 64
+_MISSING = object()
+OTHER_BINARY = "b" * 64
+PROGRAM = [{"op": "navigate", "url": "/download"}, {"op": "click", "selector": "#download-report"}]
+
+
+def make_receipt(
+    *,
+    binary: str = BINARY,
+    program: list | None = None,
+    native: bool = True,
+    fallback: str | None = None,
+    program_sha: str | None = None,
+) -> dict:
+    action_program = program
+    if native:
+        action_program = PROGRAM if program is None else program
+        digest = native_provenance.canonical_program_sha256(action_program) if program_sha is None else program_sha
+    else:
+        action_program = None
+        digest = None
+    return {
+        "schema": "openbrowser-native-runtime-receipt-v1",
+        "binary_sha256": binary,
+        "recognizer_version": "native-m1",
+        "action_program": action_program,
+        "action_program_sha256": digest,
+        "native_executed": native,
+        "fallback_reason": fallback,
+    }
+
+
+def make_row(
+    *,
+    arm: str = "openbrowser-fast",
+    task: str = "download",
+    sample: int = 0,
+    receipt: object = _MISSING,
+    reported: dict | None = None,
+) -> dict:
+    row = {
+        "task": task,
+        "arm": arm,
+        "sample": sample,
+        "ok": True,
+        "resource_ok": True,
+        "reported": dict(reported or {}),
+    }
+    if receipt is not _MISSING:
+        row["reported"]["_native_runtime"] = receipt
+    return row
+
+
+def test_parse_native_cells_accepts_arm_task_and_deduplicates() -> None:
+    assert module.parse_native_cells(None) == []
+    assert module.parse_native_cells("") == []
+    assert module.parse_native_cells("openbrowser-fast:download") == [("openbrowser-fast", "download")]
+    assert module.parse_native_cells("a:t, b:u, a:t") == [("a", "t"), ("b", "u")]
+
+
+@pytest.mark.parametrize("value", ["openbrowser-fast", "openbrowser-fast:", ":download", ","])
+def test_parse_native_cells_rejects_malformed_values(value: str) -> None:
+    with pytest.raises(ValueError):
+        module.parse_native_cells(value)
+
+
+def test_undeclared_lane_attaches_no_native_state() -> None:
+    row = make_row()
+    gate = module.apply_native_gate([row], [])
+    assert gate == {"declared": False, "verified": True, "cells": [], "rows": 0, "failures": []}
+    assert "native_required" not in row
+    assert "native_runtime" not in row
+
+
+def test_valid_receipt_attaches_provenance_and_verifies() -> None:
+    row = make_row(receipt=make_receipt())
+    gate = module.apply_native_gate([row], [("openbrowser-fast", "download")], expected_binary_sha256=BINARY)
+    assert gate["verified"] is True
+    assert gate["rows"] == 1
+    assert gate["binary_sha256"] == BINARY
+    assert gate["program_sha256s"] == [native_provenance.canonical_program_sha256(PROGRAM)]
+    assert row["native_required"] is True
+    assert row["native_verified"] is True
+    assert row["native_runtime"]["native_executed"] is True
+
+
+def test_missing_receipt_fails_closed() -> None:
+    row = make_row()
+    gate = module.apply_native_gate([row], [("openbrowser-fast", "download")], expected_binary_sha256=BINARY)
+    assert gate["verified"] is False
+    assert row["native_verified"] is False
+    assert "missing _native_runtime receipt" in row["native_error"]
+    assert gate["failures"][0]["task"] == "download"
+
+
+def test_python_fallback_receipt_fails_closed() -> None:
+    row = make_row(receipt=make_receipt(native=False, fallback="unrecognized_program"))
+    gate = module.apply_native_gate([row], [("openbrowser-fast", "download")])
+    assert gate["verified"] is False
+    assert row["native_verified"] is False
+    assert "fallback" in row["native_error"]
+
+
+def test_binary_hash_must_match_the_bound_entry() -> None:
+    row = make_row(receipt=make_receipt(binary=OTHER_BINARY))
+    gate = module.apply_native_gate([row], [("openbrowser-fast", "download")], expected_binary_sha256=BINARY)
+    assert gate["verified"] is False
+    assert "binary_sha256" in row["native_error"]
+
+
+def test_program_hash_pin_is_enforced() -> None:
+    row = make_row(receipt=make_receipt())
+    gate = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "download")],
+        expected_program_sha256="c" * 64,
+    )
+    assert gate["verified"] is False
+    assert "action program hash" in row["native_error"]
+
+
+def test_rows_must_share_one_binary_hash() -> None:
+    rows = [
+        make_row(sample=0, receipt=make_receipt(binary=BINARY)),
+        make_row(sample=1, receipt=make_receipt(binary=OTHER_BINARY)),
+    ]
+    gate = module.apply_native_gate(rows, [("openbrowser-fast", "download")])
+    assert gate["verified"] is False
+    assert gate["binary_sha256"] is None
+    assert any("multiple binary hashes" in failure["error"] for failure in gate["failures"])
+
+
+def test_declared_cell_must_produce_rows() -> None:
+    gate = module.apply_native_gate([make_row(arm="browser-use")], [("openbrowser-fast", "download")])
+    assert gate["verified"] is False
+    assert any("no rows" in failure["error"] for failure in gate["failures"])
+
+
+def test_rows_outside_declared_cells_stay_python() -> None:
+    native = make_row(receipt=make_receipt())
+    python = make_row(arm="openbrowser-fast", task="tabs")
+    gate = module.apply_native_gate([native, python], [("openbrowser-fast", "download")])
+    assert gate["verified"] is True
+    assert python["native_required"] is False
+    assert python["native_verified"] is None
+    assert "native_runtime" not in python
+
+
+def test_summary_excludes_rows_that_failed_the_native_gate() -> None:
+    good = make_row(sample=0, receipt=make_receipt())
+    bad = make_row(sample=1)
+    module.apply_native_gate([good, bad], [("openbrowser-fast", "download")])
+    good["resources"] = {"peak_child_tree_rss_bytes": 10, "observed_child_cpu_seconds": 1.0}
+    bad["resources"] = {"peak_child_tree_rss_bytes": 999, "observed_child_cpu_seconds": 99.0}
+    summary = module.summarize_resources([good, bad], provenance_verified=True)[0]
+    assert summary["resource_eligible"] == 1
+    rss = summary["metrics"]["peak_child_tree_rss_bytes"]
+    assert rss["median"] == 10
+
+
+def _run_lane_harness(monkeypatch, tmp_path, samples: list[dict]):
+    metadata = {"source_commit": "abc", "source_digest": "def"}
+    monkeypatch.setattr(module, "source_manifest", lambda: metadata)
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": BINARY},
+    )
+    rows = iter(samples)
+
+    def run_sample(task, arm, sample, **kwargs):
+        record = next(rows)
+        record.update(
+            {
+                "resources": {},
+                "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+                "worker_timed_out": False,
+            }
+        )
+        return record
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    return module
+
+
+def test_run_lane_passes_native_gate_into_terminal_and_gate_out(monkeypatch, tmp_path) -> None:
+    module = _run_lane_harness(monkeypatch, tmp_path, [make_row(receipt=make_receipt())])
+    gate_out: dict = {}
+    output = tmp_path / "results.jsonl"
+    module.run_lane(
+        ["openbrowser-fast"],
+        ["download"],
+        1,
+        output,
+        workdir=tmp_path / "runs",
+        interval=0.02,
+        worker_timeout=10,
+        native_cells=[("openbrowser-fast", "download")],
+        gate_out=gate_out,
+    )
+    terminal = [line for line in output.read_text().splitlines()]
+    end = next(__import__("json").loads(line) for line in terminal if '"record_type": "end"' in line)
+    assert end["native_gate"]["verified"] is True
+    assert end["native_gate"]["expected_binary_sha256"] == BINARY
+    assert gate_out["verified"] is True
+    assert end["valid"] is True
+
+
+def test_run_lane_without_native_binding_fails_closed(monkeypatch, tmp_path) -> None:
+    module = _run_lane_harness(monkeypatch, tmp_path, [make_row(receipt=make_receipt())])
+    monkeypatch.setattr(module, "binding_snapshot", lambda arms: {"verified": False, "reason": "entry_not_configured"})
+    gate_out: dict = {}
+    output = tmp_path / "results.jsonl"
+    module.run_lane(
+        ["openbrowser-fast"],
+        ["download"],
+        1,
+        output,
+        workdir=tmp_path / "runs",
+        interval=0.02,
+        worker_timeout=10,
+        native_cells=[("openbrowser-fast", "download")],
+        gate_out=gate_out,
+    )
+    end = next(
+        __import__("json").loads(line) for line in output.read_text().splitlines() if '"record_type": "end"' in line
+    )
+    assert end["native_gate"]["verified"] is False
+    assert end["valid"] is False
+    assert gate_out["verified"] is False

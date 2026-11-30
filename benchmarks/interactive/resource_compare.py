@@ -1621,7 +1621,11 @@ def summarize_resources(records: list[dict], *, provenance_verified: bool = Fals
     result = []
     for (task, arm), items in sorted(groups.items()):
         correct = [item for item in items if item["ok"]]
-        eligible = [item for item in correct if item.get("resource_ok", True) and provenance_verified]
+        eligible = [
+            item
+            for item in correct
+            if item.get("resource_ok", True) and provenance_verified and item.get("native_verified") is not False
+        ]
         metrics = {}
         for name in METRICS:
             values = [item.get("resources", {}).get(name) for item in eligible]
@@ -1940,6 +1944,101 @@ def run_sample(task: str, arm: str, sample: int, *, workdir: Path, interval: flo
         return record
 
 
+def parse_native_cells(values: str | None) -> list[tuple[str, str]]:
+    """Parse a comma-separated arm:task list into native-declared cells."""
+    if not values:
+        return []
+    cells: list[tuple[str, str]] = []
+    for item in values.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if ":" not in item:
+            raise ValueError(f"native cell must be arm:task, got {item!r}")
+        arm, task = (part.strip() for part in item.split(":", 1))
+        if not arm or not task:
+            raise ValueError(f"native cell must be arm:task, got {item!r}")
+        cell = (arm, task)
+        if cell not in cells:
+            cells.append(cell)
+    if not cells:
+        raise ValueError(f"native cells contained no arm:task entries: {values!r}")
+    return cells
+
+
+def apply_native_gate(
+    records: list[dict],
+    native_cells: list[tuple[str, str]],
+    *,
+    expected_binary_sha256: str | None = None,
+    expected_program_sha256: str | None = None,
+) -> dict:
+    """Fail closed when a native-declared cell lacks a valid native receipt.
+
+    Rows outside the declared cells stay Python and keep no native claim. Every row inside a
+    declared cell must carry a valid receipt proving native execution, bound to one installed
+    binary hash, before the cell can support a native claim.
+    """
+    from .native_provenance import NativeProvenanceError, attach_receipt
+
+    declared = list(dict.fromkeys(native_cells))
+    if not declared:
+        return {"declared": False, "verified": True, "cells": [], "rows": 0, "failures": []}
+    targets = set(declared)
+    failures: list[dict] = []
+    binary_hashes: set[str] = set()
+    program_hashes: set[str] = set()
+    rows = 0
+    for record in records:
+        required = (record.get("arm"), record.get("task")) in targets
+        record["native_required"] = required
+        if not required:
+            record["native_verified"] = None
+            continue
+        rows += 1
+        reported = record.get("reported")
+        receipt = reported.get("_native_runtime") if isinstance(reported, dict) else None
+        try:
+            if not isinstance(receipt, dict):
+                raise NativeProvenanceError("missing _native_runtime receipt")
+            attach_receipt(record, receipt, declared_native=True)
+            provenance = record["native_runtime"]
+            if expected_binary_sha256 is not None and provenance["binary_sha256"] != expected_binary_sha256:
+                raise NativeProvenanceError("receipt binary_sha256 does not match the bound installed entry")
+            if expected_program_sha256 is not None and provenance["action_program_sha256"] != expected_program_sha256:
+                raise NativeProvenanceError("action program hash does not match the pinned program")
+            binary_hashes.add(provenance["binary_sha256"])
+            program_hashes.add(provenance["action_program_sha256"])
+            record["native_verified"] = True
+        except NativeProvenanceError as error:
+            record["native_verified"] = False
+            record["native_error"] = str(error)
+            failures.append(
+                {
+                    "task": record.get("task"),
+                    "arm": record.get("arm"),
+                    "sample": record.get("sample"),
+                    "error": str(error),
+                }
+            )
+    for arm, task in declared:
+        if not any(record.get("arm") == arm and record.get("task") == task for record in records):
+            failures.append({"task": task, "arm": arm, "error": "native cell produced no rows"})
+    if len(binary_hashes) > 1:
+        failures.append({"error": "native rows span multiple binary hashes"})
+    return {
+        "declared": True,
+        "verified": bool(rows) and not failures,
+        "cells": [f"{arm}:{task}" for arm, task in declared],
+        "rows": rows,
+        "failures": failures[:64],
+        "binary_sha256": next(iter(binary_hashes)) if len(binary_hashes) == 1 else None,
+        "program_sha256s": sorted(program_hashes),
+        "expected_binary_sha256": expected_binary_sha256,
+        "expected_program_sha256": expected_program_sha256,
+    }
+
+
 def run_lane(
     arms: list[str],
     tasks: list[str],
@@ -1949,6 +2048,9 @@ def run_lane(
     workdir: Path,
     interval: float,
     worker_timeout: float,
+    native_cells: list[tuple[str, str]] | None = None,
+    native_program_sha256: str | None = None,
+    gate_out: dict | None = None,
 ) -> list[dict]:
     records = []
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -1968,6 +2070,8 @@ def run_lane(
             "interval_seconds": interval,
             "worker_timeout_seconds": worker_timeout,
             "arm_versions": arm_versions(arms),
+            "native_cells": [f"{arm}:{task}" for arm, task in (native_cells or [])],
+            "native_program_sha256": native_program_sha256,
         }
         handle.write(json.dumps(metadata) + "\n")
         handle.flush()
@@ -2021,6 +2125,18 @@ def run_lane(
         )
         for record in records:
             record["provenance_verified"] = verified
+        expected_binary = before_binding.get("entry_sha256") if before_binding.get("verified") else None
+        native_gate = apply_native_gate(
+            records,
+            native_cells or [],
+            expected_binary_sha256=expected_binary,
+            expected_program_sha256=native_program_sha256,
+        )
+        if native_cells and not expected_binary:
+            native_gate["verified"] = False
+            native_gate["failures"].append({"error": "native lane has no verified installed-entry binding"})
+        if gate_out is not None:
+            gate_out.update(native_gate)
         cleanup_verified = bool(records) and all(
             isinstance(item.get("cleanup"), dict)
             and item["cleanup"].get("verified") is True
@@ -2035,6 +2151,7 @@ def run_lane(
             and len(records) == expected_observations
             and cleanup_verified
             and verified
+            and native_gate["verified"]
             and all(
                 item["ok"] and item.get("resource_ok", False) and item.get("provenance_verified", False)
                 for item in records
@@ -2051,6 +2168,7 @@ def run_lane(
             "binding_unchanged": binding_unchanged,
             "binding_after": after_binding,
             "cleanup_verified": cleanup_verified,
+            "native_gate": native_gate,
             "fixture_errors": [],
             "valid": valid,
             "terminal": True,
@@ -2072,6 +2190,14 @@ def main() -> int:
     parser.add_argument("--worker-timeout", type=float, default=180)
     parser.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--native-cells",
+        help="Comma-separated arm:task cells that must carry a valid native receipt",
+    )
+    parser.add_argument(
+        "--native-program-sha256",
+        help="Pin the canonical action program hash for every native row",
+    )
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--task", help=argparse.SUPPRESS)
     parser.add_argument("--arm", help=argparse.SUPPRESS)
@@ -2094,7 +2220,12 @@ def main() -> int:
         parser.error("Provide --output, positive samples, and finite positive interval and worker-timeout")
     if any(arm.startswith("openbrowser") for arm in args.arms) and not os.environ.get("OPENBROWSER_BIN"):
         parser.error("Set OPENBROWSER_BIN to the exact build under test")
+    try:
+        native_cells = parse_native_cells(args.native_cells)
+    except ValueError as error:
+        parser.error(str(error))
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    native_gate: dict = {}
     records = run_lane(
         args.arms,
         args.tasks,
@@ -2103,13 +2234,22 @@ def main() -> int:
         workdir=args.workdir,
         interval=args.interval,
         worker_timeout=args.worker_timeout,
+        native_cells=native_cells,
+        native_program_sha256=args.native_program_sha256,
+        gate_out=native_gate,
     )
     with args.output.with_suffix(".summary.json").open("x") as handle:
         verified = bool(records) and all(item.get("provenance_verified", False) for item in records)
         json.dump(summarize_resources(records, provenance_verified=verified), handle, indent=2)
         handle.write("\n")
+    if native_gate.get("declared"):
+        gate_path = args.output.with_suffix(".native.json")
+        with gate_path.open("x") as handle:
+            json.dump(native_gate, handle, indent=2, sort_keys=True)
+            handle.write("\n")
     return int(
         not records
+        or not native_gate.get("verified", True)
         or any(
             not item["ok"] or not item.get("resource_ok", False) or not item.get("provenance_verified", False)
             for item in records
