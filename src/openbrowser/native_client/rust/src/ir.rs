@@ -147,6 +147,16 @@ pub fn recognize_program(code: &str) -> Result<NativeProgram, String> {
         }
         referenced.extend(next);
     }
+    for statement in &body {
+        validate_call_names_stmt(statement, &defined)?;
+    }
+    for def in &defs {
+        if reachable.contains(def.name()) {
+            for statement in def.body() {
+                validate_call_names_stmt(statement, &defined)?;
+            }
+        }
+    }
 
     let mut ir_imports = Vec::new();
     for (module, alias) in &imports {
@@ -175,6 +185,174 @@ pub fn recognize_program(code: &str) -> Result<NativeProgram, String> {
         ir,
         sha256,
     })
+}
+
+fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
+    const BUILTINS: &[&str] = &[
+        "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool",
+    ];
+    const HELPERS: &[&str] = &[
+        "navigate",
+        "click_selector",
+        "fill_selector",
+        "wait_for_selector",
+        "evaluate",
+        "send_keys",
+        "get_tabs",
+        "switch",
+        "close",
+        "click_selector_and_wait_for_new_tab",
+        "wait_for_download",
+    ];
+    HELPERS.contains(&name)
+        || BUILTINS.contains(&name)
+        || is_exception_class(name)
+        || defined.contains(name)
+}
+
+fn validate_call_names_stmt(statement: &Stmt, defined: &HashSet<String>) -> Result<(), String> {
+    match statement {
+        Stmt::Assign(node) => {
+            validate_call_names_target(&node.targets[0], defined)?;
+            validate_call_names_expr(&node.value, defined)
+        }
+        Stmt::AugAssign(node) => {
+            validate_call_names_expr(&node.target, defined)?;
+            validate_call_names_expr(&node.value, defined)
+        }
+        Stmt::Expr(node) => validate_call_names_expr(&node.value, defined),
+        Stmt::If(node) => {
+            validate_call_names_expr(&node.test, defined)?;
+            for item in node.body.iter().chain(node.orelse.iter()) {
+                validate_call_names_stmt(item, defined)?;
+            }
+            Ok(())
+        }
+        Stmt::While(node) => {
+            validate_call_names_expr(&node.test, defined)?;
+            for item in &node.body {
+                validate_call_names_stmt(item, defined)?;
+            }
+            Ok(())
+        }
+        Stmt::For(node) => {
+            validate_call_names_expr(&node.iter, defined)?;
+            for item in &node.body {
+                validate_call_names_stmt(item, defined)?;
+            }
+            Ok(())
+        }
+        Stmt::Try(node) => {
+            for item in node.body.iter().chain(node.finalbody.iter()) {
+                validate_call_names_stmt(item, defined)?;
+            }
+            for handler in &node.handlers {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                for item in &handler.body {
+                    validate_call_names_stmt(item, defined)?;
+                }
+            }
+            Ok(())
+        }
+        Stmt::Raise(node) => match &node.exc {
+            Some(expression) => validate_call_names_expr(expression, defined),
+            None => Ok(()),
+        },
+        Stmt::Return(node) => match &node.value {
+            Some(expression) => validate_call_names_expr(expression, defined),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+fn validate_call_names_target(target: &Expr, defined: &HashSet<String>) -> Result<(), String> {
+    match target {
+        Expr::Tuple(node) => {
+            for element in &node.elts {
+                validate_call_names_target(element, defined)?;
+            }
+            Ok(())
+        }
+        other => validate_call_names_expr(other, defined),
+    }
+}
+
+fn validate_call_names_expr(expression: &Expr, defined: &HashSet<String>) -> Result<(), String> {
+    match expression {
+        Expr::Call(node) => {
+            if let Expr::Name(name) = node.func.as_ref() {
+                if !known_call_name(name.id.as_str(), defined) {
+                    return Err(format!("unsupported call: {}", name.id.as_str()));
+                }
+            }
+            validate_call_names_expr(&node.func, defined)?;
+            for argument in &node.args {
+                validate_call_names_expr(argument, defined)?;
+            }
+            for keyword in &node.keywords {
+                validate_call_names_expr(&keyword.value, defined)?;
+            }
+            Ok(())
+        }
+        Expr::List(node) => {
+            for element in &node.elts {
+                validate_call_names_expr(element, defined)?;
+            }
+            Ok(())
+        }
+        Expr::Tuple(node) => {
+            for element in &node.elts {
+                validate_call_names_expr(element, defined)?;
+            }
+            Ok(())
+        }
+        Expr::Dict(node) => {
+            for key in node.keys.iter().flatten() {
+                validate_call_names_expr(key, defined)?;
+            }
+            for value in &node.values {
+                validate_call_names_expr(value, defined)?;
+            }
+            Ok(())
+        }
+        Expr::Subscript(node) => {
+            validate_call_names_expr(&node.value, defined)?;
+            validate_call_names_expr(&node.slice, defined)
+        }
+        Expr::Attribute(node) => validate_call_names_expr(&node.value, defined),
+        Expr::Await(node) => validate_call_names_expr(&node.value, defined),
+        Expr::UnaryOp(node) => validate_call_names_expr(&node.operand, defined),
+        Expr::BoolOp(node) => {
+            for value in &node.values {
+                validate_call_names_expr(value, defined)?;
+            }
+            Ok(())
+        }
+        Expr::Compare(node) => {
+            validate_call_names_expr(&node.left, defined)?;
+            for comparator in &node.comparators {
+                validate_call_names_expr(comparator, defined)?;
+            }
+            Ok(())
+        }
+        Expr::BinOp(node) => {
+            validate_call_names_expr(&node.left, defined)?;
+            validate_call_names_expr(&node.right, defined)
+        }
+        Expr::IfExp(node) => {
+            validate_call_names_expr(&node.test, defined)?;
+            validate_call_names_expr(&node.body, defined)?;
+            validate_call_names_expr(&node.orelse, defined)
+        }
+        Expr::ListComp(node) => validate_call_names_expr(&node.elt, defined),
+        Expr::GeneratorExp(node) => validate_call_names_expr(&node.elt, defined),
+        Expr::DictComp(node) => {
+            validate_call_names_expr(&node.key, defined)?;
+            validate_call_names_expr(&node.value, defined)
+        }
+        _ => Ok(()),
+    }
 }
 
 fn validate_print_rule(body: &[&Stmt]) -> Result<(), String> {
@@ -434,7 +612,17 @@ fn serialize_expr(expression: &Expr) -> Result<Value, String> {
                 }
                 Ok(json!({"kind": "const", "value": value}))
             }
-            Constant::Str(value) => Ok(json!({"kind": "const", "value": value})),
+            Constant::Str(value) => {
+                if value
+                    .chars()
+                    .any(|ch| !ch.is_ascii() || (ch as u32) < 0x20 || ch as u32 == 0x7f)
+                {
+                    return Err(
+                        "string literals must be printable ASCII in the native subset".to_string(),
+                    );
+                }
+                Ok(json!({"kind": "const", "value": value}))
+            }
             _ => Err("unsupported constant literal".to_string()),
         },
         Expr::Name(node) => Ok(json!({"kind": "name", "id": node.id.as_str()})),

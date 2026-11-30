@@ -8,5 +8,4 @@ pub mod helper_bridge;
 pub mod interp;
 pub mod ir;
 pub mod program;
-pub mod recognize;
 pub mod service;

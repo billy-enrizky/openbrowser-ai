@@ -29,8 +29,7 @@ extern "C" {
     fn setsid() -> i32;
 }
 
-pub const RECEIPT_SCHEMA: &str = "openbrowser-native-runtime-receipt-v1";
-pub const RECOGNIZER_VERSION: &str = "native-download-v1";
+pub const RECEIPT_SCHEMA: &str = "openbrowser-native-runtime-receipt-v2";
 pub const SPEC_SCHEMA: &str = "openbrowser-native-spec-v1";
 pub const MARKER_SCHEMA: &str = "openbrowser-native-service-v1";
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
@@ -47,7 +46,10 @@ pub struct LaunchSpec {
     pub cwd: String,
     pub engine_pin: BTreeMap<String, String>,
     pub ownership_marker: String,
-    pub blank_page: bool,
+    #[serde(default)]
+    pub blank_page: Option<bool>,
+    #[serde(default)]
+    pub blank_page_policy: Option<String>,
     pub spec_sha256: String,
 }
 
@@ -161,10 +163,29 @@ impl LaunchSpec {
             }
             None => return Err("argv must include --user-data-dir".to_string()),
         }
-        if self.blank_page && positional > 0 {
-            return Err("argv must not carry a positional URL when blank_page is true".to_string());
+        if self.blank_page.is_some() && self.blank_page_policy.is_some() {
+            return Err("blank_page and blank_page_policy are mutually exclusive".to_string());
+        }
+        let policy = self.policy();
+        if !matches!(policy.as_str(), "pristine" | "always" | "never") {
+            return Err(format!("unsupported blank_page_policy: {policy}"));
+        }
+        if policy != "never" && positional > 0 {
+            return Err(format!(
+                "argv must not carry a positional URL when blank_page_policy is {policy}"
+            ));
         }
         Ok(())
+    }
+
+    pub fn policy(&self) -> String {
+        match &self.blank_page_policy {
+            Some(policy) => policy.clone(),
+            None => match self.blank_page {
+                Some(true) => "pristine".to_string(),
+                _ => "never".to_string(),
+            },
+        }
     }
 
     pub fn marker_file(&self, socket: &Path) -> PathBuf {
@@ -331,6 +352,7 @@ pub struct ProfileLease {
     instance_id: String,
     metadata_path: PathBuf,
     handle: Option<std::fs::File>,
+    pristine: bool,
 }
 
 impl ProfileLease {
@@ -415,9 +437,14 @@ impl ProfileLease {
             instance_id,
             metadata_path,
             handle: Some(handle),
+            pristine,
         };
         lease.write_metadata(None, pristine)?;
         Ok(lease)
+    }
+
+    pub fn is_pristine(&self) -> bool {
+        self.pristine
     }
 
     fn write_metadata(&self, browser: Option<Value>, pristine: bool) -> Result<(), String> {
@@ -559,6 +586,14 @@ pub struct Browser {
     target_id: String,
     lease: Option<ProfileLease>,
     download_events: Arc<Mutex<Vec<Value>>>,
+    argv_sha256: String,
+    argv_template_sha256: String,
+    blank_page_policy: String,
+    blank_page_appended: bool,
+    profile_pristine: bool,
+    pid: Option<u32>,
+    start_time: Option<f64>,
+    executable_sha256: String,
 }
 
 impl Browser {
@@ -575,12 +610,21 @@ impl Browser {
         let cmd_fd = cmd_rx.as_raw_fd();
         let resp_fd = resp_tx.as_raw_fd();
 
+        let profile_pristine = lease.is_pristine();
+        let blank_page_policy = spec.policy();
+        let blank_page_appended = match blank_page_policy.as_str() {
+            "always" => true,
+            "never" => false,
+            _ => profile_pristine,
+        };
         let mut args = spec.argv.clone();
         args.push(spec.ownership_marker.clone());
-        if spec.blank_page {
+        if blank_page_appended {
             args.push("about:blank".to_string());
         }
         args.push("--remote-debugging-pipe".to_string());
+        let (argv_sha256, argv_template_sha256) = argv_hashes(&args);
+        let executable_sha256 = executable_sha256(&spec.chrome_executable, &spec.config_dir);
         let log_path = Path::new(&spec.config_dir).join("native-chrome.log");
         let _ = std::fs::create_dir_all(&spec.config_dir);
         let log =
@@ -721,6 +765,8 @@ impl Browser {
             events,
         };
         let (target_id, session) = attach_page(&cdp).await?;
+        let pid = child.id();
+        let start_time = pid.and_then(|pid| process_start_time(pid as i32));
         let browser = Browser {
             spec: spec.clone(),
             cdp,
@@ -729,6 +775,14 @@ impl Browser {
             target_id,
             lease: Some(lease),
             download_events,
+            argv_sha256,
+            argv_template_sha256,
+            blank_page_policy,
+            blank_page_appended,
+            profile_pristine,
+            pid,
+            start_time,
+            executable_sha256,
         };
         browser
             .cdp
@@ -2359,44 +2413,176 @@ pub fn binary_sha256() -> String {
     }
 }
 
-pub fn receipt(actions: &[Action], spec_sha256: &str) -> Value {
-    let program = serde_json::to_value(actions).unwrap_or(Value::Null);
+pub fn native_receipt(
+    program_sha256: &str,
+    program_template_sha256: &str,
+    recognizer_version: &str,
+    browser: &Browser,
+) -> Value {
     json!({
         "schema": RECEIPT_SCHEMA,
+        "recognizer_version": recognizer_version,
+        "program_sha256": program_sha256,
+        "program_template_sha256": program_template_sha256,
         "binary_sha256": binary_sha256(),
-        "recognizer_version": RECOGNIZER_VERSION,
-        "action_program": program,
-        "action_program_sha256": canonical_sha256(&program),
-        "spec_sha256": spec_sha256,
+        "spec_sha256": browser.spec.spec_sha256,
         "native_executed": true,
         "fallback_reason": null,
+        "effective_launch": {
+            "argv_sha256": browser.argv_sha256,
+            "argv_template_sha256": browser.argv_template_sha256,
+            "blank_page_policy": browser.blank_page_policy,
+            "blank_page_appended": browser.blank_page_appended,
+            "profile_pristine": browser.profile_pristine,
+        },
+        "browser": {
+            "pid": browser.pid,
+            "start_time": browser.start_time,
+            "executable_sha256": browser.executable_sha256,
+            "transport": "pipe",
+        },
     })
 }
 
-pub fn attach_receipt(mut result: Value, actions: &[Action], spec_sha256: &str) -> Value {
+pub fn attach_native_receipt(
+    mut result: Value,
+    program_sha256: &str,
+    program_template_sha256: &str,
+    recognizer_version: &str,
+    browser: &Browser,
+) -> Value {
     if let Some(map) = result.as_object_mut() {
-        map.insert("_native_runtime".to_string(), receipt(actions, spec_sha256));
+        map.insert(
+            "_native_runtime".to_string(),
+            native_receipt(
+                program_sha256,
+                program_template_sha256,
+                recognizer_version,
+                browser,
+            ),
+        );
     }
     result
+}
+
+pub fn argv_hashes(args: &[String]) -> (String, String) {
+    let raw = canonical_sha256(&Value::Array(
+        args.iter().cloned().map(Value::String).collect(),
+    ));
+    let template_args: Vec<Value> = args
+        .iter()
+        .map(|argument| {
+            let value = if argument.starts_with("--user-data-dir=") {
+                "--user-data-dir=<profile>".to_string()
+            } else if argument.starts_with("--openbrowser-instance-id=") {
+                "--openbrowser-instance-id=<instance>".to_string()
+            } else {
+                argument.clone()
+            };
+            Value::String(value)
+        })
+        .collect();
+    let template = canonical_sha256(&Value::Array(template_args));
+    (raw, template)
+}
+
+fn executable_sha256(path: &str, config_dir: &str) -> String {
+    use std::time::SystemTime;
+    let metadata = std::fs::metadata(path);
+    let size = metadata.as_ref().map(|item| item.len()).unwrap_or(0);
+    let mtime = metadata
+        .and_then(|item| item.modified())
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let cache_path = Path::new(config_dir).join("native-executable-sha256.json");
+    if let Ok(text) = std::fs::read_to_string(&cache_path) {
+        if let Ok(cache) = serde_json::from_str::<Value>(&text) {
+            let cached_path = cache.get("path").and_then(|item| item.as_str());
+            let cached_size = cache.get("size").and_then(|item| item.as_u64());
+            let cached_mtime = cache.get("mtime").and_then(|item| item.as_u64());
+            let cached_sha = cache.get("sha256").and_then(|item| item.as_str());
+            if cached_path == Some(path) && cached_size == Some(size) && cached_mtime == Some(mtime)
+            {
+                if let Some(sha) = cached_sha {
+                    return sha.to_string();
+                }
+            }
+        }
+    }
+    let sha = match std::fs::read(path) {
+        Ok(bytes) => hex::encode(Sha256::digest(&bytes)),
+        Err(_) => String::new(),
+    };
+    let _ = std::fs::create_dir_all(config_dir);
+    let cache = json!({"path": path, "size": size, "mtime": mtime, "sha256": sha});
+    let _ = std::fs::write(&cache_path, cache.to_string());
+    sha
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canonical::canonical_json;
 
     #[test]
-    fn receipt_hash_matches_python_canonical_form() {
-        let actions = vec![Action::Navigate {
-            url: "http://example.test/x".to_string(),
-        }];
-        let value = serde_json::to_value(&actions).unwrap();
-        let canonical = canonical_json(&value);
-        assert_eq!(
-            canonical,
-            r#"[{"op":"navigate","url":"http://example.test/x"}]"#
+    fn argv_template_is_stable_and_raw_is_not() {
+        let first = vec![
+            "--headless".to_string(),
+            "--user-data-dir=/tmp/run-a/profile".to_string(),
+            "--openbrowser-instance-id=aaaa1111".to_string(),
+            "--remote-debugging-pipe".to_string(),
+        ];
+        let second = vec![
+            "--headless".to_string(),
+            "--user-data-dir=/tmp/run-b/profile".to_string(),
+            "--openbrowser-instance-id=bbbb2222".to_string(),
+            "--remote-debugging-pipe".to_string(),
+        ];
+        let (raw_a, template_a) = argv_hashes(&first);
+        let (raw_b, template_b) = argv_hashes(&second);
+        assert_ne!(raw_a, raw_b);
+        assert_eq!(template_a, template_b);
+        assert_eq!(template_a.len(), 64);
+    }
+
+    #[test]
+    fn legacy_blank_page_maps_true_to_pristine() {
+        let mut spec = minimal_spec();
+        spec.blank_page = Some(true);
+        assert_eq!(spec.policy(), "pristine");
+        spec.blank_page = Some(false);
+        assert_eq!(spec.policy(), "never");
+        spec.blank_page = None;
+        spec.blank_page_policy = Some("always".to_string());
+        assert_eq!(spec.policy(), "always");
+        spec.blank_page = Some(true);
+        assert!(
+            spec.validate().is_err(),
+            "legacy and policy conflict must reject"
         );
-        assert_eq!(canonical_sha256(&value).len(), 64);
+    }
+
+    fn minimal_spec() -> LaunchSpec {
+        LaunchSpec {
+            schema: SPEC_SCHEMA.to_string(),
+            chrome_executable: "/bin/true".to_string(),
+            argv: vec![
+                "--user-data-dir=/tmp/profile".to_string(),
+                "--use-mock-keychain".to_string(),
+            ],
+            profile_dir: "/tmp/profile".to_string(),
+            downloads_dir: "/tmp/downloads".to_string(),
+            config_dir: "/tmp/config".to_string(),
+            cwd: "/tmp".to_string(),
+            engine_pin: [("CHROME_BIN".to_string(), "/bin/true".to_string())]
+                .into_iter()
+                .collect(),
+            ownership_marker: "--openbrowser-instance-id=12345678".to_string(),
+            blank_page: None,
+            blank_page_policy: None,
+            spec_sha256: "0".repeat(64),
+        }
     }
 
     #[test]
