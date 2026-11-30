@@ -1307,7 +1307,7 @@ class BrowserSession(BaseModel):
 					target_id=target_id,
 					created_target_id=created_target_id,
 				)
-			await asyncio.sleep(min(0.1, remaining))
+			await asyncio.sleep(min(0.01, remaining))
 		raise FocusTargetError(
 			f'No live session is available for target {target_id[-8:]}.',
 			code=FocusTargetCode.TARGET_MISSING,
@@ -6082,7 +6082,7 @@ class BrowserSession(BaseModel):
 							if elapsed >= max_wait:
 								message = f'Browser CDP endpoint {url} did not respond within {max_wait}s'
 								raise TimeoutError(sanitize_error_detail(message) or message) from None
-							await asyncio.sleep(0.3)
+							await asyncio.sleep(0.05)
 			self._raise_if_connect_admission_closed(start_owned=_start_owned)
 		except asyncio.CancelledError as error:
 			if self._caller_cancellation_requested():
