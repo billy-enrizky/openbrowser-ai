@@ -652,7 +652,7 @@ Section 13.1 reports the current native local baseline. For a local, no-LLM comp
 
 Local deterministic fixtures, no LLM, and interleaved samples with exact oracles. The full method, raw JSONL, and host-load caveats are in [benchmarks/scraping/README.md](benchmarks/scraping/README.md) and [benchmarks/interactive/README.md](benchmarks/interactive/README.md). Build and host are recorded in each raw artifact. The figures below are the latest tracked N=5 interactive lanes and dated scraping cohorts.
 
-These interactive figures describe the configured native workflows. Every browser interface in the 2026-11-30 interactive lanes uses the same pinned Chrome for Testing build, revision 1255, and complete executable bindings. All four 2026-11-30 interactive lanes were recorded sequentially in one frozen cohort on the shipped OpenBrowser wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel, pins `4406be4c`). Read the older scraping reference lanes within their recorded dates and scopes.
+These interactive figures describe the configured native workflows. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row browser identity is recorded where the adapter exposes it: the native OpenBrowser receipts and Playwright rows record the pinned browser, while the agent-browser, browser-use, and Chrome DevTools adapter rows leave a browser version blank or report their package version. All four 2026-11-30 interactive lanes were recorded sequentially in one frozen cohort on the shipped OpenBrowser wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel, pins `4406be4c`). Read the older scraping reference lanes within their recorded dates and scopes.
 
 Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path.
 
@@ -693,9 +693,9 @@ No-browser MCP memory, 2026-11-26. Peak process-tree RSS (MiB) ↓ **Lower is be
 
 [Raw memory data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-11-26-n5.json) and [build provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-11-26-n5.provenance.json). These values describe one local static fixture and the observed MCP process tree.
 
-Warm interactive, five scored samples after one discarded warmup, rotated arm order, seven interfaces listed alphabetically. Latency (ms) ↓ **Lower is better**. Each cell is median / p95.
+Warm interactive, six collected samples per cell with sample 0 discarded and five scored, rotated arm order, seven interfaces listed alphabetically. Latency (ms) ↓ **Lower is better**. Each cell is median / p95.
 
-Warm-session readiness uses the native session workflow with the shipped wheel. Each arm starts once and every task gets a fresh fixture page. All 140 scored observations passed the adapter, exact oracle, keychain, and cleanup checks.
+Warm-session readiness uses the native session workflow with the shipped wheel. Each arm starts once and every task gets a fresh fixture page. All 140 scored observations passed the adapter, exact oracle, and keychain checks. The warm resource lane also has cleanup and provenance terminals; the warm latency lane does not emit a separate cleanup terminal.
 
 | Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -708,7 +708,7 @@ OpenBrowser MCP has the lowest warm p50 and p95 on all four tasks among all seve
 
 [Raw data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.jsonl) and [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.summary.json).
 
-Cold interactive, five scored samples after one discarded warmup, rotated arm order, seven interfaces listed alphabetically. Latency (ms) ↓ **Lower is better**. Each cell is median / p95. The timer measures time to result, and final adapter cleanup runs once outside the timed interval for every arm.
+Cold interactive, six collected samples per cell with sample 0 discarded and five scored, rotated arm order, seven interfaces listed alphabetically. Latency (ms) ↓ **Lower is better**. Each cell is median / p95. The timer measures time to result, and final adapter cleanup runs once outside the timed interval for every arm.
 
 | Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -722,7 +722,7 @@ Across all five other interfaces, both OpenBrowser surfaces win 50 of 50 cold me
 
 [Raw data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.jsonl) and [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.summary.json).
 
-Interactive resource lane, five scored samples per cell: cold 175 scored observations and warm 140 across seven interfaces, after one discarded warmup sample in each lane. Both OpenBrowser surfaces use less median and maximum physical footprint, RSS, and CPU time than all five other interfaces on every cold and warm task, winning 90 of 90 footprint medians, 90 of 90 footprint maximums, 90 of 90 RSS medians, 90 of 90 RSS maximums, 90 of 90 CPU medians, 90 of 90 CPU maximums, and 1,350 of 1,350 resource sample pairs (450 of 450 footprint, 450 of 450 RSS, and 450 of 450 CPU). Every scored cell has five samples, and all observations passed the oracle, keychain, resource, and cleanup checks; no lower-bound row was needed. See [the charted comparison](https://docs.openbrowser.me/comparison).
+Interactive resource lane, five scored samples per cell: cold 175 scored observations and warm 140 across seven interfaces, from six collected samples per cell with sample 0 discarded. Both OpenBrowser surfaces win every per-lane resource cell. Cold: 50 of 50 median and 50 of 50 maximum groups and 250 of 250 pairs for native child footprint, native child-tree RSS, and sampled child CPU. Warm: 40 of 40 median and 40 of 40 maximum groups and 200 of 200 pairs for native child footprint, warm process-tree RSS, and observed task CPU. Combined per metric: 90 of 90 medians, 90 of 90 maxima, and 450 of 450 pairs, 1,350 pairs across the three metrics. Cold RSS and CPU exclude the worker; warm RSS and CPU are full process-tree measurements. Every scored resource row passed its oracle, keychain, resource gate, and cleanup; no row needed a lower-bound exception, and CPU remains a sampled lower bound. See [the charted comparison](https://docs.openbrowser.me/comparison).
 
 ### 13.2. Why OpenBrowser is faster and more efficient
 

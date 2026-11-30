@@ -92,7 +92,7 @@ Raw data and method provenance:
 
 ### 2.3. Timer and cleanup boundary
 
-The timer runs from the start of `arm.run` to its return. Cleanup runs once after that interval in `run_one` for every arm. An earlier harness version also ran cleanup inside `arm.run`, so every arm paid teardown twice and the timed interval included that teardown. The current lane removes the duplicate and keeps one verified cleanup outside the timer.
+The timer runs from the start of `arm.run` to its return. Cleanup runs once after that interval in `run_one` for every arm. An earlier harness version also ran cleanup inside `arm.run`, so every arm paid teardown twice and the timed interval included that teardown. The current lane removes the duplicate and runs cleanup once outside the timer for every arm; the resource lane terminals record the cleanup verification.
 
 This is a harness change. The cold table above is the current measurement. An earlier harness version included teardown in the timed interval; the current lane excludes it.
 
@@ -100,7 +100,7 @@ This is a harness change. The cold table above is the current measurement. An ea
 
 Memory and CPU: **Lower is better** ↓.
 
-The cold lane collects 210 rows, five tasks by seven interfaces by six samples, and scores 175 after discarding sample 0. The warm lane collects 168 and scores 140. Every collected row passed the exact oracle, keychain check, resource gate, and cleanup. The launcher binding and application bytes were unchanged before and after each lane. No lower-bound row was needed.
+The cold lane collects 210 rows, five tasks by seven interfaces by six samples, and scores 175 after discarding sample 0. The warm lane collects 168 and scores 140. Every collected resource row passed the exact oracle, keychain check, resource gate, and cleanup. Latency rows passed the oracle and keychain checks and do not emit a cleanup terminal. The launcher binding and application bytes were unchanged before and after each lane. No row needed a lower-bound exception; CPU remains a sampled lower bound.
 
 Cold native child footprint (MiB) ↓ **Lower is better**.
 
@@ -159,7 +159,7 @@ Warm observed task CPU delta (seconds) ↓ **Lower is better**. This is a sample
 | download | 0.086 | 0.223 | 0.132 | 0.047 | 0.048 | 0.276 | 0.111 |
 | tabs | 0.186 | 0.346 | 0.230 | 0.086 | 0.085 | 0.362 | 0.182 |
 
-Both OpenBrowser surfaces use less median and maximum native child footprint, RSS, and CPU time than all five other interfaces on every cold and warm task: 90 of 90 footprint medians, 90 of 90 footprint maximums, 90 of 90 RSS medians, 90 of 90 RSS maximums, 90 of 90 CPU medians, 90 of 90 CPU maximums, and 1,350 of 1,350 resource sample pairs (450 of 450 footprint, 450 of 450 RSS, and 450 of 450 CPU). No row used a lower bound.
+Both OpenBrowser surfaces win every per-lane resource cell. Cold: 50 of 50 median and 50 of 50 maximum groups and 250 of 250 pairs for native child footprint, native child-tree RSS, and sampled child CPU. Warm: 40 of 40 median and 40 of 40 maximum groups and 200 of 200 pairs for native child footprint, warm process-tree RSS, and observed task CPU. Combined per metric: 90 of 90 medians, 90 of 90 maxima, and 450 of 450 pairs, 1,350 pairs across the three metrics. Cold RSS and CPU exclude the worker; warm RSS and CPU are full process-tree measurements. No row needed a lower-bound exception; CPU remains a sampled lower bound.
 
 CPU charts: [cold](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-cold-cpu.png) and [warm](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-warm-cpu.png). Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-30-n5.jsonl), [cold resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-30-n5.summary.json), [warm resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-30-n5.jsonl), [warm resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-30-n5.summary.json).
 
@@ -169,11 +169,11 @@ Pinned Chrome `159.0.8154.6` exposes `document.modelContext` only with `--enable
 
 ## 4. Arms
 
-These interactive figures describe the configured native workflows. Every browser interface in the 2026-11-30 lanes uses the same pinned Chrome for Testing build, revision 1255, and complete executable bindings.
+These interactive figures describe the configured native workflows. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row browser identity is recorded where the adapter exposes it: the native OpenBrowser receipts and Playwright rows record the pinned browser, while the agent-browser, browser-use, and Chrome DevTools adapter rows leave a browser version blank or report their package version.
 
 Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path.
 
-The harness registers seven interfaces. Native frontend selection and the explicit Python command are described in the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). Each artifact records the installed build used for its observations.
+The harness registers seven interfaces. Native frontend selection and the explicit Python command are described in the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). The frozen provenance sidecar records the shipped wheel, entry hash, and app payload. Cold rows record `binary_version`; warm rows rely on the provenance sidecar and adapter receipts. Browser version is recorded where the adapter exposes it.
 
 | Arm | Native scripted surface | Browser |
 | --- | --- | --- |

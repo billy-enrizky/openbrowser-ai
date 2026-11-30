@@ -2,11 +2,11 @@
 
 ## 1. Scope
 
-Cold: 210 collected rows and 175 scored latency and resource observations. Warm: 168 collected and 140 scored. Each lane collects six samples per task and arm and scores samples 1 through 5 after discarding sample 0. Arms rotate between samples. Chrome for Testing `159.0.8154.6`, revision 1255, is pinned on one machine for all seven interfaces, listed alphabetically above.
+Cold: 210 collected rows and 175 scored latency and resource observations. Warm: 168 collected and 140 scored. Each lane collects six samples per task and arm and scores samples 1 through 5 after discarding sample 0. Arms rotate between samples. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row browser identity is recorded where the adapter exposes it; the native OpenBrowser receipts and Playwright rows record the pinned browser, while three adapter rows do not emit a browser version.
 
-The four lanes ran in one frozen cohort on the shipped wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel, pins `4406be4c`). Every row passed its exact oracle, keychain check, engine check, resource gate, and cleanup; no lower-bound row was needed.
+The four lanes ran in one frozen cohort on the shipped wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel, pins `4406be4c`). Every scored row passed its exact oracle and keychain check. Resource rows additionally passed the resource gate, and their lane terminals record cleanup, provenance, and source binding; the latency lanes do not emit a separate engine or cleanup terminal. No row needed a lower-bound exception; CPU remains a sampled lower bound.
 
-Time, memory, and CPU: lower is better. Native task time excludes external metadata validation and teardown. RSS is sampled peak native child-tree RSS, with the benchmark worker, controller, and fixture server outside the score. Summed RSS can count shared pages more than once. CPU is a sampled lower bound. With five scored samples the harness p95 equals the maximum.
+Time, memory, and CPU: lower is better. Native task time excludes external metadata validation and teardown. Cold RSS is sampled peak native child-tree RSS with the worker outside the score; warm RSS is sampled peak process-tree RSS including the worker. Summed RSS can count shared pages more than once. CPU is a sampled lower bound; cold uses sampled native child CPU and warm uses the observed task process-tree CPU delta. With five scored samples the harness p95 equals the maximum.
 
 | Lane | Median time wins | p95 time wins | Median footprint wins | Median RSS wins | Median CPU wins |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -80,7 +80,7 @@ Median / p95 milliseconds.
 | `download` | 454.0 | 523.7 | 471.5 | 126.6 | 128.5 | 525.6 | 447.0 |
 | `tabs` | 474.8 | 555.4 | 488.8 | 129.5 | 129.9 | 531.5 | 462.8 |
 
-### 3.5. Warm native child-tree RSS (MiB)
+### 3.5. Warm process-tree RSS (MiB)
 
 | Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
