@@ -93,7 +93,8 @@ jobs:
           CHROME_PATH="$PLAYWRIGHT_BROWSERS_PATH/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
           test -x "$CHROME_PATH"
           "$CHROME_PATH" --version
-          test "$("$CHROME_PATH" --version)" = "Google Chrome for Testing 159.0.8154.6"
+          VERSION=$("$CHROME_PATH" --version | tr -d '\r' | sed -e 's/[[:space:]]*$//')
+          test "$VERSION" = "Google Chrome for Testing 159.0.8154.6"
       - name: Run N=1 correctness and resource pilot
         shell: bash
         env:
