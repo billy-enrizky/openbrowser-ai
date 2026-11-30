@@ -230,3 +230,16 @@ def test_engine_overhead_lane_filters_to_the_requested_arm(tmp_path: Path) -> No
     lane.write_text("\n".join([sample("openbrowser-fast", 0), sample("playwright-mcp", 0), sample("openbrowser-fast", 1)]))
     loaded = overhead.load_lane(lane, "openbrowser-fast")
     assert [row["sample"] for row in loaded["wizard"]] == [0, 1]
+
+
+def test_mcp_auth_stdout_keeps_login_and_read_on_separate_lines() -> None:
+    """MCP tool text has no trailing newline; the adapter must not merge two payloads into one line."""
+    from benchmarks.interactive.adapters.openbrowser_mcp import OpenBrowserMcpArm
+    from benchmarks.interactive.native_provenance import receipts_from_output
+
+    login = '{"_native_runtime": {"schema": "v3", "role": "login"}, "secret": ""}'
+    read = '{"_native_runtime": {"schema": "v3", "role": "read"}, "secret": "ACCOUNT-SECRET-42"}'
+    arm = OpenBrowserMcpArm(binary="/bin/true", fast_selectors=True)
+    arm._result.stdout = login.rstrip("\n") + "\n" + read.rstrip("\n") + "\n"
+    assert len(receipts_from_output(arm._result.stdout)) == 2
+    assert arm._parse_last_json()["secret"] == "ACCOUNT-SECRET-42"

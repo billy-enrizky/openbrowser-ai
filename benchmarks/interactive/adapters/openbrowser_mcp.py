@@ -69,9 +69,20 @@ class OpenBrowserMcpArm:
             self._context_id = self._create_context(client)
         return self._context_id
 
-    def _execute(self, client: ModernStdioMcpClient, context_id: str, code: str, timeout: float) -> str:
+    def _execute(
+        self,
+        client: ModernStdioMcpClient,
+        context_id: str,
+        code: str,
+        timeout: float,
+        *,
+        role: str | None = "execute",
+    ) -> str:
         self._result.tool_calls += 1
-        return client.call_tool_text("execute_code", {"context_id": context_id, "code": code}, timeout=timeout)
+        output = client.call_tool_text("execute_code", {"context_id": context_id, "code": code}, timeout=timeout)
+        if role is not None:
+            self._result.invocation_roles.append(role)
+        return output
 
     def _close_context(self, client: ModernStdioMcpClient, context_id: str) -> None:
         self._launch_proof = None
@@ -129,13 +140,21 @@ class OpenBrowserMcpArm:
                 context_id = self._create_context(client)
                 self._context_id = context_id
                 login_output = self._execute(
-                    client, context_id, self._program("auth", ctx.base_url, str(ctx.root / "storage_state.json")), 120
+                    client,
+                    context_id,
+                    self._program("auth", ctx.base_url, str(ctx.root / "storage_state.json")),
+                    120,
+                    role="login",
                 )
                 if restart_for_auth:
                     browser_launch_checkpoint(self._mock_keychain_profile(ctx))
                     self._reset_browser(client, context_id)
-                account_output = self._execute(client, context_id, _read_account(ctx.base_url + "/account"), 120)
-                self._result.stdout += login_output + account_output
+                account_output = self._execute(
+                    client, context_id, _read_account(ctx.base_url + "/account"), 120, role="read"
+                )
+                # MCP tool text carries no trailing newline; keep the two payloads on separate lines so the
+                # receipt parser and the oracle can read the read-phase JSON.
+                self._result.stdout += login_output.rstrip("\n") + "\n" + account_output.rstrip("\n") + "\n"
                 verified = verify_mock_keychain(self._mock_keychain_profile(ctx))
                 self._result.keychain_verified = verified
                 if verified is False:
@@ -179,7 +198,7 @@ class OpenBrowserMcpArm:
             self._result.ok = True
         except Exception as exc:
             self._result.ok = False
-            self._result.error = str(exc)
+            self._result.error = str(exc) or type(exc).__name__
         finally:
             if cleanup:
                 self.cleanup(ctx)
@@ -193,7 +212,7 @@ class OpenBrowserMcpArm:
         client = self._start(ctx)
         context_id = self._create_context(client)
         self._context_id = context_id
-        self._execute(client, context_id, "pass", 180)
+        self._execute(client, context_id, "pass", 180, role=None)
         elapsed_ms = (time.monotonic() - started) * 1000.0
         profile_marker = self._mock_keychain_profile(ctx)
         verified = verify_mock_keychain(profile_marker)

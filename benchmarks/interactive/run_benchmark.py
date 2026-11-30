@@ -168,8 +168,13 @@ def run_one(
         from .adapters.openbrowser import _write_config
 
         _write_config(ctx, extensions=openbrowser_extensions)
-        policy = "pristine" if os.environ.get("OPENBROWSER_BENCH_NATIVE_M2") == "1" else None
-        emitted = emit_native_spec(ctx, blank_page_policy=policy)
+        if os.environ.get("OPENBROWSER_BENCH_NATIVE_M3") == "1":
+            from .adapters.native_spec import emit_mcp_spec
+
+            emitted = emit_mcp_spec(ctx)
+        else:
+            policy = "pristine" if os.environ.get("OPENBROWSER_BENCH_NATIVE_M2") == "1" else None
+            emitted = emit_native_spec(ctx, blank_page_policy=policy)
         os.environ["OPENBROWSER_NATIVE_SPEC"] = str(emitted["path"])
         native_spec = {"sha256": emitted["sha256"]}
     else:
@@ -405,6 +410,11 @@ def main() -> int:
         help="Gate-2 capture: run the lane, then write native-pins.json from the verified receipts",
     )
     parser.add_argument(
+        "--native-m3-mcp",
+        action="store_true",
+        help="M3 native MCP mode: emit the MCP spec, require arm-keyed preflight, and accept only the fast MCP arm",
+    )
+    parser.add_argument(
         "--native-m2",
         action="store_true",
         help="M2 native mode: preflight programs before the lane, then require browser identity, pipe transport, recognizer, cell template, and per-role argv template pins",
@@ -486,21 +496,28 @@ def main() -> int:
         parser.error(lane_error)
     preflight_results: dict[str, dict[str, dict]] | None = None
     preflight_undeclared: list[dict[str, str]] = []
-    if args.native_m2:
+    surface = "mcp" if args.native_m3_mcp else "cli"
+    if args.native_m2 or args.native_m3_mcp:
         if not args.native_recognizer_version:
             args.native_recognizer_version = "native-program-v2"
         args.native_require_browser_identity = True
         args.native_required_transport = "pipe"
-        os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
+        if args.native_m3_mcp:
+            os.environ["OPENBROWSER_BENCH_NATIVE_M3"] = "1"
+            for arm, _task in native_cells:
+                if arm != "openbrowser-mcp-fast":
+                    parser.error("--native-m3-mcp declares only the openbrowser-mcp-fast arm")
+        else:
+            os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
         for arm, task in native_cells:
             cell = f"{arm}:{task}"
             has_cell_template = cell_templates is not None and cell in cell_templates
             has_invocation_template = invocation_templates is not None and cell in invocation_templates
             if not (has_cell_template or has_invocation_template):
-                parser.error(f"--native-m2 requires a cell or per-role template pin for {cell}")
+                parser.error(f"--native-{surface} requires a cell or per-role template pin for {cell}")
             if invocation_argv is None or cell not in invocation_argv:
                 if args.native_pin_capture is None:
-                    parser.error(f"--native-m2 requires per-role argv template pins for {cell}")
+                    parser.error(f"--native-{surface} requires per-role argv template pins for {cell}")
         if args.native_pin_capture is not None and args.native_goldens is None:
             parser.error("--native-pin-capture requires --native-goldens from the gate-1 capture")
         from .adapters.openbrowser import _default_binary
@@ -515,9 +532,9 @@ def main() -> int:
         native_cells, preflight_undeclared = declared_cells(native_cells, preflight_results)
         if preflight_undeclared:
             for entry in preflight_undeclared:
-                print(f"[native-m2] cell stays Python: {entry['cell']}: {entry['reason']}", flush=True)
+                print(f"[native-{surface}] cell stays Python: {entry['cell']}: {entry['reason']}", flush=True)
         if not native_cells:
-            print("[native-m2] no cell passed preflight; the lane is a Python lane", flush=True)
+            print(f"[native-{surface}] no cell passed preflight; the lane is a Python lane", flush=True)
     os.environ["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in native_cells)
 
     unknown_tasks = [task for task in args.tasks if task not in TASKS]
@@ -665,7 +682,26 @@ def main() -> int:
             for problem in pin_problems:
                 print(f"[native-pins] {problem}", flush=True)
             parser.error("native pin capture failed; no pins written")
+        pins_schema = None
+        catalog_hash = None
+        if args.native_m3_mcp:
+            import subprocess
+
+            from .native_pins import SCHEMA_V2
+
+            completed = subprocess.run(
+                [str(Path(_default_binary())), "__mcp-catalog"], capture_output=True, text=True, timeout=60
+            )
+            for line in reversed(completed.stdout.splitlines()):
+                if line.strip().startswith("{"):
+                    catalog_hash = json.loads(line).get("hash")
+                    break
+            if not catalog_hash:
+                parser.error("native MCP catalog hash was not produced")
+            pins_schema = SCHEMA_V2
         pins = build_pins(
+            schema=pins_schema or "openbrowser-native-pins-v1",
+            catalog_hash=catalog_hash,
             recognizer_version=args.native_recognizer_version,
             binary_sha256=args.native_binary_sha256,
             spec_sha256=next(

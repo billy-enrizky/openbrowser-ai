@@ -14,6 +14,14 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "openbrowser-native-spec-v1"
+SCHEMA_V2 = "openbrowser-native-spec-v2"
+
+
+def importlib_version(name: str) -> str:
+    """Return the installed distribution version without importing the package."""
+    from importlib.metadata import version
+
+    return version(name)
 MARKER_PREFIX = "--openbrowser-instance-id="
 PIN_ENV_NAMES = ("CHROME_BIN", "OPENBROWSER_BENCH_ENGINE_PIN")
 
@@ -26,6 +34,96 @@ def canonical_sha256(value: Any) -> str:
     """Python canonical JSON digest, matching benchmarks/interactive/native_provenance.py."""
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _storage_state_path(profile, ctx) -> str | None:
+    """Return the storage-state file the launch must load, writing inline state to a run-owned file."""
+    state = getattr(profile, "storage_state", None)
+    if state is None:
+        return None
+    if isinstance(state, dict):
+        path = Path(str(ctx.root)) / "native-storage-state.json"
+        path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+        return str(path)
+    path = Path(str(state))
+    return str(path) if path.is_absolute() else None
+
+
+def _resolve_profile(ctx, child_env: dict[str, str]):
+    """Resolve the product profile and argv for one sample (shared by both spec surfaces)."""
+    for name in (
+        "OPENBROWSER_CONFIG_DIR",
+        "OPENBROWSER_SOCKET",
+        "OPENBROWSER_HEADLESS",
+        "OPENBROWSER_LOGGING_LEVEL",
+        "OPENBROWSER_SETUP_LOGGING",
+    ):
+        if name in child_env:
+            os.environ[name] = child_env[name]
+    os.environ["OPENBROWSER_CONFIG_DIR"] = str(ctx.config)
+    import openbrowser.config as product_config
+
+    product_config.CONFIG._env_config = None
+    product_config.CONFIG._old_config = None
+    from openbrowser.daemon.server import DaemonServer
+
+    server = DaemonServer(defer_config_load=False)
+    profile = server._build_browser_profile()
+    return profile
+
+
+def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | None = None) -> dict[str, Any]:
+    """Build and persist an M3 MCP launch spec (surface mcp) for one measured MCP context.
+
+    The profile is the product's managed ``mcp-<owner>`` profile and the ownership marker carries the
+    same owner id; the native MCP server validates that binding before it spawns anything.
+    """
+    from .openbrowser import _env
+
+    child_env = dict(env) if env is not None else _env(ctx)
+    profile = _resolve_profile(ctx, child_env)
+    owner = owner_id or uuid.uuid4().hex
+    profile_dir = Path(str(ctx.config)).resolve() / "profiles" / f"mcp-{owner}"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    profile.user_data_dir = str(profile_dir)
+    argv = list(profile.get_args())
+    executable = str(profile.executable_path or "")
+    if not executable:
+        raise NativeSpecError("profile resolution produced no executable_path for the MCP spec")
+    engine_pin = {name: child_env[name] for name in PIN_ENV_NAMES if name in child_env}
+    if "CHROME_BIN" not in engine_pin:
+        raise NativeSpecError("CHROME_BIN is required for a native measurement")
+    if Path(engine_pin["CHROME_BIN"]).resolve() != Path(executable).resolve():
+        raise NativeSpecError("resolved executable does not match the CHROME_BIN engine pin")
+    if not any(argument == f"--user-data-dir={profile_dir}" for argument in argv):
+        raise NativeSpecError("resolved MCP argv does not carry the managed profile user-data-dir")
+    if not any(argument == "--use-mock-keychain" for argument in argv):
+        raise NativeSpecError("resolved MCP argv lacks --use-mock-keychain")
+    server_version = importlib_version("openbrowser-ai")
+    spec: dict[str, Any] = {
+        "schema": SCHEMA_V2,
+        "surface": "mcp",
+        "owner_id": owner,
+        "server_version": server_version,
+        "chrome_executable": str(Path(executable).resolve()),
+        "argv": argv,
+        "profile_dir": str(profile_dir.resolve()),
+        "downloads_dir": str(Path(str(ctx.downloads)).resolve()),
+        "config_dir": str(Path(str(ctx.config)).resolve()),
+        "cwd": os.getcwd(),
+        "engine_pin": engine_pin,
+        "ownership_marker": MARKER_PREFIX + owner,
+        "blank_page_policy": "pristine",
+    }
+    storage_state = _storage_state_path(profile, ctx)
+    if storage_state is not None:
+        spec["storage_state"] = storage_state
+    spec["spec_sha256"] = spec_sha256(spec)
+    path = ctx.root / "native-spec.json"
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(spec, indent=2, sort_keys=True) + "\n")
+    temporary.replace(path)
+    return {"spec": spec, "path": path, "sha256": spec["spec_sha256"]}
 
 
 def spec_sha256(spec: dict[str, Any]) -> str:
@@ -106,6 +204,9 @@ def emit_native_spec(
         "engine_pin": engine_pin,
         "ownership_marker": MARKER_PREFIX + uuid.uuid4().hex,
     }
+    storage_state = _storage_state_path(profile, ctx)
+    if storage_state is not None:
+        spec["storage_state"] = storage_state
     if blank_page_policy is None:
         spec["blank_page"] = blank_page
     else:

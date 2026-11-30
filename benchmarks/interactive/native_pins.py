@@ -17,6 +17,7 @@ from typing import Any
 from .native_provenance import NativeProvenanceError, is_hex64
 
 SCHEMA = "openbrowser-native-pins-v1"
+SCHEMA_V2 = "openbrowser-native-pins-v2"
 ROLE_EXECUTE = "execute"
 
 
@@ -37,6 +38,8 @@ def build_pins(
     goldens_digest: str,
     program_templates: Mapping[str, Mapping[str, str]],
     role_argv_templates: Mapping[str, Mapping[str, str]],
+    schema: str = SCHEMA,
+    catalog_hash: str | None = None,
 ) -> dict[str, Any]:
     """Build a validated pins manifest.
 
@@ -64,8 +67,10 @@ def build_pins(
         for role, digest in by_role.items():
             _require(is_hex64(digest), f"{cell} role {role} argv template must be 64 lowercase hex characters")
         roles[cell] = dict(by_role)
+    if schema == SCHEMA_V2:
+        _require(is_hex64(catalog_hash), "an MCP pins manifest requires the native catalog hash")
     pins: dict[str, Any] = {
-        "schema": SCHEMA,
+        "schema": schema,
         "recognizer_version": recognizer_version,
         "binary_sha256": binary_sha256,
         "spec_sha256": spec_sha256,
@@ -75,6 +80,8 @@ def build_pins(
         "program_count": len(programs),
         "distinct_program_templates": len(distinct),
     }
+    if catalog_hash is not None:
+        pins["catalog_hash"] = catalog_hash
     pins["pins_sha256"] = hashlib.sha256(_canonical(pins).encode()).hexdigest()
     return pins
 
@@ -93,7 +100,9 @@ def load_pins(path: Path) -> dict[str, Any]:
     """Load and verify the pins manifest, its self-hash, and its sidecar."""
     data = json.loads(path.read_text())
     _require(isinstance(data, dict), "pins manifest must be an object")
-    _require(data.get("schema") == SCHEMA, f"unexpected pins schema: {data.get('schema')!r}")
+    _require(data.get("schema") in (SCHEMA, SCHEMA_V2), f"unexpected pins schema: {data.get('schema')!r}")
+    if data.get("schema") == SCHEMA_V2:
+        _require(is_hex64(data.get("catalog_hash")), "MCP pins manifest has no valid catalog hash")
     digest = data.get("pins_sha256")
     _require(is_hex64(digest), "pins manifest has no valid pins_sha256")
     body = {key: value for key, value in data.items() if key != "pins_sha256"}
