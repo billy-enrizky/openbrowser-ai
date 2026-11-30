@@ -492,12 +492,6 @@ async fn dispatch_tool(
             if code.len() > CODE_LIMIT {
                 return ("Error: code exceeds 1 MiB".to_string(), true, None);
             }
-            if code.trim() == "pass" {
-                if let Err(error) = context_id_of(arguments, &state).await {
-                    return (error, true, None);
-                }
-                return (String::new(), false, None);
-            }
             let context_id = match context_id_of(arguments, &state).await {
                 Ok(id) => id,
                 Err(error) => return (error, true, None),
@@ -505,6 +499,13 @@ async fn dispatch_tool(
             match ensure_service(&state, socket, spec_path, spec).await {
                 Ok(()) => {}
                 Err(error) => return (format!("Error: {error}"), true, None),
+            }
+            if code.trim() == "pass" {
+                // Warmup parity: a no-op program still starts the browser.
+                match service_request(socket, &json!({"action": "warm"}), EXECUTE_TIMEOUT).await {
+                    Ok(_) => return (String::new(), false, None),
+                    Err(error) => return (format!("Error: {error}"), true, None),
+                }
             }
             match service_request(
                 socket,
