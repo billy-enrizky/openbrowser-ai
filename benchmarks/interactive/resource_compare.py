@@ -2146,13 +2146,12 @@ def apply_native_gate(
                     expected_recognizer_version=expected_recognizer_version,
                 )
                 record["native_invocation_phases"] = phases
+            spec_file = record.get("native_spec_file")
+            if not isinstance(spec_file, dict) or spec_file.get("verified") is not True:
+                raise NativeProvenanceError("native row does not prove the emitted launch spec file")
+            if spec_file.get("sha256") != emitted_sha:
+                raise NativeProvenanceError("emitted launch spec file does not match the row spec hash")
             resources = record.get("resources")
-            if isinstance(resources, dict):
-                spec_file = record.get("native_spec_file")
-                if not isinstance(spec_file, dict) or spec_file.get("verified") is not True:
-                    raise NativeProvenanceError("native row does not prove the emitted launch spec file")
-                if spec_file.get("sha256") != emitted_sha:
-                    raise NativeProvenanceError("emitted launch spec file does not match the row spec hash")
             if isinstance(resources, dict) and resources.get("service_identity_observed") is not True:
                 raise NativeProvenanceError("native row does not prove the session service identity was sampled")
             binary_hashes.add(provenance["binary_sha256"])

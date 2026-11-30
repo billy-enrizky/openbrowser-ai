@@ -259,6 +259,14 @@ def run_one(
             if record_binary_version
             else None,
         }
+    if native_spec is not None:
+        from .adapters.native_spec import NativeSpecError, verify_spec_file
+
+        try:
+            record["native_spec_file"] = verify_spec_file(ctx.root / "native-spec.json")
+        except (OSError, ValueError, NativeSpecError) as error:
+            record["native_spec_file"] = {"verified": False, "error": type(error).__name__}
+        keep = True
     record["native_spec"] = native_spec
     if result is not None:
         from .native_provenance import receipts_from_output
