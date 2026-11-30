@@ -40,29 +40,48 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from jsonschema import Draft202012Validator
+if TYPE_CHECKING:
+	from openbrowser.mcp.schema import CompiledSchema
 
 # Configure logging for MCP mode - redirect to stderr but preserve critical diagnostics
 logging.basicConfig(
 	stream=sys.stderr, level=logging.WARNING, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', force=True
 )
 
-try:
-	import psutil
+import importlib.util
 
-	PSUTIL_AVAILABLE = True
-except ImportError:
+try:
+	PSUTIL_AVAILABLE = importlib.util.find_spec('psutil') is not None
+except (ImportError, ValueError):
 	PSUTIL_AVAILABLE = False
+
+
+class _LazyPsutilProxy:
+	"""Defer importing psutil until first attribute access while preserving unittest.mock.patch seams."""
+
+	def __init__(self) -> None:
+		self._module: Any = None
+
+	def _load(self) -> Any:
+		if self._module is None:
+			import psutil as _psutil
+
+			self._module = _psutil
+		return self._module
+
+	def __getattr__(self, name: str) -> Any:
+		return getattr(self._load(), name)
+
+
+psutil: Any = _LazyPsutilProxy()
 
 # Add src/ to path if running from source (NOT openbrowser/ which would shadow the pip mcp package)
 _src_dir = str(Path(__file__).parent.parent.parent)
 if _src_dir not in sys.path:
 	sys.path.insert(0, _src_dir)
 
-# Import and configure logging to use stderr before other imports
-from openbrowser.logging_config import setup_logging
 from openbrowser.mcp.protocol import (
 	LEGACY_PROTOCOL_VERSIONS,
 	MODERN_PROTOCOL_VERSION,
@@ -74,8 +93,6 @@ def _configure_mcp_server_logging():
 	"""Configure logging for MCP server mode -- redirect all logs to stderr to prevent JSON RPC interference."""
 	os.environ['OPENBROWSER_LOGGING_LEVEL'] = 'warning'
 	os.environ['OPENBROWSER_SETUP_LOGGING'] = 'false'
-
-	setup_logging(stream=sys.stderr, log_level='warning', force_setup=True)
 
 	logging.root.handlers = []
 	stderr_handler = logging.StreamHandler(sys.stderr)
@@ -115,8 +132,8 @@ BrowserSession: Any = None
 CodeAgentTools: Any = None
 
 
-def _ensure_browser_stack() -> None:
-	"""Import the browser stack and action registry on first context use."""
+def _ensure_browser_stack(*, include_tools: bool = True) -> None:
+	"""Import the browser stack and optionally the action registry on first context use."""
 	global BrowserProfile, BrowserSession, CodeAgentTools
 	if BrowserProfile is None or BrowserSession is None:
 		from openbrowser.browser import BrowserProfile as profile_cls
@@ -126,7 +143,7 @@ def _ensure_browser_stack() -> None:
 			BrowserProfile = profile_cls
 		if BrowserSession is None:
 			BrowserSession = session_cls
-	if CodeAgentTools is None:
+	if include_tools and CodeAgentTools is None:
 		from openbrowser.tools.service import CodeAgentTools as tools_cls
 
 		CodeAgentTools = tools_cls
@@ -148,7 +165,7 @@ def create_namespace(*args, **kwargs):
 	from openbrowser.code_use.namespace import create_namespace as implementation
 
 	return implementation(*args, **kwargs)
-import importlib.util
+
 
 from openbrowser.config import (
 	CONFIG,
@@ -167,6 +184,30 @@ def _filesystem_available() -> bool:
 
 FILESYSTEM_AVAILABLE = _filesystem_available()
 FileSystem: Any = None
+
+
+class _LazyFileSystemProxy:
+	"""Defer importing and initializing FileSystem until first attribute access."""
+
+	__slots__ = ('_instance', '_workspace_dir')
+
+	def __init__(self, workspace_dir: Path) -> None:
+		self._workspace_dir = workspace_dir
+		self._instance: Any = None
+
+	def _resolve(self) -> Any:
+		if self._instance is None:
+			_ensure_file_system()
+			self._instance = FileSystem(base_dir=str(self._workspace_dir), create_default_files=False)
+		return self._instance
+
+	def __getattr__(self, name: str) -> Any:
+		return getattr(self._resolve(), name)
+
+	def __repr__(self) -> str:
+		if self._instance is not None:
+			return repr(self._instance)
+		return f'<LazyFileSystem base_dir={str(self._workspace_dir)!r}>'
 
 
 def _ensure_file_system() -> None:
@@ -347,11 +388,14 @@ def _tool_catalog(description: str, *, modern: bool) -> tuple[Any, ...]:
 	reset = types.Tool(
 		name='reset_browser',
 		description=(
-			'Close the current browser session and release its profile. '
+			'Close the current browser session and release its lock. '
+			'Cookies, localStorage, and login state are saved automatically and restored on the next '
+			'execute_code call because the same browser profile is reused; do not export cookies manually '
+			'before calling reset_browser. '
 			'Scalar and scalar-only container variables are preserved unless clear_variables is true. '
 			'Functions, modules, browser-bound objects, cyclic values, and names that shadow '
 			'framework bindings are dropped and reported in namespace_transfer. '
-			'The next execute_code call starts a fresh browser.'
+			'The next execute_code call restarts the browser on the same profile.'
 			+ (' Requires context_id from create_context.' if modern else '')
 		),
 		input_schema=reset_schema,
@@ -606,6 +650,19 @@ from openbrowser.code_use.namespace_transfer import (
 from openbrowser.mcp.catalog import load_tool_definitions
 
 
+def _compile_tool_definitions(definitions: dict[str, dict[str, Any]]) -> dict[str, CompiledSchema]:
+	"""Compile every input schema and validate every output schema once."""
+	from openbrowser.mcp.schema import compile_schema
+
+	compiled: dict[str, CompiledSchema] = {}
+	for name, tool in definitions.items():
+		compiled[name] = compile_schema(tool['inputSchema'])
+		output_schema = tool.get('outputSchema')
+		if output_schema is not None:
+			compile_schema(output_schema, allow_null=True)
+	return compiled
+
+
 class _BrowserOwner:
 	"""Own the browser, namespace, profile, and lifecycle for one context."""
 
@@ -623,6 +680,7 @@ class _BrowserOwner:
 		self._adapter = adapter
 		self.config = config
 		self.browser_session: Any = None
+		self._retained_prelaunched: Any = None
 		self._browser_lifecycle = LifecycleMachine(f'mcp_browser:{owner_id}')
 		self._browser_generation = 0
 		self._pending_variables: dict[str, Any] = {}
@@ -689,8 +747,10 @@ class _BrowserOwner:
 		if not FILESYSTEM_AVAILABLE:
 			return None
 		if self._file_system is None:
-			_ensure_file_system()
-			self._file_system = FileSystem(base_dir=str(self._workspace_dir), create_default_files=False)
+			if FileSystem is None:
+				self._file_system = _LazyFileSystemProxy(self._workspace_dir)
+			else:
+				self._file_system = FileSystem(base_dir=str(self._workspace_dir), create_default_files=False)
 		return self._file_system
 
 	async def _handle_tool(self, name: str, arguments: dict[str, Any]) -> str:
@@ -863,7 +923,7 @@ class _BrowserOwner:
 			args.append(ownership_marker)
 			provenance.record('args', args, ProfileValueSource.MANAGED)
 		profile_data['args'] = args
-		_ensure_browser_stack()
+		_ensure_browser_stack(include_tools=False)
 		profile = BrowserProfile(**profile_data)
 		provenance.refresh_from_profile(profile)
 		storage_state = profile.storage_state
@@ -918,6 +978,10 @@ class _BrowserOwner:
 		async with self._lifecycle_lock:
 			if self._namespace is not None:
 				return
+			if self._retained_prelaunched is not None:
+				raise RuntimeError(
+					'A prelaunched browser cleanup is still unverified; close the context before retrying'
+				)
 			self._tools = None
 			self._tools_generation = None
 			if self.browser_session is not None:
@@ -937,15 +1001,32 @@ class _BrowserOwner:
 					pass
 			self._browser_lifecycle.transition(LifecyclePhase.STARTING, reason='browser start requested')
 
-			# Initialize browser session. The namespace import runs on a
-			# worker thread at the same time, so a cold start pays the larger
-			# of the two costs instead of their sum.
-			namespace_import = start_namespace_import()
+			# Import the browser classes first; on a cold start before BrowserSession
+			# has been imported, fork Chrome early so BrowserProfile/BrowserSession/
+			# bubus imports (~70 ms) overlap with Chrome's ~300 ms C++ boot.
 			session = None
+			prelaunched = None
 			try:
+				if (
+					BrowserSession is None
+					and BrowserProfile is None
+					and 'openbrowser.browser.session' not in sys.modules
+				):
+					from openbrowser.browser.prelaunch import try_prelaunch_for_mcp
+
+					prelaunched = await try_prelaunch_for_mcp(
+						self.config,
+						managed_default_dir=self._get_managed_profile_dir(),
+						owner_id=self.owner_id,
+						profiles_dir=CONFIG.OPENBROWSER_PROFILES_DIR,
+					)
 				profile = self._build_browser_profile()
-				_ensure_browser_stack()
+				_ensure_browser_stack(include_tools=False)
+				assert BrowserSession is not None
 				session = BrowserSession(browser_profile=profile)
+				if prelaunched is not None:
+					session._prelaunched_browser = prelaunched
+					prelaunched = None
 				self.browser_session = session
 				await asyncio.wait_for(
 					session.start(),
@@ -953,11 +1034,14 @@ class _BrowserOwner:
 				)
 				session.seed_generation(self._browser_generation)
 
-				# Create CodeAgent tools and namespace
-				_ensure_browser_stack()
-				self._tools = CodeAgentTools()
-				self._tools_generation = self._browser_generation
-				join_namespace_import(namespace_import)
+				# Create namespace (CodeAgentTools is materialized lazily unless patched by a caller/test)
+				join_namespace_import(start_namespace_import())
+				if CodeAgentTools is not None:
+					self._tools = CodeAgentTools()
+					self._tools_generation = self._browser_generation
+				else:
+					self._tools = None
+					self._tools_generation = self._browser_generation
 
 				self._namespace = create_namespace(
 					browser_session=self.browser_session,
@@ -969,7 +1053,20 @@ class _BrowserOwner:
 						self._namespace[key] = value
 				self._pending_variables.clear()
 				self._browser_lifecycle.transition(LifecyclePhase.READY, reason='browser ready')
+				try:
+					from openbrowser.browser.events import prebuild_warm_event_schemas
+
+					asyncio.get_running_loop().call_later(0.05, prebuild_warm_event_schemas)
+				except Exception:
+					pass
 			except BaseException as error:
+				if prelaunched is not None:
+					from openbrowser.browser.prelaunch import PrelaunchCleanupError
+
+					if not await prelaunched.abort():
+						self._retained_prelaunched = prelaunched
+						raise PrelaunchCleanupError('Prelaunched browser cleanup could not be verified') from error
+					prelaunched = None
 				from openbrowser.browser.cdp_connection import sanitize_error_detail
 
 				message = f'{type(error).__name__}: {sanitize_error_detail(error) or type(error).__name__}'
@@ -1238,6 +1335,7 @@ class _BrowserOwner:
 		if deadline is not None and now >= deadline:
 			return 'Error: Execution timed out before browser startup. Run get_status before retrying.'
 		start_timeout = min(_start_timeout_seconds(), deadline - now) if deadline is not None else None
+		had_session = self.browser_session is not None
 		try:
 			await self._ensure_namespace(start_timeout=start_timeout)
 		except TimeoutError:
@@ -1250,11 +1348,10 @@ class _BrowserOwner:
 
 		self._last_activity = time.time()
 
-		# Pre-flight: check if CDP is still alive and recover if needed
-		# Only attempt recovery when we already had a browser session (i.e. it died).
-		# If browser_session is None, _ensure_namespace hasn't launched one yet
-		# or the code doesn't need a browser -- skip recovery to avoid hanging.
-		if self.browser_session and not await self._is_cdp_alive(deadline=deadline):
+		# Pre-flight: check if CDP is still alive and recover if needed.
+		# Skip the redundant probe when _ensure_namespace just started a fresh
+		# browser session on this call (no session existed beforehand).
+		if had_session and self.browser_session and not await self._is_cdp_alive(deadline=deadline):
 			if deadline is not None and time.monotonic() >= deadline:
 				return 'Error: Execution timed out during the browser health check. Run get_status before retrying.'
 			try:
@@ -1433,6 +1530,14 @@ class _BrowserOwner:
 		except Exception:
 			version = None
 
+		if (
+			self._tools is None
+			and self._tools_generation == self._browser_generation
+			and self._namespace is not None
+			and self.browser_session is not None
+		):
+			_ensure_browser_stack(include_tools=True)
+			self._tools = CodeAgentTools()
 		tools_for_status = (
 			self._tools
 			if (
@@ -1476,6 +1581,22 @@ class _BrowserOwner:
 			},
 		}
 
+	def _browser_status_snapshot(self) -> dict[str, Any]:
+		"""Build just the browser lifecycle+focus snapshot without loading status extras."""
+		browser = self._browser_lifecycle.snapshot().to_dict()
+		if self.browser_session is not None and hasattr(self.browser_session, 'lifecycle_snapshot'):
+			try:
+				snapshot = self.browser_session.lifecycle_snapshot()
+				if isinstance(snapshot, dict):
+					browser = snapshot
+			except Exception:
+				pass
+		if 'focus' not in browser:
+			from openbrowser.browser.focus import FocusSnapshot
+
+			browser['focus'] = FocusSnapshot.uninitialized().to_dict()
+		return browser
+
 	async def _reset_browser(self, *, clear_variables: bool = False) -> str:
 		"""Close the current browser and preserve scalar user variables by default."""
 		async with self._execution_lock:
@@ -1497,7 +1618,7 @@ class _BrowserOwner:
 							{
 								'ok': False,
 								'error': 'Unable to close the browser session during reset',
-								'browser': self._status_payload()['browser'],
+								'browser': self._browser_status_snapshot(),
 							},
 							indent=2,
 						)
@@ -1530,7 +1651,7 @@ class _BrowserOwner:
 						'message': 'Browser reset',
 						'preserved_variables': len(self._pending_variables),
 						'namespace_transfer': self._last_namespace_transfer,
-						'browser': self._status_payload()['browser'],
+						'browser': self._browser_status_snapshot(),
 					},
 					indent=2,
 				)
@@ -1968,33 +2089,59 @@ class OpenBrowserServer(_BrowserOwner):
 			adapter=None,
 		)
 		self._contexts = ContextRegistry(self)
-		compact = os.environ.get('OPENBROWSER_COMPACT_DESCRIPTION', '').lower() in ('1', 'true', 'yes')
-		self._legacy_defs_by_name = {
-			tool['name']: tool for tool in load_tool_definitions(modern=False, compact=compact)
-		}
-		self._modern_defs_by_name = {
-			tool['name']: tool for tool in load_tool_definitions(modern=True, compact=compact)
-		}
-		self._legacy_validators = {
-			name: Draft202012Validator(tool['inputSchema']) for name, tool in self._legacy_defs_by_name.items()
-		}
-		self._modern_validators = {
-			name: Draft202012Validator(tool['inputSchema']) for name, tool in self._modern_defs_by_name.items()
-		}
-		for defs, validators in (
-			(self._legacy_defs_by_name, self._legacy_validators),
-			(self._modern_defs_by_name, self._modern_validators),
-		):
-			defs['search_web'] = defs['web_search']
-			validators['search_web'] = validators['web_search']
-		for tool in (*self._legacy_defs_by_name.values(), *self._modern_defs_by_name.values()):
-			Draft202012Validator.check_schema(tool['inputSchema'])
-			output_schema = tool.get('outputSchema')
-			if output_schema is not None:
-				Draft202012Validator.check_schema(output_schema)
+		self._compact_descriptions = os.environ.get('OPENBROWSER_COMPACT_DESCRIPTION', '').lower() in (
+			'1',
+			'true',
+			'yes',
+		)
+		self._legacy_defs_cache: dict[str, dict[str, Any]] | None = None
+		self._modern_defs_cache: dict[str, dict[str, Any]] | None = None
+		self._legacy_validators_cache: dict[str, CompiledSchema] | None = None
+		self._modern_validators_cache: dict[str, CompiledSchema] | None = None
 		self.server: Any = None
 		if install_sdk:
 			self._setup_handlers()
+
+	def _ensure_era_schemas(self, era: str) -> tuple[dict[str, dict[str, Any]], dict[str, CompiledSchema]]:
+		if era == 'modern':
+			if self._modern_defs_cache is None or self._modern_validators_cache is None:
+				defs = {
+					tool['name']: tool
+					for tool in load_tool_definitions(modern=True, compact=self._compact_descriptions)
+				}
+				validators = _compile_tool_definitions(defs)
+				defs['search_web'] = defs['web_search']
+				validators['search_web'] = validators['web_search']
+				self._modern_defs_cache = defs
+				self._modern_validators_cache = validators
+			return self._modern_defs_cache, self._modern_validators_cache
+		if self._legacy_defs_cache is None or self._legacy_validators_cache is None:
+			defs = {
+				tool['name']: tool
+				for tool in load_tool_definitions(modern=False, compact=self._compact_descriptions)
+			}
+			validators = _compile_tool_definitions(defs)
+			defs['search_web'] = defs['web_search']
+			validators['search_web'] = validators['web_search']
+			self._legacy_defs_cache = defs
+			self._legacy_validators_cache = validators
+		return self._legacy_defs_cache, self._legacy_validators_cache
+
+	@property
+	def _legacy_defs_by_name(self) -> dict[str, dict[str, Any]]:
+		return self._ensure_era_schemas('legacy')[0]
+
+	@property
+	def _legacy_validators(self) -> dict[str, CompiledSchema]:
+		return self._ensure_era_schemas('legacy')[1]
+
+	@property
+	def _modern_defs_by_name(self) -> dict[str, dict[str, Any]]:
+		return self._ensure_era_schemas('modern')[0]
+
+	@property
+	def _modern_validators(self) -> dict[str, CompiledSchema]:
+		return self._ensure_era_schemas('modern')[1]
 
 	def _protocol_era(self, version: str | None) -> str:
 		if version is None:
@@ -2108,7 +2255,9 @@ class OpenBrowserServer(_BrowserOwner):
 				raise ProtocolRpcError(code=-32602, message=f'Unknown tool: {name}')
 			telemetry_tool_name = name
 			call_arguments = dict(arguments or {})
-			validation_error = next(validators[name].iter_errors(call_arguments), None)
+			from openbrowser.mcp.schema import iter_errors
+
+			validation_error = next(iter_errors(call_arguments, validators[name]), None)
 			if validation_error is not None:
 				location = (
 					f' at {validation_error.json_path}'

@@ -1,0 +1,385 @@
+#![cfg(unix)]
+
+use openbrowser_native_client::actions::{process_start_time, MARKER_SCHEMA};
+use openbrowser_native_client::canonical::canonical_sha256;
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+fn binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_openbrowser-ai"))
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = Path::new("/tmp").join(format!(
+            "ob-dispatch-{}-{}-{}",
+            tag,
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_line(stream: &mut UnixStream, value: &Value) {
+    let mut bytes = value.to_string().into_bytes();
+    bytes.push(b'\n');
+    let _ = stream.write_all(&bytes);
+    let _ = stream.flush();
+}
+
+fn read_request(stream: &mut UnixStream) -> Option<Value> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if buffer.contains(&b'\n') {
+            let text = String::from_utf8_lossy(&buffer);
+            return serde_json::from_str(text.trim()).ok();
+        }
+    }
+}
+
+struct FakeService {
+    socket: PathBuf,
+    marker: PathBuf,
+    count: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl FakeService {
+    fn start(root: &Path, binary_sha: &str, spec_sha: &str, delay: Duration, native: bool) -> Self {
+        let socket = root.join("daemon.sock");
+        let marker = root.join("daemon.native.json");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let nonce = "test-nonce-0123456789".to_string();
+        let pid = std::process::id();
+        let started = process_start_time(pid as i32).unwrap_or(0.0);
+        if native {
+            fs::write(
+                &marker,
+                json!({
+                    "schema": MARKER_SCHEMA,
+                    "pid": pid,
+                    "created_at": started,
+                    "owner_start_time": started,
+                    "nonce": nonce,
+                    "binary_sha256": binary_sha,
+                    "spec_sha256": spec_sha,
+                    "socket": socket.to_string_lossy(),
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let counter = count.clone();
+        let stopping = stop.clone();
+        let socket_path = socket.clone();
+        let binary_sha = binary_sha.to_string();
+        let spec_sha = spec_sha.to_string();
+        let handle = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stopping.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        if let Some(request) = read_request(&mut stream) {
+                            let action = request
+                                .get("action")
+                                .and_then(|item| item.as_str())
+                                .unwrap_or("");
+                            match action {
+                                "identity" => {
+                                    let output = json!({
+                                        "pid": pid,
+                                        "nonce": nonce,
+                                        "binary_sha256": binary_sha,
+                                        "spec_sha256": spec_sha,
+                                    });
+                                    write_line(
+                                        &mut stream,
+                                        &json!({"id": 0, "success": true, "output": output.to_string()}),
+                                    );
+                                }
+                                "execute" => {
+                                    counter.fetch_add(1, Ordering::SeqCst);
+                                    if !delay.is_zero() {
+                                        thread::sleep(delay);
+                                    }
+                                    let output =
+                                        json!({"ok": true, "download": {"phase": "completed"}});
+                                    write_line(
+                                        &mut stream,
+                                        &json!({"id": 1, "success": true, "output": output.to_string()}),
+                                    );
+                                }
+                                _ => {
+                                    write_line(
+                                        &mut stream,
+                                        &json!({"id": 1, "success": false, "output": ""}),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = fs::remove_file(&socket_path);
+        });
+        Self {
+            socket,
+            marker,
+            count,
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for FakeService {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        let _ = fs::remove_file(&self.marker);
+    }
+}
+
+fn build_spec(root: &Path, corrupt: bool) -> (PathBuf, String) {
+    let profile = root.join("profile");
+    let downloads = root.join("downloads");
+    fs::create_dir_all(&profile).unwrap();
+    fs::create_dir_all(&downloads).unwrap();
+    let chrome = PathBuf::from("/bin/sh");
+    let mut value = json!({
+        "schema": "openbrowser-native-spec-v1",
+        "chrome_executable": chrome,
+        "argv": [
+            "--headless=new",
+            "--use-mock-keychain",
+            format!("--user-data-dir={}", profile.to_string_lossy()),
+        ],
+        "profile_dir": profile.to_string_lossy(),
+        "downloads_dir": downloads.to_string_lossy(),
+        "config_dir": root.join("config").to_string_lossy(),
+        "cwd": root.to_string_lossy(),
+        "engine_pin": {"CHROME_BIN": "/bin/sh"},
+        "ownership_marker": "--openbrowser-instance-id=dispatch-test-01",
+        "blank_page": true,
+    });
+    let mut sha = canonical_sha256(&value);
+    if corrupt {
+        sha = "0".repeat(64);
+    }
+    value["spec_sha256"] = json!(sha);
+    let path = root.join("native-spec.json");
+    fs::write(&path, value.to_string()).unwrap();
+    (path, sha)
+}
+
+fn download_program() -> String {
+    "await navigate('http://127.0.0.1:1/download')\nwaiter = asyncio.create_task(wait_for_download(timeout=90))\nawait click_selector('#download-report')\noutcome = await waiter\nprint(_json.dumps({'download': outcome}))\n".to_string()
+}
+
+fn run_client(
+    root: &Path,
+    spec: &Path,
+    socket: &Path,
+    code: &str,
+    extra: &[(&str, &str)],
+) -> Output {
+    let mut command = Command::new(binary());
+    command
+        .current_dir(root)
+        .env("HOME", root)
+        .env("OPENBROWSER_SOCKET", socket)
+        .env("OPENBROWSER_NATIVE_SPEC", spec)
+        .env("OPENBROWSER_CONNECT_TIMEOUT", "0.2")
+        .env("OPENBROWSER_READ_TIMEOUT", "2.0")
+        .env("CHROME_BIN", "/bin/sh");
+    for (key, value) in extra {
+        command.env(key, value);
+    }
+    command.args(["-c", code]).output().unwrap()
+}
+
+fn binary_sha() -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(fs::read(binary()).unwrap()))
+}
+
+// Native service identity uses macOS process start time; other targets fall back to Python.
+#[cfg(target_os = "macos")]
+#[test]
+fn disabled_activation_refuses_a_live_native_service() {
+    let temp = TempDir::new("disabled");
+    let (spec, spec_sha) = build_spec(temp.path(), false);
+    let service = FakeService::start(temp.path(), &binary_sha(), &spec_sha, Duration::ZERO, true);
+    let output = run_client(
+        temp.path(),
+        &spec,
+        &service.socket,
+        &download_program(),
+        &[("OPENBROWSER_NATIVE_DISABLE", "1")],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("native_deactivated"));
+    assert_eq!(
+        service.count.load(Ordering::SeqCst),
+        0,
+        "no execute may reach the native socket"
+    );
+}
+
+// Native service identity uses macOS process start time; other targets fall back to Python.
+#[cfg(target_os = "macos")]
+#[test]
+fn invalid_spec_refuses_a_live_native_service() {
+    let temp = TempDir::new("invalid");
+    let (spec, _) = build_spec(temp.path(), true);
+    let service = FakeService::start(
+        temp.path(),
+        &binary_sha(),
+        &"a".repeat(64),
+        Duration::ZERO,
+        true,
+    );
+    let output = run_client(
+        temp.path(),
+        &spec,
+        &service.socket,
+        &download_program(),
+        &[],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("native_deactivated"));
+    assert_eq!(service.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn unsupported_program_refuses_a_live_native_service() {
+    let temp = TempDir::new("unsupported");
+    let (spec, spec_sha) = build_spec(temp.path(), false);
+    let service = FakeService::start(temp.path(), &binary_sha(), &spec_sha, Duration::ZERO, true);
+    let output = run_client(
+        temp.path(),
+        &spec,
+        &service.socket,
+        "await go_back()\nprint(_json.dumps({'x': 1}))",
+        &[],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("native_unsupported"));
+    assert_eq!(service.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn recognized_program_executes_once_on_the_native_service() {
+    let temp = TempDir::new("execute");
+    let (spec, spec_sha) = build_spec(temp.path(), false);
+    let service = FakeService::start(temp.path(), &binary_sha(), &spec_sha, Duration::ZERO, true);
+    let output = run_client(
+        temp.path(),
+        &spec,
+        &service.socket,
+        &download_program(),
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"ok\":true"));
+    assert_eq!(service.count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn python_daemon_socket_keeps_the_session_python() {
+    let temp = TempDir::new("python");
+    let (spec, _) = build_spec(temp.path(), false);
+    let service = FakeService::start(
+        temp.path(),
+        &binary_sha(),
+        &"b".repeat(64),
+        Duration::ZERO,
+        false,
+    );
+    let output = run_client(
+        temp.path(),
+        &spec,
+        &service.socket,
+        &download_program(),
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("completed"));
+    assert_eq!(service.count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn late_response_fails_once_without_python_replay() {
+    let temp = TempDir::new("late");
+    let (spec, spec_sha) = build_spec(temp.path(), false);
+    let service = FakeService::start(
+        temp.path(),
+        &binary_sha(),
+        &spec_sha,
+        Duration::from_secs(2),
+        true,
+    );
+    let backend_marker = temp.path().join("backend.json");
+    let backend = temp.path().join("openbrowser-ai-py");
+    fs::write(
+        &backend,
+        format!("#!/bin/sh\ntouch {}\n", backend_marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&backend, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = run_client(
+        temp.path(),
+        &spec,
+        &service.socket,
+        &download_program(),
+        &[("OPENBROWSER_READ_TIMEOUT", "0.5")],
+    );
+    assert!(!output.status.success());
+    assert_eq!(
+        service.count.load(Ordering::SeqCst),
+        1,
+        "exactly one execution"
+    );
+    assert!(
+        !backend_marker.exists(),
+        "no Python replay after a native send"
+    );
+}

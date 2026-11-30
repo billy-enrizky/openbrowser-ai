@@ -49,14 +49,14 @@ from benchmarks.interactive.plot_common import (
 )
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_INPUT = HERE / "results" / "results-cold-resources-seven-arm-2026-11-27-n5.summary.json"
+DEFAULT_INPUT = HERE / "results" / "results-cold-resources-seven-arm-2026-11-29-n5.summary.json"
 DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-interactive-resources.png"
 DEFAULT_WARM_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-interactive-warm-resources.png"
-DEFAULT_WARM_INPUT = HERE / "results" / "results-warm-resources-seven-arm-2026-11-27-n5.jsonl"
+DEFAULT_WARM_INPUT = HERE / "results" / "results-warm-resources-seven-arm-2026-11-29-n5.jsonl"
 TASKS = ("wizard", "modal", "download", "tabs", "auth")
 WARM_TASKS = ("wizard", "modal", "download", "tabs")
 METRICS = (
-    ("peak_child_footprint_bytes", "Browser child footprint"),
+    ("peak_child_footprint_bytes", "Native child footprint"),
     ("peak_child_tree_rss_bytes", "Native child-tree RSS"),
 )
 WARM_SOURCES = {

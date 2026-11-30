@@ -298,6 +298,7 @@ class TestOnBrowserKillEvent:
         with patch.object(type(watchdog), "_cleanup_process", new_callable=AsyncMock) as mock_cleanup:
             await watchdog.on_BrowserKillEvent(event)
 
+        mock_cleanup.assert_awaited_once()
         assert watchdog._subprocess is None
         assert watchdog._temp_dirs_to_cleanup == []
         assert session.browser_profile.user_data_dir == "/original/path"
@@ -435,34 +436,26 @@ class TestOnBrowserStopEvent:
 class TestWaitForCdpUrl:
     """Tests for _wait_for_cdp_url static method."""
 
-    async def test_timeout_raises(self):
-        from openbrowser.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
+    async def test_timeout_raises(self, monkeypatch):
+        from openbrowser.browser import local_discovery
+        from openbrowser.browser.watchdogs import local_browser_watchdog as module
 
-        with patch("httpx.AsyncClient") as MockClient:
-            mock_client = AsyncMock()
-            mock_client.get.side_effect = ConnectionError("refused")
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            MockClient.return_value = mock_client
+        async def failed_fetch(port, *, timeout):  # noqa: ASYNC109
+            raise local_discovery.LocalDiscoveryError("starting")
 
-            with pytest.raises(TimeoutError, match="did not start within"):
-                await LocalBrowserWatchdog._wait_for_cdp_url(9999, timeout=0.2)
+        monkeypatch.setattr(module.local_discovery, "fetch_loopback_version", failed_fetch)
+        with pytest.raises(TimeoutError, match="did not start within"):
+            await module.LocalBrowserWatchdog._wait_for_cdp_url(9999, timeout=0.02)
 
-    async def test_success_returns_url(self):
-        from openbrowser.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
+    async def test_success_returns_url(self, monkeypatch):
+        from openbrowser.browser.watchdogs import local_browser_watchdog as module
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
+        async def version_fetch(port, *, timeout):  # noqa: ASYNC109
+            return {"webSocketDebuggerUrl": "ws://localhost:9222/devtools/browser/test"}
 
-        with patch("httpx.AsyncClient") as MockClient:
-            mock_client = AsyncMock()
-            mock_client.get = AsyncMock(return_value=mock_response)
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            MockClient.return_value = mock_client
-
-            result = await LocalBrowserWatchdog._wait_for_cdp_url(9222)
-            assert result == "http://localhost:9222/"
+        monkeypatch.setattr(module.local_discovery, "fetch_loopback_version", version_fetch)
+        result = await module.LocalBrowserWatchdog._wait_for_cdp_url(9222)
+        assert result == "ws://localhost:9222/devtools/browser/test"
 
 
 @pytest.mark.asyncio
@@ -685,12 +678,11 @@ async def test_wait_for_process_exit_returns_promptly_when_the_process_is_gone(m
 
     from openbrowser.browser.watchdogs import local_browser_watchdog as module
 
-    class Gone:
-        def is_running(self):
-            raise module.psutil.NoSuchProcess(1234)
+    process = MagicMock(spec=module.psutil.Process)
+    process.is_running.side_effect = module.psutil.NoSuchProcess(1234)
 
     started = asyncio.get_running_loop().time()
-    assert await module.LocalBrowserWatchdog._wait_for_process_exit(Gone()) is True
+    assert await module.LocalBrowserWatchdog._wait_for_process_exit(process) is True
     assert asyncio.get_running_loop().time() - started < 0.05
 
 
@@ -699,17 +691,40 @@ async def test_wait_for_process_exit_ramps_its_poll_interval(monkeypatch):
     from openbrowser.browser.watchdogs import local_browser_watchdog as module
 
     sleeps: list[float] = []
-    states = {"calls": 0}
-
-    class Exiting:
-        def is_running(self):
-            states["calls"] += 1
-            return states["calls"] < 4
+    process = MagicMock(spec=module.psutil.Process)
+    process.is_running.side_effect = [True, True, True, False]
 
     async def record_sleep(delay):
         sleeps.append(delay)
 
     monkeypatch.setattr(module.asyncio, "sleep", record_sleep)
-    assert await module.LocalBrowserWatchdog._wait_for_process_exit(Exiting()) is True
+    assert await module.LocalBrowserWatchdog._wait_for_process_exit(process) is True
+    assert process.is_running.call_count == 4
     assert sleeps[:3] == [0.01, 0.02, 0.04]
     assert all(delay <= 0.1 for delay in sleeps)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_owned_descendants_waits_concurrently_with_tight_initial_delay(monkeypatch):
+    import asyncio
+
+    from openbrowser.browser.watchdogs import local_browser_watchdog as module
+
+    sleeps: list[float] = []
+    children = []
+    for pid in (1001, 1002):
+        child = MagicMock(spec=module.psutil.Process)
+        child.pid = pid
+        child.create_time.return_value = 10.0
+        child.is_running.side_effect = [True, False]
+        children.append((child, {"pid": pid, "start_time": 10.0}))
+
+    real_sleep = asyncio.sleep
+
+    async def record_sleep(delay):
+        sleeps.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(module.asyncio, "sleep", record_sleep)
+    assert await module.LocalBrowserWatchdog._cleanup_owned_descendants(children, force_kill=True) is True
+    assert sleeps == [0.002, 0.002]

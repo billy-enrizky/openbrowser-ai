@@ -1043,3 +1043,49 @@ def test_path_lock_registry_does_not_retain_idle_locks(tmp_path):
     gc.collect()
 
     assert reference() is None
+
+
+@pytest.mark.asyncio
+async def test_save_skips_redundant_fsync_when_bytes_are_identical(tmp_path):
+    cookie = {'name': 'session', 'domain': '.example.com', 'path': '/', 'value': 'abc'}
+    watchdog, state_path = _make_save_watchdog(tmp_path, cookies=[cookie])
+    await watchdog._save_storage_state(path=str(state_path))
+    assert watchdog.storage_state_save_snapshot().phase is StorageStateSavePhase.SAVED
+
+    backup_path = state_path.with_suffix('.json.bak')
+    backup_path.unlink(missing_ok=True)
+    with patch(
+        'openbrowser.browser.watchdogs.storage_state_watchdog.os.replace',
+        side_effect=AssertionError('should not rewrite identical bytes'),
+    ):
+        await watchdog._save_storage_state(path=str(state_path))
+
+    snapshot = watchdog.storage_state_save_snapshot()
+    assert snapshot.phase is StorageStateSavePhase.SAVED
+    assert snapshot.cookies_count == 1
+    assert snapshot.bytes == state_path.stat().st_size
+    assert not backup_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_load_small_file_uses_sync_reader_when_anyio_not_imported(tmp_path, monkeypatch):
+    state_path = tmp_path / 'state.json'
+    state = {
+        'cookies': [{'name': 'session', 'domain': '.example.com', 'path': '/', 'value': 'abc'}],
+        'origins': [],
+    }
+    state_path.write_text(json.dumps(state))
+    watchdog = _make_watchdog(state_path)
+    monkeypatch.delitem(sys.modules, 'anyio', raising=False)
+
+    with patch(
+        'openbrowser.browser.watchdogs.storage_state_watchdog._read_bytes_sync',
+        wraps=lambda path: path.read_bytes(),
+    ) as read_sync:
+        await watchdog._load_storage_state(path=str(state_path))
+
+    read_sync.assert_called_once_with(state_path.resolve())
+    assert 'anyio' not in sys.modules
+    snapshot = watchdog.storage_state_snapshot()
+    assert snapshot.phase is StorageStatePhase.LOADED
+    assert snapshot.cookies_count == 1

@@ -4,8 +4,11 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import os
 import shutil
+import stat
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -16,6 +19,7 @@ import psutil
 from bubus import BaseEvent
 from pydantic import PrivateAttr
 
+from openbrowser.browser import local_discovery
 from openbrowser.browser.events import (
 	BrowserKillEvent,
 	BrowserLaunchEvent,
@@ -32,7 +36,53 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 IS_WINDOWS = os.name == 'nt'
+_ORIGINAL_PSUTIL_PROCESS_ITER = psutil.process_iter
+_DARWIN_PROC_NAME: Any = None
+_DARWIN_PROC_NAME_INITIALIZED = False
+
+
+def _get_darwin_proc_name() -> Any:
+	"""Resolve macOS libSystem proc_name once so descendant scans skip 600 psutil wrappers."""
+	global _DARWIN_PROC_NAME, _DARWIN_PROC_NAME_INITIALIZED
+	if not _DARWIN_PROC_NAME_INITIALIZED:
+		_DARWIN_PROC_NAME_INITIALIZED = True
+		if sys.platform == 'darwin':
+			try:
+				import ctypes
+
+				lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+				fn = lib.proc_name
+				fn.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+				fn.restype = ctypes.c_int
+				_DARWIN_PROC_NAME = fn
+			except Exception:
+				_DARWIN_PROC_NAME = None
+	return _DARWIN_PROC_NAME
 OWNERSHIP_MARKER_PREFIX = '--openbrowser-instance-id='
+
+
+def _local_debugger_endpoint(value: Any, port: int) -> str | None:
+	"""Admit browser endpoints from the requested managed-loopback listener."""
+	if not isinstance(value, str) or not value.startswith(('ws://', 'wss://')):
+		return None
+	if any(char.isspace() for char in value) or '?' in value or '#' in value:
+		return None
+	try:
+		parsed = urlsplit(value)
+		if (
+			parsed.hostname not in {'localhost', '127.0.0.1', '::1'}
+			or parsed.port is None
+			or parsed.port != port
+			or parsed.username is not None
+			or parsed.password is not None
+		):
+			return None
+	except ValueError:
+		return None
+	prefix = '/devtools/browser/'
+	if not parsed.path.startswith(prefix) or not parsed.path.removeprefix(prefix):
+		return None
+	return value
 
 
 class LocalBrowserWatchdog(BaseWatchdog):
@@ -73,11 +123,14 @@ class LocalBrowserWatchdog(BaseWatchdog):
 	_profile_lease: ProfileLease | None = PrivateAttr(default=None)
 	_browser_record: dict[str, Any] | None = PrivateAttr(default=None)
 	_spawned_subprocess: asyncio.subprocess.Process | None = PrivateAttr(default=None)
+	_live_subprocess: asyncio.subprocess.Process | None = PrivateAttr(default=None)
+	_spawned_event: asyncio.Event | None = PrivateAttr(default=None)
 
 	def adopt_owner(self, previous: 'LocalBrowserWatchdog') -> None:
 		"""Transfer a kept-alive browser owner from a retired watchdog instance."""
 		self._subprocess = previous._subprocess
 		self._spawned_subprocess = previous._spawned_subprocess
+		self._live_subprocess = previous._live_subprocess
 		self._profile_lease = previous._profile_lease
 		self._browser_record = previous._browser_record
 		self._temp_dirs_to_cleanup = previous._temp_dirs_to_cleanup
@@ -85,6 +138,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		self._instance_id = previous._instance_id
 		previous._subprocess = None
 		previous._spawned_subprocess = None
+		previous._live_subprocess = None
 		previous._profile_lease = None
 		previous._browser_record = None
 		previous._temp_dirs_to_cleanup = []
@@ -100,7 +154,6 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			# self.logger.debug('[LocalBrowserWatchdog] Calling _launch_browser...')
 			process, cdp_url = await self._launch_browser()
 			self._subprocess = process
-			# self.logger.debug(f'[LocalBrowserWatchdog] _launch_browser returned: process={process}, cdp_url={cdp_url}')
 
 			return BrowserLaunchResult(cdp_url=cdp_url)
 		except Exception as e:
@@ -119,10 +172,12 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				browser_record=self._browser_record,
 				cdp_url=cdp_url,
 				require_identity=True,
+				spawned_subprocess=self._live_subprocess,
 			)
 			if not cleanup_succeeded:
 				raise RuntimeError('Unable to safely close the owned browser process')
 			self._subprocess = None
+			self._live_subprocess = None
 			self._browser_record = None
 		elif self._spawned_subprocess:
 			cleanup_succeeded = await self._cleanup_spawned_subprocess(self._spawned_subprocess)
@@ -172,6 +227,134 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					if inspect.isawaitable(result):
 						await result
 
+	def _should_start_on_blank_page(self, user_data_dir: str | Path | None, launch_args: list[str]) -> bool:
+		"""Keep the synchronous final profile fence adjacent to process creation."""
+		lease = self._profile_lease
+		if (
+			lease is None
+			or not lease.acquired
+			or getattr(lease, "profile_pristine", False) is not True
+			or user_data_dir is None
+			or any(
+				not arg.startswith("--")
+				or arg.split("=", 1)[0] in (
+					"--app", "--app-id", "--restore-last-session", "--no-startup-window", "--kiosk"
+				)
+				for arg in launch_args
+			)
+		):
+			return False
+		try:
+			if lease.profile_dir != Path(user_data_dir).expanduser().resolve() or lease.profile_dir.is_symlink():
+				return False
+			verify_lease = getattr(lease, 'pristine_lease_unchanged', None)
+			if not callable(verify_lease) or verify_lease() is not True:
+				return False
+			seed_signature = getattr(lease, 'pristine_seed_signature', None)
+			expected_names = {ProfileLease.LOCK_FILENAME, ProfileLease.METADATA_FILENAME}
+			if seed_signature is not None:
+				expected_names.add(ProfileLease.STORAGE_SEED_FILENAME)
+				if not lease.pristine_seed_unchanged():
+					return False
+			before = lease.profile_dir.stat(follow_symlinks=False)
+			if not stat.S_ISDIR(before.st_mode):
+				return False
+			with os.scandir(lease.profile_dir) as entries:
+				observed = tuple(entries)
+				if {entry.name for entry in observed} != expected_names:
+					return False
+				if not all(entry.is_file(follow_symlinks=False) for entry in observed):
+					return False
+			closing = lease.profile_dir.stat(follow_symlinks=False)
+			unchanged = (before.st_dev, before.st_ino, before.st_mode, before.st_mtime_ns, before.st_ctime_ns) == (
+				closing.st_dev,
+				closing.st_ino,
+				closing.st_mode,
+				closing.st_mtime_ns,
+				closing.st_ctime_ns,
+			)
+			if not unchanged or verify_lease(before) is not True:
+				return False
+			return seed_signature is None or lease.pristine_seed_identity_unchanged() is True
+		except (OSError, RuntimeError):
+			return False
+
+
+	@staticmethod
+	def _resolve_dir_str(path: str | Path | None) -> str | None:
+		return str(Path(path).expanduser().resolve()) if path else None
+
+	async def _abort_prelaunched(self, prelaunched: Any) -> None:
+		from openbrowser.browser.prelaunch import PrelaunchCleanupError
+
+		if not await prelaunched.abort():
+			raise PrelaunchCleanupError('Prelaunched browser cleanup could not be verified')
+
+	async def _try_adopt_prelaunched(
+		self, prelaunched: Any, profile: Any
+	) -> tuple[psutil.Process, str] | None:
+		"""Adopt an early-forked Chrome process if it matches the resolved BrowserProfile."""
+		from openbrowser.browser.prelaunch import PrelaunchCleanupError
+
+		try:
+			resolved_dir = self._resolve_dir_str(profile.user_data_dir)
+			if (
+				resolved_dir != prelaunched.user_data_dir
+				or profile.executable_path != prelaunched.executable_path
+				or prelaunched.subprocess.returncode is not None
+			):
+				await self._abort_prelaunched(prelaunched)
+				return None
+
+			expected_args = {
+				arg for arg in profile.get_args() if not arg.startswith('--openbrowser-instance-id=')
+			}
+			actual_args = {
+				arg for arg in prelaunched.base_launch_args if not arg.startswith('--openbrowser-instance-id=')
+			}
+			if expected_args != actual_args:
+				await self._abort_prelaunched(prelaunched)
+				return None
+
+			process = psutil.Process(prelaunched.subprocess.pid)
+			lease = prelaunched.profile_lease
+			self._instance_id = prelaunched.instance_id
+			self._profile_lease = lease
+			self._live_subprocess = prelaunched.subprocess
+			self._subprocess = process
+			self._browser_record = lease.record_browser(
+				process,
+				ownership_marker=prelaunched.ownership_marker,
+				executable=str(prelaunched.executable_path),
+				cdp_port=prelaunched.debug_port,
+			)
+
+			from openbrowser.code_use.prewarm import start_namespace_import
+
+			start_namespace_import()
+			if self._spawned_event is not None:
+				self._spawned_event.set()
+
+			cdp_url = await self._wait_for_cdp_url(prelaunched.debug_port)
+			return process, cdp_url
+		except PrelaunchCleanupError:
+			raise
+		except BaseException:
+			if self._subprocess is not None:
+				await self._cleanup_process(
+					self._subprocess,
+					browser_record=self._browser_record,
+					require_identity=True,
+					spawned_subprocess=self._live_subprocess,
+				)
+				self._subprocess = None
+				self._live_subprocess = None
+				self._browser_record = None
+				await self._release_profile_lease()
+			else:
+				await self._abort_prelaunched(prelaunched)
+			return None
+
 	@observe_debug(ignore_input=True, ignore_output=True, name='launch_browser_process')
 	async def _launch_browser(self, max_retries: int = 3) -> tuple[psutil.Process, str]:
 		"""Launch browser process and return (process, cdp_url).
@@ -188,6 +371,18 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		self._original_user_data_dir = str(profile.user_data_dir) if profile.user_data_dir else None
 		self._temp_dirs_to_cleanup = []
 		self._browser_record = None
+
+		# Adopt an early-forked local Chrome handle when its profile, executable,
+		# and launch arguments match the fully resolved BrowserProfile.
+		prelaunched = getattr(self.browser_session, '_prelaunched_browser', None)
+		if prelaunched is not None:
+			from openbrowser.browser.prelaunch import PrelaunchedBrowser
+
+			if isinstance(prelaunched, PrelaunchedBrowser):
+				self.browser_session._prelaunched_browser = None
+				adopted = await self._try_adopt_prelaunched(prelaunched, profile)
+				if adopted is not None:
+					return adopted
 
 		for attempt in range(max_retries):
 			launched_process: psutil.Process | None = None
@@ -217,14 +412,17 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					]
 				)
 				assert '--user-data-dir' in str(launch_args), (
-					'User data dir must be set somewhere in launch args to a non-default path, otherwise Chrome will not let us attach via CDP'
+					'User data dir must be set somewhere in launch args to a non-default path, '
+					'otherwise Chrome will not let us attach via CDP'
 				)
 
 				# Get browser executable
 				# Priority: custom executable > fallback paths > playwright subprocess
 				if profile.executable_path:
 					browser_path = profile.executable_path
-					self.logger.debug(f'[LocalBrowserWatchdog] Using custom local browser executable_path= {browser_path}')
+					self.logger.debug(
+						f'[LocalBrowserWatchdog] Using custom local browser executable_path= {browser_path}'
+					)
 				else:
 					# Try fallback paths first (system browsers preferred)
 					browser_path = self._find_installed_browser_path(
@@ -236,18 +434,27 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					)
 					if not browser_path:
 						self.logger.error(
-							'[LocalBrowserWatchdog] No local browser binary found, installing browser using playwright subprocess...'
+							'[LocalBrowserWatchdog] No local browser binary found, '
+							'installing browser using playwright subprocess...'
 						)
 						browser_path = await self._install_browser_with_playwright()
 
-				self.logger.debug(f'[LocalBrowserWatchdog] Found local browser installed at executable_path= {browser_path}')
+				self.logger.debug(
+					f'[LocalBrowserWatchdog] Found local browser installed at executable_path= {browser_path}'
+				)
 				if not browser_path:
 					raise RuntimeError('No local Chrome/Chromium install found, and failed to install with playwright')
 
+				if self._should_start_on_blank_page(profile.user_data_dir, launch_args):
+					launch_args.append('about:blank')
+
 				# Launch browser subprocess directly
-				self.logger.debug(f'[LocalBrowserWatchdog] Launching browser subprocess with {len(launch_args)} args...')
 				self.logger.debug(
-					f'[LocalBrowserWatchdog] user_data_dir={profile.user_data_dir}, profile_directory={profile.profile_directory}'
+					f'[LocalBrowserWatchdog] Launching browser subprocess with {len(launch_args)} args...'
+				)
+				self.logger.debug(
+					f'[LocalBrowserWatchdog] user_data_dir={profile.user_data_dir}, '
+					f'profile_directory={profile.profile_directory}'
 				)
 				subprocess = await asyncio.create_subprocess_exec(
 					browser_path,
@@ -257,12 +464,14 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				)
 				self._spawned_subprocess = subprocess
 				self.logger.debug(
-					f'[LocalBrowserWatchdog] Browser running with browser_pid= {subprocess.pid} listening on CDP port :{debug_port}'
+					f'[LocalBrowserWatchdog] Browser running with browser_pid= {subprocess.pid} '
+					f'listening on CDP port :{debug_port}'
 				)
 
 				# Convert to psutil.Process
 				process = psutil.Process(subprocess.pid)
 				self._spawned_subprocess = None
+				self._live_subprocess = subprocess
 				launched_process = process
 				self._subprocess = process
 				if self._profile_lease:
@@ -272,6 +481,15 @@ class LocalBrowserWatchdog(BaseWatchdog):
 						executable=str(browser_path),
 						cdp_port=debug_port,
 					)
+
+				# Start prewarming cdp_use + namespace + tools on a worker thread now
+				# that Chrome has forked, overlapping ~110 ms of Python imports with
+				# Chrome's ~300 ms C++ startup without contending on the import lock.
+				from openbrowser.code_use.prewarm import start_namespace_import
+
+				start_namespace_import()
+				if self._spawned_event is not None:
+					self._spawned_event.set()
 
 				# Wait for CDP to be ready and get the URL
 				cdp_url = await self._wait_for_cdp_url(debug_port)
@@ -299,10 +517,12 @@ class LocalBrowserWatchdog(BaseWatchdog):
 						browser_record=self._browser_record,
 						cdp_url=cdp_url,
 						require_identity=True,
+						spawned_subprocess=self._live_subprocess,
 					)
 					if not cleanup_succeeded:
 						raise RuntimeError('Unable to safely close the owned browser process') from error
 					self._subprocess = None
+					self._live_subprocess = None
 					self._browser_record = None
 				elif self._spawned_subprocess:
 					cleanup_succeeded = await self._cleanup_spawned_subprocess(self._spawned_subprocess)
@@ -322,11 +542,13 @@ class LocalBrowserWatchdog(BaseWatchdog):
 						browser_record=self._browser_record,
 						cdp_url=cdp_url,
 						require_identity=True,
+						spawned_subprocess=self._live_subprocess,
 					)
 					if not cleanup_succeeded:
 						raise RuntimeError('Unable to safely close the owned browser process') from error
 					launched_process = None
 					self._subprocess = None
+					self._live_subprocess = None
 					self._browser_record = None
 				elif self._spawned_subprocess:
 					cleanup_succeeded = await self._cleanup_spawned_subprocess(self._spawned_subprocess)
@@ -427,7 +649,10 @@ class LocalBrowserWatchdog(BaseWatchdog):
 	def _profile_lease_path(self) -> Path:
 		if self._profile_lease:
 			return self._profile_lease.profile_dir
-		return Path(self.browser_session.browser_profile.user_data_dir).expanduser().resolve()
+		profile_dir = self.browser_session.browser_profile.user_data_dir
+		if profile_dir is None:
+			raise TypeError('Browser profile user_data_dir is required')
+		return Path(profile_dir).expanduser().resolve()
 
 	async def _release_profile_lease(self) -> None:
 		lease = self._profile_lease
@@ -604,7 +829,9 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			browser_path = self._find_installed_browser_path()
 			if browser_path:
 				return browser_path
-			self.logger.error(f'[LocalBrowserWatchdog] ❌ Playwright local browser installation error: \n{stdout}\n{stderr}')
+			self.logger.error(
+			f'[LocalBrowserWatchdog] ❌ Playwright local browser installation error: \n{stdout}\n{stderr}'
+		)
 			raise RuntimeError('No local browser path found after: uvx playwright install chrome')
 		except TimeoutError:
 			# Kill the subprocess if it times out
@@ -631,26 +858,38 @@ class LocalBrowserWatchdog(BaseWatchdog):
 
 	@staticmethod
 	async def _wait_for_cdp_url(port: int, timeout: float = 30) -> str:
-		"""Wait for the browser to start and return the CDP URL."""
-		import httpx
-
-		start_time = asyncio.get_event_loop().time()
-
-		async with httpx.AsyncClient(timeout=httpx.Timeout(2.0)) as client:
-			while asyncio.get_event_loop().time() - start_time < timeout:
-				try:
-					resp = await client.get(f'http://localhost:{port}/json/version')
-					if resp.status_code == 200:
-						# Chrome is ready
-						return f'http://localhost:{port}/'
-					else:
-						# Chrome is starting up and returning 502/500 errors
-						await asyncio.sleep(0.02)
-				except Exception:
-					# Connection error or request timeout - Chrome might not be ready yet
-					await asyncio.sleep(0.02)
-
-		raise TimeoutError(f'Browser did not start within {timeout} seconds')
+		"""Wait for local readiness and return the resolved browser WebSocket URL."""
+		valid_timeout = not isinstance(timeout, bool) and isinstance(timeout, (int, float))
+		try:
+			valid_timeout = valid_timeout and math.isfinite(timeout)
+		except (OverflowError, TypeError):
+			valid_timeout = False
+		if not valid_timeout:
+			raise ValueError('Browser start timeout must be a finite number')
+		loop = asyncio.get_running_loop()
+		started = loop.time()
+		deadline = started + timeout
+		while True:
+			remaining = deadline - loop.time()
+			if remaining <= 0:
+				raise TimeoutError(f'Browser did not start within {timeout} seconds')
+			try:
+				version = await local_discovery.fetch_loopback_version(port, timeout=min(2.0, remaining))
+			except asyncio.CancelledError:
+				raise
+			except Exception:
+				# Local discovery can be incomplete while Chrome starts.
+				version = None
+			if isinstance(version, dict):
+				endpoint = _local_debugger_endpoint(version.get('webSocketDebuggerUrl'), port)
+				if endpoint is not None:
+					return endpoint
+			now = loop.time()
+			remaining = deadline - now
+			if remaining <= 0:
+				raise TimeoutError(f'Browser did not start within {timeout} seconds')
+			interval = 0.005 if (now - started) < 0.5 else 0.02
+			await asyncio.sleep(min(interval, remaining))
 
 	@staticmethod
 	async def _cleanup_spawned_subprocess(process: asyncio.subprocess.Process) -> bool:
@@ -678,8 +917,12 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		try:
 			current_pid = int(process.pid)
 			current_start_time = float(process.create_time())
-			expected_pid = int(record.get('pid'))
-			expected_start_time = float(record.get('start_time'))
+			recorded_pid = record.get('pid')
+			recorded_start = record.get('start_time')
+			if recorded_pid is None or recorded_start is None:
+				return 'unknown'
+			expected_pid = int(recorded_pid)
+			expected_start_time = float(recorded_start)
 		except psutil.NoSuchProcess:
 			return 'gone'
 		except (psutil.AccessDenied, psutil.ZombieProcess, TypeError, ValueError, OSError):
@@ -734,6 +977,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		browser_record: dict[str, Any] | None = None,
 		cdp_url: str | None = None,
 		require_identity: bool = True,
+		spawned_subprocess: asyncio.subprocess.Process | None = None,
 	) -> bool:
 		"""Safely stop an owned browser process and report whether it exited."""
 		if not process:
@@ -802,14 +1046,18 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					expected_start_time=float(browser_record['start_time']),
 				):
 					return False
-				root_exited = await LocalBrowserWatchdog._wait_for_process_exit(process)
+				root_exited = await LocalBrowserWatchdog._wait_for_root_exit(process, spawned_subprocess)
 				if not LocalBrowserWatchdog._merge_owned_descendants(owned_children, browser_record):
 					return False
-				children_exited = await LocalBrowserWatchdog._cleanup_owned_descendants(owned_children, force_kill=False)
+				children_exited = await LocalBrowserWatchdog._cleanup_owned_descendants(
+					owned_children, force_kill=False
+				)
 				return root_exited and children_exited
 
 			# POSIX: give the owned browser its normal shutdown path first.
-			root_state = LocalBrowserWatchdog._recorded_process_state(process, browser_record) if browser_record else 'match'
+			root_state = (
+				LocalBrowserWatchdog._recorded_process_state(process, browser_record) if browser_record else 'match'
+			)
 			if root_state != 'match':
 				if root_state == 'gone' and browser_record:
 					if not LocalBrowserWatchdog._merge_owned_descendants(owned_children, browser_record):
@@ -832,7 +1080,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 						child.terminate()
 					except psutil.NoSuchProcess:
 						continue
-				root_exited = await LocalBrowserWatchdog._wait_for_process_exit(process)
+				root_exited = await LocalBrowserWatchdog._wait_for_root_exit(process, spawned_subprocess)
 
 			if browser_record and not LocalBrowserWatchdog._merge_owned_descendants(owned_children, browser_record):
 				return False
@@ -872,13 +1120,88 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			return False
 
 	@staticmethod
+	async def _wait_for_root_exit(
+		process: psutil.Process,
+		spawned_subprocess: asyncio.subprocess.Process | None,
+	) -> bool:
+		"""Wait for the launched root browser via SIGCHLD when owned, else poll."""
+		if (
+			spawned_subprocess is not None
+			and getattr(spawned_subprocess, 'pid', None) == getattr(process, 'pid', None)
+			and callable(getattr(spawned_subprocess, 'wait', None))
+		):
+			try:
+				await asyncio.wait_for(spawned_subprocess.wait(), timeout=5.0)
+				return True
+			except TimeoutError:
+				return False
+			except Exception:
+				pass
+		return await LocalBrowserWatchdog._wait_for_process_exit(process)
+
+	@staticmethod
 	def _find_owned_descendants(
 		browser_record: dict[str, Any], *, excluded_pids: set[int]
 	) -> tuple[list[tuple[psutil.Process, dict[str, Any]]], bool]:
 		"""Find owned Chrome descendants when the recorded root is unavailable."""
 		owned: list[tuple[psutil.Process, dict[str, Any]]] = []
 		try:
-			processes = psutil.process_iter(['pid', 'name', 'cmdline'])
+			proc_name_fn = (
+				_get_darwin_proc_name()
+				if sys.platform == 'darwin' and psutil.process_iter is _ORIGINAL_PSUTIL_PROCESS_ITER
+				else None
+			)
+			if proc_name_fn is not None:
+				import ctypes
+
+				buf = ctypes.create_string_buffer(256)
+				for raw_pid in psutil.pids():
+					pid = int(raw_pid)
+					if pid in excluded_pids:
+						continue
+					try:
+						length = proc_name_fn(pid, buf, 256)
+						if length > 0:
+							name = buf.value.decode('utf-8', 'ignore').lower()
+							if not any(
+								browser_name in name for browser_name in LocalBrowserWatchdog.BROWSER_PROCESS_NAMES
+							):
+								continue
+							process = psutil.Process(pid)
+						else:
+							try:
+								os.kill(pid, 0)
+							except (PermissionError, ProcessLookupError, OSError):
+								continue
+							try:
+								process = psutil.Process(pid)
+								name = (process.name() or '').lower()
+							except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+								continue
+							if not any(
+								browser_name in name for browser_name in LocalBrowserWatchdog.BROWSER_PROCESS_NAMES
+							):
+								continue
+						cmdline = LocalBrowserWatchdog._get_process_cmdline(process)
+						if cmdline is None:
+							return [], False
+						ownership_marker = browser_record.get('ownership_marker')
+						if isinstance(ownership_marker, str) and ownership_marker and ownership_marker not in cmdline:
+							continue
+						child_record = {
+							**browser_record,
+							'pid': pid,
+							'start_time': float(process.create_time()),
+						}
+						if ProfileLease.process_matches_browser(process, child_record):
+							owned.append((process, child_record))
+					except psutil.NoSuchProcess:
+						continue
+					except (psutil.AccessDenied, psutil.ZombieProcess, TypeError, ValueError, OSError):
+						return [], False
+				return owned, True
+
+			processes = psutil.process_iter(['pid', 'name'])
 			for process in processes:
 				try:
 					pid = int(process.pid)
@@ -890,7 +1213,11 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					name = (process_info.get('name') or '').lower()
 					if not any(browser_name in name for browser_name in LocalBrowserWatchdog.BROWSER_PROCESS_NAMES):
 						continue
-					if process_info.get('cmdline') is None:
+					if 'cmdline' in process_info:
+						cmdline = process_info.get('cmdline')
+					else:
+						cmdline = LocalBrowserWatchdog._get_process_cmdline(process)
+					if cmdline is None:
 						return [], False
 					child_record = {
 						**browser_record,
@@ -912,14 +1239,17 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		children: list[tuple[psutil.Process, dict[str, Any]]], *, force_kill: bool
 	) -> bool:
 		"""Stop descendants whose profile and ownership marker match the root browser."""
-		for child, child_record in children:
+		if not children:
+			return True
+
+		async def _wait_or_kill_child(child: psutil.Process, child_record: dict[str, Any]) -> bool:
 			try:
 				child_state = LocalBrowserWatchdog._recorded_process_state(child, child_record)
 				if child_state == 'gone':
-					continue
+					return True
 				if child_state != 'match':
 					return False
-				if not await LocalBrowserWatchdog._wait_for_process_exit(child):
+				if not await LocalBrowserWatchdog._wait_for_process_exit(child, attempts=53, initial_delay=0.002):
 					if LocalBrowserWatchdog._recorded_process_state(child, child_record) != 'match':
 						return False
 					if not force_kill:
@@ -927,25 +1257,34 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					try:
 						child.kill()
 					except psutil.NoSuchProcess:
-						continue
-					if not await LocalBrowserWatchdog._wait_for_process_exit(child):
+						return True
+					if not await LocalBrowserWatchdog._wait_for_process_exit(child, attempts=53, initial_delay=0.002):
 						return False
 			except psutil.NoSuchProcess:
-				continue
+				return True
 			except (psutil.AccessDenied, psutil.ZombieProcess):
 				return False
+			return True
 
-		return True
+		if len(children) == 1:
+			return await _wait_or_kill_child(*children[0])
+		results = await asyncio.gather(*(_wait_or_kill_child(child, record) for child, record in children))
+		return all(results)
 
 	@staticmethod
-	async def _wait_for_process_exit(process: psutil.Process, attempts: int = 50) -> bool:
+	async def _wait_for_process_exit(
+		process: psutil.Process,
+		attempts: int = 50,
+		initial_delay: float = 0.01,
+	) -> bool:
 		"""Poll a process without blocking the event loop.
 
-		The delay starts at 10 ms and doubles to a 100 ms ceiling. Chrome usually
-		exits within about 40 ms of SIGTERM, and a flat 100 ms poll added up to
-		100 ms to every browser close. The ramp keeps the same total bound.
+		The delay starts at ``initial_delay`` (10 ms by default, 2 ms for owned
+		descendants) and doubles to a 100 ms ceiling. Chrome usually exits within
+		tens of milliseconds of SIGTERM, and a tight initial ramp avoids polling
+		overshoot while keeping the same total bound.
 		"""
-		delay = 0.01
+		delay = initial_delay
 		for _ in range(attempts):
 			try:
 				if not process.is_running():
@@ -1005,7 +1344,11 @@ class LocalBrowserWatchdog(BaseWatchdog):
 							if isinstance(item, dict) and item.get('id') is not None
 						}
 					else:
-						process_ids = {int(process_info['id'])} if isinstance(process_info, dict) and process_info.get('id') is not None else set()
+						process_ids = (
+						{int(process_info['id'])}
+						if isinstance(process_info, dict) and process_info.get('id') is not None
+						else set()
+					)
 					if payload.get('id') != request_id or int(expected_pid) not in process_ids:
 						return False
 				await websocket.send(json.dumps({'id': 2, 'method': 'Browser.close'}))
@@ -1013,7 +1356,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		except Exception:
 			return False
 
-	def _cleanup_temp_dir(self, temp_dir: Path | str) -> None:
+	def _cleanup_temp_dir(self, temp_dir: Path | str | None) -> None:
 		"""Clean up temporary directory.
 
 		Args:
@@ -1109,8 +1452,11 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				return False
 			if browser.get('profile_dir') != resolved_dir:
 				return False
+			recorded_pid = browser.get('pid')
+			if recorded_pid is None:
+				return False
 			try:
-				browser_pid = int(browser.get('pid'))
+				browser_pid = int(recorded_pid)
 				proc = psutil.Process(browser_pid)
 			except psutil.NoSuchProcess:
 				descendants, scan_succeeded = cls._find_owned_descendants(

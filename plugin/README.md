@@ -169,26 +169,31 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 4. Benchmark: Native Local Lanes
 
-The 2026-11-27 interactive lanes include OpenBrowser CLI and MCP, Playwright CLI and MCP, Chrome DevTools MCP, agent-browser, and browser-use.
-All 630 observations passed their task oracles and lane checks. Each task/interface cell has N=5.
+The 2026-11-30 interactive lanes compare seven interfaces in alphabetical order: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. All 630 scored observations passed their task oracles and keychain checks, with six collected samples per cell, sample 0 discarded, and five scored. The resource lanes add terminal cleanup and provenance checks; the latency lanes do not emit separate cleanup terminals. All four lanes were recorded sequentially in one frozen cohort on the shipped OpenBrowser wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d`, pins `4406be4c`) using pinned Chrome for Testing `159.0.8154.6` (revision 1255).
 
-The table counts OpenBrowser comparisons against both Playwright interfaces. Lower time and memory values are better.
+Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior. The native fast path serves as an opt-in benchmark surface; the default product surface uses the full Python path.
 
-| Metric | Cold wins / comparisons | Warm wins / comparisons |
-| --- | ---: | ---: |
-| Median task time | 13 / 20 | 16 / 16 |
-| p95 task time | 12 / 20 | 16 / 16 |
-| Median peak native process-tree RSS | 20 / 20 | 16 / 16 |
+The table reports each interface's median range across the five cold tasks and four warm tasks. Lower time and memory values are better ↓.
 
-Seven cold median-time comparisons remain slower than Playwright MCP.
-They cover OpenBrowser CLI on modal, download, tabs, and auth, plus OpenBrowser MCP on download, tabs, and auth.
-At N=5, the harness p95 equals the maximum sample. Resource observations supply separate memory and CPU evidence.
+| Interface | Cold median time (ms) | Warm median time (ms) | Cold median RSS (MiB) | Warm median RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| agent-browser CLI | 1389.0 to 2410.2 | 445.5 to 1198.9 | 1272.9 to 1293.8 | 848.2 to 861.1 |
+| browser-use CLI | 826.5 to 2503.5 | 294.6 to 764.4 | 1037.6 to 1277.9 | 962.7 to 1090.5 |
+| Chrome DevTools MCP | 1482.8 to 4226.9 | 785.5 to 3507.1 | 812.9 to 855.9 | 663.8 to 690.1 |
+| OpenBrowser CLI | 462.0 to 836.0 | 78.8 to 366.2 | 498.9 to 512.2 | 480.7 to 488.6 |
+| OpenBrowser MCP | 439.3 to 828.1 | 57.7 to 327.4 | 484.3 to 513.2 | 482.7 to 489.7 |
+| Playwright CLI | 1525.2 to 2989.6 | 402.0 to 669.7 | 878.0 to 920.4 | 792.1 to 826.5 |
+| Playwright MCP | 680.4 to 1081.6 | 164.3 to 387.9 | 771.5 to 806.5 | 692.3 to 710.3 |
+
+Cold RSS is native child-tree RSS with the worker excluded; warm RSS is process-tree RSS including the worker.
+
+With five scored samples the harness p95 equals the maximum sample. Across all 1,800 sample pairs against the five other interfaces, both OpenBrowser interfaces win 360/360 median comparisons (90/90 time, 90/90 footprint, 90/90 memory, 90/90 CPU), 360/360 p95/maximum comparisons (90/90 time, 90/90 footprint, 90/90 memory, 90/90 CPU), 450/450 latency pairs (250 cold and 200 warm), 900/900 footprint and memory pairs, and 450/450 CPU pairs. No row needed a lower-bound exception; CPU remains a sampled lower bound. Cold memory is native child-tree RSS; warm memory is process-tree RSS including the worker.
 
 OpenBrowser reuses its daemon and MCP context between warm tasks. Code execution batches browser actions and returns text or structured values.
-Other frameworks also reuse sessions and batch actions. The measurements describe the configured interfaces, with each remaining loss visible.
+Other frameworks also reuse sessions and batch actions. The measurements describe the configured interfaces.
 
-Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-arm-2026-11-27-n5.scoreboard.md) for the measured values.
-[Benchmark Comparison](https://docs.openbrowser.me/comparison) includes the interactive results and the separate Firecrawl Local and Lightpanda scraping lanes.
+Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-arm-2026-11-30-n5.scoreboard.md) for the measured values.
+[Benchmark Comparison](https://docs.openbrowser.me/comparison) includes the full interactive and scraping benchmark lanes.
 
 ## 5. Native web search
 

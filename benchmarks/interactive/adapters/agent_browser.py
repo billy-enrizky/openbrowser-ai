@@ -8,12 +8,9 @@ import time
 from pathlib import Path
 
 from ..fixtures.server import ACCOUNT_SECRET, BENCH_PASSWORD, BENCH_USER
-from .base import ArmResult, RunContext, run_process, terminate_matching, verify_mock_keychain
+from ..measurement import browser_launch_checkpoint
+from .base import ArmResult, RunContext, matched_chrome, run_process, terminate_matching, verify_mock_keychain
 
-CHROME = os.environ.get(
-    "CHROME_BIN",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-)
 BINARY = os.environ.get(
     "AGENT_BROWSER_BIN",
     str(Path.home() / ".cache" / "openbrowser-interactive-bench" / "npm" / "node_modules" / ".bin" / "agent-browser"),
@@ -35,7 +32,7 @@ class AgentBrowserArm:
             ctx.session,
             "--json",
             "--executable-path",
-            CHROME,
+            matched_chrome(),
             "--args",
             "--use-mock-keychain",
             "--profile",
@@ -197,6 +194,7 @@ class AgentBrowserArm:
         self._run(ctx, "click", "#login-submit")
         self._run(ctx, "wait", "#secret")
         phase1 = self._text(ctx, "#secret")
+        browser_launch_checkpoint(str(ctx.profile))
         self._run(ctx, "close", timeout=60)
         self._run(ctx, "open", ctx.base_url + "/account")
         self._run(ctx, "wait", "#secret")

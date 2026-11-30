@@ -2,8 +2,12 @@
 
 import asyncio
 import json
+from typing import TYPE_CHECKING, Any
 
-from cdp_use.cdp.input.commands import DispatchKeyEventParameters
+if TYPE_CHECKING:
+	from cdp_use.cdp.input.commands import DispatchKeyEventParameters
+else:
+	DispatchKeyEventParameters = Any
 
 from openbrowser.actor.utils import get_key_info
 from openbrowser.browser.events import (
@@ -23,7 +27,7 @@ from openbrowser.browser.events import (
 from openbrowser.browser.navigation import NavigationError
 from openbrowser.browser.views import BrowserError, URLNotAllowedError
 from openbrowser.browser.watchdog_base import BaseWatchdog
-from openbrowser.dom.service import EnhancedDOMTreeNode
+from openbrowser.dom.views import EnhancedDOMTreeNode
 from openbrowser.observability import observe_debug
 
 # Import EnhancedDOMTreeNode and rebuild event models that have forward references to it

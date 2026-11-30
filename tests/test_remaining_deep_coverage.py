@@ -104,10 +104,12 @@ class TestSetupLoggingResultLevel:
 
     def test_result_level_already_exists(self):
         """Lines 164-165: RESULT level already added (AttributeError caught)."""
-        from openbrowser.logging_config import setup_logging, _result_level_added
+        from openbrowser.logging_config import addLoggingLevel, setup_logging, _result_level_added, _RESULT_LEVEL
         import openbrowser.logging_config as lc
 
-        # Ensure RESULT level is already added
+        # Ensure the shared RESULT level exists even when xdist runs this test first.
+        if not hasattr(logging, "RESULT"):
+            addLoggingLevel("RESULT", _RESULT_LEVEL)
         assert hasattr(logging, "RESULT")
         # Force re-add attempt
         orig_flag = lc._result_level_added

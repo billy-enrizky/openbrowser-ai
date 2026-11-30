@@ -12,15 +12,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import json
 import os
 import platform
 import resource as resource_module
 import statistics
+import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import psutil
@@ -34,8 +33,15 @@ from .scrape_compare import (
     FixtureServer,
     LightpandaArm,
     _measure,
+    _prepare,
     _resolve_firecrawl_binary,
     _summary,
+    assets_outcome,
+    js_list_outcome,
+    make_scrape_arm,
+    pagination_outcome,
+    static_outcome,
+    table_outcome,
 )
 
 DEFAULT_ARMS = (
@@ -44,32 +50,253 @@ DEFAULT_ARMS = (
     "openbrowser-no-render",
     "firecrawl-local",
 )
+METHOD_IN_PROCESS = "scraping-resource-native-tree-v3"
+METHOD_EXTERNAL = "scraping-resource-external-tree-v4"
+WORKER_PROTOCOL_VERSION = "ob-scrape-worker-v1"
+OB_MODES = {
+    "openbrowser-full": "full",
+    "openbrowser-lightweight": "lightweight",
+    "openbrowser-no-render": "no-render",
+}
+
+
+class OpenBrowserWorkerArm:
+    """OpenBrowser render mode running in its own process tree (method v4).
+
+    The benchmark controller owns the sampler, the fixture server, and the
+    oracle. This worker owns only the shipped product and its Chrome, so
+    ``resource_root_pids`` is the worker pid and the sampler's own CPU is never
+    charged to the arm.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        render_mode: str,
+        engine: str = "auto",
+        chrome_path: str | None = None,
+        root: Path | None = None,
+        request_timeout: float = 180.0,
+        worker_module: str = "benchmarks.scraping.ob_worker",
+    ) -> None:
+        self.name = name
+        self.render_mode = render_mode
+        self.engine = engine
+        self.chrome_path = chrome_path
+        self._root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
+        self._request_timeout = request_timeout
+        self._worker_module = worker_module
+        self._process: asyncio.subprocess.Process | None = None
+        self.stdout_skipped = 0
+
+    async def start(self) -> None:
+        if self._process is not None:
+            return
+        env = dict(os.environ)
+        env.setdefault("ANONYMIZED_TELEMETRY", "false")
+        self._process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            self._worker_module,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            cwd=str(self._root),
+            env=env,
+        )
+        await self._request(
+            {
+                "op": "init",
+                "name": self.name,
+                "mode": self.render_mode,
+                "engine": self.engine,
+                "chrome_path": self.chrome_path,
+            }
+        )
+
+    async def _request(self, payload: dict) -> dict:
+        process = self._process
+        if process is None or process.stdin is None or process.stdout is None:
+            raise RuntimeError("worker is not running")
+        if process.returncode is not None:
+            raise RuntimeError(f"worker exited before request: rc={process.returncode}")
+        process.stdin.write((json.dumps(payload) + "\n").encode())
+        await process.stdin.drain()
+        skipped: list[str] = []
+        for _ in range(200):
+            try:
+                raw = await asyncio.wait_for(process.stdout.readline(), self._request_timeout)
+            except asyncio.TimeoutError as error:
+                raise RuntimeError(f"worker request timed out: {payload.get('op')}") from error
+            if not raw:
+                raise RuntimeError(f"worker closed the pipe: rc={process.returncode}")
+            text = raw.decode(errors="replace").strip()
+            if not text:
+                continue
+            try:
+                response = json.loads(text)
+            except json.JSONDecodeError:
+                skipped.append(text[:300])
+                continue
+            if isinstance(response, dict) and "ok" in response:
+                break
+            skipped.append(text[:300])
+        else:
+            raise RuntimeError(f"worker sent no protocol response for {payload.get('op')}")
+        self.stdout_skipped += len(skipped)
+        for line in skipped:
+            print(f"[worker stdout skipped] {line}", file=sys.stderr, flush=True)
+        if not response.get("ok"):
+            raise RuntimeError(response.get("error") or "worker request failed")
+        return response
+
+    async def prepare(self, task_name: str) -> None:
+        await self._request({"op": "prepare", "task": task_name})
+
+    async def _scrape(self, params: dict) -> dict:
+        response = await self._request({"op": "scrape", "params": params})
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise RuntimeError("worker returned no scrape result")
+        return result
+
+    async def run_static(self, base: str):
+        return static_outcome(await self._scrape({"url": f"{base}/static", "format": "markdown"}))
+
+    async def run_js_list(self, base: str):
+        return js_list_outcome(
+            await self._scrape(
+                {
+                    "url": f"{base}/js-list",
+                    "format": "json",
+                    "selector": "#items [data-sku]",
+                    "wait_for": '#items[data-count="30"]',
+                }
+            )
+        )
+
+    async def run_pagination(self, base: str):
+        results = []
+        for page in range(1, 6):
+            results.append(
+                await self._scrape(
+                    {
+                        "url": f"{base}/pagination?page={page}",
+                        "format": "json",
+                        "selector": "tbody tr",
+                    }
+                )
+            )
+        return pagination_outcome(results)
+
+    async def run_table(self, base: str):
+        return table_outcome(await self._scrape({"url": f"{base}/table", "format": "json", "selector": "tbody tr"}))
+
+    async def run_assets(self, base: str):
+        return assets_outcome(
+            await self._scrape(
+                {
+                    "url": f"{base}/assets",
+                    "format": "text",
+                    "wait_for": '#headlines[data-count="20"]',
+                }
+            )
+        )
+
+    def resource_root_pids(self) -> list[int]:
+        """Return the worker process; Chrome is its child."""
+        process = self._process
+        return [process.pid] if process is not None and process.returncode is None else []
+
+    async def stop(self) -> None:
+        process = self._process
+        if process is None:
+            return
+        try:
+            await self._request({"op": "stop"})
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await asyncio.wait_for(process.wait(), self._request_timeout)
+        except asyncio.TimeoutError:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), 10.0)
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
+        finally:
+            self._process = None
 
 
 class ResourceSampler:
-    """Sample the benchmark process tree while one task runs."""
+    """Sample the benchmark tree and the arm's native service tree.
 
-    def __init__(self, interval: float = 0.05) -> None:
+    The legacy ``peak_rss_mb`` covers the controller plus every descendant. The
+    ``service_tree_*`` fields cover only the roots the arm declares as its
+    native service. Detached daemons such as the Playwright CLI session are
+    included there and excluded from the controller's own memory.
+    """
+
+    def __init__(self, interval: float = 0.05, roots: list[int] | None = None) -> None:
         self.interval = interval
         self._root = psutil.Process(os.getpid())
+        self._roots: list[psutil.Process] = []
+        for pid in roots or []:
+            try:
+                if pid == os.getpid():
+                    self._roots.append(self._root)
+                else:
+                    self._roots.append(psutil.Process(pid))
+            except psutil.Error:
+                continue
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._peak_rss = 0
+        self._peak_service_rss = 0
         self._start_cpu: dict[int, float] = {}
+        self._start_service_cpu: dict[int, float] = {}
         self._start_children = resource_module.getrusage(resource_module.RUSAGE_CHILDREN)
 
     def _tree(self) -> list[psutil.Process]:
-        processes = [self._root]
-        try:
-            processes.extend(self._root.children(recursive=True))
-        except psutil.Error:
-            pass
+        processes: list[psutil.Process] = []
+        seen: set[int] = set()
+        for root in [self._root, *self._roots]:
+            try:
+                for process in [root, *root.children(recursive=True)]:
+                    if process.pid not in seen:
+                        seen.add(process.pid)
+                        processes.append(process)
+            except psutil.Error:
+                continue
+        return processes
+
+    def _service_processes(self) -> list[psutil.Process]:
+        processes: list[psutil.Process] = []
+        seen: set[int] = set()
+        for root in self._roots:
+            try:
+                for process in [root, *root.children(recursive=True)]:
+                    if process.pid not in seen:
+                        seen.add(process.pid)
+                        processes.append(process)
+            except psutil.Error:
+                continue
         return processes
 
     @staticmethod
     def _cpu_seconds(process: psutil.Process) -> float:
         times = process.cpu_times()
         return float(times.user + times.system)
+
+    def _cpu_map(self, processes: list[psutil.Process]) -> dict[int, float]:
+        """Read start/end CPU without crashing when a child exits between the walk and the read."""
+        values: dict[int, float] = {}
+        for process in processes:
+            try:
+                values[process.pid] = self._cpu_seconds(process)
+            except psutil.Error:
+                continue
+        return values
 
     def _sample_once(self) -> None:
         total = 0
@@ -80,6 +307,14 @@ class ResourceSampler:
             except psutil.Error:
                 continue
         self._peak_rss = max(self._peak_rss, total)
+        service_total = 0
+        for process in self._service_processes():
+            try:
+                if process.is_running():
+                    service_total += process.memory_info().rss
+            except psutil.Error:
+                continue
+        self._peak_service_rss = max(self._peak_service_rss, service_total)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -88,7 +323,8 @@ class ResourceSampler:
 
     def start(self) -> None:
         self._sample_once()
-        self._start_cpu = {process.pid: self._cpu_seconds(process) for process in self._tree()}
+        self._start_cpu = self._cpu_map(self._tree())
+        self._start_service_cpu = self._cpu_map(self._service_processes())
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
@@ -97,11 +333,16 @@ class ResourceSampler:
         if self._thread is not None:
             self._thread.join(timeout=2)
         self._sample_once()
-        end_cpu = {process.pid: self._cpu_seconds(process) for process in self._tree()}
+        end_cpu = self._cpu_map(self._tree())
         live_cpu = 0.0
         for pid, started in self._start_cpu.items():
             if pid in end_cpu:
                 live_cpu += max(0.0, end_cpu[pid] - started)
+        end_service_cpu = self._cpu_map(self._service_processes())
+        service_cpu = 0.0
+        for pid, started in self._start_service_cpu.items():
+            if pid in end_service_cpu:
+                service_cpu += max(0.0, end_service_cpu[pid] - started)
         end_children = resource_module.getrusage(resource_module.RUSAGE_CHILDREN)
         reaped_cpu = max(
             0.0,
@@ -114,19 +355,34 @@ class ResourceSampler:
             maxrss_mb = end_children.ru_maxrss / 1024
         return {
             "peak_rss_mb": round(self._peak_rss / (1024 * 1024), 3),
+            "service_tree_rss_mb": round(self._peak_service_rss / (1024 * 1024), 3) if self._roots else None,
             "live_tree_cpu_ms": round(live_cpu * 1000, 3),
+            "service_tree_cpu_ms": round(service_cpu * 1000, 3) if self._roots else None,
             "reaped_child_cpu_ms": round(reaped_cpu * 1000, 3),
             "child_maxrss_mb": round(maxrss_mb, 3),
+            "service_root_count": len(self._roots),
         }
 
 
+def _chrome_version(path: str | None) -> str:
+    """Return the pinned Chrome version string, or an empty string when absent."""
+    if not path:
+        return ""
+    try:
+        completed = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    text = (completed.stdout or completed.stderr or "").strip()
+    return text.rsplit(" ", 1)[-1] if text else ""
+
+
 def _build_arm(name: str, args: argparse.Namespace, firecrawl_server: FirecrawlServer | None):
-    if name == "openbrowser-full":
-        return BrowserArm(name, "full", chrome_path=args.chrome)
-    if name == "openbrowser-lightweight":
-        return BrowserArm(name, "lightweight", chrome_path=args.chrome)
-    if name == "openbrowser-no-render":
-        return BrowserArm(name, "no-render", chrome_path=args.chrome)
+    if name in OB_MODES:
+        if getattr(args, "ob_in_process", False):
+            return BrowserArm(name, OB_MODES[name], chrome_path=args.chrome)
+        return OpenBrowserWorkerArm(name, OB_MODES[name], chrome_path=args.chrome)
+    if name in {"playwright-mcp", "playwright-cli"}:
+        return make_scrape_arm(name)
     if name == "firecrawl-local":
         assert firecrawl_server is not None
         return FirecrawlArm(name, firecrawl_server, {"asset_heavy": FIRECRAWL_ASSET_WAIT_MS})
@@ -158,6 +414,49 @@ def _group(records: list[dict]) -> list[dict]:
                 "latency": _summary([item["latency_ms"] for item in ok]),
                 "peak_rss_mb_max": max((item["peak_rss_mb"] for item in ok), default=None),
                 "peak_rss_mb_p50": statistics.median([item["peak_rss_mb"] for item in ok]) if ok else None,
+                "service_tree_rss_mb_max": max(
+                    (item.get("service_tree_rss_mb") for item in ok if item.get("service_tree_rss_mb") is not None),
+                    default=None,
+                ),
+                "service_tree_rss_mb_p50": statistics.median(
+                    [item["service_tree_rss_mb"] for item in ok if item.get("service_tree_rss_mb") is not None]
+                )
+                if any(item.get("service_tree_rss_mb") is not None for item in ok)
+                else None,
+                "primary_rss_mb_max": max(
+                    (
+                        item.get("service_tree_rss_mb")
+                        if item.get("service_tree_rss_mb") is not None
+                        else item["child_maxrss_mb"]
+                        for item in ok
+                    ),
+                    default=None,
+                ),
+                "primary_rss_mb_p50": statistics.median(
+                    [
+                        item.get("service_tree_rss_mb")
+                        if item.get("service_tree_rss_mb") is not None
+                        else item["child_maxrss_mb"]
+                        for item in ok
+                    ]
+                )
+                if ok
+                else None,
+                "service_tree_cpu_ms_p50": statistics.median(
+                    [item["service_tree_cpu_ms"] for item in ok if item.get("service_tree_cpu_ms") is not None]
+                )
+                if any(item.get("service_tree_cpu_ms") is not None for item in ok)
+                else None,
+                "primary_cpu_ms_p50": statistics.median(
+                    [
+                        item.get("service_tree_cpu_ms")
+                        if item.get("service_tree_cpu_ms") is not None
+                        else item["reaped_child_cpu_ms"]
+                        for item in ok
+                    ]
+                )
+                if ok
+                else None,
                 "live_tree_cpu_ms_p50": statistics.median([item["live_tree_cpu_ms"] for item in ok]) if ok else None,
                 "reaped_child_cpu_ms_p50": statistics.median([item["reaped_child_cpu_ms"] for item in ok])
                 if ok
@@ -181,6 +480,7 @@ async def _run(args: argparse.Namespace) -> int:
     base = server.base_url
     records: list[dict] = []
     environments: dict[str, dict] = {}
+    cleanup_errors: list[str] = []
     try:
         for arm_name in args.arms:
             firecrawl_server: FirecrawlServer | None = None
@@ -207,10 +507,13 @@ async def _run(args: argparse.Namespace) -> int:
                 try:
                     for task_name in args.tasks:
                         method = TASKS[task_name]
+                        await _prepare(arm, task_name)
                         for _ in range(args.warmups):
                             await _measure(arm, task_name, method, base, server.state)
                         for sample in range(args.samples):
-                            sampler = ResourceSampler()
+                            root_provider = getattr(arm, "resource_root_pids", None)
+                            roots = root_provider() if callable(root_provider) else []
+                            sampler = ResourceSampler(roots=list(roots))
                             sampler.start()
                             result = await _measure(arm, task_name, method, base, server.state)
                             resources = sampler.stop()
@@ -228,19 +531,36 @@ async def _run(args: argparse.Namespace) -> int:
                                 **resources,
                             }
                             records.append(record)
+                            service_rss = (
+                                resources["service_tree_rss_mb"]
+                                if resources["service_tree_rss_mb"] is not None
+                                else resources["child_maxrss_mb"]
+                            )
+                            service_cpu = (
+                                resources["service_tree_cpu_ms"]
+                                if resources["service_tree_cpu_ms"] is not None
+                                else resources["reaped_child_cpu_ms"]
+                            )
                             print(
                                 f"{arm_name:<24} {task_name:<15} sample {sample} "
                                 f"{'ok' if result.ok else 'fail'} "
                                 f"rss={resources['peak_rss_mb']:.1f}MB "
+                                f"service_rss={service_rss:.1f}MB "
                                 f"cpu={resources['live_tree_cpu_ms']:.0f}ms "
-                                f"child_cpu={resources['reaped_child_cpu_ms']:.0f}ms "
+                                f"service_cpu={service_cpu:.0f}ms "
                                 f"latency={result.latency_ms:.0f}ms",
                                 flush=True,
                             )
                             if result.detail:
                                 print(f"    error: {result.detail[:200]}", flush=True)
                 finally:
-                    await arm.stop()
+                    try:
+                        await arm.stop()
+                    except Exception as error:  # noqa: BLE001
+                        cleanup_errors.append(f"{arm_name}: {type(error).__name__}: {error}")
+                    skipped = getattr(arm, "stdout_skipped", None)
+                    if skipped is not None:
+                        environments[arm_name]["worker_skipped_stdout_lines"] = skipped
             except FileNotFoundError as error:
                 environments[arm_name] = {"loaded": False, "error": str(error)}
                 print(f"{arm_name} unavailable: {error}", flush=True)
@@ -263,8 +583,21 @@ async def _run(args: argparse.Namespace) -> int:
             "machine": platform.machine(),
             "python": sys.version.split()[0],
             "chrome_path": args.chrome or "",
+            "chrome_version": _chrome_version(args.chrome),
+            "source_commit": os.environ.get("OPENBROWSER_SOURCE_COMMIT", ""),
             "load_average": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
             "arms": environments,
+            "method": METHOD_IN_PROCESS if args.ob_in_process else METHOD_EXTERNAL,
+            "ob_surface": "in-process" if args.ob_in_process else "worker-process",
+            "worker_protocol": None if args.ob_in_process else WORKER_PROTOCOL_VERSION,
+            "cleanup_completed": not cleanup_errors,
+            "cleanup_errors": cleanup_errors,
+            "sampler_interval_ms": 50,
+            "scope": (
+                "arm process tree only; sampler, fixture, controller, and oracle excluded"
+                if not args.ob_in_process
+                else "controller process tree, including every live descendant and reaped child CPU"
+            ),
             "note": "Resource lane. The sampler adds overhead; use scrape_compare for clean latency.",
         },
         "groups": groups,
@@ -272,15 +605,14 @@ async def _run(args: argparse.Namespace) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, indent=2) + "\n")
     print(
-        f"{'task':<16} {'arm':<24} {'ok':>5} {'rss max':>9} {'rss p50':>9} "
-        f"{'cpu p50':>8} {'child cpu':>10} {'lat p50':>8}"
+        f"{'task':<16} {'arm':<24} {'ok':>5} {'rss max':>9} {'primary':>9} {'cpu p50':>8} {'primary':>8} {'lat p50':>8}"
     )
     for group in groups:
         print(
             f"{group['task']:<16} {group['arm']:<24} "
             f"{group['successes']}/{group['runs']:<3} "
-            f"{group['peak_rss_mb_max'] or 0:9.1f} {group['peak_rss_mb_p50'] or 0:9.1f} "
-            f"{group['live_tree_cpu_ms_p50'] or 0:8.0f} {group['reaped_child_cpu_ms_p50'] or 0:10.0f} "
+            f"{group['peak_rss_mb_max'] or 0:9.1f} {group['primary_rss_mb_p50'] or 0:9.1f} "
+            f"{group['live_tree_cpu_ms_p50'] or 0:8.0f} {group['primary_cpu_ms_p50'] or 0:8.0f} "
             f"{group['latency'].get('p50_ms') or 0:8.0f}"
         )
         for error in group["errors"]:
@@ -301,6 +633,11 @@ def main() -> int:
     parser.add_argument("--firecrawl-bin", default=None)
     parser.add_argument("--firecrawl-url", default=None)
     parser.add_argument("--lightpanda-bin", default=None)
+    parser.add_argument(
+        "--ob-in-process",
+        action="store_true",
+        help="Reproduce method v3 (in-process OpenBrowser arms; CPU includes the sampler).",
+    )
     parser.add_argument("--output", type=Path, default=Path("benchmarks/scraping/results-resources.json"))
     args = parser.parse_args()
     return asyncio.run(_run(args))

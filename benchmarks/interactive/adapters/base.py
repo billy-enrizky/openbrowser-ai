@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import socket
@@ -14,7 +15,20 @@ from pathlib import Path
 
 import psutil
 
+from ..measurement import validation_only
+
 _HOST_HOME = Path.home()
+DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+def matched_chrome() -> str:
+    """Return the current declared browser path without a process or file probe."""
+    value = os.environ.get("CHROME_BIN")
+    if value is None:
+        return DEFAULT_CHROME
+    if not value.strip():
+        raise ValueError("CHROME_BIN must name a browser executable")
+    return value
 
 
 def host_playwright_cache() -> Path | None:
@@ -50,6 +64,7 @@ class ArmResult:
     browser_version: str = ""
     unavailable: bool = False
     keychain_verified: bool | None = None
+    invocation_roles: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -113,17 +128,13 @@ def run_process(
         elapsed = time.monotonic() - started
         return process.returncode, stdout or "", stderr or "", elapsed
     except subprocess.TimeoutExpired:
-        try:
+        with contextlib.suppress(OSError):
             os.killpg(process.pid, signal.SIGTERM)
-        except OSError:
-            pass
         try:
             stdout, stderr = process.communicate(timeout=5)
         except subprocess.TimeoutExpired:
-            try:
+            with contextlib.suppress(OSError):
                 os.killpg(process.pid, signal.SIGKILL)
-            except OSError:
-                pass
             stdout, stderr = process.communicate()
         elapsed = time.monotonic() - started
         raise TimeoutError(f"command timed out after {timeout}s: {' '.join(command[:3])}") from None
@@ -151,9 +162,9 @@ def wait_for_http(url: str, timeout: float = 20.0) -> None:
 
 def _process_table() -> list[tuple[int, str]]:
     rows: list[tuple[int, str]] = []
-    for process in psutil.process_iter(["pid", "cmdline"]):
+    for process in psutil.process_iter(["pid"]):
         try:
-            command = " ".join(process.info.get("cmdline") or [])
+            command = " ".join(process.cmdline())
         except (OSError, psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
             continue
         if command:
@@ -167,6 +178,16 @@ def process_commands_matching(marker: str) -> list[str]:
     return [command for _pid, command in _process_table() if marker in command]
 
 
+@validation_only
+def _keychain_commands(profile_marker: str) -> list[str]:
+    """Read benchmark launch metadata while retaining native readiness waits."""
+    return [
+        command
+        for command in process_commands_matching(profile_marker)
+        if "--user-data-dir=" in command and "--type=" not in command
+    ]
+
+
 def verify_mock_keychain(profile_marker: str, *, timeout: float = 10.0) -> bool | None:
     """Return True when the main browser process carries --use-mock-keychain.
 
@@ -175,11 +196,7 @@ def verify_mock_keychain(profile_marker: str, *, timeout: float = 10.0) -> bool 
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        commands = [
-            command
-            for command in process_commands_matching(profile_marker)
-            if "--user-data-dir=" in command and "--type=" not in command
-        ]
+        commands = _keychain_commands(profile_marker)
         if commands:
             return all("--use-mock-keychain" in command for command in commands)
         time.sleep(0.2)
@@ -199,10 +216,8 @@ def terminate_matching(marker: str, *, grace: float = 2.0) -> list[int]:
         raise ValueError("refusing to terminate on a broad marker")
     victims = processes_matching(marker)
     for pid in victims:
-        try:
+        with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
     deadline = time.monotonic() + grace
     while victims and time.monotonic() < deadline:
         alive = []
@@ -216,10 +231,8 @@ def terminate_matching(marker: str, *, grace: float = 2.0) -> list[int]:
         if victims:
             time.sleep(0.1)
     for pid in victims:
-        try:
+        with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
     return victims
 
 
@@ -239,10 +252,8 @@ def kill_pidfile(pid_file: Path) -> None:
         except OSError:
             return
         time.sleep(0.1)
-    try:
+    with contextlib.suppress(OSError):
         os.kill(pid, signal.SIGKILL)
-    except OSError:
-        pass
 
 
 class ChromeInstance:
@@ -274,9 +285,8 @@ class ChromeInstance:
         preferences.parent.mkdir(parents=True, exist_ok=True)
         if not preferences.exists():
             preferences.write_text(
-                '{"download":{"default_directory":"%s","prompt_for_download":false,'
-                '"directory_upgrade":true},"savefile":{"default_directory":"%s"}}'
-                % (str(self.downloads), str(self.downloads))
+                f'{{"download":{{"default_directory":"{self.downloads!s}","prompt_for_download":false,'
+                f'"directory_upgrade":true}},"savefile":{{"default_directory":"{self.downloads!s}"}}}}'
             )
         args = [
             self.executable,
@@ -306,16 +316,12 @@ class ChromeInstance:
     def stop(self) -> None:
         if self.process is None:
             return
-        try:
+        with contextlib.suppress(OSError):
             os.killpg(self.process.pid, signal.SIGTERM)
-        except OSError:
-            pass
         try:
             self.process.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            try:
+            with contextlib.suppress(OSError):
                 os.killpg(self.process.pid, signal.SIGKILL)
-            except OSError:
-                pass
         self.process = None
         terminate_matching(str(self.profile))

@@ -58,3 +58,63 @@ def test_resource_group_summarizes_peak_and_cpu():
     assert groups[0]["peak_rss_mb_p50"] == 15.0
     assert groups[0]["live_tree_cpu_ms_p50"] == 3.0
     assert groups[0]["child_maxrss_mb_max"] == 6.0
+
+
+def test_resource_sampler_service_tree_includes_declared_root():
+    import subprocess
+    import sys
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.0)"])
+    try:
+        sampler = ResourceSampler(interval=0.01, roots=[child.pid])
+        sampler.start()
+        time.sleep(0.1)
+        metrics = sampler.stop()
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+
+    assert metrics["service_root_count"] == 1
+    assert metrics["service_tree_rss_mb"] is not None
+    assert metrics["service_tree_rss_mb"] > 0
+    assert metrics["service_tree_cpu_ms"] is not None
+    assert metrics["service_tree_cpu_ms"] >= 0
+
+
+def test_resource_group_falls_back_to_child_maxrss_without_service_roots():
+    record = {
+        "task": "static_article",
+        "arm": "lightpanda",
+        "ok": True,
+        "latency_ms": 1.0,
+        "peak_rss_mb": 10.0,
+        "live_tree_cpu_ms": 2.0,
+        "service_tree_rss_mb": None,
+        "service_tree_cpu_ms": None,
+        "reaped_child_cpu_ms": 7.0,
+        "child_maxrss_mb": 42.0,
+        "requests": 1,
+        "response_bytes": 100,
+        "detail": "",
+    }
+
+    group = _group([record])[0]
+
+    assert group["service_tree_rss_mb_p50"] is None
+    assert group["primary_rss_mb_p50"] == 42.0
+    assert group["primary_cpu_ms_p50"] == 7.0
+
+
+def test_cpu_map_skips_children_that_exit_during_the_read():
+    from types import SimpleNamespace
+
+    import psutil
+
+    sampler = ResourceSampler(interval=0.01)
+
+    def gone():
+        raise psutil.NoSuchProcess(2)
+
+    alive = SimpleNamespace(pid=1, cpu_times=lambda: SimpleNamespace(user=0.5, system=0.25))
+    exited = SimpleNamespace(pid=2, cpu_times=gone)
+    assert sampler._cpu_map([alive, exited]) == {1: 0.75}
