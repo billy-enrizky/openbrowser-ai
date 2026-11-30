@@ -3,16 +3,26 @@
 <!-- toc:start -->
 ## Contents
 
-- [1. Scope](#1-scope)
-- [2. Time](#2-time)
-  - [2.1. Cold](#21-cold)
-  - [2.2. Warm](#22-warm)
-- [3. Memory](#3-memory)
-- [4. Retained loss queue](#4-retained-loss-queue)
+- [1. Contents](#1-contents)
+- [2. Scope](#2-scope)
+- [3. Time](#3-time)
+  - [3.1. Cold](#31-cold)
+  - [3.2. Warm](#32-warm)
+- [4. Memory](#4-memory)
+- [5. Retained loss queue](#5-retained-loss-queue)
 
 <!-- toc:end -->
 
-## 1. Scope
+## 1. Contents
+
+- [1. Scope](#2-scope)
+- [2. Time](#3-time)
+  - [2.1. Cold](#31-cold)
+  - [2.2. Warm](#32-warm)
+- [3. Memory](#4-memory)
+- [4. Retained loss queue](#5-retained-loss-queue)
+
+## 2. Scope
 
 Cold: 175 exact latency observations and 175 valid resource observations. Warm: 140 exact latency observations and 140 valid resource observations. Each cell has N=5. Arms rotate between samples. Chrome for Testing 159.0.8154.6, revision 1255, is pinned on one machine. OpenBrowser app digest starts `847bbf45`.
 
@@ -27,11 +37,11 @@ N=5 p95 equals the maximum observation under the harness percentile formula. Eve
 
 Counts compare each OpenBrowser interface against both Playwright interfaces on every task. A loss or tie stays in the loss count.
 
-## 2. Time
+## 3. Time
 
 Each value is median / p95 in milliseconds. Lower is better ↓.
 
-### 2.1. Cold
+### 3.1. Cold
 
 | Task | OpenBrowser MCP | OpenBrowser CLI | Playwright MCP | Playwright CLI |
 | --- | ---: | ---: | ---: | ---: |
@@ -41,7 +51,7 @@ Each value is median / p95 in milliseconds. Lower is better ↓.
 | tabs | 722.224 / 768.955 | 812.648 / 814.743 | 669.406 / 691.612 | 1491.717 / 1561.706 |
 | auth | 1140.787 / 1188.648 | 1365.922 / 1452.703 | 1038.182 / 1078.800 | 2889.772 / 2955.748 |
 
-### 2.2. Warm
+### 3.2. Warm
 
 | Task | OpenBrowser MCP | OpenBrowser CLI | Playwright MCP | Playwright CLI |
 | --- | ---: | ---: | ---: | ---: |
@@ -50,7 +60,7 @@ Each value is median / p95 in milliseconds. Lower is better ↓.
 | download | 342.371 / 359.854 | 364.725 / 371.380 | 371.945 / 378.389 | 570.364 / 587.300 |
 | tabs | 78.586 / 84.018 | 114.917 / 124.138 | 128.525 / 129.309 | 309.912 / 313.608 |
 
-## 3. Memory
+## 4. Memory
 
 Median sampled peak native child-tree RSS, MiB. Lower is better ↓.
 
@@ -66,7 +76,7 @@ Median sampled peak native child-tree RSS, MiB. Lower is better ↓.
 | Warm | download | 652.0 | 659.1 | 713.9 | 841.7 |
 | Warm | tabs | 658.1 | 664.4 | 736.8 | 845.0 |
 
-## 4. Retained loss queue
+## 5. Retained loss queue
 
 | Lane | Task | OpenBrowser | Other interface | Metric | OpenBrowser | Playwright |
 | --- | --- | --- | --- | --- | ---: | ---: |

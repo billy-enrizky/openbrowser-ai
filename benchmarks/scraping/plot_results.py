@@ -48,7 +48,6 @@ from benchmarks.interactive.plot_common import (
 HERE = Path(__file__).resolve().parent
 DEFAULT_FIRECRAWL = HERE / "results" / "results-firecrawl-final6-2026-11-25-n10-interleaved.json"
 DEFAULT_LIGHTPANDA = HERE / "results" / "results-lightpanda-final6-2026-11-25-n10-interleaved.json"
-DEFAULT_PLAYWRIGHT = HERE / "results" / "results-playwright-configured-2026-11-28-n5.json"
 DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images"
 TASKS = ("static_article", "pagination", "table", "js_list", "asset_heavy")
 TASK_LABELS = {
@@ -121,41 +120,25 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--firecrawl-results", type=Path, default=DEFAULT_FIRECRAWL)
     parser.add_argument("--lightpanda-results", type=Path, default=DEFAULT_LIGHTPANDA)
-    parser.add_argument("--playwright-results", type=Path, default=DEFAULT_PLAYWRIGHT)
     parser.add_argument("--extra-results", type=Path, nargs="*", default=[])
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--arms", nargs="+", default=list(SCRAPING_ARMS))
     args = parser.parse_args()
 
-    current = _load(args.playwright_results)
-    reports = [current]
-    for path, arm in ((args.firecrawl_results, "firecrawl-local"), (args.lightpanda_results, "lightpanda")):
-        report = _load(path)
-        reports.append({"groups": [group for group in report["groups"] if group["arm"] == arm]})
+    reports = [_load(args.firecrawl_results), _load(args.lightpanda_results)]
     reports.extend(_load(path) for path in args.extra_results)
     merged = merge_groups(reports)
     styles = scraping_styles(tuple(args.arms))
     _plot(
         groups=merged,
         styles=styles,
-        title="Configured scraping: task time \u2193 Lower is better",
+        title="Scraping: task time \u2193 Lower is better",
         note=(
-            "OpenBrowser and Playwright: 2026-11-28, N=5, ready sessions. "
-            "Firecrawl Local and Lightpanda: 2026-11-25 reference lanes, N=10, different lifecycle scopes. "
-            "OpenBrowser selects HTTP or browser; Playwright uses Chrome."
+            "Merged from separate interleaved runs with the same fixtures. "
+            "Firecrawl Local and Lightpanda are included. OpenBrowser render modes differ. "
+            "Required missing arms remain visible."
         ),
         output=args.output_dir / "native-scraping-current-p50.png",
-    )
-
-    _plot(
-        groups=merge_groups([current]),
-        styles=scraping_styles(tuple(current["arms"])),
-        title="Ready-session scraping \u2193 Lower is better",
-        note=(
-            "2026-11-28, N=5, Chrome 159.0.8154.6. Session startup, warmup and cleanup are outside timing. "
-            "OpenBrowser selects HTTP or browser; Playwright uses Chrome. Memory and CPU are unmeasured."
-        ),
-        output=args.output_dir / "native-scraping-playwright-2026-11-28-p50.png",
     )
 
     lightpanda = _load(args.lightpanda_results)

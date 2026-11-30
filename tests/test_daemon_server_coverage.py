@@ -526,6 +526,72 @@ class TestDaemonServerHandleRequest:
         assert daemon_server._tools is None
 
     @pytest.mark.asyncio
+    async def test_reset_with_prewarm_schedules_background_start(self, daemon_server, monkeypatch):
+        """Opt-in prewarm starts the replacement browser after reset."""
+        started = asyncio.Event()
+
+        async def ensure():
+            started.set()
+
+        monkeypatch.setattr(daemon_server, "_ensure_executor", ensure)
+        result = await daemon_server._handle_request({"action": "reset", "id": 1, "prewarm": True})
+        payload = json.loads(result["output"])
+        assert payload["prewarming"] is True
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+    @pytest.mark.asyncio
+    async def test_plain_reset_does_not_prewarm(self, daemon_server, monkeypatch):
+        """Plain reset keeps the stop-on-return contract."""
+        called = False
+
+        async def ensure():
+            nonlocal called
+            called = True
+
+        monkeypatch.setattr(daemon_server, "_ensure_executor", ensure)
+        result = await daemon_server._handle_request({"action": "reset", "id": 1})
+        payload = json.loads(result["output"])
+        assert payload["prewarming"] is False
+        await asyncio.sleep(0.01)
+        assert called is False
+
+    @pytest.mark.asyncio
+    async def test_reset_prewarm_requires_literal_true(self, daemon_server, monkeypatch):
+        """String-typed prewarm values must not opt in."""
+        called = False
+
+        async def ensure():
+            nonlocal called
+            called = True
+
+        monkeypatch.setattr(daemon_server, "_ensure_executor", ensure)
+        for value in ("true", "false", "1", 1, None):
+            result = await daemon_server._handle_request({"action": "reset", "id": 1, "prewarm": value})
+            payload = json.loads(result["output"])
+            assert payload["prewarming"] is False, value
+        await asyncio.sleep(0.01)
+        assert called is False
+
+    @pytest.mark.asyncio
+    async def test_retire_prewarm_cancels_scheduled_task(self, daemon_server, monkeypatch):
+        """Shutdown must retire a reset-scheduled prewarm task."""
+        blocker = asyncio.Event()
+        entered = asyncio.Event()
+
+        async def ensure():
+            entered.set()
+            await blocker.wait()
+
+        monkeypatch.setattr(daemon_server, "_ensure_executor", ensure)
+        await daemon_server._handle_request({"action": "reset", "id": 1, "prewarm": True})
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        task = daemon_server._prewarm_task
+        assert task is not None
+        await daemon_server._retire_prewarm()
+        assert task.cancelled() or task.done()
+        assert daemon_server._prewarm_task is None
+
+    @pytest.mark.asyncio
     async def test_reset_with_kill_error(self, daemon_server):
         """Test reset with session kill error."""
         daemon_server._session = MagicMock()

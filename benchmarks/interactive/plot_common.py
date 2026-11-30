@@ -26,23 +26,23 @@ GRID = "#e5e7eb"
 UNKNOWN_LABEL = "n/a"
 
 CANONICAL_INTERACTIVE_ARMS = (
-    "openbrowser-mcp-fast",
-    "openbrowser-fast",
-    "chrome-devtools-mcp",
     "agent-browser",
     "browser-use",
-    "playwright-mcp",
+    "chrome-devtools-mcp",
+    "openbrowser-fast",
+    "openbrowser-mcp-fast",
     "playwright-cli",
+    "playwright-mcp",
 )
 
 SCRAPING_ARM_STYLES = {
+    "firecrawl-local": ("Firecrawl Local", "#c25b2a"),
+    "lightpanda": ("Lightpanda", "#8871b4"),
     "openbrowser-full": ("OpenBrowser full", "#0f6270"),
     "openbrowser-lightweight": ("OpenBrowser lightweight", "#6db3ab"),
     "openbrowser-no-render": ("OpenBrowser no-render", "#2f7f8a"),
-    "playwright-mcp": ("Playwright MCP", "#b25f48"),
     "playwright-cli": ("Playwright CLI", "#6c7787"),
-    "firecrawl-local": ("Firecrawl Local", "#c25b2a"),
-    "lightpanda": ("Lightpanda", "#8871b4"),
+    "playwright-mcp": ("Playwright MCP", "#b25f48"),
 }
 SCRAPING_ARMS = tuple(SCRAPING_ARM_STYLES)
 

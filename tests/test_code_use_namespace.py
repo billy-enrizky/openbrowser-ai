@@ -859,6 +859,8 @@ class TestInteractiveHelpers:
             assert 'fill_element' in description
             assert 'click_selector' in description
             assert 'click_selector_and_wait_for_new_tab' in description
+            assert 'click_text' in description
+            assert 'fill_by_label' in description
             assert 'fill_selector' in description
             assert 'wait_for_selector' in description
             assert 'get_tabs' in description
@@ -870,6 +872,8 @@ class TestInteractiveHelpers:
         assert '## fill_element' in docs
         assert '## click_selector' in docs
         assert '## click_selector_and_wait_for_new_tab' in docs
+        assert '## click_text' in docs
+        assert '## fill_by_label' in docs
         assert '## fill_selector' in docs
         assert '## wait_for_selector' in docs
         assert '## get_tabs' in docs
@@ -877,6 +881,8 @@ class TestInteractiveHelpers:
         code_use_dir = Path(__file__).parents[1] / 'src' / 'openbrowser' / 'code_use'
         assert 'click_selector' in (code_use_dir / 'README.md').read_text()
         assert 'click_selector_and_wait_for_new_tab' in (code_use_dir / 'README.md').read_text()
+        assert 'click_text' in (code_use_dir / 'README.md').read_text()
+        assert 'fill_by_label' in (code_use_dir / 'README.md').read_text()
         assert 'fill_selector' in (code_use_dir / 'README.md').read_text()
         assert 'wait_for_selector' in (code_use_dir / 'README.md').read_text()
         assert 'map_urls' in (code_use_dir / 'README.md').read_text()
@@ -884,6 +890,8 @@ class TestInteractiveHelpers:
         assert 'only_main_content' in (code_use_dir / 'README.md').read_text()
         assert 'click_selector' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'click_selector_and_wait_for_new_tab' in (code_use_dir / 'system_prompt.md').read_text()
+        assert 'click_text' in (code_use_dir / 'system_prompt.md').read_text()
+        assert 'fill_by_label' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'fill_selector' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'wait_for_selector' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'map_urls' in (code_use_dir / 'system_prompt.md').read_text()
@@ -899,10 +907,92 @@ class TestInteractiveHelpers:
 
         assert result is True
         expression, kwargs = ns['evaluate'].await_args.args[0], ns['evaluate'].await_args.kwargs
-        assert 'document.querySelector(params.selector)' in expression
+        assert 'document.querySelectorAll(params.selector)' in expression
+        assert 'params.visibleOnly' in expression
+        assert 'getComputedStyle(candidate)' in expression
         assert 'element.click()' in expression
-        assert kwargs['variables'] == {'selector': '#save'}
+        assert kwargs['variables'] == {'selector': '#save', 'visibleOnly': True}
         session.get_browser_state_summary.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_click_selector_can_restore_first_dom_match(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+
+        result = await ns['click_selector']('#save', visible_only=False)
+
+        assert result is True
+        assert ns['evaluate'].await_args.kwargs['variables'] == {
+            'selector': '#save',
+            'visibleOnly': False,
+        }
+
+    @pytest.mark.asyncio
+    async def test_click_text_uses_dom_without_browser_state_summary(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+
+        result = await ns['click_text']('Next')
+
+        assert result is True
+        expression = ns['evaluate'].await_args.args[0]
+        assert 'querySelectorAll' in expression
+        assert ns['evaluate'].await_args.kwargs['variables'] == {
+            'text': 'Next',
+            'exact': True,
+            'role': None,
+        }
+        session.get_browser_state_summary.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_click_text_routes_special_anchor_to_click_element(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'special', 'element_id': 'compare'})
+        ns['click_element'] = AsyncMock(return_value='clicked')
+
+        result = await ns['click_text']('Compare plans')
+
+        assert result == 'clicked'
+        ns['click_element'].assert_awaited_once_with(element_id='compare', timeout=0.0)
+
+    @pytest.mark.asyncio
+    async def test_click_text_missing_element_raises(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'missing'})
+
+        with pytest.raises(LookupError, match='No visible element with text'):
+            await ns['click_text']('Missing')
+
+    @pytest.mark.asyncio
+    async def test_fill_by_label_uses_dom_without_browser_state_summary(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+
+        result = await ns['fill_by_label']('Full name', 'Alice Bench')
+
+        assert result is True
+        expression = ns['evaluate'].await_args.args[0]
+        assert 'querySelectorAll' in expression
+        assert ns['evaluate'].await_args.kwargs['variables'] == {
+            'label': 'Full name',
+            'text': 'Alice Bench',
+            'exact': True,
+        }
+        session.get_browser_state_summary.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_fill_by_label_unsupported_control_raises(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'unsupported', 'message': 'use click_text'})
+
+        with pytest.raises(TypeError, match='use click_text'):
+            await ns['fill_by_label']('Remember me', 'true')
 
     @pytest.mark.asyncio
     async def test_click_selector_routes_blank_target_through_one_semantic_lookup(self):
@@ -973,6 +1063,106 @@ class TestInteractiveHelpers:
             for call in input_cdp.send.Input.dispatchMouseEvent.await_args_list
         )
         session.get_browser_state_summary.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_click_selector_and_wait_for_new_tab_waits_for_navigation_when_href_present(self):
+        session = self._make_session([])
+        source_focus = SimpleNamespace(target_id='source-target', generation=7)
+        session.focus_snapshot = MagicMock(return_value=source_focus)
+
+        root_cdp = MagicMock()
+        root_cdp.send.Target.getTargets = AsyncMock(
+            side_effect=[
+                {'targetInfos': [{'targetId': 'source-target', 'type': 'page'}]},
+                {
+                    'targetInfos': [
+                        {'targetId': 'source-target', 'type': 'page'},
+                        {
+                            'targetId': 'detail-target',
+                            'type': 'page',
+                            'openerId': 'source-target',
+                            'url': '',
+                        },
+                    ]
+                },
+            ]
+        )
+        session.cdp_client = root_cdp
+
+        input_cdp = MagicMock()
+        input_cdp.send.Input.dispatchMouseEvent = AsyncMock(return_value={})
+        detail_cdp = MagicMock()
+        detail_cdp.send.Runtime.runIfWaitingForDebugger = AsyncMock(return_value={})
+        detail_cdp.send.Runtime.evaluate = AsyncMock(
+            side_effect=[
+                {'result': {'value': {'url': 'about:blank', 'state': 'complete'}}},
+                {'result': {'value': {'url': 'http://127.0.0.1/detail?item=42', 'state': 'loading'}}},
+                {'result': {'value': {'url': 'http://127.0.0.1/detail?item=42', 'state': 'complete'}}},
+            ]
+        )
+        session.get_or_create_cdp_session = AsyncMock(
+            side_effect=lambda target_id=None, focus=True: (
+                SimpleNamespace(target_id='source-target', session_id='source-session', cdp_client=input_cdp)
+                if target_id == 'source-target'
+                else SimpleNamespace(target_id='detail-target', session_id='detail-session', cdp_client=detail_cdp)
+            )
+        )
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(
+            return_value={'status': 'special', 'x': 11.0, 'y': 22.0, 'href': '/detail?item=42'}
+        )
+
+        target_id = await ns['click_selector_and_wait_for_new_tab']('#compare')
+
+        assert target_id == 'detail-target'
+        detail_cdp.send.Runtime.runIfWaitingForDebugger.assert_awaited_once_with(session_id='detail-session')
+        assert detail_cdp.send.Runtime.evaluate.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_click_selector_and_click_text_wait_for_triggered_navigation(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(
+            side_effect=[
+                {'status': 'matched', 'mayNavigate': True, 'navToken': 1},
+                RuntimeError('Execution context was destroyed'),
+                'loading',
+                'complete',
+            ]
+        )
+
+        assert await ns['click_selector']('#step1-next') is True
+        assert ns['evaluate'].await_count == 4
+
+        ns['evaluate'] = AsyncMock(
+            side_effect=[
+                {'status': 'matched', 'mayNavigate': True, 'navToken': 2},
+                'interactive',
+            ]
+        )
+        assert await ns['click_text']('Sign in') is True
+        assert ns['evaluate'].await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_click_helpers_detect_parent_prevented_navigation_with_capture_events(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+
+        assert await ns['click_selector']('#link') is True
+        selector_expression = ns['evaluate'].await_args.args[0]
+        assert "window.addEventListener('click', captureClick, true)" in selector_expression
+        assert "document.addEventListener('submit', captureSubmit, true)" in selector_expression
+        assert 'clickEvent.defaultPrevented' in selector_expression
+        assert 'submitEvent.defaultPrevented' in selector_expression
+
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+        assert await ns['click_text']('Go') is True
+        text_expression = ns['evaluate'].await_args.args[0]
+        assert "window.addEventListener('click', captureClick, true)" in text_expression
+        assert "document.addEventListener('submit', captureSubmit, true)" in text_expression
+        assert 'clickEvent.defaultPrevented' in text_expression
+        assert 'submitEvent.defaultPrevented' in text_expression
 
     @pytest.mark.asyncio
     async def test_click_selector_and_wait_for_new_tab_stops_if_focus_changes(self):

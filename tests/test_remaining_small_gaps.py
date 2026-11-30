@@ -455,8 +455,7 @@ class TestDaemonServer:
         # The imports are local (inside _ensure_executor), so we need to patch
         # them in the modules they come from, not on the daemon.server module.
         with patch("openbrowser.browser.BrowserSession", return_value=mock_session), \
-             patch("openbrowser.tools.service.CodeAgentTools", side_effect=Exception("setup failed")), \
-             patch("openbrowser.code_use.namespace.create_namespace"), \
+             patch("openbrowser.code_use.namespace.create_namespace", side_effect=Exception("setup failed")), \
              patch.object(DaemonServer, "_build_browser_profile", return_value=MagicMock()), \
              patch("openbrowser.config.Config.require_browser_start_allowed", return_value=MagicMock()), \
              patch.dict(os.environ, {}, clear=False):

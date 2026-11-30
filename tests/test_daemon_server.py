@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -215,6 +216,115 @@ class TestDaemonServerHandleRequest:
         assert result["error_code"] == "reset_failed"
         assert daemon_server._executor is not None
         assert daemon_server._session is mock_session
+
+    @pytest.mark.asyncio
+    async def test_handle_execute_reset_before_resets_then_executes(self, daemon_server, monkeypatch):
+        """A reset-before execute renews the session before running code."""
+        order = []
+        session = AsyncMock()
+
+        async def kill():
+            order.append("kill")
+
+        session.kill.side_effect = kill
+        daemon_server._session = session
+        daemon_server._executor = None
+
+        async def ensure():
+            order.append("ensure")
+
+            async def execute(code):
+                order.append(("execute", code))
+                return SimpleNamespace(success=True, output="ok", error=None)
+
+            daemon_server._executor = SimpleNamespace(execute=execute)
+
+        monkeypatch.setattr(daemon_server, "_ensure_executor", ensure)
+        monkeypatch.setattr(daemon_server, "_schedule_prewarm", lambda: order.append("prewarm"))
+        result = await daemon_server._handle_request(
+            {"action": "execute", "code": "print(1)", "reset_before": True, "id": 9}
+        )
+
+        assert result["success"] is True
+        assert result["output"] == "ok"
+        assert order == ["kill", "prewarm", "ensure", ("execute", "print(1)")]
+
+    @pytest.mark.asyncio
+    async def test_handle_execute_reset_before_refuses_after_reset_failure(self, daemon_server, monkeypatch):
+        """A failed reset-before stops before code execution and keeps ownership."""
+        session = AsyncMock()
+        session.kill.side_effect = RuntimeError("boom")
+        daemon_server._session = session
+        daemon_server._executor = None
+        ensure_calls = []
+        monkeypatch.setattr(daemon_server, "_ensure_executor", lambda: ensure_calls.append(True))
+
+        result = await daemon_server._handle_request(
+            {"action": "execute", "code": "print(1)", "reset_before": True, "id": 10}
+        )
+
+        assert result["success"] is False
+        assert result["error_code"] == "reset_failed"
+        assert ensure_calls == []
+        assert daemon_server._session is session
+        assert daemon_server._cleanup_required is True
+
+    @pytest.mark.asyncio
+    async def test_reset_before_waits_for_inflight_prewarm_lock(self, daemon_server, monkeypatch):
+        """A cancelled prewarm that still holds _init_lock delays reset code execution."""
+        import asyncio
+
+        order = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def prewarm():
+            async with daemon_server._init_lock:
+                order.append("prewarm-start")
+                started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    order.append("prewarm-cancelled")
+                    await release.wait()
+                    raise
+
+        task = asyncio.create_task(prewarm())
+        await started.wait()
+        daemon_server._prewarm_task = task
+        session = AsyncMock()
+
+        async def kill():
+            order.append("kill")
+
+        session.kill.side_effect = kill
+        daemon_server._session = session
+        daemon_server._executor = None
+
+        async def ensure():
+            order.append("ensure")
+
+            async def execute(code):
+                order.append(("execute", code))
+                return SimpleNamespace(success=True, output="ok", error=None)
+
+            daemon_server._executor = SimpleNamespace(execute=execute)
+
+        monkeypatch.setattr(daemon_server, "_ensure_executor", ensure)
+        monkeypatch.setattr(daemon_server, "_schedule_prewarm", lambda: order.append("reschedule"))
+        request = asyncio.create_task(
+            daemon_server._handle_request(
+                {"action": "execute", "code": "print(1)", "reset_before": True, "id": 11}
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert "ensure" not in order
+        assert ("execute", "print(1)") not in order
+
+        release.set()
+        result = await request
+        assert result["success"] is True
+        assert order.index("kill") < order.index("ensure") < order.index(("execute", "print(1)"))
 
     @pytest.mark.asyncio
     async def test_handle_unknown_action(self, daemon_server):
