@@ -480,6 +480,39 @@ class TestBrowserProfile:
         assert custom_count == 1
 
 
+    def test_ignore_default_args_list_is_deterministic_across_processes(self, tmp_path):
+        """Two fresh processes must emit the same argv order.
+
+        The filtered default list used to come from a set, so Python hash randomization reordered the
+        switches in every process and no launch argv pin could ever match across runs.
+        """
+        import subprocess
+        import sys
+        import textwrap
+
+        script = textwrap.dedent(
+            """
+            import json
+            from openbrowser.browser.profile import CHROME_DEFAULT_ARGS, BrowserProfile
+            profile = BrowserProfile(
+                ignore_default_args=[CHROME_DEFAULT_ARGS[1], CHROME_DEFAULT_ARGS[3]],
+                user_data_dir="USER_DIR",
+            )
+            print(json.dumps(profile.get_args()))
+            """
+        ).replace("USER_DIR", str(tmp_path / "data"))
+        outputs = [
+            subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                check=True,
+                env={"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin"},
+            ).stdout
+            for seed in ("1", "2")
+        ]
+        assert outputs[0] == outputs[1]
+
     def test_ignore_default_args_true(self, tmp_path):
         """Setting ignore_default_args=True should exclude all defaults."""
         profile = BrowserProfile(ignore_default_args=True, user_data_dir=str(tmp_path / "data"))

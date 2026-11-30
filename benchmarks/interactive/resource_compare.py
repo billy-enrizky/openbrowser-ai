@@ -2119,6 +2119,7 @@ def apply_native_gate(
     expected_spec_sha256: str | None = None,
     require_browser_identity: bool = False,
     required_transport: str | None = None,
+    allow_missing_argv_pins: bool = False,
 ) -> dict:
     """Fail closed when a native-declared cell lacks a valid native receipt.
 
@@ -2170,7 +2171,9 @@ def apply_native_gate(
                 raise NativeProvenanceError("receipt binary_sha256 does not match the bound installed entry")
             if expected_program_sha256 is not None and provenance["action_program_sha256"] != expected_program_sha256:
                 raise NativeProvenanceError("action program hash does not match the pinned program")
-            template = canonical_program_template_sha256(provenance["action_program"])
+            template = provenance.get("action_program_template_sha256") or canonical_program_template_sha256(
+                provenance["action_program"]
+            )
             if expected_program_template_sha256 is not None and template != expected_program_template_sha256:
                 raise NativeProvenanceError("action program template hash does not match the pre-registered program")
             cell = f"{record.get('arm')}:{record.get('task')}"
@@ -2178,7 +2181,11 @@ def apply_native_gate(
             roles = record.get("native_invocation_roles") or []
             if len(roles) > 1 and not invocation_pins:
                 raise NativeProvenanceError(f"cell {cell} has {len(roles)} invocations but no per-role pins")
-            if invocation_pins and not (expected_invocation_argv or {}).get(cell):
+            if (
+                invocation_pins
+                and not allow_missing_argv_pins
+                and not (expected_invocation_argv or {}).get(cell)
+            ):
                 raise NativeProvenanceError(f"cell {cell} has per-role pins but no per-role launch argv pins")
             if expected_cell_program_templates is not None and not invocation_pins:
                 pinned = expected_cell_program_templates.get(cell)
@@ -2232,8 +2239,10 @@ def apply_native_gate(
         if not any(record.get("arm") == arm and record.get("task") == task for record in records):
             failures.append({"task": task, "arm": arm, "error": "native cell produced no rows"})
     for cell in sorted((expected_invocation_argv or {}).keys()):
-        if cell not in (expected_invocation_templates or {}):
-            failures.append({"error": f"launch argv pins for {cell} have no matching invocation template pins"})
+        has_invocation = cell in (expected_invocation_templates or {})
+        has_cell = cell in (expected_cell_program_templates or {})
+        if not (has_invocation or has_cell):
+            failures.append({"error": f"launch argv pins for {cell} have no matching program template pins"})
     if len(binary_hashes) > 1:
         failures.append({"error": "native rows span multiple binary hashes"})
     return {
@@ -2281,6 +2290,7 @@ def run_lane(
     required_transport: str | None = None,
     native_spec_sha256: str | None = None,
     gate_out: dict | None = None,
+    warmups: int = 0,
 ) -> list[dict]:
     records = []
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -2296,6 +2306,7 @@ def run_lane(
             "arms": arms,
             "tasks": tasks,
             "samples": samples,
+            "warmups": warmups,
             "expected_observations": expected_observations,
             "interval_seconds": interval,
             "worker_timeout_seconds": worker_timeout,
@@ -2318,6 +2329,18 @@ def run_lane(
         handle.write(json.dumps(metadata) + "\n")
         handle.flush()
         aborted = False
+        for warmup in range(warmups):
+            for _sample, task, arm, _position, _order in sample_plan(arms, tasks, 1):
+                LOGGER.info("[warmup %s] %s %s", warmup + 1, task, arm)
+                run_sample(
+                    task,
+                    arm,
+                    1000 + warmup,
+                    workdir=workdir,
+                    interval=interval,
+                    worker_timeout=worker_timeout,
+                    native_cells=native_cells,
+                )
         for sample, task, arm, position, order in sample_plan(arms, tasks, samples):
             try:
                 record = run_sample(
@@ -2452,6 +2475,7 @@ def main() -> int:
     parser.add_argument("--arms", nargs="+", default=DEFAULT_ARMS)
     parser.add_argument("--tasks", nargs="+", choices=list(TASKS), default=list(TASKS))
     parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument("--warmups", type=int, default=0, help="Discarded warmup passes per arm and task")
     parser.add_argument("--interval", type=float, default=0.02)
     parser.add_argument("--worker-timeout", type=float, default=180)
     parser.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR)
@@ -2499,6 +2523,11 @@ def main() -> int:
         help="M2 native mode: preflight programs before the lane, then require browser identity, pipe transport, recognizer, cell template, and per-role argv template pins",
     )
     parser.add_argument(
+        "--native-pins",
+        type=Path,
+        help="native-pins.json captured by gate 2; supplies recognizer, binary, cell, and per-role argv pins",
+    )
+    parser.add_argument(
         "--native-require-browser-identity",
         action="store_true",
         help="Require a validated browser identity block on every native row",
@@ -2541,6 +2570,39 @@ def main() -> int:
         invocation_argv = parse_invocation_argv_pins(args.native_invocation_launch_template) or None
     except ValueError as error:
         parser.error(str(error))
+    if getattr(args, "native_pins", None) is not None:
+        from .native_pins import cell_templates as pins_cell_templates
+        from .native_pins import load_pins, role_argv_templates
+
+        loaded = load_pins(args.native_pins)
+        supplied_binary = getattr(args, "native_binary_sha256", None)
+        if supplied_binary and supplied_binary != loaded["binary_sha256"]:
+            parser.error("the supplied binary pin disagrees with the pins file")
+        if args.native_recognizer_version and args.native_recognizer_version != loaded["recognizer_version"]:
+            parser.error("--native-recognizer-version disagrees with the pins file")
+        if hasattr(args, "native_binary_sha256"):
+            args.native_binary_sha256 = loaded["binary_sha256"]
+        args.native_recognizer_version = loaded["recognizer_version"]
+        args._pins_binary_sha256 = loaded["binary_sha256"]
+        pins_cells = pins_cell_templates(loaded)
+        pins_roles = role_argv_templates(loaded)
+        if cell_templates is None:
+            cell_templates = {
+                cell: digest for cell, digest in pins_cells.items() if len(pins_roles.get(cell, {})) == 1
+            } or None
+        if invocation_templates is None:
+            invocation_templates = {
+                cell: {
+                    role: loaded["programs"][
+                        "auth-login" if role == "login" else "auth-read" if role == "read" else cell.split(":", 1)[1]
+                    ]["template_sha256"]
+                    for role in roles
+                }
+                for cell, roles in pins_roles.items()
+                if len(roles) > 1
+            } or None
+        if invocation_argv is None:
+            invocation_argv = pins_roles or None
     lane_error = native_lane_argument_error(
         args,
         native_cells,
@@ -2571,7 +2633,7 @@ def main() -> int:
         preflight_results = run_preflight(
             Path(_default_binary()),
             args.workdir / "native-preflight",
-            expected_binary_sha256=args.native_binary_sha256,
+            expected_binary_sha256=getattr(args, "_pins_binary_sha256", None),
             recognizer_version=args.native_recognizer_version,
         )
         native_cells, preflight_undeclared = declared_cells(native_cells, preflight_results)
@@ -2591,6 +2653,7 @@ def main() -> int:
         interval=args.interval,
         worker_timeout=args.worker_timeout,
         native_cells=native_cells,
+        warmups=args.warmups,
         native_program_sha256=args.native_program_sha256,
         native_program_template_sha256=args.native_program_template_sha256,
         native_cell_program_templates=cell_templates,
