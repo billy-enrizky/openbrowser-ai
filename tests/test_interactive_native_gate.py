@@ -690,7 +690,7 @@ def test_invocation_launch_argv_pins_are_enforced() -> None:
         expected_invocation_argv={"openbrowser-fast:auth": {"login": "6" * 64, "read": "5" * 64}},
     )
     assert bad["verified"] is False
-    assert "effective argv hash" in bad_row["native_error"]
+    assert "effective argv template hash" in bad_row["native_error"]
 
 
 def test_browser_identity_and_pipe_transport_can_be_required() -> None:

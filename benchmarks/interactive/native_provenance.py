@@ -17,7 +17,9 @@ from typing import Any, cast
 
 logger = logging.getLogger(__name__)
 
-SCHEMA = "openbrowser-native-runtime-receipt-v1"
+SCHEMA_V1 = "openbrowser-native-runtime-receipt-v1"
+SCHEMA_V2 = "openbrowser-native-runtime-receipt-v2"
+SCHEMA = SCHEMA_V1  # frozen M1 flat-path schema
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -66,7 +68,9 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     With ``declared_native=True`` the receipt must prove native execution. A fallback receipt is
     rejected because it cannot be part of a native-claimed cell.
     """
-    _require(receipt.get("schema") == SCHEMA, f"unexpected receipt schema: {receipt.get('schema')!r}")
+    schema = receipt.get("schema")
+    _require(schema in (SCHEMA_V1, SCHEMA_V2), f"unexpected receipt schema: {schema!r}")
+    is_v2 = schema == SCHEMA_V2
     binary_sha = _hex64(receipt.get("binary_sha256"), "binary_sha256")
     recognizer = receipt.get("recognizer_version")
     _require(isinstance(recognizer, str) and recognizer.strip() != "", "recognizer_version must be non-empty")
@@ -77,18 +81,37 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     program_sha = receipt.get("action_program_sha256")
     spec_sha = receipt.get("spec_sha256")
     browser_identity = _validated_browser_identity(receipt.get("browser") or receipt.get("browser_identity"))
-    effective_launch = _validated_effective_launch(receipt.get("effective_launch"))
+    effective_launch = _validated_effective_launch(receipt.get("effective_launch"), require_template=is_v2)
+    program_template_sha: str | None = None
+    if is_v2:
+        program_sha = receipt.get("program_sha256")
+        program_template_sha = receipt.get("program_template_sha256")
+        _require(program is None, "v2 receipts identify the program by hash, not by an embedded action program")
     if native:
         _require(fallback is None, "native receipt must not carry a fallback reason")
         _require(_hex64(spec_sha, "spec_sha256") == spec_sha, "native receipt needs the launch spec hash")
-        _require(
-            isinstance(program, (Mapping, list)) and bool(program), "native receipt needs a non-empty action_program"
-        )
-        expected = canonical_program_sha256(cast("Mapping[str, Any] | list[Any]", program))
-        _require(
-            _hex64(program_sha, "action_program_sha256") == expected,
-            "action_program_sha256 does not match the canonical action program",
-        )
+        if is_v2:
+            _require(_hex64(program_sha, "program_sha256") == program_sha, "native receipt needs the raw program hash")
+            _require(
+                _hex64(program_template_sha, "program_template_sha256") == program_template_sha,
+                "native receipt needs the program template hash",
+            )
+            _require(isinstance(browser_identity, Mapping), "v2 native receipt needs a browser identity block")
+            _require(
+                isinstance(effective_launch, Mapping)
+                and "argv_template_sha256" in effective_launch
+                and "blank_page_policy" in effective_launch,
+                "v2 native receipt needs the effective launch template and policy",
+            )
+        else:
+            _require(
+                isinstance(program, (Mapping, list)) and bool(program), "native receipt needs a non-empty action_program"
+            )
+            expected = canonical_program_sha256(cast("Mapping[str, Any] | list[Any]", program))
+            _require(
+                _hex64(program_sha, "action_program_sha256") == expected,
+                "action_program_sha256 does not match the canonical action program",
+            )
     else:
         _require(isinstance(fallback, str) and fallback.strip() != "", "fallback receipt needs a reason")
         _require(program is None and program_sha is None, "fallback receipt must not carry an action program or hash")
@@ -96,11 +119,12 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     if declared_native:
         _require(bool(native), f"native cell contains a Python fallback row: {fallback}")
     return {
-        "schema": SCHEMA,
+        "schema": schema,
         "binary_sha256": binary_sha,
         "recognizer_version": cast(str, recognizer).strip(),
         "action_program": program,
         "action_program_sha256": program_sha,
+        "action_program_template_sha256": program_template_sha,
         "spec_sha256": spec_sha,
         "browser_identity": browser_identity,
         "effective_launch": effective_launch,
@@ -138,8 +162,8 @@ def _validated_browser_identity(value: Any) -> dict[str, Any] | None:
     }
 
 
-def _validated_effective_launch(value: Any) -> dict[str, Any] | None:
-    """Validate the effective launch block (argv digest plus the policy outcome)."""
+def _validated_effective_launch(value: Any, *, require_template: bool = False) -> dict[str, Any] | None:
+    """Validate the effective launch block (argv digests plus the policy outcome)."""
     if value is None:
         return None
     _require(isinstance(value, Mapping), "effective_launch must be an object")
@@ -148,7 +172,20 @@ def _validated_effective_launch(value: Any) -> dict[str, Any] | None:
     pristine = value.get("profile_pristine")
     _require(isinstance(appended, bool), "effective_launch.blank_page_appended must be a boolean")
     _require(isinstance(pristine, bool), "effective_launch.profile_pristine must be a boolean")
-    return {"argv_sha256": argv_sha, "blank_page_appended": appended, "profile_pristine": pristine}
+    launch: dict[str, Any] = {
+        "argv_sha256": argv_sha,
+        "blank_page_appended": appended,
+        "profile_pristine": pristine,
+    }
+    template = value.get("argv_template_sha256")
+    if require_template:
+        launch["argv_template_sha256"] = _hex64(template, "effective_launch.argv_template_sha256")
+        policy = value.get("blank_page_policy")
+        _require(policy in ("pristine", "always", "never"), "effective_launch.blank_page_policy is invalid")
+        launch["blank_page_policy"] = policy
+    elif template is not None:
+        launch["argv_template_sha256"] = _hex64(template, "effective_launch.argv_template_sha256")
+    return launch
 
 
 def validate_invocation_receipts(
@@ -187,7 +224,9 @@ def validate_invocation_receipts(
                 validated["recognizer_version"] == expected_recognizer_version,
                 f"invocation {role} recognizer version does not match the pinned engine",
             )
-        template = canonical_program_template_sha256(validated["action_program"])
+        template = validated.get("action_program_template_sha256") or canonical_program_template_sha256(
+            validated["action_program"]
+        )
         _require(
             template == expected_templates[role],
             f"invocation {role} action program template hash does not match its pin",
@@ -207,9 +246,10 @@ def validate_invocation_receipts(
             launch = phase.get("effective_launch")
             _require(isinstance(launch, Mapping), f"invocation {phase['role']} has no effective launch block")
             launch = cast("Mapping[str, Any]", launch)
+            observed = launch.get("argv_template_sha256") or launch["argv_sha256"]
             _require(
-                launch["argv_sha256"] == pinned,
-                f"invocation {phase['role']} effective argv hash does not match its pin",
+                observed == pinned,
+                f"invocation {phase['role']} effective argv template hash does not match its pin",
             )
     _require(len(binary_hashes) == 1, "invocations span multiple binary hashes")
     _require(len(spec_hashes) == 1, "invocations span multiple launch specs")
@@ -244,6 +284,8 @@ def assert_rows_native(
     expected_cell_program_templates: Mapping[str, str] | None = None,
     expected_recognizer_version: str | None = None,
     expected_spec_sha256: str | None = None,
+    require_browser_identity: bool = False,
+    required_transport: str | None = None,
 ) -> None:
     """Fail closed if a native-claimed lane contains a row without native proof.
 
@@ -292,9 +334,14 @@ def assert_rows_native(
                 validated["action_program_sha256"] == expected_program_sha256,
                 f"row {index} action program hash does not match the recognized program",
             )
+        def _template() -> str:
+            return validated.get("action_program_template_sha256") or canonical_program_template_sha256(
+                validated["action_program"]
+            )
+
         if expected_program_template_sha256 is not None:
             _require(
-                canonical_program_template_sha256(validated["action_program"]) == expected_program_template_sha256,
+                _template() == expected_program_template_sha256,
                 f"row {index} action program template hash does not match the pre-registered program",
             )
         if expected_cell_program_templates is not None:
@@ -302,9 +349,18 @@ def assert_rows_native(
             pinned = expected_cell_program_templates.get(cell)
             _require(pinned is not None, f"row {index} cell {cell} has no pinned program template")
             _require(
-                canonical_program_template_sha256(validated["action_program"]) == pinned,
+                _template() == pinned,
                 f"row {index} action program template hash does not match the cell pin for {cell}",
             )
+        if require_browser_identity:
+            identity = validated.get("browser_identity")
+            _require(isinstance(identity, Mapping), f"row {index} lacks a browser identity block")
+            identity = cast("Mapping[str, Any]", identity)
+            if required_transport is not None:
+                _require(
+                    identity["transport"] == required_transport,
+                    f"row {index} browser transport {identity['transport']!r} is not the required {required_transport!r}",
+                )
         if expected_spec_sha256 is not None:
             _require(
                 validated["spec_sha256"] == expected_spec_sha256,
@@ -341,6 +397,66 @@ def canonical_program_sha256(program: Mapping[str, Any] | list[Any]) -> str:
     """Canonical digest of the recognized action IR."""
     payload = json.dumps(program, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
     return hashlib.sha256(payload).hexdigest()
+
+
+PROFILE_ARG = "--user-data-dir="
+INSTANCE_ARG = "--openbrowser-instance-id="
+
+
+def argv_template(argv: Sequence[Any]) -> list[str]:
+    """Return the launch argv with per-sample values replaced by placeholders.
+
+    The profile directory and the ownership instance id are fresh for every sample, so a pin on the
+    raw argv could match at most one sample. The template keeps every other argument byte-exact.
+    """
+    template: list[str] = []
+    for argument in argv:
+        if not isinstance(argument, str):
+            raise NativeProvenanceError("launch argv entries must be strings")
+        if argument.startswith(PROFILE_ARG):
+            template.append(PROFILE_ARG + "<profile>")
+        elif argument.startswith(INSTANCE_ARG):
+            template.append(INSTANCE_ARG + "<instance>")
+        else:
+            template.append(argument)
+    return template
+
+
+def argv_template_sha256(argv: Sequence[Any]) -> str:
+    """Canonical hash of the launch argv template, excluding argv[0]."""
+    template = argv_template(argv)
+    if not template:
+        raise NativeProvenanceError("launch argv is empty")
+    payload = json.dumps(template[1:], separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def validate_preflight(payload: Mapping[str, Any], *, expected_binary_sha256: str | None = None) -> dict[str, Any]:
+    """Validate one ``__recognize-program`` preflight result and return the row-level record."""
+    _require(isinstance(payload, Mapping), "preflight result must be an object")
+    ok = payload.get("ok")
+    _require(isinstance(ok, bool), "preflight ok must be a boolean")
+    recognizer = payload.get("recognizer_version")
+    _require(isinstance(recognizer, str) and recognizer.strip() != "", "preflight recognizer_version must be non-empty")
+    if not ok:
+        reason = payload.get("reason")
+        _require(isinstance(reason, str) and reason.strip() != "", "failed preflight needs a reason")
+        return {"ok": False, "reason": reason, "recognizer_version": recognizer}
+    record = {
+        "ok": True,
+        "recognizer_version": recognizer,
+        "program_sha256": _hex64(payload.get("program_sha256"), "preflight program_sha256"),
+        "program_template_sha256": _hex64(
+            payload.get("program_template_sha256"), "preflight program_template_sha256"
+        ),
+        "binary_sha256": _hex64(payload.get("binary_sha256"), "preflight binary_sha256"),
+    }
+    if expected_binary_sha256 is not None:
+        _require(
+            record["binary_sha256"] == expected_binary_sha256,
+            "preflight ran on a different binary than the installed entry",
+        )
+    return record
 
 
 def receipt_sha256(receipt: Mapping[str, Any]) -> str:
