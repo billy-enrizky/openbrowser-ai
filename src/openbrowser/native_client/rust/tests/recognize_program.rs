@@ -44,7 +44,11 @@ fn recognize(source: &str) -> Value {
         .arg(&path)
         .output()
         .expect("run recognize");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let line = stdout
         .lines()
@@ -55,11 +59,14 @@ fn recognize(source: &str) -> Value {
 
 #[test]
 fn recognizes_and_reports_versioned_fields() {
-    let value = recognize(&program("http://127.0.0.1:50001", "/tmp/run1/storage_state.json"));
+    let value = recognize(&program(
+        "http://127.0.0.1:50001",
+        "/tmp/run1/storage_state.json",
+    ));
     assert_eq!(value["ok"], Value::Bool(true));
     assert_eq!(value["native"], Value::Bool(true));
     assert_eq!(value["schema"], "openbrowser-native-recognition-v1");
-    assert_eq!(value["recognizer_version"], "native-program-v1");
+    assert_eq!(value["recognizer_version"], "native-program-v2");
     assert!(value["program_sha256"].as_str().unwrap().len() == 64);
     assert!(value["program_template_sha256"].as_str().unwrap().len() == 64);
     assert!(value["binary_sha256"].as_str().unwrap().len() == 64);
@@ -69,8 +76,14 @@ fn recognizes_and_reports_versioned_fields() {
 
 #[test]
 fn template_hash_ignores_fixture_origin_and_run_path() {
-    let first = recognize(&program("http://127.0.0.1:50001", "/tmp/run1/storage_state.json"));
-    let second = recognize(&program("http://127.0.0.1:60002", "/tmp/run2/storage_state.json"));
+    let first = recognize(&program(
+        "http://127.0.0.1:50001",
+        "/tmp/run1/storage_state.json",
+    ));
+    let second = recognize(&program(
+        "http://127.0.0.1:60002",
+        "/tmp/run2/storage_state.json",
+    ));
     assert_ne!(first["program_sha256"], second["program_sha256"]);
     assert_eq!(
         first["program_template_sha256"],
@@ -91,5 +104,8 @@ print(_json.dumps({}))
     );
     assert_eq!(value["ok"], Value::Bool(false));
     assert_eq!(value["native"], Value::Bool(false));
-    assert!(value["reason"].as_str().unwrap().contains("unexpected keyword"));
+    assert!(value["reason"]
+        .as_str()
+        .unwrap()
+        .contains("unexpected keyword"));
 }
