@@ -18,8 +18,12 @@ fn vectors_path() -> PathBuf {
 #[test]
 fn cpython_expression_and_program_vectors() {
     let path = vectors_path();
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("tracked interpreter vectors missing at {}: {error}", path.display()));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "tracked interpreter vectors missing at {}: {error}",
+            path.display()
+        )
+    });
     let vectors: Value = serde_json::from_str(&text).expect("vectors json");
     let mut failures = Vec::new();
     for case in vectors["expressions"].as_array().expect("expressions") {
