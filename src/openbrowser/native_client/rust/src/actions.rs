@@ -1,0 +1,1441 @@
+//! Native action engine: launch Chrome over a CDP pipe and execute the
+//! recognized action IR with Python-helper-compatible semantics.
+
+use std::collections::{BTreeMap, HashMap};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::unix::pipe;
+use tokio::process::{Child, Command};
+use tokio::sync::{broadcast, oneshot, Mutex};
+
+use crate::canonical::canonical_sha256;
+
+extern "C" {
+    fn dup2(oldfd: i32, newfd: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    fn close(fd: i32) -> i32;
+    fn setsid() -> i32;
+}
+
+pub const RECEIPT_SCHEMA: &str = "openbrowser-native-runtime-receipt-v1";
+pub const RECOGNIZER_VERSION: &str = "native-download-v1";
+pub const SPEC_SCHEMA: &str = "openbrowser-native-spec-v1";
+pub const MARKER_SCHEMA: &str = "openbrowser-native-service-v1";
+const DEFAULT_WAIT: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(25);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LaunchSpec {
+    pub schema: String,
+    pub chrome_executable: String,
+    pub argv: Vec<String>,
+    pub profile_dir: String,
+    pub downloads_dir: String,
+    pub config_dir: String,
+    pub cwd: String,
+    pub engine_pin: BTreeMap<String, String>,
+    pub ownership_marker: String,
+    pub blank_page: bool,
+    pub spec_sha256: String,
+}
+
+impl LaunchSpec {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|error| format!("read spec: {error}"))?;
+        let value: Value =
+            serde_json::from_str(&text).map_err(|error| format!("parse spec: {error}"))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "spec must be an object".to_string())?;
+        let expected = object
+            .get("spec_sha256")
+            .and_then(|item| item.as_str().map(str::to_string))
+            .ok_or_else(|| "spec_sha256 is required".to_string())?;
+        let mut unsigned = object.clone();
+        unsigned.remove("spec_sha256");
+        let computed = canonical_sha256(&Value::Object(unsigned));
+        if expected != computed {
+            return Err(format!(
+                "spec_sha256 mismatch: expected {expected}, computed {computed}"
+            ));
+        }
+        let spec: LaunchSpec =
+            serde_json::from_value(value).map_err(|error| format!("parse spec fields: {error}"))?;
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema != SPEC_SCHEMA {
+            return Err(format!("unexpected spec schema: {}", self.schema));
+        }
+        for (name, value) in [
+            ("chrome_executable", &self.chrome_executable),
+            ("profile_dir", &self.profile_dir),
+            ("downloads_dir", &self.downloads_dir),
+            ("config_dir", &self.config_dir),
+            ("cwd", &self.cwd),
+        ] {
+            if value.trim().is_empty() {
+                return Err(format!("{name} is required"));
+            }
+        }
+        if !Path::new(&self.chrome_executable).is_file() {
+            return Err("chrome_executable does not exist".to_string());
+        }
+        if self.argv.is_empty() {
+            return Err("argv is required".to_string());
+        }
+        if self.engine_pin.is_empty() {
+            return Err("engine_pin is required".to_string());
+        }
+        let marker_value = self
+            .ownership_marker
+            .strip_prefix("--openbrowser-instance-id=")
+            .unwrap_or("");
+        if marker_value.len() < 8 {
+            return Err("ownership_marker must be --openbrowser-instance-id=<id>".to_string());
+        }
+        if let Some(pinned) = self.engine_pin.get("CHROME_BIN") {
+            if pinned != &self.chrome_executable {
+                return Err(
+                    "chrome_executable does not match the CHROME_BIN engine pin".to_string()
+                );
+            }
+        }
+        for (name, expected) in &self.engine_pin {
+            match std::env::var(name) {
+                Ok(actual) if &actual == expected => {}
+                Ok(actual) => {
+                    return Err(format!(
+                        "engine pin mismatch for {name}: expected {expected}, found {actual}"
+                    ))
+                }
+                Err(_) => return Err(format!("engine pin {name} is not set")),
+            }
+        }
+        let mut user_data_dir = None;
+        let mut positional = 0;
+        let mut mock_keychain = false;
+        for argument in &self.argv {
+            if argument.starts_with("--remote-debugging-port")
+                || argument.starts_with("--remote-debugging-pipe")
+            {
+                return Err("spec argv must not carry a debugging flag".to_string());
+            }
+            if argument.starts_with("--openbrowser-instance-id=") {
+                return Err("spec argv must not carry an ownership marker".to_string());
+            }
+            if let Some(value) = argument.strip_prefix("--user-data-dir=") {
+                user_data_dir = Some(value.to_string());
+            }
+            if argument == "--use-mock-keychain" {
+                mock_keychain = true;
+            }
+            if !argument.starts_with('-') {
+                positional += 1;
+            }
+        }
+        if !mock_keychain {
+            return Err("argv must request --use-mock-keychain".to_string());
+        }
+        let expected_profile = canonical_path(&self.profile_dir)?;
+        match user_data_dir {
+            Some(value) => {
+                let actual = canonical_path(&value)?;
+                if actual != expected_profile {
+                    return Err("profile_dir does not match argv --user-data-dir".to_string());
+                }
+            }
+            None => return Err("argv must include --user-data-dir".to_string()),
+        }
+        if self.blank_page && positional > 0 {
+            return Err("argv must not carry a positional URL when blank_page is true".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn marker_file(&self, socket: &Path) -> PathBuf {
+        marker_path(socket)
+    }
+
+    pub fn service_marker(&self, socket: &Path) -> Value {
+        json!({
+            "schema": MARKER_SCHEMA,
+            "pid": std::process::id(),
+            "created_at": created_at_secs(),
+            "owner_start_time": process_start_time(std::process::id() as i32)
+                .unwrap_or_else(created_at_secs),
+            "binary_sha256": binary_sha256(),
+            "spec_sha256": self.spec_sha256,
+            "socket": socket.to_string_lossy(),
+        })
+    }
+}
+
+pub fn canonical_path(value: &str) -> Result<String, String> {
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return Err(format!("path must be absolute: {value}"));
+    }
+    if let Ok(resolved) = path.canonicalize() {
+        return Ok(resolved.to_string_lossy().to_string());
+    }
+    // Resolve through the nearest existing ancestor so a not-yet-created
+    // leaf compares equal to its canonical spelling.
+    let mut tail: Vec<String> = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        if let Ok(resolved) = current.canonicalize() {
+            let mut result = resolved;
+            for part in tail.iter().rev() {
+                result.push(part);
+            }
+            return Ok(result.to_string_lossy().to_string());
+        }
+        match (current.file_name(), current.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name.to_string_lossy().to_string());
+                current = parent.to_path_buf();
+            }
+            _ => return Ok(value.to_string()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn process_start_time(pid: i32) -> Option<f64> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>();
+    let rc = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size as libc::c_int,
+        )
+    };
+    if rc == size as libc::c_int {
+        Some(info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1_000_000.0)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn process_start_time(pid: i32) -> Option<f64> {
+    let _ = pid;
+    None
+}
+
+pub fn marker_path(socket: &Path) -> PathBuf {
+    let name = socket
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "daemon.sock".to_string());
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
+    socket
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{stem}.native.json"))
+}
+
+pub fn created_at_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrintValue {
+    pub key: String,
+    pub source: PrintSource,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PrintSource {
+    Js { expression: String },
+    Value { name: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Action {
+    Navigate {
+        url: String,
+    },
+    Click {
+        selector: String,
+        #[serde(default)]
+        timeout_ms: u64,
+    },
+    Fill {
+        selector: String,
+        text: String,
+    },
+    WaitSelector {
+        selector: String,
+        timeout_ms: u64,
+    },
+    WaitJs {
+        expression: String,
+        timeout_ms: u64,
+    },
+    Evaluate {
+        expression: String,
+        store_as: Option<String>,
+    },
+    SendKeys {
+        keys: String,
+    },
+    DownloadArm {
+        task: String,
+        timeout_ms: u64,
+    },
+    DownloadAwait {
+        task: String,
+        store_as: String,
+    },
+    Guard {
+        name: String,
+        message: String,
+    },
+    ExportStorageState {
+        path: String,
+    },
+    Print {
+        values: Vec<PrintValue>,
+    },
+    Sleep {
+        ms: u64,
+    },
+}
+
+pub struct ProfileLease {
+    profile_dir: PathBuf,
+    instance_id: String,
+    metadata_path: PathBuf,
+    handle: Option<std::fs::File>,
+}
+
+impl ProfileLease {
+    pub fn acquire(profile_dir: &str, ownership_marker: &str) -> Result<ProfileLease, String> {
+        let instance_id = ownership_marker
+            .trim_start_matches("--openbrowser-instance-id=")
+            .to_string();
+        let directory = PathBuf::from(profile_dir);
+        std::fs::create_dir_all(&directory).map_err(|error| format!("profile dir: {error}"))?;
+        let lock_path = directory.join(".openbrowser-profile.lock");
+        let metadata_path = directory.join(".openbrowser-profile.json");
+        let handle = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| format!("profile lock: {error}"))?;
+        let rc = unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            return Err(format!(
+                "Browser profile already in use: {}",
+                canonical_path(profile_dir).unwrap_or_else(|_| profile_dir.to_string())
+            ));
+        }
+        if let Ok(text) = std::fs::read_to_string(&metadata_path) {
+            if let Ok(metadata) = serde_json::from_str::<Value>(&text) {
+                let pid = metadata
+                    .get("owner_pid")
+                    .and_then(|item| item.as_i64())
+                    .unwrap_or(0) as i32;
+                let recorded = metadata
+                    .get("owner_start_time")
+                    .and_then(|item| item.as_f64());
+                let alive = pid > 0 && unsafe { libc::kill(pid, 0) } == 0;
+                let same_start = recorded
+                    .zip(process_start_time(pid))
+                    .map(|(left, right)| (left - right).abs() < 1e-6)
+                    .unwrap_or(false);
+                let same_instance = metadata.get("instance_id").and_then(|item| item.as_str())
+                    == Some(instance_id.as_str());
+                if alive && same_start && !same_instance {
+                    unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_UN) };
+                    return Err(format!(
+                        "Browser profile already in use: {}",
+                        canonical_path(profile_dir).unwrap_or_else(|_| profile_dir.to_string())
+                    ));
+                }
+            }
+        }
+        let mut pristine = true;
+        if let Ok(entries) = std::fs::read_dir(&directory) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == ".openbrowser-profile.lock" || name == ".openbrowser-profile.json" {
+                    continue;
+                }
+                if name == "storage_state.json" {
+                    if let Ok(data) = std::fs::read(entry.path()) {
+                        if data.len() <= 4096 {
+                            if let Ok(value) = serde_json::from_slice::<Value>(&data) {
+                                let empty = |key: &str| {
+                                    value
+                                        .get(key)
+                                        .and_then(|item| item.as_array())
+                                        .map(|items| items.is_empty())
+                                        .unwrap_or(false)
+                                };
+                                if empty("cookies") && empty("origins") {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+                pristine = false;
+                break;
+            }
+        }
+        let lease = ProfileLease {
+            profile_dir: directory,
+            instance_id,
+            metadata_path,
+            handle: Some(handle),
+        };
+        lease.write_metadata(None, pristine)?;
+        Ok(lease)
+    }
+
+    fn write_metadata(&self, browser: Option<Value>, pristine: bool) -> Result<(), String> {
+        let directory = canonical_path(&self.profile_dir.to_string_lossy())
+            .unwrap_or_else(|_| self.profile_dir.to_string_lossy().to_string());
+        let metadata = json!({
+            "schema_version": 1,
+            "profile_dir": directory,
+            "instance_id": self.instance_id,
+            "owner_pid": std::process::id(),
+            "owner_start_time": process_start_time(std::process::id() as i32).unwrap_or_else(created_at_secs),
+            "pristine": pristine,
+            "browser": browser,
+        });
+        let text = serde_json::to_string(&metadata).map_err(|error| error.to_string())?;
+        let temporary = self
+            .metadata_path
+            .with_extension(format!("tmp{}", std::process::id()));
+        std::fs::write(&temporary, text).map_err(|error| format!("profile metadata: {error}"))?;
+        std::fs::rename(&temporary, &self.metadata_path)
+            .map_err(|error| format!("profile metadata rename: {error}"))?;
+        Ok(())
+    }
+
+    pub fn record_browser(
+        &self,
+        pid: u32,
+        executable: &str,
+        ownership_marker: &str,
+    ) -> Result<(), String> {
+        let created = process_start_time(pid as i32).unwrap_or_else(created_at_secs);
+        self.write_metadata(
+            Some(json!({
+                "pid": pid,
+                "create_time": created,
+                "ownership_marker": ownership_marker,
+                "executable": executable,
+                "cdp_port": Value::Null,
+                "transport": "pipe",
+            })),
+            false,
+        )
+    }
+
+    pub fn release(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        if let Ok(text) = std::fs::read_to_string(&self.metadata_path) {
+            if let Ok(metadata) = serde_json::from_str::<Value>(&text) {
+                let ours = metadata.get("owner_pid").and_then(|item| item.as_i64())
+                    == Some(std::process::id() as i64)
+                    && metadata.get("instance_id").and_then(|item| item.as_str())
+                        == Some(self.instance_id.as_str());
+                if ours {
+                    let _ = std::fs::remove_file(&self.metadata_path);
+                }
+            }
+        }
+        unsafe {
+            libc::flock(handle.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+
+struct Cdp {
+    writer: Mutex<pipe::Sender>,
+    pending: Pending,
+    next_id: AtomicU64,
+    events: broadcast::Sender<Value>,
+}
+
+impl Cdp {
+    fn subscribe(&self) -> broadcast::Receiver<Value> {
+        self.events.subscribe()
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let mut message = json!({"id": id, "method": method, "params": params});
+        if let Some(session) = session_id {
+            message["sessionId"] = json!(session);
+        }
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(id, tx);
+        {
+            let mut writer = self.writer.lock().await;
+            writer
+                .write_all(message.to_string().as_bytes())
+                .await
+                .map_err(|error| error.to_string())?;
+            writer
+                .write_all(b"\0")
+                .await
+                .map_err(|error| error.to_string())?;
+            if std::env::var_os("OPENBROWSER_NATIVE_DEBUG").is_some() {
+                eprintln!("cdp -> {method} id={id}");
+            }
+        }
+        match tokio::time::timeout(Duration::from_secs(60), rx).await {
+            Ok(Ok(Ok(result))) => Ok(result),
+            Ok(Ok(Err(error))) => Err(error),
+            Ok(Err(_)) => Err("CDP response channel closed".to_string()),
+            Err(_) => Err(format!("CDP command timed out: {method}")),
+        }
+    }
+
+    async fn evaluate(&self, session: &str, expression: &str) -> Result<Value, String> {
+        let result = self
+            .send(
+                "Runtime.evaluate",
+                json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
+                Some(session),
+            )
+            .await?;
+        if let Some(details) = result.get("exceptionDetails") {
+            return Err(format!("JS exception: {details}"));
+        }
+        Ok(result
+            .get("result")
+            .and_then(|item| item.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+}
+
+pub struct Browser {
+    spec: LaunchSpec,
+    cdp: Cdp,
+    child: Option<Child>,
+    session: String,
+    lease: Option<ProfileLease>,
+    download_events: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Browser {
+    pub async fn launch(spec: &LaunchSpec) -> Result<Browser, String> {
+        spec.validate()?;
+        std::fs::create_dir_all(&spec.profile_dir)
+            .map_err(|error| format!("profile dir: {error}"))?;
+        std::fs::create_dir_all(&spec.downloads_dir)
+            .map_err(|error| format!("downloads dir: {error}"))?;
+        let mut lease = ProfileLease::acquire(&spec.profile_dir, &spec.ownership_marker)?;
+
+        let (cmd_tx, cmd_rx) = pipe::pipe().map_err(|error| format!("command pipe: {error}"))?;
+        let (resp_tx, resp_rx) = pipe::pipe().map_err(|error| format!("response pipe: {error}"))?;
+        let cmd_fd = cmd_rx.as_raw_fd();
+        let resp_fd = resp_tx.as_raw_fd();
+
+        let mut args = spec.argv.clone();
+        args.push(spec.ownership_marker.clone());
+        if spec.blank_page {
+            args.push("about:blank".to_string());
+        }
+        args.push("--remote-debugging-pipe".to_string());
+        let log_path = Path::new(&spec.config_dir).join("native-chrome.log");
+        let _ = std::fs::create_dir_all(&spec.config_dir);
+        let log =
+            std::fs::File::create(&log_path).map_err(|error| format!("chrome log: {error}"))?;
+        let log_err = log
+            .try_clone()
+            .map_err(|error| format!("chrome log clone: {error}"))?;
+
+        let mut command = Command::new(&spec.chrome_executable);
+        command
+            .args(&args)
+            .current_dir(&spec.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err));
+        unsafe {
+            command.pre_exec(move || {
+                if setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Move the pipe ends above the descriptors Chrome expects, so
+                // dup2 always allocates a new descriptor and clears CLOEXEC.
+                let cmd_high = fcntl(cmd_fd, libc::F_DUPFD, 10);
+                if cmd_high < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let resp_high = fcntl(resp_fd, libc::F_DUPFD, 10);
+                if resp_high < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if dup2(cmd_high, 3) < 0 || dup2(resp_high, 4) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Chrome reads fd 3 with blocking semantics; dup2 preserves the
+                // O_NONBLOCK flag of tokio's pipe ends, and the resulting EAGAIN
+                // makes Chrome close the pipe. The two pipe ends have separate
+                // open file descriptions, so this does not affect the parent.
+                if fcntl(3, libc::F_SETFL, 0) < 0 || fcntl(4, libc::F_SETFL, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if std::env::var_os("OPENBROWSER_NATIVE_DEBUG").is_some() {
+                    let flags3 = fcntl(3, libc::F_GETFD);
+                    let flags4 = fcntl(4, libc::F_GETFD);
+                    let message = format!(
+                        "native child fds: cmd_fd={cmd_fd} resp_fd={resp_fd} high3={cmd_high} high4={resp_high} flags3={flags3} flags4={flags4} cloexec={}\n",
+                        libc::FD_CLOEXEC
+                    );
+                    libc::write(2, message.as_ptr() as *const libc::c_void, message.len());
+                }
+                for fd in 5..256 {
+                    close(fd);
+                }
+                Ok(())
+            });
+        }
+        let child = command
+            .spawn()
+            .map_err(|error| format!("spawn chrome: {error}"))?;
+        if let Some(pid) = child.id() {
+            if let Err(error) =
+                lease.record_browser(pid, &spec.chrome_executable, &spec.ownership_marker)
+            {
+                let mut child = child;
+                let _ = child.kill().await;
+                lease.release();
+                return Err(error);
+            }
+        }
+        drop(cmd_rx);
+        drop(resp_tx);
+
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let pending_reader = pending.clone();
+        let (events, _) = broadcast::channel::<Value>(256);
+        let events_reader = events.clone();
+        let download_events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let download_reader = download_events.clone();
+        tokio::spawn(async move {
+            let mut reader = resp_rx;
+            let mut buffer: Vec<u8> = Vec::with_capacity(64 * 1024);
+            let mut chunk = [0u8; 64 * 1024];
+            loop {
+                match reader.read(&mut chunk).await {
+                    Ok(0) => {
+                        if std::env::var_os("OPENBROWSER_NATIVE_DEBUG").is_some() {
+                            eprintln!("cdp reader EOF");
+                        }
+                        break;
+                    }
+                    Ok(count) => {
+                        if std::env::var_os("OPENBROWSER_NATIVE_DEBUG").is_some() {
+                            eprintln!(
+                                "cdp <- {count} bytes: {}",
+                                String::from_utf8_lossy(&chunk[..count.min(200)])
+                            );
+                        }
+                        buffer.extend_from_slice(&chunk[..count]);
+                        while let Some(index) = buffer.iter().position(|byte| *byte == 0) {
+                            let raw: Vec<u8> = buffer.drain(..=index).collect();
+                            let text = String::from_utf8_lossy(&raw[..raw.len() - 1]);
+                            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                                continue;
+                            };
+                            if let Some(id) = value.get("id").and_then(|item| item.as_u64()) {
+                                if let Some(tx) = pending_reader.lock().await.remove(&id) {
+                                    if let Some(error) = value.get("error") {
+                                        let _ = tx.send(Err(error.to_string()));
+                                    } else {
+                                        let _ = tx.send(Ok(value
+                                            .get("result")
+                                            .cloned()
+                                            .unwrap_or(Value::Null)));
+                                    }
+                                }
+                            } else if let Some(method) =
+                                value.get("method").and_then(|item| item.as_str())
+                            {
+                                if method.starts_with("Browser.download") {
+                                    download_reader.lock().await.push(value.clone());
+                                }
+                                let _ = events_reader.send(value);
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let mut guard = pending_reader.lock().await;
+            for (_, tx) in guard.drain() {
+                let _ = tx.send(Err("Chrome pipe closed".to_string()));
+            }
+        });
+
+        let cdp = Cdp {
+            writer: Mutex::new(cmd_tx),
+            pending,
+            next_id: AtomicU64::new(1),
+            events,
+        };
+        let session = attach_page(&cdp).await?;
+        let browser = Browser {
+            spec: spec.clone(),
+            cdp,
+            child: Some(child),
+            session,
+            lease: Some(lease),
+            download_events,
+        };
+        browser
+            .cdp
+            .send(
+                "Browser.setDownloadBehavior",
+                json!({
+                    "behavior": "allow",
+                    "downloadPath": spec.downloads_dir,
+                    "eventsEnabled": true
+                }),
+                None,
+            )
+            .await?;
+        Ok(browser)
+    }
+
+    pub fn chrome_pid(&self) -> Option<u32> {
+        self.child.as_ref().and_then(|child| child.id())
+    }
+
+    pub async fn execute(&mut self, actions: &[Action]) -> Result<Value, String> {
+        let mut state = ExecState::default();
+        for action in actions {
+            self.run_action(action, &mut state).await?;
+        }
+        Ok(Value::Object(state.printed))
+    }
+
+    async fn run_action(&mut self, action: &Action, state: &mut ExecState) -> Result<(), String> {
+        match action {
+            Action::Navigate { url } => self.navigate(url).await,
+            Action::Click {
+                selector,
+                timeout_ms,
+            } => {
+                let selector = resolve_selector(selector, &state.stored);
+                click_selector(
+                    &self.cdp,
+                    &self.session,
+                    &selector,
+                    Duration::from_millis(*timeout_ms),
+                )
+                .await
+            }
+            Action::Fill { selector, text } => {
+                let selector = resolve_selector(selector, &state.stored);
+                fill_selector(&self.cdp, &self.session, &selector, text).await
+            }
+            Action::WaitSelector {
+                selector,
+                timeout_ms,
+            } => {
+                let selector = resolve_selector(selector, &state.stored);
+                wait_selector(
+                    &self.cdp,
+                    &self.session,
+                    &selector,
+                    Duration::from_millis(*timeout_ms),
+                )
+                .await
+            }
+            Action::WaitJs {
+                expression,
+                timeout_ms,
+            } => {
+                wait_js(
+                    &self.cdp,
+                    &self.session,
+                    expression,
+                    Duration::from_millis(*timeout_ms),
+                )
+                .await
+            }
+            Action::Evaluate {
+                expression,
+                store_as,
+            } => {
+                let value = self.cdp.evaluate(&self.session, expression).await?;
+                if let Some(name) = store_as {
+                    state.stored.insert(name.clone(), value);
+                }
+                Ok(())
+            }
+            Action::SendKeys { keys } => send_keys(&self.cdp, &self.session, keys).await,
+            Action::DownloadArm { task, timeout_ms } => {
+                let baseline = download_baseline(&self.spec.downloads_dir);
+                let event_index = self.download_events.lock().await.len();
+                state.downloads.insert(
+                    task.clone(),
+                    DownloadWaiter {
+                        baseline,
+                        timeout: Duration::from_millis(*timeout_ms),
+                        armed: Instant::now(),
+                        requested_at: created_at_secs(),
+                        event_index,
+                    },
+                );
+                Ok(())
+            }
+            Action::DownloadAwait { task, store_as } => {
+                let waiter = state
+                    .downloads
+                    .get(task)
+                    .ok_or_else(|| format!("download task is not armed: {task}"))?;
+                let outcome = wait_download(&self.spec.downloads_dir, waiter).await?;
+                let events = self.download_events.lock().await;
+                let begun = events[waiter.event_index.min(events.len())..]
+                    .iter()
+                    .find(|event| {
+                        event.get("method").and_then(|item| item.as_str())
+                            == Some("Browser.downloadWillBegin")
+                    })
+                    .cloned();
+                drop(events);
+                let params = begun
+                    .as_ref()
+                    .and_then(|event| event.get("params"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let guid = params
+                    .get("guid")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let download_id = if guid.is_empty() {
+                    format!("native-{:016x}", (waiter.requested_at * 1e6) as u64)
+                } else {
+                    guid
+                };
+                let url = params
+                    .get("url")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let suggested = params
+                    .get("suggestedFilename")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_string);
+                let finished_at = created_at_secs();
+                let file_name = suggested
+                    .or_else(|| {
+                        outcome
+                            .get("file_name")
+                            .and_then(|item| item.as_str())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                let path = outcome.get("path").cloned().unwrap_or(Value::Null);
+                let file_size = outcome.get("file_size").cloned().unwrap_or(Value::Null);
+                let file_type = Path::new(&file_name)
+                    .extension()
+                    .map(|ext| ext.to_string_lossy().to_lowercase());
+                let full = json!({
+                    "download_id": download_id,
+                    "phase": "completed",
+                    "terminal": true,
+                    "url": url,
+                    "path": path,
+                    "file_name": file_name,
+                    "file_size": file_size,
+                    "file_type": file_type,
+                    "mime_type": Value::Null,
+                    "source": "cdp",
+                    "stage": Value::Null,
+                    "error": Value::Null,
+                    "detail": Value::Null,
+                    "from_cache": false,
+                    "auto_download": false,
+                    "rejected": false,
+                    "requested_at": waiter.requested_at,
+                    "finished_at": finished_at,
+                    "duration_ms": (finished_at - waiter.requested_at).max(0.0) * 1000.0,
+                });
+                state.stored.insert(store_as.clone(), full);
+                Ok(())
+            }
+            Action::Guard { name, message } => {
+                let value = state
+                    .stored
+                    .get(name)
+                    .ok_or_else(|| format!("guard name is not assigned: {name}"))?;
+                if !truthy(value) {
+                    return Err(message.clone());
+                }
+                Ok(())
+            }
+            Action::ExportStorageState { path } => self.export_storage_state(path).await,
+            Action::Print { values } => {
+                let mut printed = Map::new();
+                for item in values {
+                    let value = match &item.source {
+                        PrintSource::Js { expression } => {
+                            self.cdp.evaluate(&self.session, expression).await?
+                        }
+                        PrintSource::Value { name } => state
+                            .stored
+                            .get(name)
+                            .cloned()
+                            .ok_or_else(|| format!("print value is not assigned: {name}"))?,
+                    };
+                    printed.insert(item.key.clone(), value);
+                }
+                state.printed = printed;
+                Ok(())
+            }
+            Action::Sleep { ms } => {
+                tokio::time::sleep(Duration::from_millis(*ms)).await;
+                Ok(())
+            }
+        }
+    }
+
+    async fn navigate(&self, url: &str) -> Result<(), String> {
+        let mut events = self.cdp.subscribe();
+        let result = self
+            .cdp
+            .send("Page.navigate", json!({"url": url}), Some(&self.session))
+            .await?;
+        if let Some(error) = result.get("errorText").and_then(|item| item.as_str()) {
+            return Err(format!("navigation error: {error}"));
+        }
+        let deadline = Instant::now() + DEFAULT_WAIT;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(format!("navigation timeout: {url}"));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            tokio::select! {
+                event = events.recv() => {
+                    match event {
+                        Ok(value) => {
+                            let method = value.get("method").and_then(|item| item.as_str()).unwrap_or("");
+                            if method == "Page.loadEventFired" {
+                                let session = value.get("sessionId").and_then(|item| item.as_str());
+                                if session.is_none() || session == Some(self.session.as_str()) {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(_) => return Err("CDP event stream closed".to_string()),
+                    }
+                }
+                _ = tokio::time::sleep(remaining.min(POLL)) => {
+                    let ready = self.cdp.evaluate(&self.session, "document.readyState == 'complete' && location.href.length > 0").await.unwrap_or(Value::Bool(false));
+                    if ready.as_bool() == Some(true) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    async fn export_storage_state(&self, path: &str) -> Result<(), String> {
+        let result = self.cdp.send("Storage.getCookies", json!({}), None).await?;
+        let cookies = result
+            .get("cookies")
+            .and_then(|item| item.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let converted: Vec<Value> = cookies
+            .into_iter()
+            .map(|cookie| {
+                json!({
+                    "name": cookie.get("name").cloned().unwrap_or(Value::String(String::new())),
+                    "value": cookie.get("value").cloned().unwrap_or(Value::String(String::new())),
+                    "domain": cookie.get("domain").cloned().unwrap_or(Value::String(String::new())),
+                    "path": cookie.get("path").cloned().unwrap_or(Value::String("/".to_string())),
+                    "expires": cookie.get("expires").cloned().unwrap_or(json!(-1)),
+                    "httpOnly": cookie.get("httpOnly").cloned().unwrap_or(json!(false)),
+                    "secure": cookie.get("secure").cloned().unwrap_or(json!(false)),
+                    "sameSite": cookie.get("sameSite").cloned().unwrap_or(json!("Lax")),
+                })
+            })
+            .collect();
+        let state = json!({"cookies": converted, "origins": []});
+        let path = PathBuf::from(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("storage state dir: {error}"))?;
+        }
+        let text = serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
+        std::fs::write(&path, text).map_err(|error| format!("storage state write: {error}"))?;
+        Ok(())
+    }
+
+    pub async fn close(&mut self) {
+        let _ = self.cdp.send("Browser.close", json!({}), None).await;
+        if let Some(mut child) = self.child.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+            if child.try_wait().ok().flatten().is_none() {
+                let pid = child.id().unwrap_or(0) as i32;
+                if pid > 0 {
+                    // The browser owns its own session; signal the group first.
+                    unsafe {
+                        libc::kill(-pid, libc::SIGTERM);
+                    }
+                }
+                let _ = child.kill().await;
+            }
+        }
+        if let Some(mut lease) = self.lease.take() {
+            lease.release();
+        }
+    }
+}
+
+#[derive(Default)]
+struct ExecState {
+    stored: HashMap<String, Value>,
+    downloads: HashMap<String, DownloadWaiter>,
+    printed: Map<String, Value>,
+}
+
+struct DownloadWaiter {
+    baseline: HashMap<String, (u64, f64)>,
+    timeout: Duration,
+    armed: Instant,
+    requested_at: f64,
+    event_index: usize,
+}
+
+fn download_baseline(directory: &str) -> HashMap<String, (u64, f64)> {
+    let mut baseline = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir(directory) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if let Ok(metadata) = entry.metadata() {
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs_f64())
+                    .unwrap_or(0.0);
+                baseline.insert(name, (metadata.len(), modified));
+            }
+        }
+    }
+    baseline
+}
+
+async fn wait_download(directory: &str, waiter: &DownloadWaiter) -> Result<Value, String> {
+    let deadline = waiter.armed + waiter.timeout;
+    let mut last_size: HashMap<String, u64> = HashMap::new();
+    loop {
+        if Instant::now() >= deadline {
+            return Err("download timeout".to_string());
+        }
+        if let Ok(entries) = std::fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".crdownload") {
+                    continue;
+                }
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if !metadata.is_file() || metadata.len() == 0 {
+                    continue;
+                }
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs_f64())
+                    .unwrap_or(0.0);
+                let previous = waiter.baseline.get(&name);
+                let is_new = previous
+                    .map(|(size, mtime)| {
+                        *size != metadata.len() || (*mtime - modified).abs() > 1e-6
+                    })
+                    .unwrap_or(true);
+                if !is_new {
+                    continue;
+                }
+                if last_size.get(&name) == Some(&metadata.len()) {
+                    return Ok(json!({
+                        "path": entry.path().to_string_lossy(),
+                        "file_name": name,
+                        "file_size": metadata.len(),
+                        "phase": "completed",
+                    }));
+                }
+                last_size.insert(name, metadata.len());
+            }
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(item) => *item,
+        Value::Number(item) => item.as_f64().map(|number| number != 0.0).unwrap_or(true),
+        Value::String(item) => !item.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+fn resolve_selector(selector: &str, stored: &HashMap<String, Value>) -> String {
+    let mut resolved = selector.to_string();
+    for (key, value) in stored {
+        let needle = format!("{{{{{key}}}}}");
+        let replacement = value
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| value.to_string());
+        resolved = resolved.replace(&needle, &replacement);
+    }
+    resolved
+}
+
+async fn attach_page(cdp: &Cdp) -> Result<String, String> {
+    let targets = cdp.send("Target.getTargets", json!({}), None).await?;
+    let mut target_id = None;
+    if let Some(infos) = targets.get("targetInfos").and_then(|item| item.as_array()) {
+        for info in infos {
+            if info.get("type").and_then(|item| item.as_str()) == Some("page") {
+                target_id = info
+                    .get("targetId")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_string);
+                break;
+            }
+        }
+    }
+    let target_id = match target_id {
+        Some(id) => id,
+        None => {
+            let created = cdp
+                .send("Target.createTarget", json!({"url": "about:blank"}), None)
+                .await?;
+            created
+                .get("targetId")
+                .and_then(|item| item.as_str())
+                .ok_or("no targetId")?
+                .to_string()
+        }
+    };
+    let attached = cdp
+        .send(
+            "Target.attachToTarget",
+            json!({"targetId": target_id, "flatten": true}),
+            None,
+        )
+        .await?;
+    let session = attached
+        .get("sessionId")
+        .and_then(|item| item.as_str())
+        .ok_or("no sessionId")?
+        .to_string();
+    cdp.send("Page.enable", json!({}), Some(&session)).await?;
+    cdp.send("Runtime.enable", json!({}), Some(&session))
+        .await?;
+    Ok(session)
+}
+
+const CLICK_SCRIPT: &str = r#"(function(selector){
+let candidates;
+try { candidates = Array.from(document.querySelectorAll(selector)); } catch (error) { return {status:'invalid', message: error.message}; }
+if (!candidates.length) return {status:'missing'};
+let element = candidates.find(candidate => {
+  if (candidate.hidden || candidate.disabled) return false;
+  if (candidate.closest('[hidden], [aria-hidden="true"]')) return false;
+  const style = getComputedStyle(candidate);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+  const rect = candidate.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+});
+if (!element) return {status:'missing'};
+const rect = element.getBoundingClientRect();
+const x = rect.left + rect.width / 2;
+const y = rect.top + rect.height / 2;
+if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return {status:'hidden'};
+const top = document.elementFromPoint(x, y);
+if (!top || (top !== element && !element.contains(top))) return {status:'covered'};
+return {status:'ok', x, y};
+})"#;
+
+async fn click_selector(
+    cdp: &Cdp,
+    session: &str,
+    selector: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let selector_json = serde_json::to_string(selector).map_err(|error| error.to_string())?;
+    let script = format!("{CLICK_SCRIPT}({selector_json})");
+    let deadline = Instant::now() + timeout;
+    let mut first = true;
+    let (x, y) = loop {
+        let value = cdp.evaluate(session, &script).await?;
+        match value.get("status").and_then(|item| item.as_str()) {
+            Some("ok") => {
+                break (
+                    value
+                        .get("x")
+                        .and_then(|item| item.as_f64())
+                        .ok_or("click x")?,
+                    value
+                        .get("y")
+                        .and_then(|item| item.as_f64())
+                        .ok_or("click y")?,
+                )
+            }
+            Some("invalid") => {
+                let message = value
+                    .get("message")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("invalid selector");
+                return Err(format!("invalid selector {selector:?}: {message}"));
+            }
+            _ => {}
+        }
+        if first {
+            first = false;
+            if timeout.is_zero() {
+                return Err(format!("click target unavailable: {selector}"));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("click target unavailable: {selector}"));
+        }
+        tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
+    };
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({"type":"mouseMoved","x":x,"y":y}),
+        Some(session),
+    )
+    .await?;
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({"type":"mousePressed","x":x,"y":y,"button":"left","clickCount":1}),
+        Some(session),
+    )
+    .await?;
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({"type":"mouseReleased","x":x,"y":y,"button":"left","clickCount":1}),
+        Some(session),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn fill_selector(cdp: &Cdp, session: &str, selector: &str, text: &str) -> Result<(), String> {
+    let selector_json = serde_json::to_string(selector).map_err(|error| error.to_string())?;
+    let text_json = serde_json::to_string(text).map_err(|error| error.to_string())?;
+    let script = format!(
+        "(function(){{const el=document.querySelector({selector_json});if(!el)return {{status:'missing'}};if(!(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement))return {{status:'unsupported'}};const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(!setter)return {{status:'unsupported'}};setter.call(el,{text_json});el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));return {{status:'ok'}};}})()"
+    );
+    let value = cdp.evaluate(session, &script).await?;
+    match value.get("status").and_then(|item| item.as_str()) {
+        Some("ok") => Ok(()),
+        Some(status) => Err(format!("fill failed for {selector}: {status}")),
+        None => Err("fill returned an invalid result".to_string()),
+    }
+}
+
+async fn wait_selector(
+    cdp: &Cdp,
+    session: &str,
+    selector: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let selector_json = serde_json::to_string(selector).map_err(|error| error.to_string())?;
+    let script = format!(
+        "(function(){{try{{return document.querySelectorAll({selector_json}).length;}}catch(error){{return -1;}}}})()"
+    );
+    let deadline = Instant::now() + timeout;
+    loop {
+        let value = cdp.evaluate(session, &script).await?;
+        match value.as_i64() {
+            Some(count) if count > 0 => return Ok(()),
+            Some(count) if count < 0 => return Err(format!("invalid selector: {selector}")),
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("selector timeout: {selector}"));
+        }
+        tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
+    }
+}
+
+async fn wait_js(
+    cdp: &Cdp,
+    session: &str,
+    expression: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let value = cdp.evaluate(session, expression).await?;
+        if truthy(&value) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("timeout waiting for: {expression}"));
+        }
+        tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
+    }
+}
+
+async fn send_keys(cdp: &Cdp, session: &str, keys: &str) -> Result<(), String> {
+    if keys != "Escape" && keys != "Esc" {
+        return Err(format!("unsupported key: {keys}"));
+    }
+    cdp.send(
+        "Input.dispatchKeyEvent",
+        json!({"type":"keyDown","key":"Escape","code":"Escape","windowsVirtualKeyCode":27,"nativeVirtualKeyCode":27}),
+        Some(session),
+    )
+    .await?;
+    cdp.send(
+        "Input.dispatchKeyEvent",
+        json!({"type":"keyUp","key":"Escape","code":"Escape","windowsVirtualKeyCode":27,"nativeVirtualKeyCode":27}),
+        Some(session),
+    )
+    .await?;
+    Ok(())
+}
+
+pub fn binary_sha256() -> String {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("openbrowser-ai"));
+    match std::fs::read(exe) {
+        Ok(bytes) => hex::encode(Sha256::digest(&bytes)),
+        Err(_) => String::new(),
+    }
+}
+
+pub fn receipt(actions: &[Action], spec_sha256: &str) -> Value {
+    let program = serde_json::to_value(actions).unwrap_or(Value::Null);
+    json!({
+        "schema": RECEIPT_SCHEMA,
+        "binary_sha256": binary_sha256(),
+        "recognizer_version": RECOGNIZER_VERSION,
+        "action_program": program,
+        "action_program_sha256": canonical_sha256(&program),
+        "spec_sha256": spec_sha256,
+        "native_executed": true,
+        "fallback_reason": null,
+    })
+}
+
+pub fn attach_receipt(mut result: Value, actions: &[Action], spec_sha256: &str) -> Value {
+    if let Some(map) = result.as_object_mut() {
+        map.insert("_native_runtime".to_string(), receipt(actions, spec_sha256));
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canonical::canonical_json;
+
+    #[test]
+    fn receipt_hash_matches_python_canonical_form() {
+        let actions = vec![Action::Navigate {
+            url: "http://example.test/x".to_string(),
+        }];
+        let value = serde_json::to_value(&actions).unwrap();
+        let canonical = canonical_json(&value);
+        assert_eq!(
+            canonical,
+            r#"[{"op":"navigate","url":"http://example.test/x"}]"#
+        );
+        assert_eq!(canonical_sha256(&value).len(), 64);
+    }
+
+    #[test]
+    fn marker_path_is_sibling() {
+        let path = marker_path(Path::new("/tmp/ctx/.openbrowser/daemon.sock"));
+        assert_eq!(
+            path,
+            PathBuf::from("/tmp/ctx/.openbrowser/daemon.native.json")
+        );
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn accepts_a_new_file_quickly() {
+        let dir = std::env::temp_dir().join(format!("ob-dl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let baseline = download_baseline(dir.to_str().unwrap());
+        let waiter = DownloadWaiter {
+            baseline,
+            timeout: Duration::from_secs(5),
+            armed: Instant::now(),
+            requested_at: created_at_secs(),
+            event_index: 0,
+        };
+        std::fs::write(dir.join("report.csv"), vec![7u8; 100]).unwrap();
+        let started = Instant::now();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_download(dir.to_str().unwrap(), &waiter),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        let value = outcome
+            .expect("must not time out")
+            .expect("must accept new file");
+        assert_eq!(value["file_size"], 100);
+        assert!(elapsed < Duration::from_secs(1), "elapsed {elapsed:?}");
+    }
+}
