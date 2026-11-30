@@ -44,7 +44,7 @@ server-side oracle.
 
 ## 2. Current results, 2026-11-30, rotated, five scored samples
 
-Seven interfaces run in both lanes (listed alphabetically): agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. Every lane collects six samples per cell and scores five after discarding sample 0; the arm order rotates between samples. One machine and one pinned browser serve every arm: Chrome for Testing `159.0.8154.6`, revision 1255. All four lanes were recorded sequentially in one frozen cohort on the shipped wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel, pins `4406be4c`).
+Seven interfaces run in both lanes (listed alphabetically): agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. Every lane collects six samples per cell and scores five after discarding sample 0; the arm order rotates between samples. One machine and one pinned browser serve every arm: Chrome for Testing `159.0.8154.6`, revision 1255. All four lanes were recorded sequentially in one frozen cohort on the measured candidate wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel, pins `4406be4c`). The published `0.1.61` wheels are built from the same product source with the pinned CI toolchain; these identifiers describe the measured candidate wheel.
 
 ### 2.1. Cold interactive
 
@@ -71,7 +71,7 @@ Raw evidence:
 
 ### 2.2. Warm interactive
 
-Warm-session readiness uses the native session workflow with the shipped wheel. Each arm starts once and every task gets a fresh fixture page. All 168 collected rows passed; the table scores the 140 rows in samples 1 through 5.
+Warm-session readiness uses the native session workflow with the measured candidate wheel. Each arm starts once and every task gets a fresh fixture page. All 168 collected rows passed; the table scores the 140 rows in samples 1 through 5.
 
 Latency (ms) ↓ **Lower is better**. Each cell is median / p95.
 
@@ -173,7 +173,7 @@ These interactive figures describe the configured native workflows. The harness 
 
 Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior. The native fast path serves as an opt-in benchmark surface; the default product surface uses the full Python path.
 
-The harness registers seven interfaces. Native frontend selection and the explicit Python command are described in the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). The frozen provenance sidecar records the shipped wheel, entry hash, and app payload. Cold rows record `binary_version`; warm rows rely on the provenance sidecar and adapter receipts. Browser version is recorded where the adapter exposes it.
+The harness registers seven interfaces. Native frontend selection and the explicit Python command are described in the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). The frozen provenance sidecar records the measured candidate wheel, entry hash, and app payload. Cold rows record `binary_version`; warm rows rely on the provenance sidecar and adapter receipts. Browser version is recorded where the adapter exposes it.
 
 | Arm | Native scripted surface | Browser |
 | --- | --- | --- |
