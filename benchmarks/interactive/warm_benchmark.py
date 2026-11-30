@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -190,6 +191,8 @@ def main() -> int:
     parser.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR)
     parser.add_argument("--cold-results", type=Path, default=DEFAULT_COLD_RESULTS)
     parser.add_argument("--keep-runs", action="store_true")
+    parser.add_argument("--native-cli", action="store_true", help="Emit the CLI spec for openbrowser-fast")
+    parser.add_argument("--native-mcp", action="store_true", help="Emit the MCP spec for openbrowser-mcp-fast")
     parser.add_argument(
         "--rotate-arms",
         action="store_true",
@@ -211,12 +214,27 @@ def main() -> int:
     records: list[dict] = []
     environments: dict[str, dict] = {}
     prepared: dict[str, tuple[RunContext, Any, dict, float, EngineSession]] = {}
+    native_specs: dict[str, dict | None] = {}
     engine_pin = configured_engine_pin()
     with ExitStack() as ownership:
         for arm_name in args.arms:
             root_ctx = make_context(args.workdir, arm_name)
             if arm_name in {"openbrowser", "openbrowser-fast", "openbrowser-mcp", "openbrowser-mcp-fast"}:
                 _write_config(root_ctx, extensions=False)
+            native_specs[arm_name] = None
+            os.environ.pop("OPENBROWSER_NATIVE_SPEC", None)
+            if args.native_cli and arm_name == "openbrowser-fast":
+                from .adapters.native_spec import emit_native_spec
+
+                emitted = emit_native_spec(root_ctx, blank_page_policy="pristine")
+                os.environ["OPENBROWSER_NATIVE_SPEC"] = str(emitted["path"])
+                native_specs[arm_name] = {"sha256": emitted["sha256"], "surface": "cli"}
+            elif args.native_mcp and arm_name == "openbrowser-mcp-fast":
+                from .adapters.native_spec import emit_mcp_spec
+
+                emitted = emit_mcp_spec(root_ctx)
+                os.environ["OPENBROWSER_NATIVE_SPEC"] = str(emitted["path"])
+                native_specs[arm_name] = {"sha256": emitted["sha256"], "surface": "mcp"}
             arm = make_arm(arm_name)
             engine_session = EngineSession(engine_pin)
             arm_ownership = ownership.enter_context(ExitStack())
@@ -257,6 +275,10 @@ def main() -> int:
                 for order_index, arm_name in enumerate(arm_order):
                     root_ctx, arm, warmup_payload, warmup_ms, engine_session = prepared[arm_name]
                     server, thread = start_fixture()
+                    if native_specs.get(arm_name):
+                        os.environ["OPENBROWSER_NATIVE_SPEC"] = str(root_ctx.root / "native-spec.json")
+                    else:
+                        os.environ.pop("OPENBROWSER_NATIVE_SPEC", None)
                     ctx = replace(root_ctx, task=task, sample=sample, base_url=server.base_url)
                     if task == "download":
                         clean_downloads(ctx.downloads)
@@ -305,7 +327,18 @@ def main() -> int:
                         "requests": state.get("request_count", 0),
                         "request_bytes": state.get("request_bytes", 0),
                         "keychain_verified": result.keychain_verified,
+                        "native_spec": native_specs.get(arm_name),
                     }
+                    if native_specs.get(arm_name):
+                        from .native_provenance import receipts_from_output
+
+                        receipts = receipts_from_output(result.stdout)
+                        roles = list(result.invocation_roles)
+                        record["native_receipts"] = [
+                            {"role": roles[index] if index < len(roles) else None, "receipt": receipt}
+                            for index, receipt in enumerate(receipts)
+                        ]
+                        record["native_invocation_roles"] = roles
                     engine_session.stamp(record, engine_after, before=engine_before)
                     records.append(record)
                     status = "ok" if record["ok"] else "fail"
