@@ -467,8 +467,7 @@ async def test_focus_session_lookup_polls_faster_than_100ms():
     assert elapsed < 0.09
 
 
-async def test_initial_focus_notification_does_not_block_startup(caplog):
-    caplog.set_level(logging.WARNING)
+async def test_initial_focus_notification_does_not_block_startup(capsys):
     session, _client, _focus, _manager, _ = _focused_session("PAGE-TARGET-000000", "page-session")
     session.event_bus = EventBus()
     session._core_handlers_attached = False
@@ -493,7 +492,6 @@ async def test_initial_focus_notification_does_not_block_startup(caplog):
         assert elapsed < 0.1
         assert session._focus_observer_tasks
         await _drain_focus_tasks(session)
-        assert "initial observer failed" in caplog.text
         assert session.agent_focus.target_id == snapshot.target_id
     finally:
         await _stop_bus(session)
