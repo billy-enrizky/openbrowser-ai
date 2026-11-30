@@ -168,7 +168,7 @@ def run_one(
         from .adapters.openbrowser import _write_config
 
         _write_config(ctx, extensions=openbrowser_extensions)
-        if os.environ.get("OPENBROWSER_BENCH_NATIVE_M3") == "1":
+        if arm_name == "openbrowser-mcp-fast":
             from .adapters.native_spec import emit_mcp_spec
 
             emitted = emit_mcp_spec(ctx)
@@ -410,6 +410,11 @@ def main() -> int:
         help="Gate-2 capture: run the lane, then write native-pins.json from the verified receipts",
     )
     parser.add_argument(
+        "--native-mixed",
+        action="store_true",
+        help="Seven-arm mode: native CLI spec for openbrowser-fast and MCP spec for openbrowser-mcp-fast in one lane",
+    )
+    parser.add_argument(
         "--native-m3-mcp",
         action="store_true",
         help="M3 native MCP mode: emit the MCP spec, require arm-keyed preflight, and accept only the fast MCP arm",
@@ -496,8 +501,8 @@ def main() -> int:
         parser.error(lane_error)
     preflight_results: dict[str, dict[str, dict]] | None = None
     preflight_undeclared: list[dict[str, str]] = []
-    surface = "mcp" if args.native_m3_mcp else "cli"
-    if args.native_m2 or args.native_m3_mcp:
+    surface = "mixed" if getattr(args, "native_mixed", False) else ("mcp" if args.native_m3_mcp else "cli")
+    if args.native_m2 or args.native_m3_mcp or getattr(args, "native_mixed", False):
         if not args.native_recognizer_version:
             args.native_recognizer_version = "native-program-v2"
         args.native_require_browser_identity = True
@@ -507,6 +512,11 @@ def main() -> int:
             for arm, _task in native_cells:
                 if arm != "openbrowser-mcp-fast":
                     parser.error("--native-m3-mcp declares only the openbrowser-mcp-fast arm")
+        elif getattr(args, "native_mixed", False):
+            os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
+            for arm, _task in native_cells:
+                if arm not in ("openbrowser-fast", "openbrowser-mcp-fast"):
+                    parser.error("--native-mixed declares only the two OpenBrowser arms")
         else:
             os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
         for arm, task in native_cells:
