@@ -263,7 +263,13 @@ def run_one(
     if result is not None:
         from .native_provenance import receipts_from_output
 
-        record["native_receipts"] = receipts_from_output(result.stdout)
+        receipts = receipts_from_output(result.stdout)
+        roles = list(result.invocation_roles)
+        record["native_receipts"] = [
+            {"role": roles[index] if index < len(roles) else None, "receipt": receipt}
+            for index, receipt in enumerate(receipts)
+        ]
+        record["native_invocation_roles"] = roles
     if not keep:
         shutil.rmtree(ctx.root, ignore_errors=True)
     record["measurement_method"] = MEASUREMENT_METHOD
@@ -362,6 +368,13 @@ def main() -> int:
         help="Pin one native cell's fixture-normalized action program hash; repeat per cell",
     )
     parser.add_argument(
+        "--native-invocation-program-template",
+        action="append",
+        default=[],
+        metavar="ARM:TASK:ROLE:SHA256",
+        help="Pin one invocation's template in a multi-invocation native cell; repeat per role in order",
+    )
+    parser.add_argument(
         "--native-recognizer-version",
         help="Pin the native engine recognizer version for native rows",
     )
@@ -369,17 +382,25 @@ def main() -> int:
     parser.add_argument("--native-binary-sha256", help="Pin the installed native entry hash for native rows")
     args = parser.parse_args()
 
-    from .resource_compare import apply_native_gate, parse_cell_templates, parse_native_cells
+    from .resource_compare import (
+        apply_native_gate,
+        parse_cell_templates,
+        parse_invocation_templates,
+        parse_native_cells,
+    )
 
     try:
         native_cells = parse_native_cells(args.native_cells)
         cell_templates = parse_cell_templates(args.native_cell_program_template) or None
+        invocation_templates = parse_invocation_templates(args.native_invocation_program_template) or None
     except ValueError as error:
         parser.error(str(error))
     if native_cells:
         if not args.native_binary_sha256:
             parser.error("native cells require --native-binary-sha256 from the verified installed entry")
-        if not (cell_templates or args.native_program_template_sha256 or args.native_program_sha256):
+        if not (
+            cell_templates or invocation_templates or args.native_program_template_sha256 or args.native_program_sha256
+        ):
             parser.error("native cells require --native-program-template-sha256 or --native-cell-program-template")
     os.environ["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in native_cells)
 
@@ -443,6 +464,7 @@ def main() -> int:
         expected_program_sha256=args.native_program_sha256,
         expected_program_template_sha256=args.native_program_template_sha256,
         expected_cell_program_templates=cell_templates,
+        expected_invocation_templates=invocation_templates,
         expected_recognizer_version=args.native_recognizer_version,
         expected_spec_sha256=args.native_spec_sha256,
     )
@@ -473,6 +495,9 @@ def main() -> int:
                 "native_program_sha256": args.native_program_sha256,
                 "native_program_template_sha256": args.native_program_template_sha256,
                 "native_cell_program_templates": dict(sorted((cell_templates or {}).items())),
+                "native_invocation_program_templates": {
+                    cell: dict(roles) for cell, roles in sorted((invocation_templates or {}).items())
+                },
                 "native_recognizer_version": args.native_recognizer_version,
                 "native_spec_sha256": args.native_spec_sha256,
                 "native_binary_sha256": args.native_binary_sha256,

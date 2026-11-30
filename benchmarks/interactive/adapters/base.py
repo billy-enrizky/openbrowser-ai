@@ -64,6 +64,7 @@ class ArmResult:
     browser_version: str = ""
     unavailable: bool = False
     keychain_verified: bool | None = None
+    invocation_roles: list[str] = field(default_factory=list)
 
 
 @dataclass

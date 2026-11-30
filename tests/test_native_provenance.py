@@ -265,3 +265,43 @@ def test_rows_gate_rejects_a_mismatched_recognizer_version():
     row = attach_receipt({"arm": "openbrowser-fast"}, native_receipt(), declared_native=True)
     with pytest.raises(NativeProvenanceError, match="recognizer version"):
         assert_rows_native(row and [row], declared_native=True, expected_recognizer_version="native-program-v1")
+
+
+def test_invocation_sequence_requires_pinned_roles_and_templates():
+    from benchmarks.interactive.native_provenance import (
+        canonical_program_template_sha256,
+        validate_invocation_receipts,
+    )
+
+    login_program = [{"op": "login", "path": "/tmp/c-a/storage_state.json"}]
+    read_program = [{"op": "read"}]
+    entries = []
+    for role, program in (("login", login_program), ("read", read_program)):
+        receipt = native_receipt()
+        receipt["action_program"] = program
+        from benchmarks.interactive.native_provenance import canonical_program_sha256
+
+        receipt["action_program_sha256"] = canonical_program_sha256(program)
+        entries.append({"role": role, "receipt": receipt})
+    pins = {
+        "login": canonical_program_template_sha256(login_program),
+        "read": canonical_program_template_sha256(read_program),
+    }
+    phases = validate_invocation_receipts(entries, expected_templates=pins, expected_binary_sha256=BIN)
+    assert [phase["role"] for phase in phases] == ["login", "read"]
+    with pytest.raises(NativeProvenanceError, match="does not match the pinned roles"):
+        validate_invocation_receipts(list(reversed(entries)), expected_templates=pins)
+    with pytest.raises(NativeProvenanceError, match="template hash"):
+        validate_invocation_receipts(entries, expected_templates={"login": "9" * 64, "read": pins["read"]})
+    fallback = native_receipt()
+    fallback.update(
+        {
+            "native_executed": False,
+            "fallback_reason": "unsupported",
+            "action_program": None,
+            "action_program_sha256": None,
+            "spec_sha256": None,
+        }
+    )
+    with pytest.raises(NativeProvenanceError):
+        validate_invocation_receipts([{"role": "login", "receipt": fallback}, entries[1]], expected_templates=pins)

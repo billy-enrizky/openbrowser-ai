@@ -408,6 +408,7 @@ class OpenBrowserArm:
         timeout: float,
         *,
         reset_before: bool = False,
+        role: str = "execute",
     ) -> tuple[int, str, str]:
         command = [self.binary, "-c", code]
         if reset_before:
@@ -419,6 +420,7 @@ class OpenBrowserArm:
         )
         self._result.process_starts += 1
         self._result.tool_calls += 1
+        self._result.invocation_roles.append(role)
         self._result.stdout += stdout
         self._result.stderr += stderr
         if returncode != 0:
@@ -482,7 +484,7 @@ class OpenBrowserArm:
                 self._invoke(ctx, program, 120)
             elif ctx.task == "auth":
                 login = _fast_login if self.fast_selectors else _login
-                self._invoke(ctx, login(url + "/login", str(ctx.root / "storage_state.json")), 120)
+                self._invoke(ctx, login(url + "/login", str(ctx.root / "storage_state.json")), 120, role="login")
                 if restart_for_auth:
                     browser_launch_checkpoint(self._keychain_profile(ctx))
                 self._invoke(
@@ -490,6 +492,7 @@ class OpenBrowserArm:
                     _read_account(url + "/account"),
                     120,
                     reset_before=restart_for_auth,
+                    role="read",
                 )
             else:
                 raise ValueError(f"unknown task {ctx.task}")
@@ -553,7 +556,9 @@ class OpenBrowserArm:
     def _reset_browser(self, ctx: RunContext) -> None:
         """Use the native reset command to close the browser and retain the daemon."""
         self._launch_proof = None
-        returncode, stdout, stderr, _elapsed = run_process([self.binary, "daemon", "reset", "--prewarm"], env=_env(ctx), timeout=60)
+        returncode, stdout, stderr, _elapsed = run_process(
+            [self.binary, "daemon", "reset", "--prewarm"], env=_env(ctx), timeout=60
+        )
         self._result.process_starts += 1
         self._result.tool_calls += 1
         self._result.stdout += stdout
