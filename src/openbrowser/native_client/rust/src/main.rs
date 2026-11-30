@@ -92,6 +92,10 @@ fn main() {
         run_recognize(&arguments[2]);
         return;
     }
+    if arguments.len() == 3 && arguments[1] == "__recognize-program" {
+        run_recognize_program(&arguments[2]);
+        return;
+    }
     if arguments.len() == 3 && arguments[1] == "__spec-check" {
         run_spec_check(&arguments[2]);
         return;
@@ -278,6 +282,114 @@ fn run_recognize(path: &OsStr) {
             println!("{value}");
         }
     }
+}
+
+fn run_recognize_program(path: &OsStr) {
+    let code = match fs::read_to_string(Path::new(path)) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("read program: {error}");
+            std::process::exit(2);
+        }
+    };
+    match openbrowser_native_client::ir::recognize_program(&code) {
+        Ok(program) => {
+            let template = normalize_program_template(&program.ir);
+            let template_sha256 = openbrowser_native_client::canonical::canonical_sha256(&template);
+            let value = serde_json::json!({
+                "schema": "openbrowser-native-recognition-v1",
+                "ok": true,
+                "native": true,
+                "reason": Value::Null,
+                "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
+                "program_sha256": program.sha256,
+                "program_template_sha256": template_sha256,
+                "binary_sha256": binary_sha256(),
+                "reachable": program.reachable,
+                "ir": program.ir,
+            });
+            println!("{value}");
+        }
+        Err(reason) => {
+            let value = serde_json::json!({
+                "schema": "openbrowser-native-recognition-v1",
+                "ok": false,
+                "native": false,
+                "reason": reason,
+                "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
+                "program_sha256": Value::Null,
+                "program_template_sha256": Value::Null,
+                "binary_sha256": binary_sha256(),
+            });
+            println!("{value}");
+        }
+    }
+}
+
+fn normalize_program_template(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(normalize_template_string(text)),
+        Value::Array(items) => Value::Array(items.iter().map(normalize_program_template).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), normalize_program_template(item)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn normalize_template_string(text: &str) -> String {
+    let mut normalized = normalize_origin(text);
+    normalized = normalize_storage_state(&normalized);
+    normalized
+}
+
+fn normalize_origin(text: &str) -> String {
+    const PREFIX: &str = "http://127.0.0.1:";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(PREFIX) {
+        out.push_str(&rest[..index]);
+        out.push_str(PREFIX);
+        let after = &rest[index + PREFIX.len()..];
+        let digits = after.chars().take_while(|ch| ch.is_ascii_digit()).count();
+        out.push_str("<fixture>");
+        rest = &after[digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn normalize_storage_state(text: &str) -> String {
+    const SUFFIX: &str = "/storage_state.json";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(SUFFIX) {
+        let before = &rest[..index];
+        let mut start = index;
+        let bytes = before.as_bytes();
+        while start > 0 {
+            let ch = bytes[start - 1] as char;
+            if ch.is_whitespace() || ch == '"' || ch == '\'' {
+                break;
+            }
+            start -= 1;
+        }
+        if start == index {
+            out.push_str(before);
+            out.push_str(SUFFIX);
+        } else if bytes[start] == b'/' {
+            out.push_str(&before[..start]);
+            out.push_str("<run>/storage_state.json");
+        } else {
+            out.push_str(before);
+            out.push_str(SUFFIX);
+        }
+        rest = &rest[index + SUFFIX.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn run_native_service() {
