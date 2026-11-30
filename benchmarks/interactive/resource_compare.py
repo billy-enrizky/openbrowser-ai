@@ -2032,6 +2032,31 @@ def parse_native_cells(values: str | None) -> list[tuple[str, str]]:
     return cells
 
 
+def native_lane_argument_error(
+    args,
+    native_cells: list[tuple[str, str]],
+    *,
+    cell_templates: dict[str, str] | None,
+    invocation_templates: dict[str, dict[str, str]] | None,
+    require_binary: bool,
+) -> str | None:
+    """Return the first missing native-lane pin, or None when the lane is complete."""
+    if not native_cells:
+        return None
+    if require_binary and not getattr(args, "native_binary_sha256", None):
+        return "native cells require --native-binary-sha256 from the verified installed entry"
+    if not (
+        cell_templates
+        or invocation_templates
+        or getattr(args, "native_program_template_sha256", None)
+        or getattr(args, "native_program_sha256", None)
+    ):
+        return "native cells require --native-program-template-sha256 or --native-cell-program-template"
+    if not getattr(args, "native_recognizer_version", None):
+        return "native cells require --native-recognizer-version from the frozen engine"
+    return None
+
+
 def parse_cell_templates(values: list[str] | None) -> dict[str, str]:
     """Parse repeatable ARM:TASK:SHA256 pins into a cell map."""
     pins: dict[str, str] = {}
@@ -2119,8 +2144,12 @@ def apply_native_gate(
             template = canonical_program_template_sha256(provenance["action_program"])
             if expected_program_template_sha256 is not None and template != expected_program_template_sha256:
                 raise NativeProvenanceError("action program template hash does not match the pre-registered program")
-            if expected_cell_program_templates is not None:
-                cell = f"{record.get('arm')}:{record.get('task')}"
+            cell = f"{record.get('arm')}:{record.get('task')}"
+            invocation_pins = (expected_invocation_templates or {}).get(cell)
+            roles = record.get("native_invocation_roles") or []
+            if len(roles) > 1 and not invocation_pins:
+                raise NativeProvenanceError(f"cell {cell} has {len(roles)} invocations but no per-role pins")
+            if expected_cell_program_templates is not None and not invocation_pins:
                 pinned = expected_cell_program_templates.get(cell)
                 if pinned is None:
                     raise NativeProvenanceError(f"cell {cell} has no pinned program template")
@@ -2136,8 +2165,6 @@ def apply_native_gate(
                 raise NativeProvenanceError("receipt spec hash does not match the emitted launch spec")
             if expected_spec_sha256 is not None and provenance["spec_sha256"] != expected_spec_sha256:
                 raise NativeProvenanceError("launch spec hash does not match the pinned spec")
-            cell_name = f"{record.get('arm')}:{record.get('task')}"
-            invocation_pins = (expected_invocation_templates or {}).get(cell_name)
             if invocation_pins:
                 phases = validate_invocation_receipts(
                     record.get("native_receipts") or [],
@@ -2439,12 +2466,15 @@ def main() -> int:
         invocation_templates = parse_invocation_templates(args.native_invocation_program_template) or None
     except ValueError as error:
         parser.error(str(error))
-    if native_cells and not (
-        cell_templates or invocation_templates or args.native_program_template_sha256 or args.native_program_sha256
-    ):
-        parser.error("native cells require --native-program-template-sha256 or --native-cell-program-template")
-    if not args.native_recognizer_version:
-        parser.error("native cells require --native-recognizer-version from the frozen engine")
+    lane_error = native_lane_argument_error(
+        args,
+        native_cells,
+        cell_templates=cell_templates,
+        invocation_templates=invocation_templates,
+        require_binary=False,
+    )
+    if lane_error:
+        parser.error(lane_error)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     native_gate: dict = {}
     records = run_lane(
