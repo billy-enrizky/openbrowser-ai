@@ -148,7 +148,7 @@ def main() -> int:
 
     _plot(
         groups=merge_groups([current]),
-        styles=scraping_styles(tuple(current["arms"])),
+        styles=scraping_styles(("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render", "playwright-cli", "playwright-mcp")),
         title="Scraping, OpenBrowser and Playwright \u2193 Lower is better",
         note=(
             "2026-11-30, five scored samples after one warmup, Chrome 159.0.8154.6. Session startup, warmup and cleanup are outside timing. "

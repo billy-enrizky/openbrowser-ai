@@ -44,7 +44,7 @@ Overview chart covering all seven configured scraping interfaces from the 2026-1
 
 ### 2.1. Scraping latency, 2026-11-30
 
-Each cell is **p50 / p95 task time in milliseconds**. **Lower is better** ↓. Seven interfaces, five scored samples after one warmup, interleaved arm order. All 175 measured samples passed the complete ordered oracles.
+Each cell is **p50 / p95 task time in milliseconds**. **Lower is better** ↓. Seven interfaces, five scored samples after one runner warmup, interleaved arm order. All 175 measured samples passed the complete ordered oracles. The lane ran on the shipped wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel).
 
 | Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -64,9 +64,9 @@ Host load was 4.28/5.68/5.89 at lane start on 18 logical cores. Background appli
 
 ### 2.1.1. Scraping resource lane, method v4, 2026-11-30
 
-Method v4 measures each interface's own service process tree. OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. Method v3 measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; v3 is retained only for audit.
+Method v4 measures each interface's own service process tree on the shipped wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d`). OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. Method v3 measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; v3 is retained only for audit.
 
-Native service-tree RSS, median / maximum MiB, lower is better ↓.
+Native RSS, median / maximum MiB, service tree where the arm declares one, lower is better ↓.
 
 | Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -76,7 +76,7 @@ Native service-tree RSS, median / maximum MiB, lower is better ↓.
 | `js_list` | 1404.5 / 1666.6 | 212.2 / 212.2 | 568.4 / 573.4 | 569.3 / 575.4 | 570.7 / 575.8 | 815.7 / 823.5 | 819.0 / 831.6 |
 | `asset_heavy` | 2083.3 / 2191.1 | 212.2 / 212.2 | 594.3 / 604.2 | 595.0 / 602.1 | 593.2 / 601.2 | 976.7 / 979.2 | 983.3 / 986.1 |
 
-Native service-tree CPU, median milliseconds, lower is better ↓.
+Native CPU, median milliseconds, service tree where the arm declares one, lower is better ↓.
 
 | Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -86,7 +86,7 @@ Native service-tree CPU, median milliseconds, lower is better ↓.
 | `js_list` | 118.689 | 42.627 | 25.181 | 26.976 | 26.378 | 67.486 | 50.169 |
 | `asset_heavy` | 163.755 | 43.893 | 64.678 | 30.973 | 27.921 | 87.089 | 79.126 |
 
-Formal resource cells compare OpenBrowser against the two Playwright interfaces only, because all five arms use the same pinned Chrome: 60 of 60 RSS median and maximum cells and 30 of 30 CPU median cells win. Firecrawl Local and Lightpanda values are shown for transparency but are outside the formal resource cells because their engines differ from Chrome. Cleanup, source binding, provenance, engine version, and the worker protocol are recorded in every row and the terminal record.
+Lightpanda declares no service root, so its RSS is primary-process RSS and its CPU is the live-tree fallback. Firecrawl Local and Lightpanda remain outside the formal cells. Formal cells compare the configured OpenBrowser `scrape_page` surface with the Playwright browser surface across all five tasks. OpenBrowser selects HTTP for `static_article`, `pagination`, and `table` and Chrome for `js_list` and `asset_heavy`; Playwright uses Chrome for all five. The two browser-vs-browser tasks share the pinned Chrome for Testing build; the three HTTP tasks compare an HTTP product path against a browser path. All formal cells win: 60 of 60 RSS median and maximum cells and 30 of 30 CPU median cells. Cleanup status, source binding, engine version, and the worker protocol are recorded in the environment record and provenance sidecar; every group is 5/5 with zero errors.
 
 Raw data: [results-scraping-resources-seven-arm-2026-11-30-n5-v4.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-11-30-n5-v4.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-11-30-n5-v4.provenance.json).
 
