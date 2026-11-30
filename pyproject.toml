@@ -119,11 +119,15 @@ markers = [
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+# Native program fixtures are data for the Rust interpreter tests: they use
+# injected globals such as browser/evaluate and are not standalone modules.
+exclude = ["src/openbrowser/native_client/rust/tests/native_programs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC", "RUF"]
 
 [tool.pyright]
 include = ["src/openbrowser"]
+exclude = ["src/openbrowser/native_client/rust/tests/native_programs"]
 pythonVersion = "3.12"
 typeCheckingMode = "basic"
