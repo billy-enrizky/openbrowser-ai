@@ -178,7 +178,7 @@ pub async fn run() -> Result<(), String> {
                             "initialize is not allowed on a modern connection",
                         ));
                     }
-                    "server/discover" => match activate(&mut era, &params) {
+                    "server/discover" => match activate_strict(&mut era, &params) {
                         Ok(()) => write_message(&result_response(
                             request_id,
                             &discover_result(&server_version),
@@ -353,6 +353,16 @@ pub async fn run() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn activate_strict(era: &mut Option<&'static str>, params: &Value) -> Result<(), RpcError> {
+    if params.get("_meta").is_none() {
+        return Err(RpcError::new(
+            -32602,
+            "Modern requests require a _meta envelope",
+        ));
+    }
+    activate(era, params)
 }
 
 fn activate(era: &mut Option<&'static str>, params: &Value) -> Result<(), RpcError> {
@@ -740,12 +750,19 @@ async fn service_request(
     let response: Value = serde_json::from_slice(trim_line(&buffer))
         .map_err(|error| format!("service response parse: {error}"))?;
     if response.get("success").and_then(|item| item.as_bool()) != Some(true) {
-        let detail = response
+        let error = response
             .get("error")
-            .and_then(|item| item.get("detail"))
             .and_then(|item| item.as_str())
             .unwrap_or("service failure");
-        return Err(detail.to_string());
+        let code = response
+            .get("error_code")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        return Err(if code.is_empty() {
+            error.to_string()
+        } else {
+            format!("{code}: {error}")
+        });
     }
     Ok(response
         .get("output")
