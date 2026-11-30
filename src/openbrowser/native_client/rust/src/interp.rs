@@ -415,6 +415,7 @@ pub struct Interp {
     current_exceptions: Vec<PyException>,
     depth: usize,
     helpers: Box<dyn HelperRuntime>,
+    reachable: Option<std::collections::HashSet<String>>,
 }
 
 const MAX_DEPTH: usize = 100;
@@ -472,7 +473,13 @@ impl Interp {
             current_exceptions: Vec::new(),
             depth: 0,
             helpers: Box::new(NoHelpers),
+            reachable: None,
         }
+    }
+
+    pub fn with_reachable(mut self, names: std::collections::HashSet<String>) -> Self {
+        self.reachable = Some(names);
+        self
     }
 
     pub fn with_helpers(mut self, helpers: Box<dyn HelperRuntime>) -> Self {
@@ -630,9 +637,15 @@ impl Interp {
             Stmt::Continue(_) => Ok(Flow::Continue),
             Stmt::Pass(_) => Ok(Flow::Normal),
             Stmt::FunctionDef(node) => {
+                if self.skips_definition(node.name.as_str()) {
+                    return Ok(Flow::Normal);
+                }
                 self.define_function(node.name.as_str(), &node.args, &node.body, false)
             }
             Stmt::AsyncFunctionDef(node) => {
+                if self.skips_definition(node.name.as_str()) {
+                    return Ok(Flow::Normal);
+                }
                 self.define_function(node.name.as_str(), &node.args, &node.body, true)
             }
             Stmt::Import(node) => {
@@ -1071,6 +1084,13 @@ impl Interp {
                 ),
             ))),
         }
+    }
+
+    fn skips_definition(&self, name: &str) -> bool {
+        self.reachable
+            .as_ref()
+            .map(|set| !set.contains(name))
+            .unwrap_or(false)
     }
 
     fn run_function(
