@@ -558,9 +558,17 @@ def test_invocation_pinned_cell_does_not_need_a_cell_pin_in_a_combined_lane() ->
     login = [{"op": "login", "path": "/tmp/c-a/storage_state.json"}]
     read = [{"op": "read"}]
     login_receipt = make_receipt(program=login)
-    login_receipt["browser_identity"] = {"pid": 101, "start_time": 1.0, "executable": "chrome", "transport": "pipe"}
+    launch = {"argv_sha256": "1" * 64, "blank_page_appended": True, "profile_pristine": True}
+    login_receipt["browser"] = {"pid": 101, "start_time": 1.0, "executable": "chrome", "transport": "pipe"}
+    login_receipt["effective_launch"] = dict(launch)
     read_receipt = make_receipt(program=read)
-    read_receipt["browser_identity"] = {"pid": 202, "start_time": 2.0, "executable": "chrome", "transport": "pipe"}
+    read_receipt["browser"] = {"pid": 202, "start_time": 2.0, "executable": "chrome", "transport": "pipe"}
+    read_receipt["effective_launch"] = {
+        **launch,
+        "argv_sha256": "2" * 64,
+        "blank_page_appended": False,
+        "profile_pristine": False,
+    }
     auth = make_row(task="auth", receipt=read_receipt)
     auth["native_invocation_roles"] = ["login", "read"]
     auth["native_receipts"] = [
@@ -590,10 +598,12 @@ def test_invocation_pins_require_distinct_browser_identities() -> None:
     login = [{"op": "login"}]
     read = [{"op": "read"}]
     same = {"pid": 101, "start_time": 1.0, "executable": "chrome", "transport": "pipe"}
+    launch = {"argv_sha256": "3" * 64, "blank_page_appended": True, "profile_pristine": True}
     receipts = []
     for role, program in (("login", login), ("read", read)):
         receipt = make_receipt(program=program)
-        receipt["browser_identity"] = dict(same)
+        receipt["browser"] = dict(same)
+        receipt["effective_launch"] = dict(launch)
         receipts.append({"role": role, "receipt": receipt})
     row = make_row(task="auth", receipt=receipts[-1]["receipt"])
     row["native_invocation_roles"] = ["login", "read"]
@@ -610,3 +620,30 @@ def test_invocation_pins_require_distinct_browser_identities() -> None:
     )
     assert gate["verified"] is False
     assert "distinct browser identities" in row["native_error"]
+
+
+def test_invocation_pins_require_an_effective_launch_block() -> None:
+    from benchmarks.interactive.native_provenance import canonical_program_template_sha256
+
+    login = [{"op": "login"}]
+    read = [{"op": "read"}]
+    receipts = []
+    for role, program, pid in (("login", login, 101), ("read", read, 202)):
+        receipt = make_receipt(program=program)
+        receipt["browser"] = {"pid": pid, "start_time": float(pid), "executable": "chrome", "transport": "pipe"}
+        receipts.append({"role": role, "receipt": receipt})
+    row = make_row(task="auth", receipt=receipts[-1]["receipt"])
+    row["native_invocation_roles"] = ["login", "read"]
+    row["native_receipts"] = receipts
+    gate = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "auth")],
+        expected_invocation_templates={
+            "openbrowser-fast:auth": {
+                "login": canonical_program_template_sha256(login),
+                "read": canonical_program_template_sha256(read),
+            }
+        },
+    )
+    assert gate["verified"] is False
+    assert "effective launch" in row["native_error"]
