@@ -453,6 +453,20 @@ async def test_switch_observation_failure_is_typed_after_commit():
         await _stop_bus(session)
 
 
+async def test_focus_session_lookup_polls_faster_than_100ms():
+    session, _client, focus, manager, replacement = _focused_session("PAGE-TARGET-000000", "page-session")
+    session._session_manager = manager
+    manager.get_live_session_for_target = AsyncMock(side_effect=[None, replacement])
+    started = asyncio.get_running_loop().time()
+    result = await session._get_focus_session_locked(
+        replacement.target_id,
+        FocusTransitionBudget.start(),
+    )
+    elapsed = asyncio.get_running_loop().time() - started
+    assert result is replacement
+    assert elapsed < 0.09
+
+
 async def test_initial_focus_notification_does_not_block_startup(caplog):
     caplog.set_level(logging.WARNING)
     session, _client, _focus, _manager, _ = _focused_session("PAGE-TARGET-000000", "page-session")
