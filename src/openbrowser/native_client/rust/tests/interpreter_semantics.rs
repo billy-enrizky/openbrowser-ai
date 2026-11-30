@@ -1,0 +1,63 @@
+//! Targeted semantics beyond the CPython vector file.
+
+use openbrowser_native_client::interp::{py_repr, ExecError, Interp};
+
+fn run(source: &str) -> Interp {
+    let mut interp = Interp::new();
+    interp.run_module(source, "<test>").expect("module runs");
+    interp
+}
+
+#[test]
+fn subscript_assignment_in_a_function_mutates_without_creating_a_local() {
+    let interp = run("d = {}\ndef f():\n    d['a'] = 1\nf()\n");
+    let value = interp.lookup("d").expect("d");
+    assert_eq!(py_repr(&value), "{'a': 1}");
+}
+
+#[test]
+fn boolean_operators_and_ifexp_are_lazy() {
+    let interp = run("a = 0 and (1 / 0)\nb = 1 or (1 / 0)\nc = (1 if True else 1 / 0)\n");
+    assert_eq!(py_repr(&interp.lookup("a").unwrap()), "0");
+    assert_eq!(py_repr(&interp.lookup("b").unwrap()), "1");
+    assert_eq!(py_repr(&interp.lookup("c").unwrap()), "1");
+}
+
+#[test]
+fn empty_tuple_and_container_truthiness() {
+    let interp = run("t = ()\nflag = not ([] or {} or '' or 0 or None)\n");
+    assert_eq!(py_repr(&interp.lookup("t").unwrap()), "()");
+    assert_eq!(py_repr(&interp.lookup("flag").unwrap()), "True");
+}
+
+#[test]
+fn arity_and_keyword_errors_are_type_errors() {
+    let mut interp = Interp::new();
+    let error = interp.eval_source("len()").unwrap_err();
+    match error {
+        ExecError::Py(error) => assert_eq!(error.class, "TypeError"),
+        ExecError::Unsupported(reason) => panic!("unexpected unsupported: {reason}"),
+    }
+    let mut interp = Interp::new();
+    let error = interp.eval_source("round(1, x=2)").unwrap_err();
+    assert!(matches!(error, ExecError::Unsupported(_)));
+}
+
+#[test]
+fn no_local_creation_from_subscript_target() {
+    let interp = run("def f():\n    missing['k'] = 1\ntry:\n    f()\nexcept NameError as error:\n    message = str(error)\n");
+    assert_eq!(
+        py_repr(&interp.lookup("message").unwrap()),
+        "\"name 'missing' is not defined\""
+    );
+}
+
+#[test]
+fn bare_raise_outside_handler_errors() {
+    let mut interp = Interp::new();
+    let error = interp.run_module("raise\n", "<test>").unwrap_err();
+    match error {
+        ExecError::Py(error) => assert_eq!(error.class, "RuntimeError"),
+        ExecError::Unsupported(reason) => panic!("unexpected unsupported: {reason}"),
+    }
+}

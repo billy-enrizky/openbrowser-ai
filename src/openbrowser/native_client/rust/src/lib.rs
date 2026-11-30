@@ -4,5 +4,6 @@
 
 pub mod actions;
 pub mod canonical;
+pub mod interp;
 pub mod recognize;
 pub mod service;
