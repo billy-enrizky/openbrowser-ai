@@ -1505,8 +1505,51 @@ impl Browser {
         }
     }
 
+    async fn raw_page_targets(&self) -> Result<Vec<Value>, String> {
+        let targets = self.cdp.send("Target.getTargets", json!({}), None).await?;
+        Ok(targets
+            .get("targetInfos")
+            .and_then(|item| item.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|info| {
+                        matches!(
+                            info.get("type").and_then(|item| item.as_str()),
+                            Some("page") | Some("tab")
+                        )
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     async fn page_targets(&self) -> Result<Vec<Value>, String> {
         let targets = self.cdp.send("Target.getTargets", json!({}), None).await?;
+        if std::env::var_os("OPENBROWSER_NATIVE_DEBUG").is_some() {
+            let summary: Vec<String> = targets
+                .get("targetInfos")
+                .and_then(|item| item.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|info| {
+                            format!(
+                                "{}:{}:{}",
+                                info.get("targetId").and_then(|v| v.as_str()).unwrap_or(""),
+                                info.get("type").and_then(|v| v.as_str()).unwrap_or(""),
+                                info.get("url").and_then(|v| v.as_str()).unwrap_or("")
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            eprintln!(
+                "[native-debug] targets current={} list={summary:?}",
+                self.target_id
+            );
+        }
         Ok(targets
             .get("targetInfos")
             .and_then(|item| item.as_array())
@@ -1521,7 +1564,7 @@ impl Browser {
     }
 
     async fn resolve_tab_id(&self, tab_id: &str) -> Result<String, PyException> {
-        let pages = self.page_targets().await.map_err(runtime_error)?;
+        let pages = self.raw_page_targets().await.map_err(runtime_error)?;
         let ids: Vec<String> = pages
             .iter()
             .filter_map(|info| {
@@ -1536,12 +1579,15 @@ impl Browser {
         let matches: Vec<&String> = ids.iter().filter(|id| id.ends_with(tab_id)).collect();
         match matches.len() {
             1 => Ok(matches[0].clone()),
-            0 => Err(PyException {
-                class: "RuntimeError",
-                message: format!(
-                    "Tab {tab_id} is closed or was not found in the browser target list"
-                ),
-            }),
+            0 => {
+                native_debug(format!("resolve_tab_id miss id={tab_id} ids={ids:?}"));
+                Err(PyException {
+                    class: "RuntimeError",
+                    message: format!(
+                        "Tab {tab_id} is closed or was not found in the browser target list"
+                    ),
+                })
+            }
             count => Err(PyException {
                 class: "RuntimeError",
                 message: format!(
@@ -1836,6 +1882,17 @@ impl Browser {
                         == Some(self.target_id.as_str())
                 })
                 .collect();
+            native_debug(format!(
+                "popup poll new={:?} opener={:?}",
+                new_pages
+                    .iter()
+                    .filter_map(|info| info.get("targetId").and_then(|v| v.as_str()))
+                    .collect::<Vec<_>>(),
+                opener_pages
+                    .iter()
+                    .filter_map(|info| info.get("targetId").and_then(|v| v.as_str()))
+                    .collect::<Vec<_>>()
+            ));
             let candidates = if opener_pages.is_empty() {
                 new_pages
             } else {
@@ -1992,6 +2049,12 @@ fn valid_page_target(info: &Value) -> bool {
 fn last_four(value: &str) -> &str {
     let start = value.len().saturating_sub(4);
     &value[start..]
+}
+
+fn native_debug(message: String) {
+    if std::env::var_os("OPENBROWSER_NATIVE_DEBUG").is_some() {
+        eprintln!("[native-debug] {message}");
+    }
 }
 
 fn runtime_error(message: String) -> PyException {
@@ -2199,11 +2262,48 @@ pub async fn wait_download_redacted_armed(
 }
 
 pub fn binary_sha256() -> String {
+    use std::time::SystemTime;
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("openbrowser-ai"));
-    match std::fs::read(exe) {
+    let metadata = std::fs::metadata(&exe);
+    let size = metadata.as_ref().map(|item| item.len()).unwrap_or(0);
+    let mtime = metadata
+        .and_then(|item| item.modified())
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let cache_path = std::env::var_os("OPENBROWSER_CONFIG_DIR")
+        .map(PathBuf::from)
+        .map(|dir| dir.join("native-binary-sha256.json"));
+    if let Some(cache_path) = &cache_path {
+        if let Ok(text) = std::fs::read_to_string(cache_path) {
+            if let Ok(cache) = serde_json::from_str::<Value>(&text) {
+                let same_path = cache.get("path").and_then(|item| item.as_str())
+                    == Some(exe.to_string_lossy().as_ref());
+                let same_size = cache.get("size").and_then(|item| item.as_u64()) == Some(size);
+                let same_mtime = cache.get("mtime").and_then(|item| item.as_u64()) == Some(mtime);
+                if same_path && same_size && same_mtime {
+                    if let Some(sha) = cache.get("sha256").and_then(|item| item.as_str()) {
+                        return sha.to_string();
+                    }
+                }
+            }
+        }
+    }
+    let sha = match std::fs::read(&exe) {
         Ok(bytes) => hex::encode(Sha256::digest(&bytes)),
         Err(_) => String::new(),
+    };
+    if let (Some(cache_path), false) = (&cache_path, sha.is_empty()) {
+        let cache = json!({
+            "path": exe.to_string_lossy(),
+            "size": size,
+            "mtime": mtime,
+            "sha256": sha,
+        });
+        let _ = std::fs::write(cache_path, cache.to_string());
     }
+    sha
 }
 
 pub fn native_receipt(

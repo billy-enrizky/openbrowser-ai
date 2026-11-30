@@ -191,6 +191,8 @@ fn era_and_envelope_errors_match_lean() {
     server.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}));
     let error = server.read();
     assert_eq!(error["error"]["code"], -32600);
+    server.send(&json!({"jsonrpc": "2.0", "id": 9, "method": "server/discover", "params": {}}));
+    assert_eq!(server.read()["error"]["code"], -32602);
     let mut bad_version = json!({"_meta": {
         "io.modelcontextprotocol/protocolVersion": "1999-01-01",
         "io.modelcontextprotocol/clientCapabilities": {},
