@@ -166,6 +166,9 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
     code = argv[code_index + 1] if code_index + 1 < len(argv) else None
     if code is None:
         return False
+    if "--reset-before" in argv[1:code_index]:
+        sys.stderr.write("Error: --reset-before must follow -c CODE\n")
+        raise SystemExit(2)
     trailing = argv[code_index + 2 :]
     if trailing not in ([], ["--reset-before"]):
         return False
