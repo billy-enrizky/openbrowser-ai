@@ -1817,13 +1817,36 @@ def test_memory_task_proof_success_stays_fatal():
     assert detail["memory_task_verification"] == "success"
 
 
+def test_memory_task_proof_access_denied_then_exit_resolves_as_gone():
+    module = resource_module()
+    calls = []
+
+    def sequence():
+        calls.append(len(calls))
+        if len(calls) <= 2:
+            raise module.psutil.AccessDenied(20)
+        raise module.psutil.NoSuchProcess(20)
+
+    sampler, memory_calls = memory_task_sampler(module, sequence)
+    sampler.sample()
+
+    result = sampler.result()
+    assert len(memory_calls) >= 3
+    assert result["expected_exit_races"] == 1
+    assert result["fatal_read_errors"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["error_type"] == "AccessDenied"
+    assert detail["resolution"] == "gone"
+    assert detail["memory_task_verification"] == "no_such_process"
+
+
 def test_memory_task_proof_access_denied_stays_fatal():
     module = resource_module()
     sampler, calls = memory_task_sampler(module, raise_error(module.psutil.AccessDenied(20)))
     sampler.sample()
 
     result = sampler.result()
-    assert len(calls) == 2
+    assert len(calls) >= 2
     assert result["expected_exit_races"] == 0
     assert result["fatal_read_errors"] == 1
     detail = result["read_error_details"][0]
@@ -3776,7 +3799,7 @@ def test_memory_task_probes_serialize_all_existing_branches(second_error, verifi
     detail = result["read_error_details"][0]
     identity_probe = detail["resolution_probe"]
     memory_probe = detail["memory_probe"]
-    assert len(calls) == 2
+    assert len(calls) >= 2
     assert detail["error_pid"] == 20
     assert detail["error_pid_present"] is True
     assert detail["error_pid_valid"] is True
