@@ -19,7 +19,14 @@ fn write_value(value: &Value, out: &mut String) {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
-        Value::Number(number) => out.push_str(&number.to_string()),
+        Value::Number(number) => {
+            if number.is_f64() {
+                let value = number.as_f64().unwrap_or(0.0);
+                out.push_str(&python_float_repr(value));
+            } else {
+                out.push_str(&number.to_string());
+            }
+        }
         Value::String(text) => write_string(text, out),
         Value::Array(items) => {
             out.push('[');
@@ -33,6 +40,91 @@ fn write_value(value: &Value, out: &mut String) {
         }
         Value::Object(map) => write_object(map, out),
     }
+}
+
+/// Python `repr(float)` formatting: shortest round-trip digits, integral
+/// floats keep `.0`, and scientific notation uses a lowercase `e`, an explicit
+/// sign, and at least two exponent digits (`1e+20`, `1e-05`).
+pub fn python_float_repr(value: f64) -> String {
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .to_string();
+    }
+    let negative = value.is_sign_negative();
+    let magnitude = value.abs();
+    let mut buffer = ryu::Buffer::new();
+    let debug = buffer.format_finite(magnitude).to_string();
+    let (mantissa, exponent) = match debug.find(['e', 'E']) {
+        Some(index) => (
+            debug[..index].to_string(),
+            debug[index + 1..].parse::<i32>().unwrap_or(0),
+        ),
+        None => (debug.clone(), 0),
+    };
+    let (int_part, frac_part) = match mantissa.find('.') {
+        Some(index) => (
+            mantissa[..index].to_string(),
+            mantissa[index + 1..].to_string(),
+        ),
+        None => (mantissa.clone(), String::new()),
+    };
+    let mut digits = format!("{int_part}{frac_part}");
+    let fraction_length = frac_part.len() as i32;
+    digits = digits.trim_start_matches('0').to_string();
+    let mut power = exponent - fraction_length;
+    let trailing = digits.len() - digits.trim_end_matches('0').len();
+    if trailing > 0 && digits.len() > trailing {
+        digits.truncate(digits.len() - trailing);
+        power += trailing as i32;
+    }
+    let digit_count = digits.len() as i32;
+    let scientific = power + digit_count - 1;
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    if !(-4..16).contains(&scientific) {
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        if scientific >= 0 {
+            out.push('+');
+        } else {
+            out.push('-');
+        }
+        let magnitude = scientific.abs();
+        if magnitude < 10 {
+            out.push('0');
+        }
+        out.push_str(&magnitude.to_string());
+    } else if scientific >= 0 {
+        let integer_len = (scientific + 1) as usize;
+        if digits.len() <= integer_len {
+            out.push_str(&digits);
+            for _ in digits.len()..integer_len {
+                out.push('0');
+            }
+            out.push_str(".0");
+        } else {
+            out.push_str(&digits[..integer_len]);
+            out.push('.');
+            out.push_str(&digits[integer_len..]);
+        }
+    } else {
+        out.push_str("0.");
+        for _ in 0..(-scientific - 1) {
+            out.push('0');
+        }
+        out.push_str(&digits);
+    }
+    out
 }
 
 fn write_object(map: &Map<String, Value>, out: &mut String) {
@@ -89,6 +181,35 @@ mod tests {
     fn escapes_non_ascii_and_controls() {
         let value = json!({"k": "é\n\u{1}"});
         assert_eq!(canonical_json(&value), r#"{"k":"\u00e9\n\u0001"}"#);
+    }
+
+    #[test]
+    fn python_float_vectors() {
+        for (value, expected) in [
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (1.0, "1.0"),
+            (100.0, "100.0"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (1e20, "1e+20"),
+            (1e-4, "0.0001"),
+            (1e-5, "1e-05"),
+            (1.5e-7, "1.5e-07"),
+            (2.675, "2.675"),
+            (0.1 + 0.2, "0.30000000000000004"),
+        ] {
+            assert_eq!(python_float_repr(value), expected, "value {value:?}");
+        }
+    }
+
+    #[test]
+    fn canonicalizes_floats_like_python() {
+        let value = json!({"e": 1e20, "s": 1e-5, "f": 0.30000000000000004});
+        assert_eq!(
+            canonical_json(&value),
+            r#"{"e":1e+20,"f":0.30000000000000004,"s":1e-05}"#
+        );
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub async fn run_program(spec: &LaunchSpec, source: &str) -> Result<ProgramOutco
             }
         }
     });
-    let server = serve_helpers(&browser, request_rx, reply_tx);
+    let server = serve_helpers(&mut browser, request_rx, reply_tx);
     let (interpreted, served) = tokio::join!(interpreter, server);
     let outcome = interpreted.map_err(|error| format!("interpreter task: {error}"))?;
     served.map_err(|error| format!("helper server: {error}"))?;
@@ -48,7 +48,7 @@ pub async fn run_program(spec: &LaunchSpec, source: &str) -> Result<ProgramOutco
 }
 
 async fn serve_helpers(
-    browser: &Browser,
+    browser: &mut Browser,
     mut requests: UnboundedReceiver<HelperRequest>,
     replies: Sender<HelperReply>,
 ) -> Result<(), String> {
@@ -109,7 +109,7 @@ fn spawn_background(
     Ok(())
 }
 
-async fn run_helper(browser: &Browser, request: HelperRequest) -> HelperReply {
+async fn run_helper(browser: &mut Browser, request: HelperRequest) -> HelperReply {
     let id = request.id;
     let result = dispatch(browser, &request).await;
     HelperReply {
@@ -120,7 +120,7 @@ async fn run_helper(browser: &Browser, request: HelperRequest) -> HelperReply {
     }
 }
 
-async fn dispatch(browser: &Browser, request: &HelperRequest) -> Result<PyValue, PyException> {
+async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyValue, PyException> {
     match request.method.as_str() {
         "navigate" => browser.helper_navigate(&str_arg(&request.args, 0)?).await,
         "click_selector" => {
@@ -163,6 +163,34 @@ async fn dispatch(browser: &Browser, request: &HelperRequest) -> Result<PyValue,
         "wait_for_download" => {
             let timeout_ms = int_kwarg(&request.kwargs, "timeout").unwrap_or(30_000);
             browser.helper_wait_download(timeout_ms).await
+        }
+        "get_tabs" => browser.helper_get_tabs().await,
+        "switch" => {
+            let tab_id = str_kwarg(&request.kwargs, "tab_id")
+                .or_else(|| str_arg(&request.args, 0).ok())
+                .ok_or_else(|| exception("TypeError", "switch requires a tab_id string"))?;
+            browser.helper_switch(&tab_id).await
+        }
+        "close" => {
+            let tab_id = str_kwarg(&request.kwargs, "tab_id")
+                .or_else(|| str_arg(&request.args, 0).ok())
+                .ok_or_else(|| exception("TypeError", "close requires a tab_id string"))?;
+            browser.helper_close(&tab_id).await
+        }
+        "click_selector_and_wait_for_new_tab" => {
+            let selector = str_kwarg(&request.kwargs, "selector")
+                .or_else(|| str_arg(&request.args, 0).ok())
+                .ok_or_else(|| {
+                    exception(
+                        "TypeError",
+                        "click_selector_and_wait_for_new_tab requires a selector string",
+                    )
+                })?;
+            let timeout_ms = float_kwarg(&request.kwargs, "timeout")
+                .or_else(|| float_arg(&request.args, 1))
+                .map(|seconds| (seconds.max(0.0) * 1000.0) as u64)
+                .unwrap_or(5_000);
+            browser.helper_click_new_tab(&selector, timeout_ms).await
         }
         "asyncio.sleep" => {
             let seconds = float_arg(&request.args, 0).unwrap_or(0.0);
@@ -209,6 +237,17 @@ fn int_kwarg(kwargs: &[(String, SendValue)], name: &str) -> Option<u64> {
         .find(|(key, _)| key == name)
         .and_then(|(_, value)| match value {
             SendValue::Int(item) if *item >= 0 => Some(*item as u64),
+            _ => None,
+        })
+}
+
+fn float_kwarg(kwargs: &[(String, SendValue)], name: &str) -> Option<f64> {
+    kwargs
+        .iter()
+        .find(|(key, _)| key == name)
+        .and_then(|(_, value)| match value {
+            SendValue::Float(bits) => Some(f64::from_bits(*bits)),
+            SendValue::Int(item) => Some(*item as f64),
             _ => None,
         })
 }
