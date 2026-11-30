@@ -97,6 +97,7 @@ def assert_rows_native(
     expected_binary_sha256: str | None = None,
     expected_program_sha256: str | None = None,
     expected_program_template_sha256: str | None = None,
+    expected_cell_program_templates: Mapping[str, str] | None = None,
     expected_spec_sha256: str | None = None,
 ) -> None:
     """Fail closed if a native-claimed lane contains a row without native proof.
@@ -115,6 +116,10 @@ def assert_rows_native(
         _hex64(expected_program_sha256, "expected_program_sha256")
     if expected_program_template_sha256 is not None:
         _hex64(expected_program_template_sha256, "expected_program_template_sha256")
+    if expected_cell_program_templates is not None:
+        for cell, digest in expected_cell_program_templates.items():
+            _require(isinstance(cell, str) and ":" in cell, "cell template pins must be arm:task keys")
+            _hex64(digest, f"expected_cell_program_templates[{cell}]")
     if expected_spec_sha256 is not None:
         _hex64(expected_spec_sha256, "expected_spec_sha256")
     for index, row in enumerate(rows):
@@ -136,6 +141,14 @@ def assert_rows_native(
             _require(
                 canonical_program_template_sha256(validated["action_program"]) == expected_program_template_sha256,
                 f"row {index} action program template hash does not match the pre-registered program",
+            )
+        if expected_cell_program_templates is not None:
+            cell = f"{row.get('arm')}:{row.get('task')}"
+            pinned = expected_cell_program_templates.get(cell)
+            _require(pinned is not None, f"row {index} cell {cell} has no pinned program template")
+            _require(
+                canonical_program_template_sha256(validated["action_program"]) == pinned,
+                f"row {index} action program template hash does not match the cell pin for {cell}",
             )
         if expected_spec_sha256 is not None:
             _require(

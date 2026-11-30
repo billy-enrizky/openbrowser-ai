@@ -2032,6 +2032,20 @@ def parse_native_cells(values: str | None) -> list[tuple[str, str]]:
     return cells
 
 
+def parse_cell_templates(values: list[str] | None) -> dict[str, str]:
+    """Parse repeatable ARM:TASK:SHA256 pins into a cell map."""
+    pins: dict[str, str] = {}
+    for raw in values or []:
+        parts = raw.split(":", 2)
+        if len(parts) != 3 or not all(parts):
+            raise ValueError(f"cell template pin must be ARM:TASK:SHA256, got {raw!r}")
+        arm, task, digest = (part.strip() for part in parts)
+        if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
+            raise ValueError(f"cell template pin digest must be 64 lowercase hex characters: {raw!r}")
+        pins[f"{arm}:{task}"] = digest
+    return pins
+
+
 def apply_native_gate(
     records: list[dict],
     native_cells: list[tuple[str, str]],
@@ -2039,6 +2053,7 @@ def apply_native_gate(
     expected_binary_sha256: str | None = None,
     expected_program_sha256: str | None = None,
     expected_program_template_sha256: str | None = None,
+    expected_cell_program_templates: dict[str, str] | None = None,
     expected_spec_sha256: str | None = None,
 ) -> dict:
     """Fail closed when a native-declared cell lacks a valid native receipt.
@@ -2080,11 +2095,16 @@ def apply_native_gate(
                 raise NativeProvenanceError("receipt binary_sha256 does not match the bound installed entry")
             if expected_program_sha256 is not None and provenance["action_program_sha256"] != expected_program_sha256:
                 raise NativeProvenanceError("action program hash does not match the pinned program")
-            if (
-                expected_program_template_sha256 is not None
-                and canonical_program_template_sha256(provenance["action_program"]) != expected_program_template_sha256
-            ):
+            template = canonical_program_template_sha256(provenance["action_program"])
+            if expected_program_template_sha256 is not None and template != expected_program_template_sha256:
                 raise NativeProvenanceError("action program template hash does not match the pre-registered program")
+            if expected_cell_program_templates is not None:
+                cell = f"{record.get('arm')}:{record.get('task')}"
+                pinned = expected_cell_program_templates.get(cell)
+                if pinned is None:
+                    raise NativeProvenanceError(f"cell {cell} has no pinned program template")
+                if template != pinned:
+                    raise NativeProvenanceError(f"action program template hash does not match the cell pin for {cell}")
             emitted = record.get("native_spec")
             if not isinstance(emitted, dict):
                 raise NativeProvenanceError("native row lacks the emitted launch spec hash")
@@ -2134,6 +2154,7 @@ def apply_native_gate(
         "expected_binary_sha256": expected_binary_sha256,
         "expected_program_sha256": expected_program_sha256,
         "expected_program_template_sha256": expected_program_template_sha256,
+        "expected_cell_program_templates": dict(sorted((expected_cell_program_templates or {}).items())),
         "expected_spec_sha256": expected_spec_sha256,
     }
 
@@ -2150,6 +2171,7 @@ def run_lane(
     native_cells: list[tuple[str, str]] | None = None,
     native_program_sha256: str | None = None,
     native_program_template_sha256: str | None = None,
+    native_cell_program_templates: dict[str, str] | None = None,
     native_spec_sha256: str | None = None,
     gate_out: dict | None = None,
 ) -> list[dict]:
@@ -2174,6 +2196,7 @@ def run_lane(
             "native_cells": [f"{arm}:{task}" for arm, task in (native_cells or [])],
             "native_program_sha256": native_program_sha256,
             "native_program_template_sha256": native_program_template_sha256,
+            "native_cell_program_templates": dict(sorted((native_cell_program_templates or {}).items())),
             "native_spec_sha256": native_spec_sha256,
         }
         handle.write(json.dumps(metadata) + "\n")
@@ -2241,6 +2264,7 @@ def run_lane(
             expected_binary_sha256=expected_binary,
             expected_program_sha256=native_program_sha256,
             expected_program_template_sha256=native_program_template_sha256,
+            expected_cell_program_templates=native_cell_program_templates,
             expected_spec_sha256=native_spec_sha256,
         )
         if native_cells and not expected_binary:
@@ -2324,6 +2348,13 @@ def main() -> int:
         help="Pin the fixture-normalized action program hash for every native row",
     )
     parser.add_argument(
+        "--native-cell-program-template",
+        action="append",
+        default=[],
+        metavar="ARM:TASK:SHA256",
+        help="Pin one native cell's fixture-normalized action program hash; repeat per cell",
+    )
+    parser.add_argument(
         "--native-spec-sha256",
         help="Pin the launch spec hash emitted for every native row",
     )
@@ -2351,6 +2382,7 @@ def main() -> int:
         parser.error("Set OPENBROWSER_BIN to the exact build under test")
     try:
         native_cells = parse_native_cells(args.native_cells)
+        cell_templates = parse_cell_templates(args.native_cell_program_template) or None
     except ValueError as error:
         parser.error(str(error))
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -2366,6 +2398,7 @@ def main() -> int:
         native_cells=native_cells,
         native_program_sha256=args.native_program_sha256,
         native_program_template_sha256=args.native_program_template_sha256,
+        native_cell_program_templates=cell_templates,
         native_spec_sha256=args.native_spec_sha256,
         gate_out=native_gate,
     )
