@@ -1,5 +1,23 @@
 # Seven-interface scoreboard, 2026-11-30
 
+<!-- toc:start -->
+## Contents
+
+- [1. Scope](#1-scope)
+- [2. Time](#2-time)
+  - [2.1. Cold](#21-cold)
+  - [2.2. Warm](#22-warm)
+- [3. Memory and CPU](#3-memory-and-cpu)
+  - [3.1. Cold native child footprint (MiB)](#31-cold-native-child-footprint-mib)
+  - [3.2. Cold native child-tree RSS (MiB)](#32-cold-native-child-tree-rss-mib)
+  - [3.3. Cold sampled native child CPU (seconds)](#33-cold-sampled-native-child-cpu-seconds)
+  - [3.4. Warm native child footprint (MiB)](#34-warm-native-child-footprint-mib)
+  - [3.5. Warm process-tree RSS (MiB)](#35-warm-process-tree-rss-mib)
+  - [3.6. Warm observed task CPU (seconds)](#36-warm-observed-task-cpu-seconds)
+- [4. Raw artifacts](#4-raw-artifacts)
+
+<!-- toc:end -->
+
 ## 1. Scope
 
 Cold: 210 collected rows and 175 scored latency and resource observations. Warm: 168 collected and 140 scored. Each lane collects six samples per task and arm and scores samples 1 through 5 after discarding sample 0. Arms rotate between samples. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row browser identity is recorded where the adapter exposes it; the native OpenBrowser receipts and Playwright rows record the pinned browser, while three adapter rows do not emit a browser version.
