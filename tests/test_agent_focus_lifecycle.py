@@ -1,7 +1,6 @@
 """Behavior tests for explicit agent focus and focus recovery."""
 
 import asyncio
-import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -454,7 +453,7 @@ async def test_switch_observation_failure_is_typed_after_commit():
 
 
 async def test_focus_session_lookup_polls_faster_than_100ms():
-    session, _client, focus, manager, replacement = _focused_session("PAGE-TARGET-000000", "page-session")
+    session, _client, _focus, manager, replacement = _focused_session("PAGE-TARGET-000000", "page-session")
     session._session_manager = manager
     manager.get_live_session_for_target = AsyncMock(side_effect=[None, replacement])
     started = asyncio.get_running_loop().time()

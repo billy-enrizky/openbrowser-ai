@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -30,8 +31,18 @@ def _sha(text: str) -> str:
 
 
 def test_argv_template_normalizes_per_sample_values_only() -> None:
-    first = ["/bin/openbrowser-ai", "--user-data-dir=/tmp/a/profile", "--use-mock-keychain", "--openbrowser-instance-id=abc"]
-    second = ["/bin/openbrowser-ai", "--user-data-dir=/tmp/b/profile", "--use-mock-keychain", "--openbrowser-instance-id=def"]
+    first = [
+        "/bin/openbrowser-ai",
+        "--user-data-dir=/tmp/a/profile",
+        "--use-mock-keychain",
+        "--openbrowser-instance-id=abc",
+    ]
+    second = [
+        "/bin/openbrowser-ai",
+        "--user-data-dir=/tmp/b/profile",
+        "--use-mock-keychain",
+        "--openbrowser-instance-id=def",
+    ]
     assert argv_template(first) == [
         "/bin/openbrowser-ai",
         "--user-data-dir=<profile>",
@@ -71,7 +82,9 @@ def test_validate_preflight_accepts_native_result_and_rejects_wrong_binary() -> 
 
 
 def test_validate_preflight_keeps_failure_reason() -> None:
-    record = validate_preflight({"ok": False, "reason": "unsupported attribute", "recognizer_version": "native-program-v2"})
+    record = validate_preflight(
+        {"ok": False, "reason": "unsupported attribute", "recognizer_version": "native-program-v2"}
+    )
     assert record == {"ok": False, "reason": "unsupported attribute", "recognizer_version": "native-program-v2"}
 
 
@@ -148,7 +161,9 @@ def test_receipt_v2_requires_template_and_identity() -> None:
     assert validated["action_program_template_sha256"] == "b" * 64
     assert validated["browser_identity"]["transport"] == "pipe"
     with pytest.raises(NativeProvenanceError):
-        validate_receipt({key: value for key, value in receipt.items() if key != "program_template_sha256"}, declared_native=True)
+        validate_receipt(
+            {key: value for key, value in receipt.items() if key != "program_template_sha256"}, declared_native=True
+        )
     with pytest.raises(NativeProvenanceError):
         validate_receipt({**receipt, "browser": None}, declared_native=True)
 
@@ -189,7 +204,7 @@ def test_goldens_artifact_is_frozen_and_consistent() -> None:
     body = {key: value for key, value in data.items() if key != "digest"}
     assert _sha(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)) == data["digest"]
     assert sidecar == data["digest"]
-    assert reference.RECOGNIZER_VERSION == data["recognizer_version"]
+    assert data["recognizer_version"] == reference.RECOGNIZER_VERSION
 
 
 def test_engine_overhead_attribution_excludes_browser_and_worker() -> None:
@@ -200,7 +215,12 @@ def test_engine_overhead_attribution_excludes_browser_and_worker() -> None:
             "processes": [
                 {"name": "python3.12", "role": "worker", "observed_cpu_seconds": 1.0},
                 {"name": "openbrowser-ai", "role": "child", "observed_cpu_seconds": 0.02},
-                {"name": "Google Chrome for Testing", "role": "child", "browser_main": True, "observed_cpu_seconds": 5.0},
+                {
+                    "name": "Google Chrome for Testing",
+                    "role": "child",
+                    "browser_main": True,
+                    "observed_cpu_seconds": 5.0,
+                },
                 {"name": "Google Chrome for Testing Helper", "role": "child", "observed_cpu_seconds": 3.0},
                 {"name": "node", "role": "child", "observed_cpu_seconds": 0.26},
             ]
@@ -227,7 +247,9 @@ def test_engine_overhead_lane_filters_to_the_requested_arm(tmp_path: Path) -> No
         )
 
     lane = tmp_path / "lane.jsonl"
-    lane.write_text("\n".join([sample("openbrowser-fast", 0), sample("playwright-mcp", 0), sample("openbrowser-fast", 1)]))
+    lane.write_text(
+        "\n".join([sample("openbrowser-fast", 0), sample("playwright-mcp", 0), sample("openbrowser-fast", 1)])
+    )
     loaded = overhead.load_lane(lane, "openbrowser-fast")
     assert [row["sample"] for row in loaded["wizard"]] == [0, 1]
 
@@ -247,7 +269,6 @@ def test_mcp_auth_stdout_keeps_login_and_read_on_separate_lines() -> None:
 
 def test_resource_sample_root_is_short_for_deep_workdirs(tmp_path: Path) -> None:
     """The transient sample root must stay short enough for Playwright CLI sockets."""
-    import tempfile
 
     from benchmarks.interactive import resource_compare
 
@@ -262,12 +283,8 @@ def test_resource_sample_root_is_short_for_deep_workdirs(tmp_path: Path) -> None
 
     resource_compare.tempfile.TemporaryDirectory = spy
     try:
-        try:
-            resource_compare.run_sample(
-                "wizard", "openbrowser-fast", 0, workdir=deep, interval=0.05, worker_timeout=5
-            )
-        except Exception:
-            pass
+        with contextlib.suppress(Exception):
+            resource_compare.run_sample("wizard", "openbrowser-fast", 0, workdir=deep, interval=0.05, worker_timeout=5)
     finally:
         resource_compare.tempfile.TemporaryDirectory = original
     assert observed.get("dir") == Path("/tmp")
