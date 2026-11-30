@@ -350,14 +350,22 @@ def main() -> int:
         "--native-program-template-sha256",
         help="Pin the fixture-normalized action program hash for native rows",
     )
+    parser.add_argument(
+        "--native-cell-program-template",
+        action="append",
+        default=[],
+        metavar="ARM:TASK:SHA256",
+        help="Pin one native cell's fixture-normalized action program hash; repeat per cell",
+    )
     parser.add_argument("--native-spec-sha256", help="Pin the launch spec hash for native rows")
     parser.add_argument("--native-binary-sha256", help="Pin the installed native entry hash for native rows")
     args = parser.parse_args()
 
-    from .resource_compare import apply_native_gate, parse_native_cells
+    from .resource_compare import apply_native_gate, parse_cell_templates, parse_native_cells
 
     try:
         native_cells = parse_native_cells(args.native_cells)
+        cell_templates = parse_cell_templates(args.native_cell_program_template) or None
     except ValueError as error:
         parser.error(str(error))
     os.environ["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in native_cells)
@@ -421,6 +429,7 @@ def main() -> int:
         expected_binary_sha256=args.native_binary_sha256,
         expected_program_sha256=args.native_program_sha256,
         expected_program_template_sha256=args.native_program_template_sha256,
+        expected_cell_program_templates=cell_templates,
         expected_spec_sha256=args.native_spec_sha256,
     )
     with args.output.open("w", encoding="utf-8") as handle:
@@ -449,6 +458,7 @@ def main() -> int:
                 "native_cells": [f"{arm}:{task}" for arm, task in native_cells],
                 "native_program_sha256": args.native_program_sha256,
                 "native_program_template_sha256": args.native_program_template_sha256,
+                "native_cell_program_templates": dict(sorted((cell_templates or {}).items())),
                 "native_spec_sha256": args.native_spec_sha256,
                 "native_binary_sha256": args.native_binary_sha256,
                 "native_gate": native_gate,

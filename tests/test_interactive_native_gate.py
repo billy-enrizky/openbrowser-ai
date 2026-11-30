@@ -380,3 +380,64 @@ def test_run_benchmark_without_native_cells_keeps_plain_rows(monkeypatch, tmp_pa
     capsys.readouterr()
     assert code == 0
     assert not output.with_suffix(".native.json").exists()
+
+
+def test_parse_cell_templates_builds_a_cell_map() -> None:
+    pins = module.parse_cell_templates(["openbrowser-fast:wizard:" + "1" * 64, "openbrowser-fast:modal:" + "2" * 64])
+    assert pins == {"openbrowser-fast:wizard": "1" * 64, "openbrowser-fast:modal": "2" * 64}
+    assert module.parse_cell_templates([]) == {}
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["openbrowser-fast:wizard", "openbrowser-fast:wizard:short", "openbrowser-fast:wizard:" + "Z" * 64],
+)
+def test_parse_cell_templates_rejects_malformed_pins(value: str) -> None:
+    with pytest.raises(ValueError):
+        module.parse_cell_templates([value])
+
+
+def test_per_cell_program_template_pins_gate_each_cell() -> None:
+    from benchmarks.interactive.native_provenance import canonical_program_template_sha256
+
+    wizard_program = [{"op": "navigate", "url": "http://127.0.0.1:1111/wizard"}, {"op": "click", "selector": "#submit"}]
+    modal_program = [
+        {"op": "navigate", "url": "http://127.0.0.1:1111/modal"},
+        {"op": "click", "selector": "#open-modal"},
+    ]
+    wizard = make_row(task="wizard", receipt=make_receipt(program=wizard_program))
+    modal = make_row(task="modal", receipt=make_receipt(program=modal_program))
+    pins = {
+        "openbrowser-fast:wizard": canonical_program_template_sha256(wizard_program),
+        "openbrowser-fast:modal": canonical_program_template_sha256(modal_program),
+    }
+    gate = module.apply_native_gate(
+        [wizard, modal],
+        [("openbrowser-fast", "wizard"), ("openbrowser-fast", "modal")],
+        expected_cell_program_templates=pins,
+    )
+    assert gate["verified"] is True
+    assert wizard["native_verified"] is True and modal["native_verified"] is True
+
+
+def test_per_cell_pin_mismatch_and_missing_pin_fail_closed() -> None:
+    from benchmarks.interactive.native_provenance import canonical_program_template_sha256
+
+    program = [{"op": "navigate", "url": "http://127.0.0.1:1111/wizard"}]
+    row = make_row(task="wizard", receipt=make_receipt(program=program))
+    wrong = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "wizard")],
+        expected_cell_program_templates={"openbrowser-fast:wizard": "9" * 64},
+    )
+    assert wrong["verified"] is False
+    assert "cell pin" in row["native_error"]
+    missing_row = make_row(task="wizard", receipt=make_receipt(program=program))
+    missing = module.apply_native_gate(
+        [missing_row],
+        [("openbrowser-fast", "wizard")],
+        expected_cell_program_templates={},
+    )
+    assert missing["verified"] is False
+    assert "no pinned program template" in missing_row["native_error"]
+    assert canonical_program_template_sha256(program) != "9" * 64
