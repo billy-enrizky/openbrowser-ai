@@ -1,0 +1,157 @@
+"""Validate native-runtime provenance before a benchmark row can claim native execution.
+
+The native runtime is allowed to fall back to Python. A fallback row is a Python row and must
+never support a native CPU claim. This module is the fail-closed gate between a runtime receipt
+and the benchmark row that records it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+SCHEMA = "openbrowser-native-runtime-receipt-v1"
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+class NativeProvenanceError(ValueError):
+    """A row cannot support a native claim."""
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise NativeProvenanceError(message)
+
+
+def _hex64(value: Any, field: str) -> str:
+    _require(isinstance(value, str) and bool(HEX64.fullmatch(value)), f"{field} must be 64 lowercase hex characters")
+    return value
+
+
+def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> dict[str, Any]:
+    """Validate one runtime receipt and return the row-level provenance fields.
+
+    With ``declared_native=True`` the receipt must prove native execution. A fallback receipt is
+    rejected because it cannot be part of a native-claimed cell.
+    """
+    _require(receipt.get("schema") == SCHEMA, f"unexpected receipt schema: {receipt.get('schema')!r}")
+    binary_sha = _hex64(receipt.get("binary_sha256"), "binary_sha256")
+    recognizer = receipt.get("recognizer_version")
+    _require(isinstance(recognizer, str) and recognizer.strip() != "", "recognizer_version must be non-empty")
+    native = receipt.get("native_executed")
+    _require(isinstance(native, bool), "native_executed must be a boolean")
+    fallback = receipt.get("fallback_reason")
+    program = receipt.get("action_program")
+    program_sha = receipt.get("action_program_sha256")
+    if native:
+        _require(fallback is None, "native receipt must not carry a fallback reason")
+        _require(
+            isinstance(program, (Mapping, list)) and bool(program), "native receipt needs a non-empty action_program"
+        )
+        expected = canonical_program_sha256(program)
+        _require(
+            _hex64(program_sha, "action_program_sha256") == expected,
+            "action_program_sha256 does not match the canonical action program",
+        )
+    else:
+        _require(isinstance(fallback, str) and fallback.strip() != "", "fallback receipt needs a reason")
+        _require(program is None and program_sha is None, "fallback receipt must not carry an action program or hash")
+    if declared_native:
+        _require(native, f"native cell contains a Python fallback row: {fallback}")
+    return {
+        "schema": SCHEMA,
+        "binary_sha256": binary_sha,
+        "recognizer_version": recognizer.strip(),
+        "action_program": program,
+        "action_program_sha256": program_sha,
+        "native_executed": native,
+        "fallback_reason": fallback,
+    }
+
+
+def attach_receipt(row: dict[str, Any], receipt: Mapping[str, Any], *, declared_native: bool) -> dict[str, Any]:
+    """Attach validated provenance to a row and return the row."""
+    row["native_runtime"] = validate_receipt(receipt, declared_native=declared_native)
+    return row
+
+
+def assert_rows_native(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    declared_native: bool,
+    expected_binary_sha256: str | None = None,
+    expected_program_sha256: str | None = None,
+) -> None:
+    """Fail closed if a native-claimed lane contains a row without native proof.
+
+    ``expected_binary_sha256`` binds the receipt to the installed native binary. When supplied,
+    ``expected_program_sha256`` binds every row to the exact recognized action program. A row with
+    arbitrary valid-format hashes is rejected.
+    """
+    if not declared_native:
+        logger.info("native provenance declared off; rows may be Python")
+        return
+    _require(bool(rows), "native lane has no rows")
+    if expected_binary_sha256 is not None:
+        _hex64(expected_binary_sha256, "expected_binary_sha256")
+    if expected_program_sha256 is not None:
+        _hex64(expected_program_sha256, "expected_program_sha256")
+    for index, row in enumerate(rows):
+        provenance = row.get("native_runtime")
+        _require(isinstance(provenance, Mapping), f"row {index} lacks native_runtime provenance")
+        validated = validate_receipt(provenance, declared_native=True)
+        _require(validated["fallback_reason"] is None, f"row {index} carries a fallback reason")
+        if expected_binary_sha256 is not None:
+            _require(
+                validated["binary_sha256"] == expected_binary_sha256,
+                f"row {index} binary hash does not match the installed native binary",
+            )
+        if expected_program_sha256 is not None:
+            _require(
+                validated["action_program_sha256"] == expected_program_sha256,
+                f"row {index} action program hash does not match the recognized program",
+            )
+
+
+def canonical_program_sha256(program: Mapping[str, Any] | list[Any]) -> str:
+    """Canonical digest of the recognized action IR."""
+    payload = json.dumps(program, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def receipt_sha256(receipt: Mapping[str, Any]) -> str:
+    """Canonical digest of a receipt for evidence manifests."""
+    payload = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def receipt_from_reported(reported: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """Return the runtime receipt carried inside the task-reported JSON, if present.
+
+    The native runtime adds one reserved key to the same stdout JSON the adapter already parses,
+    so the benchmark adapter needs no change to pass provenance through.
+    """
+    if not isinstance(reported, Mapping):
+        return None
+    value = reported.get("_native_runtime")
+    return value if isinstance(value, Mapping) else None
+
+
+def provenance_from_reported(reported: Mapping[str, Any] | None, *, declared_native: bool) -> dict[str, Any] | None:
+    """Validate provenance from a row's reported JSON.
+
+    A native-declared cell with no receipt is Python and fails closed. When native is not declared,
+    a missing receipt is allowed and returns None.
+    """
+    receipt = receipt_from_reported(reported)
+    if receipt is None:
+        if declared_native:
+            raise NativeProvenanceError("native cell row has no _native_runtime receipt")
+        return None
+    return validate_receipt(receipt, declared_native=declared_native)

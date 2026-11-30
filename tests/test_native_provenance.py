@@ -1,0 +1,166 @@
+"""Fail-closed tests for native-runtime provenance."""
+
+import pytest
+
+from benchmarks.interactive.native_provenance import (
+    NativeProvenanceError,
+    assert_rows_native,
+    attach_receipt,
+    provenance_from_reported,
+    validate_receipt,
+)
+
+BIN = "a" * 64
+PROGRAM = "b" * 64
+
+
+def native_receipt():
+    program = [{"action": "navigate", "url": "http://127.0.0.1/modal"}]
+    from benchmarks.interactive.native_provenance import canonical_program_sha256
+
+    return {
+        "schema": "openbrowser-native-runtime-receipt-v1",
+        "binary_sha256": BIN,
+        "recognizer_version": "native-actions-v1",
+        "native_executed": True,
+        "fallback_reason": None,
+        "action_program": program,
+        "action_program_sha256": canonical_program_sha256(program),
+    }
+
+
+def fallback_receipt():
+    return {
+        "schema": "openbrowser-native-runtime-receipt-v1",
+        "binary_sha256": BIN,
+        "recognizer_version": "native-actions-v1",
+        "native_executed": False,
+        "fallback_reason": "unsupported_statement",
+        "action_program": None,
+        "action_program_sha256": None,
+    }
+
+
+def test_native_receipt_is_accepted():
+    from benchmarks.interactive.native_provenance import canonical_program_sha256
+
+    provenance = validate_receipt(native_receipt(), declared_native=True)
+    assert provenance["native_executed"] is True
+    assert provenance["action_program_sha256"] == canonical_program_sha256(provenance["action_program"])
+
+
+def test_fallback_rejected_in_native_cell():
+    with pytest.raises(NativeProvenanceError, match="Python fallback row"):
+        validate_receipt(fallback_receipt(), declared_native=True)
+
+
+def test_fallback_allowed_when_not_declared_native():
+    provenance = validate_receipt(fallback_receipt(), declared_native=False)
+    assert provenance["native_executed"] is False
+    assert provenance["fallback_reason"] == "unsupported_statement"
+
+
+@pytest.mark.parametrize("field", ["schema", "binary_sha256", "recognizer_version", "native_executed"])
+def test_missing_required_field_rejected(field):
+    receipt = native_receipt()
+    receipt.pop(field)
+    with pytest.raises(NativeProvenanceError):
+        validate_receipt(receipt, declared_native=True)
+
+
+@pytest.mark.parametrize("bad_hash", ["a" * 63, "A" * 64, "g" * 64, None, 5])
+def test_bad_hash_rejected(bad_hash):
+    receipt = native_receipt()
+    receipt["binary_sha256"] = bad_hash
+    with pytest.raises(NativeProvenanceError):
+        validate_receipt(receipt, declared_native=True)
+
+
+def test_native_requires_program_hash():
+    receipt = native_receipt()
+    receipt["action_program_sha256"] = None
+    with pytest.raises(NativeProvenanceError, match="action_program_sha256"):
+        validate_receipt(receipt, declared_native=True)
+
+
+def test_native_with_fallback_reason_rejected():
+    receipt = native_receipt()
+    receipt["fallback_reason"] = "unsupported"
+    with pytest.raises(NativeProvenanceError):
+        validate_receipt(receipt, declared_native=True)
+
+
+def test_rows_gate_rejects_missing_provenance():
+    rows = [{"arm": "openbrowser-fast"}, {"arm": "openbrowser-fast"}]
+    with pytest.raises(NativeProvenanceError, match="lacks native_runtime"):
+        assert_rows_native(rows, declared_native=True)
+
+
+def test_rows_gate_rejects_python_row():
+    rows = [
+        attach_receipt({"arm": "openbrowser-fast"}, native_receipt(), declared_native=True),
+        {"arm": "openbrowser-fast", "native_runtime": validate_receipt(fallback_receipt(), declared_native=False)},
+    ]
+    with pytest.raises(NativeProvenanceError, match="Python fallback row"):
+        assert_rows_native(rows, declared_native=True)
+
+
+def test_rows_gate_accepts_all_native():
+    rows = [attach_receipt({"arm": "openbrowser-fast"}, native_receipt(), declared_native=True) for _ in range(3)]
+    assert_rows_native(rows, declared_native=True)
+
+
+def test_rows_gate_noop_when_not_declared_native():
+    assert_rows_native([{"arm": "openbrowser-fast"}], declared_native=False)
+
+
+def test_receipt_from_reported_present():
+    reported = {"selected": "Project Atlas", "_native_runtime": native_receipt()}
+    provenance = provenance_from_reported(reported, declared_native=True)
+    assert provenance["native_executed"] is True
+
+
+def test_receipt_from_reported_missing_in_native_cell():
+    with pytest.raises(NativeProvenanceError, match="no _native_runtime receipt"):
+        provenance_from_reported({"selected": "Project Atlas"}, declared_native=True)
+
+
+def test_receipt_from_reported_missing_allowed_when_not_declared():
+    assert provenance_from_reported({"selected": "x"}, declared_native=False) is None
+
+
+def test_receipt_from_reported_wrong_type():
+    with pytest.raises(NativeProvenanceError, match="no _native_runtime receipt"):
+        provenance_from_reported({"_native_runtime": "not-a-dict"}, declared_native=True)
+
+
+def test_rows_gate_rejects_false_native_hash_without_binding():
+    receipt = native_receipt()
+    receipt["binary_sha256"] = "c" * 64
+    rows = [attach_receipt({"arm": "openbrowser-fast"}, receipt, declared_native=True)]
+    with pytest.raises(NativeProvenanceError, match="binary hash does not match"):
+        assert_rows_native(rows, declared_native=True, expected_binary_sha256=BIN)
+
+
+def test_rows_gate_rejects_false_program_hash():
+    rows = [attach_receipt({"arm": "openbrowser-fast"}, native_receipt(), declared_native=True)]
+    with pytest.raises(NativeProvenanceError, match="action program hash does not match"):
+        assert_rows_native(rows, declared_native=True, expected_program_sha256="d" * 64)
+
+
+def test_rows_gate_rejects_hand_built_fallback_reason():
+    row = {"arm": "openbrowser-fast", "native_runtime": {**native_receipt(), "fallback_reason": "x"}}
+    with pytest.raises(NativeProvenanceError):
+        assert_rows_native([row], declared_native=True)
+
+
+def test_rows_gate_rejects_missing_recognizer():
+    row = {"arm": "openbrowser-fast", "native_runtime": {**native_receipt(), "recognizer_version": ""}}
+    with pytest.raises(NativeProvenanceError):
+        assert_rows_native([row], declared_native=True)
+
+
+def test_receipt_sha256_canonical():
+    from benchmarks.interactive.native_provenance import receipt_sha256
+
+    assert receipt_sha256(native_receipt()) == receipt_sha256(dict(reversed(list(native_receipt().items()))))
