@@ -96,6 +96,18 @@ fn main() {
         run_spec_check(&arguments[2]);
         return;
     }
+    if arguments.len() == 4 && arguments[1] == "__run-program" && arguments[2] == "--program" {
+        run_program_command(&arguments[3]);
+        return;
+    }
+    if arguments.len() == 6
+        && arguments[1] == "__run-program"
+        && arguments[2] == "--spec"
+        && arguments[4] == "--program"
+    {
+        run_program_command_full(&arguments[3], &arguments[5]);
+        return;
+    }
     match classify(&arguments) {
         Mode::Delegate => delegate_or_exit(&arguments),
         Mode::Fast(code) => {
@@ -164,6 +176,58 @@ fn main() {
             Ok(output) => println!("{output}"),
             Err(failure) => print_failure(&failure),
         },
+    }
+}
+
+fn run_program_command(program: &OsStr) {
+    // Convenience form: OPENBROWSER_NATIVE_SPEC supplies the spec.
+    let spec = match env::var_os("OPENBROWSER_NATIVE_SPEC") {
+        Some(value) => PathBuf::from(value),
+        None => {
+            eprintln!("__run-program requires OPENBROWSER_NATIVE_SPEC or --spec");
+            std::process::exit(2);
+        }
+    };
+    run_program_command_full(spec.as_os_str(), program);
+}
+
+fn run_program_command_full(spec_path: &OsStr, program_path: &OsStr) {
+    let spec = match openbrowser_native_client::actions::LaunchSpec::load(Path::new(spec_path)) {
+        Ok(spec) => spec,
+        Err(error) => {
+            eprintln!("spec: {error}");
+            std::process::exit(2);
+        }
+    };
+    let source = match fs::read_to_string(Path::new(program_path)) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("program: {error}");
+            std::process::exit(2);
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("runtime: {error}");
+            std::process::exit(2);
+        }
+    };
+    match runtime.block_on(openbrowser_native_client::program::run_program(
+        &spec, &source,
+    )) {
+        Ok(outcome) => {
+            for line in outcome.output {
+                println!("{line}");
+            }
+        }
+        Err(error) => {
+            eprintln!("run-program: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
