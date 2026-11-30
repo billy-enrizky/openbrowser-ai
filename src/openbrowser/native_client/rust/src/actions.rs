@@ -1723,6 +1723,22 @@ impl Browser {
             ));
         }
         let was_focused = self.target_id == target_id;
+        let cached_session = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&target_id);
+        if let Some(session) = cached_session {
+            let _ = self
+                .cdp
+                .send(
+                    "Target.detachFromTarget",
+                    json!({"sessionId": session}),
+                    None,
+                )
+                .await;
+            native_debug(format!("close detached session for {target_id}"));
+        }
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
             let pages = self.page_targets().await.map_err(runtime_error)?;
