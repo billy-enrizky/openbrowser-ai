@@ -178,7 +178,7 @@ pub async fn run() -> Result<(), String> {
                             "initialize is not allowed on a modern connection",
                         ));
                     }
-                    "server/discover" => match activate(&mut era, &params) {
+                    "server/discover" => match activate_strict(&mut era, &params) {
                         Ok(()) => write_message(&result_response(
                             request_id,
                             &discover_result(&server_version),
@@ -353,6 +353,16 @@ pub async fn run() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn activate_strict(era: &mut Option<&'static str>, params: &Value) -> Result<(), RpcError> {
+    if params.get("_meta").is_none() {
+        return Err(RpcError::new(
+            -32602,
+            "Modern requests require a _meta envelope",
+        ));
+    }
+    activate(era, params)
 }
 
 fn activate(era: &mut Option<&'static str>, params: &Value) -> Result<(), RpcError> {
