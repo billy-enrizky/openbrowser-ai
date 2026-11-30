@@ -438,7 +438,12 @@ def _scope_reader(target: NativeServiceRequest):
                 # the existing PID/create-time/executable fences still apply.
                 return str(expected_scope)
         argv = _argv(process)
-        if arm is NativeArm.OPENBROWSER_CLI and argv[1:] != ("-m", "openbrowser.daemon.server"):
+        native_entry = Path(str(target.executable)).name
+        if arm is NativeArm.OPENBROWSER_CLI and target.executable.endswith(native_entry) and native_entry:
+            # Native service: the entry binary runs __native-serve with the spec under the run root.
+            if argv[1:] != ("__native-serve",):
+                raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
+        elif arm is NativeArm.OPENBROWSER_CLI and argv[1:] != ("-m", "openbrowser.daemon.server"):
             raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
         if arm is NativeArm.OPENBROWSER_MCP and argv.count("--mcp") != 1:
             raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
