@@ -393,6 +393,16 @@ def main() -> int:
         "--native-recognizer-version",
         help="Pin the native engine recognizer version for native rows",
     )
+    parser.add_argument(
+        "--native-require-browser-identity",
+        action="store_true",
+        help="Require a validated browser identity block on every native row",
+    )
+    parser.add_argument(
+        "--native-required-transport",
+        choices=("pipe",),
+        help="Require one transport value on every native browser identity",
+    )
     parser.add_argument("--native-spec-sha256", help="Pin the launch spec hash for native rows")
     parser.add_argument("--native-binary-sha256", help="Pin the installed native entry hash for native rows")
     args = parser.parse_args()
@@ -489,6 +499,8 @@ def main() -> int:
         expected_invocation_argv=invocation_argv,
         expected_recognizer_version=args.native_recognizer_version,
         expected_spec_sha256=args.native_spec_sha256,
+        require_browser_identity=args.native_require_browser_identity,
+        required_transport=args.native_required_transport,
     )
     with args.output.open("w", encoding="utf-8") as handle:
         for record in records:

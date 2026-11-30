@@ -618,6 +618,7 @@ def test_invocation_pins_require_distinct_browser_identities() -> None:
                 "read": canonical_program_template_sha256(read),
             }
         },
+        expected_invocation_argv={"openbrowser-fast:auth": {"login": "3" * 64, "read": "3" * 64}},
     )
     assert gate["verified"] is False
     assert "distinct browser identities" in row["native_error"]
@@ -645,6 +646,7 @@ def test_invocation_pins_require_an_effective_launch_block() -> None:
                 "read": canonical_program_template_sha256(read),
             }
         },
+        expected_invocation_argv={"openbrowser-fast:auth": {"login": "7" * 64, "read": "8" * 64}},
     )
     assert gate["verified"] is False
     assert "effective launch" in row["native_error"]
@@ -689,3 +691,47 @@ def test_invocation_launch_argv_pins_are_enforced() -> None:
     )
     assert bad["verified"] is False
     assert "effective argv hash" in bad_row["native_error"]
+
+
+def test_browser_identity_and_pipe_transport_can_be_required() -> None:
+    row = make_row(receipt=make_receipt())
+    gate = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "download")],
+        require_browser_identity=True,
+        required_transport="pipe",
+    )
+    assert gate["verified"] is False
+    assert "browser identity" in row["native_error"]
+    port_row = make_row(receipt=make_receipt())
+    port_receipt = port_row["reported"]["_native_runtime"]
+    port_receipt["browser"] = {"pid": 7, "start_time": 1.0, "executable": "chrome", "transport": "port"}
+    gate = module.apply_native_gate(
+        [port_row],
+        [("openbrowser-fast", "download")],
+        require_browser_identity=True,
+        required_transport="pipe",
+    )
+    assert gate["verified"] is False
+    assert "transport must be pipe" in port_row["native_error"]
+    good_row = make_row(receipt=make_receipt())
+    good_launch = good_row["reported"]["_native_runtime"]
+    good_launch["browser"] = {"pid": 8, "start_time": 2.0, "executable": "chrome", "transport": "pipe"}
+    gate = module.apply_native_gate(
+        [good_row],
+        [("openbrowser-fast", "download")],
+        require_browser_identity=True,
+        required_transport="pipe",
+    )
+    assert gate["verified"] is True
+
+
+def test_launch_argv_pins_without_invocation_templates_fail_closed() -> None:
+    row = make_row(receipt=make_receipt())
+    gate = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "download")],
+        expected_invocation_argv={"openbrowser-fast:download": {"execute": "1" * 64}},
+    )
+    assert gate["verified"] is False
+    assert any("no matching invocation template" in failure["error"] for failure in gate["failures"])
