@@ -350,6 +350,8 @@ def _run_benchmark_main(monkeypatch, tmp_path, *, receipt, native: bool):
             SPEC,
             "--native-binary-sha256",
             BINARY,
+            "--native-recognizer-version",
+            "native-m1",
         ]
     monkeypatch.setattr(sys, "argv", argv)
     return runner.main(), output
@@ -479,5 +481,12 @@ def test_run_benchmark_requires_binary_and_program_pins_for_native_cells(monkeyp
     with pytest.raises(SystemExit):
         runner.main()
     monkeypatch.setattr(sys, "argv", [*base, "--native-binary-sha256", BINARY])
+    with pytest.raises(SystemExit):
+        runner.main()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [*base, "--native-binary-sha256", BINARY, "--native-program-sha256", "a" * 64],
+    )
     with pytest.raises(SystemExit):
         runner.main()
