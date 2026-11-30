@@ -1,0 +1,1 @@
+{"generators":[{"ifs":[],"iter":{"attr":"items","kind":"attribute","value":{"id":"items","kind":"name"}},"kind":"generator","target":{"items":[{"kind":"name","name":"name"},{"kind":"name","name":"value"}],"kind":"tuple"}}],"key":{"id":"name","kind":"name"},"kind":"comprehension","value":{"id":"value","kind":"name"}}
