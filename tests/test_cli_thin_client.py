@@ -255,6 +255,31 @@ def test_direct_cli_module_rejects_non_trailing_reset_before():
     assert "unexpected arguments after -c CODE" in result.stderr
 
 
+def test_cli_entry_rejects_reset_before_before_code():
+    result = _run_cli(
+        ["--reset-before", "-c", "print(1)"],
+        env={"OPENBROWSER_SETUP_LOGGING": "false"},
+    )
+
+    assert result.returncode == 2
+    assert "--reset-before must follow -c CODE" in result.stderr
+
+
+def test_direct_cli_module_rejects_reset_before_before_code():
+    result = subprocess.run(
+        [sys.executable, "-m", "openbrowser.cli", "--reset-before", "-c", "print(1)"],
+        check=False,
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "OPENBROWSER_SETUP_LOGGING": "false"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 2
+    assert "--reset-before must follow -c CODE" in result.stderr
+
+
 def test_cli_entry_executes_warm_code_without_loading_full_cli(socket_path):
     server = OneShotServer({"id": 1, "success": True, "output": "thin-path", "error": None})
     server.start(socket_path)
