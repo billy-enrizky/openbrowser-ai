@@ -2,7 +2,7 @@
 //! recognized action IR with Python-helper-compatible semantics.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -556,6 +556,7 @@ pub struct Browser {
     cdp: Cdp,
     child: Option<Child>,
     session: String,
+    target_id: String,
     lease: Option<ProfileLease>,
     download_events: Arc<Mutex<Vec<Value>>>,
 }
@@ -719,12 +720,13 @@ impl Browser {
             next_id: AtomicU64::new(1),
             events,
         };
-        let session = attach_page(&cdp).await?;
+        let (target_id, session) = attach_page(&cdp).await?;
         let browser = Browser {
             spec: spec.clone(),
             cdp,
             child: Some(child),
             session,
+            target_id,
             lease: Some(lease),
             download_events,
         };
@@ -1141,7 +1143,7 @@ fn resolve_selector(selector: &str, stored: &HashMap<String, Value>) -> String {
     resolved
 }
 
-async fn attach_page(cdp: &Cdp) -> Result<String, String> {
+async fn attach_page(cdp: &Cdp) -> Result<(String, String), String> {
     let targets = cdp.send("Target.getTargets", json!({}), None).await?;
     let mut target_id = None;
     if let Some(infos) = targets.get("targetInfos").and_then(|item| item.as_array()) {
@@ -1183,7 +1185,7 @@ async fn attach_page(cdp: &Cdp) -> Result<String, String> {
     cdp.send("Page.enable", json!({}), Some(&session)).await?;
     cdp.send("Runtime.enable", json!({}), Some(&session))
         .await?;
-    Ok(session)
+    Ok((target_id, session))
 }
 
 const CLICK_SCRIPT: &str = r#"(function(selector){
@@ -1673,6 +1675,416 @@ impl Browser {
         }
     }
 
+    async fn page_targets(&self) -> Result<Vec<Value>, String> {
+        let targets = self.cdp.send("Target.getTargets", json!({}), None).await?;
+        Ok(targets
+            .get("targetInfos")
+            .and_then(|item| item.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|info| valid_page_target(info))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn resolve_tab_id(&self, tab_id: &str) -> Result<String, PyException> {
+        let pages = self.page_targets().await.map_err(runtime_error)?;
+        let ids: Vec<String> = pages
+            .iter()
+            .filter_map(|info| {
+                info.get("targetId")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_string)
+            })
+            .collect();
+        if ids.iter().any(|id| id == tab_id) {
+            return Ok(tab_id.to_string());
+        }
+        let matches: Vec<&String> = ids.iter().filter(|id| id.ends_with(tab_id)).collect();
+        match matches.len() {
+            1 => Ok(matches[0].clone()),
+            0 => Err(PyException {
+                class: "RuntimeError",
+                message: format!(
+                    "Tab {tab_id} is closed or was not found in the browser target list"
+                ),
+            }),
+            count => Err(PyException {
+                class: "RuntimeError",
+                message: format!(
+                    "Tab ID {tab_id} is ambiguous; it matches {count} browser page targets"
+                ),
+            }),
+        }
+    }
+
+    async fn focus_target(&mut self, target_id: &str) -> Result<(), PyException> {
+        self.cdp
+            .send(
+                "Target.activateTarget",
+                json!({"targetId": target_id}),
+                None,
+            )
+            .await
+            .map_err(runtime_error)?;
+        let attached = self
+            .cdp
+            .send(
+                "Target.attachToTarget",
+                json!({"targetId": target_id, "flatten": true}),
+                None,
+            )
+            .await
+            .map_err(runtime_error)?;
+        let session = attached
+            .get("sessionId")
+            .and_then(|item| item.as_str())
+            .ok_or_else(|| runtime_error("attachToTarget returned no sessionId".to_string()))?
+            .to_string();
+        self.cdp
+            .send("Runtime.enable", json!({}), Some(&session))
+            .await
+            .map_err(runtime_error)?;
+        let probe = self
+            .cdp
+            .evaluate(&session, "1 + 1")
+            .await
+            .map_err(|error| PyException {
+                class: "RuntimeError",
+                message: format!("Target {target_id} is unresponsive: {error}"),
+            })?;
+        if probe.as_i64() != Some(2) {
+            return Err(PyException {
+                class: "RuntimeError",
+                message: format!("Target {target_id} failed the focus responsiveness probe"),
+            });
+        }
+        self.session = session;
+        self.target_id = target_id.to_string();
+        Ok(())
+    }
+
+    pub async fn helper_get_tabs(&self) -> Result<PyValue, PyException> {
+        let pages = self.page_targets().await.map_err(runtime_error)?;
+        let mut tabs = Vec::with_capacity(pages.len());
+        for info in pages {
+            let target_id = info
+                .get("targetId")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_string();
+            let url = info
+                .get("url")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_string();
+            let title = match self
+                .cdp
+                .send("Target.getTargetInfo", json!({"targetId": target_id}), None)
+                .await
+            {
+                Ok(result) => result
+                    .get("targetInfo")
+                    .and_then(|item| item.get("title"))
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                Err(_) => String::new(),
+            };
+            tabs.push(json!({
+                "target_id": target_id,
+                "url": url,
+                "title": title,
+                "parent_target_id": Value::Null,
+                "active": target_id == self.target_id,
+            }));
+        }
+        Ok(serde_to_py(&Value::Array(tabs)))
+    }
+
+    pub async fn helper_switch(&mut self, tab_id: &str) -> Result<PyValue, PyException> {
+        let target_id = self.resolve_tab_id(tab_id).await?;
+        self.focus_target(&target_id).await?;
+        Ok(PyValue::Str(Rc::from(format!(
+            "Switched to tab #{}",
+            last_four(&target_id)
+        ))))
+    }
+
+    pub async fn helper_close(&mut self, tab_id: &str) -> Result<PyValue, PyException> {
+        let target_id = self.resolve_tab_id(tab_id).await?;
+        let closed = self
+            .cdp
+            .send("Target.closeTarget", json!({"targetId": target_id}), None)
+            .await
+            .map_err(runtime_error)?;
+        if closed.get("success").and_then(|item| item.as_bool()) == Some(false) {
+            return Err(runtime_error(
+                "Target.closeTarget returned success=false".to_string(),
+            ));
+        }
+        let was_focused = self.target_id == target_id;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let pages = self.page_targets().await.map_err(runtime_error)?;
+            let still_open = pages.iter().any(|info| {
+                info.get("targetId").and_then(|item| item.as_str()) == Some(target_id.as_str())
+            });
+            if !still_open || Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        if was_focused {
+            let pages = self.page_targets().await.map_err(runtime_error)?;
+            if let Some(next) = pages
+                .last()
+                .and_then(|info| info.get("targetId"))
+                .and_then(|item| item.as_str())
+                .map(str::to_string)
+            {
+                if let Err(error) = self.focus_target(&next).await {
+                    return Err(PyException {
+                        class: "RuntimeError",
+                        message: format!(
+                            "Tab {tag} is closed, but focus repair failed: {message}",
+                            tag = last_four(&target_id),
+                            message = error.message
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(PyValue::Str(Rc::from(format!(
+            "Closed tab #{}",
+            last_four(&target_id)
+        ))))
+    }
+
+    pub async fn helper_click_new_tab(
+        &self,
+        selector: &str,
+        timeout_ms: u64,
+    ) -> Result<PyValue, PyException> {
+        let timeout = Duration::from_millis(timeout_ms.max(1));
+        let deadline = Instant::now() + timeout;
+        let params = json!({"selector": selector});
+        let script = format!("{POPUP_SCRIPT}({params})");
+        let value = self
+            .cdp
+            .evaluate(&self.session, &script)
+            .await
+            .map_err(|error| PyException {
+                class: "EvaluateError",
+                message: error,
+            })?;
+        let (x, y) = match value.get("status").and_then(|item| item.as_str()) {
+            Some("special") => (
+                value
+                    .get("x")
+                    .and_then(|item| item.as_f64())
+                    .ok_or_else(|| runtime_error("popup click x".to_string()))?,
+                value
+                    .get("y")
+                    .and_then(|item| item.as_f64())
+                    .ok_or_else(|| runtime_error("popup click y".to_string()))?,
+            ),
+            Some("invalid") => {
+                let message = value
+                    .get("message")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("the selector is not valid CSS");
+                return Err(PyException {
+                    class: "ValueError",
+                    message: format!(
+                        "Invalid CSS selector {selector:?} for click_selector_and_wait_for_new_tab(): {message}"
+                    ),
+                });
+            }
+            Some("unsupported") => {
+                let message = value
+                    .get("message")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("the selected element is not supported");
+                return Err(PyException {
+                    class: "TypeError",
+                    message: format!(
+                        "click_selector_and_wait_for_new_tab() cannot use {selector:?}: {message}"
+                    ),
+                });
+            }
+            Some("missing") | None => {
+                return Err(PyException {
+                    class: "LookupError",
+                    message: format!(
+                        "No element matches CSS selector {selector:?} within {} seconds",
+                        timeout_ms as f64 / 1000.0
+                    ),
+                });
+            }
+            Some(other) => {
+                return Err(runtime_error(format!(
+                    "click_selector_and_wait_for_new_tab() received an unexpected selector status: {other}"
+                )));
+            }
+        };
+        let href = value
+            .get("href")
+            .and_then(|item| item.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let expects_navigation = !href.is_empty()
+            && !href.starts_with("about:blank")
+            && !href.starts_with("javascript:")
+            && !href.starts_with('#');
+        let pages = self.page_targets().await.map_err(|error| {
+            runtime_error(format!(
+                "Could not read browser page targets before the popup click: {error}"
+            ))
+        })?;
+        let previous: HashSet<String> = pages
+            .iter()
+            .filter_map(|info| {
+                info.get("targetId")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_string)
+            })
+            .collect();
+        if !previous.contains(&self.target_id) {
+            return Err(runtime_error(
+                "The focused page is not present in the browser target list".to_string(),
+            ));
+        }
+        self.cdp
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mouseMoved","x":x,"y":y}),
+                Some(&self.session),
+            )
+            .await
+            .map_err(runtime_error)?;
+        self.cdp
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mousePressed","x":x,"y":y,"button":"left","clickCount":1}),
+                Some(&self.session),
+            )
+            .await
+            .map_err(runtime_error)?;
+        self.cdp
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mouseReleased","x":x,"y":y,"button":"left","clickCount":1}),
+                Some(&self.session),
+            )
+            .await
+            .map_err(runtime_error)?;
+        let new_target = loop {
+            let pages = self.page_targets().await.map_err(|error| {
+                runtime_error(format!(
+                    "Could not read browser page targets after the popup click: {error}"
+                ))
+            })?;
+            let new_pages: Vec<&Value> = pages
+                .iter()
+                .filter(|info| {
+                    info.get("targetId")
+                        .and_then(|item| item.as_str())
+                        .map(|id| !previous.contains(id))
+                        .unwrap_or(false)
+                })
+                .collect();
+            let opener_pages: Vec<&Value> = new_pages
+                .iter()
+                .copied()
+                .filter(|info| {
+                    info.get("openerId").and_then(|item| item.as_str())
+                        == Some(self.target_id.as_str())
+                })
+                .collect();
+            let candidates = if opener_pages.is_empty() {
+                new_pages
+            } else {
+                opener_pages
+            };
+            match candidates.len() {
+                1 => {
+                    break candidates[0]
+                        .get("targetId")
+                        .and_then(|item| item.as_str())
+                        .map(str::to_string)
+                        .ok_or_else(|| runtime_error("popup target has no id".to_string()))?
+                }
+                count if count > 1 => {
+                    return Err(runtime_error(
+                        "The click opened more than one new page target".to_string(),
+                    ))
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(PyException {
+                    class: "TimeoutError",
+                    message: format!(
+                        "No new page target appeared within {} seconds",
+                        timeout_ms as f64 / 1000.0
+                    ),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        };
+        if expects_navigation {
+            let attached = self
+                .cdp
+                .send(
+                    "Target.attachToTarget",
+                    json!({"targetId": new_target, "flatten": true}),
+                    None,
+                )
+                .await;
+            if let Ok(attached) = attached {
+                if let Some(session) = attached.get("sessionId").and_then(|item| item.as_str()) {
+                    let _ = self
+                        .cdp
+                        .send("Runtime.runIfWaitingForDebugger", json!({}), Some(session))
+                        .await;
+                    while Instant::now() < deadline {
+                        let probe = self
+                            .cdp
+                            .evaluate(
+                                session,
+                                "({url: location.href || \"\", state: document.readyState || \"\"})",
+                            )
+                            .await;
+                        if let Ok(value) = probe {
+                            let url = value
+                                .get("url")
+                                .and_then(|item| item.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let state = value
+                                .get("state")
+                                .and_then(|item| item.as_str())
+                                .unwrap_or("");
+                            if !url.is_empty()
+                                && url != "about:blank"
+                                && (state == "interactive" || state == "complete")
+                            {
+                                break;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                }
+            }
+        }
+        Ok(PyValue::Str(Rc::from(new_target)))
+    }
+
     async fn wait_click_navigation(
         &self,
         token: &Value,
@@ -1705,6 +2117,57 @@ impl Browser {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok(())
+    }
+}
+
+const POPUP_SCRIPT: &str = r#"(function(params){
+let element;
+try { element = document.querySelector(params.selector); } catch (error) { return {status:'invalid', message: error.message}; }
+if (!element) return {status:'missing'};
+if (!(element instanceof HTMLAnchorElement) ||
+  element.target.trim().toLowerCase() !== '_blank' ||
+  element.hasAttribute('download')) {
+  return {status:'unsupported', message:'use a visible target="_blank" anchor'};
+}
+const rect = element.getBoundingClientRect();
+const x = rect.left + rect.width / 2;
+const y = rect.top + rect.height / 2;
+if (rect.width <= 0 || rect.height <= 0 || x < 0 || y < 0 ||
+  x >= window.innerWidth || y >= window.innerHeight) {
+  return {status:'unsupported', message:'the anchor is outside the viewport'};
+}
+const top = document.elementFromPoint(x, y);
+if (!top || (top !== element && !element.contains(top))) {
+  return {status:'unsupported', message:'the anchor is covered by another element'};
+}
+return {status:'special', x, y, href: element.getAttribute('href') || ''};
+})"#;
+
+fn valid_page_target(info: &Value) -> bool {
+    let kind = info
+        .get("type")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    if kind != "page" && kind != "tab" {
+        return false;
+    }
+    let url = info.get("url").and_then(|item| item.as_str()).unwrap_or("");
+    url.starts_with("http://")
+        || url.starts_with("https://")
+        || url == "about:blank"
+        || url.starts_with("chrome://newtab")
+        || url.starts_with("chrome://new-tab-page")
+}
+
+fn last_four(value: &str) -> &str {
+    let start = value.len().saturating_sub(4);
+    &value[start..]
+}
+
+fn runtime_error(message: String) -> PyException {
+    PyException {
+        class: "RuntimeError",
+        message,
     }
 }
 

@@ -1085,21 +1085,52 @@ impl Interp {
                 "maximum recursion depth exceeded",
             )));
         }
-        if !kwargs.is_empty() {
-            return Err(ExecError::Unsupported(
-                "keyword arguments to user functions are unsupported".to_string(),
-            ));
-        }
         if args.len() > function.params.len() {
             return Err(ExecError::Py(exception(
                 "TypeError",
-                "too many positional arguments",
+                format!(
+                    "{}() takes {} positional arguments but {} were given",
+                    function.name,
+                    function.params.len(),
+                    args.len()
+                ),
             )));
+        }
+        let mut bindings: Vec<Option<Value>> = function
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, _)| args.get(index).cloned())
+            .collect();
+        for (name, value) in kwargs {
+            let index = function
+                .params
+                .iter()
+                .position(|param| param.name == name)
+                .ok_or_else(|| {
+                    ExecError::Py(exception(
+                        "TypeError",
+                        format!(
+                            "{}() got an unexpected keyword argument '{name}'",
+                            function.name
+                        ),
+                    ))
+                })?;
+            if bindings[index].is_some() {
+                return Err(ExecError::Py(exception(
+                    "TypeError",
+                    format!(
+                        "{}() got multiple values for argument '{name}'",
+                        function.name
+                    ),
+                )));
+            }
+            bindings[index] = Some(value);
         }
         let mut scope = HashMap::new();
         for (index, param) in function.params.iter().enumerate() {
-            let value = if index < args.len() {
-                args[index].clone()
+            let value = if let Some(bound) = bindings[index].clone() {
+                bound
             } else if let Some(default) = &param.default {
                 default.clone()
             } else {
