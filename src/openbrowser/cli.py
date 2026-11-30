@@ -110,7 +110,13 @@ if _mode is CliMode.EXECUTE_CODE:
 
 	c_idx = sys.argv.index('-c')
 	code = sys.argv[c_idx + 1] if c_idx + 1 < len(sys.argv) else None
-	reset_before = '--reset-before' in sys.argv[c_idx + 2 :]
+	trailing = sys.argv[c_idx + 2 :]
+	if trailing not in ([], ['--reset-before']):
+		sys.stderr.write(
+			"Error: unexpected arguments after -c CODE: " + ' '.join(trailing) + "\n"
+		)
+		sys.exit(2)
+	reset_before = trailing == ['--reset-before']
 	if code == '-':
 		code = sys.stdin.read().strip()
 	if code is None:
