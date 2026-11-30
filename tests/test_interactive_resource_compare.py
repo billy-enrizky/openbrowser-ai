@@ -790,7 +790,7 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
-    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 7
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 8
     assert first["configuration_digest"] == second["configuration_digest"]
     assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
@@ -2082,7 +2082,7 @@ def test_sampler_skips_cmdline_for_non_browser_processes():
     result = sampler.result()
     assert calls == []
     assert result["fatal_read_errors"] == 0
-    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 7
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 8
 
 
 def test_sampler_skips_cmdline_for_helper_and_crashpad():
@@ -2562,7 +2562,7 @@ def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
     raw = [json.loads(line) for line in output.read_text().splitlines()]
 
     assert raw[0]["expected_observations"] == 4
-    assert raw[-1]["sampler_method_version"] == 7
+    assert raw[-1]["sampler_method_version"] == 8
     assert raw[-1]["expected_observations"] == 4
     assert raw[-1]["observations"] == 4
     assert raw[-1]["valid"] is True
@@ -2687,8 +2687,8 @@ def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
     sampler.record_discovery_end_fences()
 
     result = sampler.result()
-    assert module.SAMPLER_METHOD_VERSION == 7
-    assert result["sampler_method_version"] == 7
+    assert module.SAMPLER_METHOD_VERSION == 8
+    assert result["sampler_method_version"] == 8
     assert result["raw_fatal_read_errors"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["fatal_read_identities"] == []

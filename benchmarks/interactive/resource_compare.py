@@ -40,7 +40,7 @@ MODULE = "benchmarks.interactive.resource_compare"
 LOGGER = logging.getLogger(__name__)
 DEFAULT_WORKDIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir())
 SAMPLE_PREFIX = "r-"
-SAMPLER_METHOD_VERSION = 7
+SAMPLER_METHOD_VERSION = 8  # 8 adds pid-file service identity observation; do not mix with v7 evidence
 NATIVE_SERVICE_METHOD_VERSION = 1
 _NATIVE_LIVE_STATUSES = frozenset(
     {"running", "sleeping", "disk-sleep", "idle", "waking", "parked", "locked", "waiting"}
@@ -689,6 +689,7 @@ class ProcessTreeSampler:
             raise ValueError("The ownership marker must be a private absolute run path")
         self._ownership_marker = ownership_marker
         self._marker_unverified: set[int] = set()
+        self._service_identities: set[tuple[int, float]] = set()
         self._discovery_unverified = False
         self._discovery_uid_stats = dict.fromkeys(_DISCOVERY_UID_STAT_KEYS, 0)
         self._capture_phase = "native_run"
@@ -1509,7 +1510,35 @@ class ProcessTreeSampler:
                 self._unverified.add(identity)
         return live
 
+    def _observe_service_pid_file(self) -> None:
+        """Register the session service identity from the run-owned daemon pid file."""
+        if self._ownership_marker is None:
+            return
+        pid_path = Path(self._ownership_marker) / "home" / ".openbrowser" / "daemon.pid"
+        try:
+            text = pid_path.read_text().strip()
+        except OSError:
+            return
+        if not text.isdigit():
+            return
+        pid = int(text)
+        if not _valid_pid(pid):
+            return
+        try:
+            created = self._process(pid).create_time()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            return
+        except (psutil.Error, OSError):
+            return
+        if not _valid_create_time(created):
+            return
+        identity = (pid, created)
+        if identity not in self._excluded_identities:
+            self._known.add(identity)
+            self._service_identities.add(identity)
+
     def sample(self, *, phase: str = "native_run") -> None:
+        self._observe_service_pid_file()
         readings = []
         for identity, process in self.live_processes(phase=phase).items():
             operation = "memory_info"
@@ -1585,6 +1614,11 @@ class ProcessTreeSampler:
             ],
             "native_service_roots_observed": bool(self._native_services)
             and all(identity in self._ledger._details for identity in self._native_services),
+            "service_identities": [
+                {"pid": pid, "created_at": created} for pid, created in sorted(self._service_identities)
+            ],
+            "service_identity_observed": bool(self._service_identities)
+            and all(identity in self._ledger._details for identity in self._service_identities),
             "native_controller_excluded": None
             if self._native_controller is None
             else (
@@ -1972,6 +2006,7 @@ def apply_native_gate(
     *,
     expected_binary_sha256: str | None = None,
     expected_program_sha256: str | None = None,
+    expected_spec_sha256: str | None = None,
 ) -> dict:
     """Fail closed when a native-declared cell lacks a valid native receipt.
 
@@ -2007,6 +2042,11 @@ def apply_native_gate(
                 raise NativeProvenanceError("receipt binary_sha256 does not match the bound installed entry")
             if expected_program_sha256 is not None and provenance["action_program_sha256"] != expected_program_sha256:
                 raise NativeProvenanceError("action program hash does not match the pinned program")
+            if expected_spec_sha256 is not None and provenance["spec_sha256"] != expected_spec_sha256:
+                raise NativeProvenanceError("launch spec hash does not match the emitted spec")
+            resources = record.get("resources")
+            if isinstance(resources, dict) and resources.get("service_identity_observed") is not True:
+                raise NativeProvenanceError("native row does not prove the session service identity was sampled")
             binary_hashes.add(provenance["binary_sha256"])
             program_hashes.add(provenance["action_program_sha256"])
             record["native_verified"] = True
@@ -2036,6 +2076,7 @@ def apply_native_gate(
         "program_sha256s": sorted(program_hashes),
         "expected_binary_sha256": expected_binary_sha256,
         "expected_program_sha256": expected_program_sha256,
+        "expected_spec_sha256": expected_spec_sha256,
     }
 
 
@@ -2050,6 +2091,7 @@ def run_lane(
     worker_timeout: float,
     native_cells: list[tuple[str, str]] | None = None,
     native_program_sha256: str | None = None,
+    native_spec_sha256: str | None = None,
     gate_out: dict | None = None,
 ) -> list[dict]:
     records = []
@@ -2072,6 +2114,7 @@ def run_lane(
             "arm_versions": arm_versions(arms),
             "native_cells": [f"{arm}:{task}" for arm, task in (native_cells or [])],
             "native_program_sha256": native_program_sha256,
+            "native_spec_sha256": native_spec_sha256,
         }
         handle.write(json.dumps(metadata) + "\n")
         handle.flush()
@@ -2131,6 +2174,7 @@ def run_lane(
             native_cells or [],
             expected_binary_sha256=expected_binary,
             expected_program_sha256=native_program_sha256,
+            expected_spec_sha256=native_spec_sha256,
         )
         if native_cells and not expected_binary:
             native_gate["verified"] = False
@@ -2198,6 +2242,10 @@ def main() -> int:
         "--native-program-sha256",
         help="Pin the canonical action program hash for every native row",
     )
+    parser.add_argument(
+        "--native-spec-sha256",
+        help="Pin the launch spec hash emitted for every native row",
+    )
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--task", help=argparse.SUPPRESS)
     parser.add_argument("--arm", help=argparse.SUPPRESS)
@@ -2236,6 +2284,7 @@ def main() -> int:
         worker_timeout=args.worker_timeout,
         native_cells=native_cells,
         native_program_sha256=args.native_program_sha256,
+        native_spec_sha256=args.native_spec_sha256,
         gate_out=native_gate,
     )
     with args.output.with_suffix(".summary.json").open("x") as handle:

@@ -11,6 +11,7 @@ BINARY = "a" * 64
 _MISSING = object()
 OTHER_BINARY = "b" * 64
 PROGRAM = [{"op": "navigate", "url": "/download"}, {"op": "click", "selector": "#download-report"}]
+SPEC = "d" * 64
 
 
 def make_receipt(
@@ -36,6 +37,7 @@ def make_receipt(
         "action_program_sha256": digest,
         "native_executed": native,
         "fallback_reason": fallback,
+        "spec_sha256": SPEC if native else None,
     }
 
 
@@ -53,6 +55,7 @@ def make_row(
         "sample": sample,
         "ok": True,
         "resource_ok": True,
+        "resources": {"service_identity_observed": True},
         "reported": dict(reported or {}),
     }
     if receipt is not _MISSING:
@@ -91,6 +94,25 @@ def test_valid_receipt_attaches_provenance_and_verifies() -> None:
     assert row["native_required"] is True
     assert row["native_verified"] is True
     assert row["native_runtime"]["native_executed"] is True
+
+
+def test_spec_hash_pin_is_enforced() -> None:
+    row = make_row(receipt=make_receipt())
+    gate = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "download")],
+        expected_spec_sha256="e" * 64,
+    )
+    assert gate["verified"] is False
+    assert "launch spec hash" in row["native_error"]
+
+
+def test_missing_service_identity_proof_fails_closed() -> None:
+    row = make_row(receipt=make_receipt())
+    row["resources"] = {"service_identity_observed": False}
+    gate = module.apply_native_gate([row], [("openbrowser-fast", "download")])
+    assert gate["verified"] is False
+    assert "service identity" in row["native_error"]
 
 
 def test_missing_receipt_fails_closed() -> None:
@@ -182,7 +204,7 @@ def _run_lane_harness(monkeypatch, tmp_path, samples: list[dict]):
         record = next(rows)
         record.update(
             {
-                "resources": {},
+                "resources": {"service_identity_observed": True},
                 "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
                 "worker_timed_out": False,
             }
@@ -238,3 +260,94 @@ def test_run_lane_without_native_binding_fails_closed(monkeypatch, tmp_path) -> 
     assert end["native_gate"]["verified"] is False
     assert end["valid"] is False
     assert gate_out["verified"] is False
+
+
+def _fake_benchmark_record(task, arm, sample, receipt):
+    record = {
+        "run_id": f"{task}-{arm}-s{sample}",
+        "task": task,
+        "arm": arm,
+        "sample": sample,
+        "ok": True,
+        "adapter_ok": True,
+        "oracle_ok": True,
+        "unavailable": False,
+        "error": "",
+        "latency_ms": 1.0,
+        "tool_calls": 1,
+        "process_starts": 1,
+        "output_bytes": 1,
+        "reported": {},
+    }
+    if receipt is not None:
+        record["reported"]["_native_runtime"] = receipt
+    return record
+
+
+def _run_benchmark_main(monkeypatch, tmp_path, *, receipt, native: bool):
+    import sys
+
+    from benchmarks.interactive import run_benchmark as runner
+
+    monkeypatch.setattr(
+        runner,
+        "run_one",
+        lambda task, arm, sample, workdir, keep, **kwargs: _fake_benchmark_record(task, arm, sample, receipt),
+    )
+    monkeypatch.setattr(runner, "_loads", lambda: [0.0, 0.0, 0.0])
+    monkeypatch.setattr(runner, "host_playwright_cache", lambda: None)
+    output = tmp_path / "latency.jsonl"
+    argv = [
+        "run_benchmark",
+        "--arms",
+        "openbrowser-fast",
+        "--tasks",
+        "download",
+        "--samples",
+        "1",
+        "--output",
+        str(output),
+        "--workdir",
+        str(tmp_path / "w"),
+    ]
+    if native:
+        argv += [
+            "--native-cells",
+            "openbrowser-fast:download",
+            "--native-program-sha256",
+            native_provenance.canonical_program_sha256(PROGRAM),
+            "--native-spec-sha256",
+            SPEC,
+            "--native-binary-sha256",
+            BINARY,
+        ]
+    monkeypatch.setattr(sys, "argv", argv)
+    return runner.main(), output
+
+
+def test_run_benchmark_native_gate_passes_and_writes_sidecar(monkeypatch, tmp_path, capsys) -> None:
+    code, output = _run_benchmark_main(monkeypatch, tmp_path, receipt=make_receipt(), native=True)
+    capsys.readouterr()
+    assert code == 0
+    import json
+
+    row = json.loads(output.read_text().splitlines()[0])
+    assert row["native_verified"] is True
+    gate = json.loads(output.with_suffix(".native.json").read_text())
+    assert gate["verified"] is True
+    assert gate["expected_binary_sha256"] == BINARY
+
+
+def test_run_benchmark_native_gate_fails_without_receipt(monkeypatch, tmp_path, capsys) -> None:
+    code, output = _run_benchmark_main(monkeypatch, tmp_path, receipt=None, native=True)
+    capsys.readouterr()
+    assert code == 1
+    gate = __import__("json").loads(output.with_suffix(".native.json").read_text())
+    assert gate["verified"] is False
+
+
+def test_run_benchmark_without_native_cells_keeps_plain_rows(monkeypatch, tmp_path, capsys) -> None:
+    code, output = _run_benchmark_main(monkeypatch, tmp_path, receipt=None, native=False)
+    capsys.readouterr()
+    assert code == 0
+    assert not output.with_suffix(".native.json").exists()
