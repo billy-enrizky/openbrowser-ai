@@ -123,6 +123,9 @@ fn main() {
     }
     match classify(&arguments) {
         Mode::Delegate => delegate_or_exit(&arguments),
+        Mode::Warm => {
+            run_warm_mode(&arguments);
+        }
         Mode::Fast(code) => {
             match try_native(&code, false) {
                 Dispatch::NotAttempted => {}
@@ -316,6 +319,93 @@ fn run_recognize_program(path: &OsStr) {
     }
 }
 
+fn run_warm_mode(arguments: &[OsString]) {
+    let Some(spec_path) = env::var_os("OPENBROWSER_NATIVE_SPEC").map(PathBuf::from) else {
+        delegate_or_exit(arguments);
+    };
+    let spec = match LaunchSpec::load(&spec_path) {
+        Ok(spec) => spec,
+        Err(error) => {
+            if let Ok(socket) = socket_path() {
+                if native_owner_alive(&marker_path(&socket), None) {
+                    native_failure(
+                        "native_identity_mismatch",
+                        &format!("native warm activation is invalid while a native service is live: {error}"),
+                        "Run `openbrowser-ai daemon force-stop` and retry.",
+                    );
+                }
+            }
+            delegate_or_exit(arguments);
+        }
+    };
+    if env_truthy("OPENBROWSER_NATIVE_DISABLE") {
+        if let Ok(socket) = socket_path() {
+            if native_owner_alive(&marker_path(&socket), None) {
+                native_failure(
+                    "native_deactivated",
+                    "OPENBROWSER_NATIVE_DISABLE is set while a native service is live",
+                    "Run `openbrowser-ai daemon force-stop` and retry.",
+                );
+            }
+        }
+        delegate_or_exit(arguments);
+    }
+    if spec.surface.as_deref() == Some("mcp") {
+        delegate_or_exit(arguments);
+    }
+    let socket = match socket_path() {
+        Ok(socket) => socket,
+        Err(()) => delegate_or_exit(arguments),
+    };
+    let marker = marker_path(&socket);
+    if !native_identity(&socket, &marker, &spec) {
+        if native_owner_alive(&marker, None) {
+            native_failure(
+                "native_identity_mismatch",
+                "a live native service does not match this binary, nonce, or launch spec",
+                "Run `openbrowser-ai daemon force-stop` and retry.",
+            );
+        }
+        if connect(&socket, 0.2).is_ok() {
+            delegate_or_exit(arguments);
+        }
+        if let Err(error) = spawn_native_service(&spec_path, &spec.config_dir) {
+            native_failure(
+                "native_service_failed",
+                &error,
+                "Check the launch spec and socket path length.",
+            );
+        }
+        if let Err(error) = wait_for_service(&socket, &marker, &spec) {
+            native_failure(
+                "native_service_failed",
+                &error,
+                "Check the launch spec and socket path length.",
+            );
+        }
+    }
+    let started = Instant::now();
+    let request = "{\"id\":1,\"action\":\"warm\"}\n";
+    match send_request_direct(&socket, request.as_bytes()) {
+        Ok(output) => {
+            let value: Value = serde_json::from_str(&output).unwrap_or(Value::Null);
+            let url = value
+                .get("url")
+                .and_then(|item| item.as_str())
+                .unwrap_or("about:blank");
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0,
+                    "url": url,
+                })
+            );
+        }
+        Err(failure) => print_failure(&failure),
+    }
+}
+
 fn run_mcp_mode(arguments: &[OsString]) {
     match mcp_native_requested() {
         Ok(true) => {
@@ -392,6 +482,7 @@ fn run_native_service() {
 }
 
 enum Mode {
+    Warm,
     Fast(String),
     FastResetThenExecute(String),
     FastReset,
@@ -402,6 +493,9 @@ enum Mode {
 }
 
 fn classify(arguments: &[OsString]) -> Mode {
+    if arguments.len() == 2 && arguments[1] == "warm" {
+        return Mode::Warm;
+    }
     if arguments.len() == 4
         && arguments[1] == "daemon"
         && arguments[2] == "reset"
@@ -1584,6 +1678,14 @@ mod prewarm_tests {
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn classify_warm_is_its_own_mode() {
+        assert!(matches!(
+            classify(&args(&["openbrowser-ai", "warm"])),
+            Mode::Warm
+        ));
     }
 
     #[test]

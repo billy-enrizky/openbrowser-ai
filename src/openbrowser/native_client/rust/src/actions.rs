@@ -838,6 +838,14 @@ impl Browser {
         Ok(browser)
     }
 
+    pub async fn current_url(&self) -> Option<String> {
+        self.cdp
+            .evaluate(&self.session, "location.href")
+            .await
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+    }
+
     pub fn chrome_pid(&self) -> Option<u32> {
         self.child.as_ref().and_then(|child| child.id())
     }

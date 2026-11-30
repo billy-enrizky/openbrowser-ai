@@ -223,6 +223,7 @@ async fn handle_connection(
             Outcome::Continue,
         ),
         "reset" => (reset_request(&request, id, &state).await, Outcome::Continue),
+        "warm" => (warm_request(&state, id).await, Outcome::Continue),
         "identity" => {
             let guard = state.lock().await;
             let value = json!({
@@ -332,6 +333,32 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
         }
         Err(error) => failure(id, "native_execution_failed", &error, ""),
     }
+}
+
+async fn warm_request(state: &Arc<Mutex<ServiceState>>, id: u64) -> Value {
+    let mut guard = state.lock().await;
+    if guard.browser.is_none() {
+        let spec = guard.spec.clone();
+        match Browser::launch(&spec).await {
+            Ok(browser) => guard.browser = Some(browser),
+            Err(error) => {
+                return failure(
+                    id,
+                    "native_launch_failed",
+                    &format!("failed to launch Chrome: {error}"),
+                    "Check the launch spec and Chrome permissions.",
+                )
+            }
+        }
+    }
+    let url = match guard.browser.as_ref() {
+        Some(browser) => browser
+            .current_url()
+            .await
+            .unwrap_or_else(|| "about:blank".to_string()),
+        None => "about:blank".to_string(),
+    };
+    success(id, &json!({"ok": true, "url": url}).to_string())
 }
 
 async fn reset_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceState>>) -> Value {
