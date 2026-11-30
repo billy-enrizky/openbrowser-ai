@@ -19,13 +19,13 @@ class ArmSpec:
 
 
 _SPECS = (
-    ArmSpec("openbrowser-mcp-fast", "OpenBrowser MCP", "openbrowser", "#0f6270"),
-    ArmSpec("openbrowser-fast", "OpenBrowser CLI", "openbrowser", "#58a69f"),
-    ArmSpec("chrome-devtools-mcp", "Chrome DevTools MCP", "chrome-devtools", "#c2852a"),
     ArmSpec("agent-browser", "agent-browser CLI", "agent-browser", "#4f7f5b"),
     ArmSpec("browser-use", "browser-use CLI", "browser-use", "#8871b4"),
-    ArmSpec("playwright-mcp", "Playwright MCP", "playwright", "#b25f48"),
+    ArmSpec("chrome-devtools-mcp", "Chrome DevTools MCP", "chrome-devtools", "#c2852a"),
+    ArmSpec("openbrowser-fast", "OpenBrowser CLI", "openbrowser", "#58a69f"),
+    ArmSpec("openbrowser-mcp-fast", "OpenBrowser MCP", "openbrowser", "#0f6270"),
     ArmSpec("playwright-cli", "Playwright CLI", "playwright", "#6c7787"),
+    ArmSpec("playwright-mcp", "Playwright MCP", "playwright", "#b25f48"),
     ArmSpec("openbrowser", "OpenBrowser CLI (indexed)", "openbrowser", "#58a69f", canonical=False),
     ArmSpec("openbrowser-mcp", "OpenBrowser MCP (indexed)", "openbrowser", "#0f6270", canonical=False),
 )
