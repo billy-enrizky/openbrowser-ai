@@ -254,16 +254,27 @@ fn run_recognize(path: &OsStr) {
             std::process::exit(2);
         }
     };
-    match openbrowser_native_client::recognize::recognize(&code) {
+    match openbrowser_native_client::ir::recognize_program(&code) {
         Ok(program) => {
             let value = serde_json::json!({
+                "schema": "openbrowser-native-recognition-v1",
                 "ok": true,
-                "actions": serde_json::to_value(&program.actions).unwrap_or(Value::Null),
+                "native": true,
+                "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
+                "program_sha256": program.sha256,
+                "reachable": program.reachable,
+                "ir": program.ir,
             });
             println!("{value}");
         }
         Err(reason) => {
-            let value = serde_json::json!({"ok": false, "reason": reason});
+            let value = serde_json::json!({
+                "schema": "openbrowser-native-recognition-v1",
+                "ok": false,
+                "native": false,
+                "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
+                "reason": reason,
+            });
             println!("{value}");
         }
     }
