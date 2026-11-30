@@ -379,6 +379,9 @@ class NavigationOperation:
 				self.observed_url = data.get('url', self.observed_url)
 			elif kind == 'within' and same_document:
 				self.observed_url = data.get('url', self.observed_url)
+				# A same-document navigation produces no new document lifecycle events, so the
+				# within-document commit is terminal even when the caller asked for 'load'.
+				ready = True
 			elif data.get('loaderId') == self.loader_id:
 				if kind == 'frame':
 					self.observed_url = data.get('url', '') + data.get('urlFragment', '')

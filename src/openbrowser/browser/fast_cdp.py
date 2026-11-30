@@ -261,11 +261,25 @@ class _DynamicSendDomain:
     __slots__ = ("_client", "_domain", "_methods")
 
     def __init__(self, client: FastCDPClient, domain: str) -> None:
-        self._client = client
-        self._domain = domain
-        self._methods: dict[str, Callable[..., Any]] = {}
+        object.__setattr__(self, "_client", client)
+        object.__setattr__(self, "_domain", domain)
+        object.__setattr__(self, "_methods", {})
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+        else:
+            self._methods[name] = value
+
+    def __delattr__(self, name: str) -> None:
+        if name.startswith("_"):
+            object.__delattr__(self, name)
+        else:
+            self._methods.pop(name, None)
 
     def __getattr__(self, method: str) -> Callable[..., Any]:
+        if method.startswith("__") and method.endswith("__"):
+            raise AttributeError(method)
         fn = self._methods.get(method)
         if fn is None:
             full_method = f"{self._domain}.{method}"
@@ -284,10 +298,24 @@ class _DynamicSendLibrary:
     __slots__ = ("_client", "_domains")
 
     def __init__(self, client: FastCDPClient) -> None:
-        self._client = client
-        self._domains: dict[str, _DynamicSendDomain] = {}
+        object.__setattr__(self, "_client", client)
+        object.__setattr__(self, "_domains", {})
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+        else:
+            self._domains[name] = value
+
+    def __delattr__(self, name: str) -> None:
+        if name.startswith("_"):
+            object.__delattr__(self, name)
+        else:
+            self._domains.pop(name, None)
 
     def __getattr__(self, domain: str) -> _DynamicSendDomain:
+        if domain.startswith("__") and domain.endswith("__"):
+            raise AttributeError(domain)
         dom = self._domains.get(domain)
         if dom is None:
             dom = _DynamicSendDomain(self._client, domain)
@@ -299,11 +327,25 @@ class _DynamicRegisterDomain:
     __slots__ = ("_domain", "_methods", "_registry")
 
     def __init__(self, registry: FastEventRegistry, domain: str) -> None:
-        self._registry = registry
-        self._domain = domain
-        self._methods: dict[str, Callable[..., None]] = {}
+        object.__setattr__(self, "_registry", registry)
+        object.__setattr__(self, "_domain", domain)
+        object.__setattr__(self, "_methods", {})
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+        else:
+            self._methods[name] = value
+
+    def __delattr__(self, name: str) -> None:
+        if name.startswith("_"):
+            object.__delattr__(self, name)
+        else:
+            self._methods.pop(name, None)
 
     def __getattr__(self, event_name: str) -> Callable[..., None]:
+        if event_name.startswith("__") and event_name.endswith("__"):
+            raise AttributeError(event_name)
         fn = self._methods.get(event_name)
         if fn is None:
             full_event = f"{self._domain}.{event_name}"
@@ -322,10 +364,24 @@ class _DynamicRegisterLibrary:
     __slots__ = ("_domains", "_registry")
 
     def __init__(self, registry: FastEventRegistry) -> None:
-        self._registry = registry
-        self._domains: dict[str, _DynamicRegisterDomain] = {}
+        object.__setattr__(self, "_registry", registry)
+        object.__setattr__(self, "_domains", {})
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+        else:
+            self._domains[name] = value
+
+    def __delattr__(self, name: str) -> None:
+        if name.startswith("_"):
+            object.__delattr__(self, name)
+        else:
+            self._domains.pop(name, None)
 
     def __getattr__(self, domain: str) -> _DynamicRegisterDomain:
+        if domain.startswith("__") and domain.endswith("__"):
+            raise AttributeError(domain)
         dom = self._domains.get(domain)
         if dom is None:
             dom = _DynamicRegisterDomain(self._registry, domain)
