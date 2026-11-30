@@ -146,6 +146,13 @@ print(_json.dumps({}))
 }
 
 #[test]
+fn rejects_non_ascii_string_literals() {
+    let source = "import asyncio\nimport json as _json\n\nawait navigate('http://127.0.0.1:50001/\u{e9}')\nprint(_json.dumps({}))\n";
+    let error = recognize_program(source).expect_err("non-ascii literal must reject");
+    assert!(error.contains("printable ASCII"), "{error}");
+}
+
+#[test]
 fn rejects_unsupported_imports() {
     let source = r#"
 import os

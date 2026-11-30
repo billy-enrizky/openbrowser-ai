@@ -12,7 +12,9 @@ use std::time::Duration;
 use serde_json::Value as JsonValue;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-use crate::actions::{Browser, LaunchSpec};
+use std::collections::HashSet;
+
+use crate::actions::Browser;
 use crate::helper_bridge::{ChannelHelpers, HelperReply, HelperRequest, SendValue};
 use crate::interp::{exception, Interp, PyException, Value as PyValue};
 
@@ -20,14 +22,19 @@ pub struct ProgramOutcome {
     pub output: Vec<String>,
 }
 
-pub async fn run_program(spec: &LaunchSpec, source: &str) -> Result<ProgramOutcome, String> {
-    let mut browser = Browser::launch(spec).await?;
+pub async fn run_program(
+    browser: &mut Browser,
+    source: &str,
+    reachable: HashSet<String>,
+) -> Result<ProgramOutcome, String> {
     let (request_tx, request_rx) = unbounded_channel::<HelperRequest>();
     let (reply_tx, reply_rx) = channel::<HelperReply>();
     let helpers = ChannelHelpers::with_tokio(request_tx, reply_rx);
     let program = source.to_string();
     let interpreter = tokio::task::spawn_blocking(move || {
-        let mut interp = Interp::new().with_helpers(Box::new(helpers));
+        let mut interp = Interp::new()
+            .with_reachable(reachable)
+            .with_helpers(Box::new(helpers));
         match interp.run_module(&program, "<program>") {
             Ok(_) => Ok(interp.output().to_vec()),
             Err(crate::interp::ExecError::Py(error)) => {
@@ -38,11 +45,10 @@ pub async fn run_program(spec: &LaunchSpec, source: &str) -> Result<ProgramOutco
             }
         }
     });
-    let server = serve_helpers(&mut browser, request_rx, reply_tx);
+    let server = serve_helpers(browser, request_rx, reply_tx);
     let (interpreted, served) = tokio::join!(interpreter, server);
     let outcome = interpreted.map_err(|error| format!("interpreter task: {error}"))?;
     served.map_err(|error| format!("helper server: {error}"))?;
-    browser.close().await;
     let output = outcome?;
     Ok(ProgramOutcome { output })
 }

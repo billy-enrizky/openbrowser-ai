@@ -1,7 +1,6 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 
 use openbrowser_native_client::actions::{binary_sha256, marker_path, LaunchSpec};
-use openbrowser_native_client::recognize;
 use serde_json::{json, Value};
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -86,10 +85,6 @@ fn main() {
     let arguments: Vec<OsString> = env::args_os().collect();
     if arguments.len() == 2 && arguments[1] == "__native-serve" {
         run_native_service();
-        return;
-    }
-    if arguments.len() == 3 && arguments[1] == "__recognize" {
-        run_recognize(&arguments[2]);
         return;
     }
     if arguments.len() == 3 && arguments[1] == "__recognize-program" {
@@ -220,9 +215,24 @@ fn run_program_command_full(spec_path: &OsStr, program_path: &OsStr) {
             std::process::exit(2);
         }
     };
-    match runtime.block_on(openbrowser_native_client::program::run_program(
-        &spec, &source,
-    )) {
+    let recognized = match openbrowser_native_client::ir::recognize_program(&source) {
+        Ok(program) => program,
+        Err(reason) => {
+            eprintln!("recognize: {reason}");
+            std::process::exit(2);
+        }
+    };
+    match runtime.block_on(async {
+        let mut browser = openbrowser_native_client::actions::Browser::launch(&spec).await?;
+        let outcome = openbrowser_native_client::program::run_program(
+            &mut browser,
+            &source,
+            recognized.reachable.clone(),
+        )
+        .await;
+        browser.close().await;
+        outcome
+    }) {
         Ok(outcome) => {
             for line in outcome.output {
                 println!("{line}");
@@ -246,40 +256,6 @@ fn run_spec_check(path: &OsStr) {
         Err(reason) => {
             println!("{}", serde_json::json!({"ok": false, "reason": reason}));
             std::process::exit(1);
-        }
-    }
-}
-
-fn run_recognize(path: &OsStr) {
-    let code = match fs::read_to_string(Path::new(path)) {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("read program: {error}");
-            std::process::exit(2);
-        }
-    };
-    match openbrowser_native_client::ir::recognize_program(&code) {
-        Ok(program) => {
-            let value = serde_json::json!({
-                "schema": "openbrowser-native-recognition-v1",
-                "ok": true,
-                "native": true,
-                "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
-                "program_sha256": program.sha256,
-                "reachable": program.reachable,
-                "ir": program.ir,
-            });
-            println!("{value}");
-        }
-        Err(reason) => {
-            let value = serde_json::json!({
-                "schema": "openbrowser-native-recognition-v1",
-                "ok": false,
-                "native": false,
-                "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
-                "reason": reason,
-            });
-            println!("{value}");
         }
     }
 }
@@ -460,7 +436,7 @@ fn try_native(code: &str, reset_before: bool) -> Dispatch {
     };
     let (spec_path, spec) = spec.unwrap();
 
-    let program = match recognize::recognize(code) {
+    let program = match openbrowser_native_client::ir::recognize_program(code) {
         Ok(program) => program,
         Err(reason) => {
             if native_owner_alive(&marker, Some(&spec)) || native_identity(&socket, &marker, &spec)
@@ -478,6 +454,13 @@ fn try_native(code: &str, reset_before: bool) -> Dispatch {
 
     let live = native_identity(&socket, &marker, &spec);
     if !live {
+        if native_owner_alive(&marker, None) {
+            native_failure(
+                "native_identity_mismatch",
+                "a live native service does not match this binary, nonce, or launch spec",
+                "Run `openbrowser-ai daemon force-stop` and retry.",
+            );
+        }
         if connect(&socket, 0.2).is_ok() {
             // A Python daemon owns this session; keep the session Python.
             return Dispatch::NotAttempted;

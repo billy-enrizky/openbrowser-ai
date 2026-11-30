@@ -8,10 +8,6 @@ publish = false
 name = "openbrowser-ai"
 path = "src/main.rs"
 
-[[bin]]
-name = "openbrowser-native-actions"
-path = "src/native_actions.rs"
-
 [dependencies]
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149", features = ["float_roundtrip"] }

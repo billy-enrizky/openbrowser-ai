@@ -13,9 +13,10 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Mutex;
 
 use crate::actions::{
-    attach_receipt, binary_sha256, marker_path, Browser, LaunchSpec, MARKER_SCHEMA,
+    attach_native_receipt, binary_sha256, marker_path, Browser, LaunchSpec, MARKER_SCHEMA,
 };
-use crate::recognize;
+use crate::ir;
+use crate::program;
 
 const REQUEST_LIMIT: usize = 4 * 1024 * 1024;
 
@@ -228,7 +229,7 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
         .get("reset_before")
         .and_then(|item| item.as_bool())
         .unwrap_or(false);
-    let program = match recognize::recognize(code) {
+    let program = match ir::recognize_program(code) {
         Ok(program) => program,
         Err(reason) => {
             return failure(
@@ -239,6 +240,7 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
             )
         }
     };
+    let template_sha256 = ir::program_template_sha256(&program.ir);
     let mut guard = state.lock().await;
     if reset_before {
         if let Some(mut browser) = guard.browser.take() {
@@ -259,14 +261,24 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
             }
         }
     }
-    let result = match guard.browser.as_mut() {
-        Some(browser) => browser.execute(&program.actions).await,
-        None => Err("browser unavailable".to_string()),
+    let Some(browser) = guard.browser.as_mut() else {
+        return failure(id, "native_launch_failed", "browser unavailable", "");
     };
-    let spec_sha256 = guard.spec.spec_sha256.clone();
-    match result {
-        Ok(value) => {
-            let value = attach_receipt(value, &program.actions, &spec_sha256);
+    match program::run_program(browser, code, program.reachable.clone()).await {
+        Ok(outcome) => {
+            let reported = outcome
+                .output
+                .iter()
+                .rev()
+                .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+                .unwrap_or_else(|| json!({}));
+            let value = attach_native_receipt(
+                reported,
+                &program.sha256,
+                &template_sha256,
+                ir::RECOGNIZER_VERSION,
+                browser,
+            );
             success(
                 id,
                 &serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string()),
