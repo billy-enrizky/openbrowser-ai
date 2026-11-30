@@ -1,10 +1,12 @@
 //! Native action engine: launch Chrome over a CDP pipe and execute the
 //! recognized action IR with Python-helper-compatible semantics.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,6 +20,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, oneshot, Mutex};
 
 use crate::canonical::canonical_sha256;
+use crate::interp::{serde_to_py, PyException, Value as PyValue};
 
 extern "C" {
     fn dup2(oldfd: i32, newfd: i32) -> i32;
@@ -1346,6 +1349,543 @@ async fn send_keys(cdp: &Cdp, session: &str, keys: &str) -> Result<(), String> {
     )
     .await?;
     Ok(())
+}
+
+impl Browser {
+    pub async fn helper_navigate(&self, url: &str) -> Result<PyValue, PyException> {
+        self.navigate(url).await.map_err(|error| PyException {
+            class: "RuntimeError",
+            message: error,
+        })?;
+        Ok(PyValue::Str(Rc::from("navigated")))
+    }
+
+    pub async fn helper_evaluate(&self, expression: &str) -> Result<PyValue, PyException> {
+        self.cdp
+            .evaluate(&self.session, expression)
+            .await
+            .map(|value| serde_to_py(&value))
+            .map_err(|error| PyException {
+                class: "EvaluateError",
+                message: error,
+            })
+    }
+
+    pub async fn helper_fill(
+        &self,
+        selector: &str,
+        text: &str,
+        timeout_ms: u64,
+    ) -> Result<PyValue, PyException> {
+        let script = format!(
+            "(function(){{let el;try{{el=document.querySelector({});}}catch(error){{return {{status:'invalid',message:error.message}};}}if(!el)return {{status:'missing'}};if(!(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement))return {{status:'unsupported'}};const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(!setter)return {{status:'unsupported'}};setter.call(el,{});el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));return {{status:'ok'}};}})()",
+            serde_json::to_string(selector).map_err(|error| PyException { class: "ValueError", message: error.to_string() })?,
+            serde_json::to_string(text).map_err(|error| PyException { class: "ValueError", message: error.to_string() })?
+        );
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            let value = self
+                .cdp
+                .evaluate(&self.session, &script)
+                .await
+                .map_err(|error| PyException {
+                    class: "EvaluateError",
+                    message: error,
+                })?;
+            match value.get("status").and_then(|item| item.as_str()) {
+                Some("ok") => return Ok(PyValue::Bool(true)),
+                Some("invalid") => {
+                    let message = value
+                        .get("message")
+                        .and_then(|item| item.as_str())
+                        .unwrap_or("invalid selector");
+                    return Err(PyException {
+                        class: "ValueError",
+                        message: format!("Invalid CSS selector {selector:?}: {message}"),
+                    });
+                }
+                Some("unsupported") => {
+                    return Err(PyException { class: "TypeError", message: format!("fill_selector() cannot use {selector:?}: use a standard input or textarea") });
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(PyException {
+                    class: "LookupError",
+                    message: format!(
+                        "No element matches CSS selector {selector:?} within {} seconds",
+                        timeout_ms as f64 / 1000.0
+                    ),
+                });
+            }
+            tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
+        }
+    }
+
+    pub async fn helper_wait_selector(
+        &self,
+        selector: &str,
+        timeout_ms: u64,
+    ) -> Result<PyValue, PyException> {
+        let script = format!(
+            "(function(){{try{{return document.querySelectorAll({}).length;}}catch(error){{return -1;}}}})()",
+            serde_json::to_string(selector).map_err(|error| PyException { class: "ValueError", message: error.to_string() })?
+        );
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            let value = self
+                .cdp
+                .evaluate(&self.session, &script)
+                .await
+                .map_err(|error| PyException {
+                    class: "EvaluateError",
+                    message: error,
+                })?;
+            match value.as_i64() {
+                Some(count) if count > 0 => return Ok(PyValue::Int(count)),
+                Some(count) if count < 0 => {
+                    return Err(PyException {
+                        class: "ValueError",
+                        message: format!("Invalid CSS selector {selector:?}"),
+                    })
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(PyException {
+                    class: "TimeoutError",
+                    message: format!(
+                        "No element matches CSS selector {selector:?} within {} seconds",
+                        timeout_ms as f64 / 1000.0
+                    ),
+                });
+            }
+            tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
+        }
+    }
+
+    pub async fn helper_send_keys(&self, keys: &str) -> Result<PyValue, PyException> {
+        let normalized = keys.to_ascii_lowercase();
+        if normalized != "escape" && normalized != "esc" {
+            return Err(PyException {
+                class: "RuntimeError",
+                message: format!("unsupported key for the native subset: {keys}"),
+            });
+        }
+        send_keys(&self.cdp, &self.session, "Escape")
+            .await
+            .map_err(|error| PyException {
+                class: "RuntimeError",
+                message: error,
+            })?;
+        Ok(PyValue::Str(Rc::from("Sent keys: Escape")))
+    }
+
+    pub async fn helper_export_storage_state(&self, path: &str) -> Result<PyValue, PyException> {
+        self.export_storage_state(path)
+            .await
+            .map_err(|error| PyException {
+                class: "RuntimeError",
+                message: error,
+            })?;
+        Ok(PyValue::Dict(Rc::new(RefCell::new(Vec::new()))))
+    }
+
+    pub async fn helper_wait_download(&self, timeout_ms: u64) -> Result<PyValue, PyException> {
+        let baseline = download_baseline(&self.spec.downloads_dir);
+        let event_index = self.download_events.lock().await.len();
+        let requested_at = created_at_secs();
+        let waiter = DownloadWaiter {
+            baseline,
+            timeout: Duration::from_millis(timeout_ms),
+            armed: Instant::now(),
+            requested_at,
+            event_index,
+        };
+        let outcome = wait_download(&self.spec.downloads_dir, &waiter)
+            .await
+            .map_err(|error| PyException {
+                class: "TimeoutError",
+                message: error,
+            })?;
+        let events = self.download_events.lock().await;
+        let begun = events[waiter.event_index.min(events.len())..]
+            .iter()
+            .find(|event| {
+                event.get("method").and_then(|item| item.as_str())
+                    == Some("Browser.downloadWillBegin")
+            })
+            .cloned();
+        drop(events);
+        let params = begun
+            .as_ref()
+            .and_then(|event| event.get("params"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let guid = params
+            .get("guid")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        let redacted_ref = if guid.is_empty() {
+            String::new()
+        } else {
+            let mut hasher = Sha256::new();
+            hasher.update(guid.as_bytes());
+            hex::encode(&hasher.finalize()[..6])
+        };
+        let url = redact_url(
+            params
+                .get("url")
+                .and_then(|item| item.as_str())
+                .unwrap_or(""),
+        );
+        let file_name = params
+            .get("suggestedFilename")
+            .and_then(|item| item.as_str())
+            .map(str::to_string)
+            .or_else(|| {
+                outcome
+                    .get("file_name")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let path = outcome.get("path").cloned().unwrap_or(Value::Null);
+        let file_size = outcome.get("file_size").cloned().unwrap_or(Value::Null);
+        let file_type = Path::new(&file_name)
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_lowercase());
+        let finished_at = created_at_secs();
+        Ok(serde_to_py(&json!({
+            "auto_download": false,
+            "detail": Value::Null,
+            "download_ref": redacted_ref,
+            "duration_ms": (finished_at - requested_at).max(0.0) * 1000.0,
+            "error": Value::Null,
+            "file_name": truncate(&file_name, 300),
+            "file_size": file_size,
+            "file_type": file_type,
+            "finished_at": finished_at,
+            "from_cache": false,
+            "mime_type": Value::Null,
+            "path": truncate(path.as_str().unwrap_or(""), 300),
+            "phase": "completed",
+            "rejected": false,
+            "requested_at": requested_at,
+            "source": "cdp",
+            "stage": Value::Null,
+            "terminal": true,
+            "url": url,
+        })))
+    }
+
+    pub async fn helper_click(
+        &self,
+        selector: &str,
+        timeout_ms: u64,
+        visible_only: bool,
+        navigation_timeout_ms: u64,
+    ) -> Result<PyValue, PyException> {
+        let params = json!({"selector": selector, "visibleOnly": visible_only});
+        let script = format!("{CLICK_SYNTHETIC_SCRIPT}({params})");
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut first = true;
+        loop {
+            let value = self
+                .cdp
+                .evaluate(&self.session, &script)
+                .await
+                .map_err(|error| PyException {
+                    class: "EvaluateError",
+                    message: error,
+                })?;
+            match value.get("status").and_then(|item| item.as_str()) {
+                Some("matched") => {
+                    if value.get("mayNavigate").and_then(|item| item.as_bool()) == Some(true) {
+                        let token = value.get("navToken").cloned().unwrap_or(Value::Null);
+                        self.wait_click_navigation(&token, navigation_timeout_ms)
+                            .await?;
+                    }
+                    return Ok(PyValue::Bool(true));
+                }
+                Some("special") => {
+                    let element_id = value
+                        .get("element_id")
+                        .and_then(|item| item.as_str())
+                        .unwrap_or("");
+                    if element_id.is_empty() {
+                        return Err(PyException {
+                            class: "RuntimeError",
+                            message: "click_selector() cannot safely handle an anchor that opens a new tab or download without an id".to_string(),
+                        });
+                    }
+                    let real_selector = format!("#{}", element_id.trim_start_matches('#'));
+                    click_selector(
+                        &self.cdp,
+                        &self.session,
+                        &real_selector,
+                        Duration::from_millis(timeout_ms),
+                    )
+                    .await
+                    .map_err(|error| PyException {
+                        class: "LookupError",
+                        message: error,
+                    })?;
+                    return Ok(PyValue::Str(Rc::from(format!(
+                        "Clicked element #{element_id}"
+                    ))));
+                }
+                Some("invalid") => {
+                    let message = value
+                        .get("message")
+                        .and_then(|item| item.as_str())
+                        .unwrap_or("invalid selector");
+                    return Err(PyException {
+                        class: "ValueError",
+                        message: format!(
+                            "Invalid CSS selector {selector:?} for click_selector(): {message}"
+                        ),
+                    });
+                }
+                _ => {}
+            }
+            if first {
+                first = false;
+                if timeout_ms == 0 {
+                    return Err(PyException {
+                        class: "LookupError",
+                        message: format!(
+                            "No element matches CSS selector {selector:?} within 0 seconds"
+                        ),
+                    });
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(PyException {
+                    class: "LookupError",
+                    message: format!(
+                        "No element matches CSS selector {selector:?} within {} seconds",
+                        timeout_ms as f64 / 1000.0
+                    ),
+                });
+            }
+            tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
+        }
+    }
+
+    async fn wait_click_navigation(
+        &self,
+        token: &Value,
+        timeout_ms: u64,
+    ) -> Result<(), PyException> {
+        let token_repr = token.to_string();
+        let check_js = format!(
+            "(function(){{ if (window.__obClickNavToken === {token_repr}) return 'same'; return document.readyState || 'loading'; }})()"
+        );
+        let timeout_seconds = (timeout_ms as f64 / 1000.0).clamp(2.0, 5.0);
+        let start = Instant::now();
+        let start_window = start + Duration::from_millis(150);
+        let deadline = start + Duration::from_secs_f64(timeout_seconds);
+        let mut nav_started = false;
+        while Instant::now() < deadline {
+            match self.cdp.evaluate(&self.session, &check_js).await {
+                Ok(state) => match state.as_str() {
+                    Some("same") => {
+                        if !nav_started && Instant::now() >= start_window {
+                            return Ok(());
+                        }
+                    }
+                    Some("interactive") | Some("complete") => return Ok(()),
+                    _ => nav_started = true,
+                },
+                Err(_) => {
+                    nav_started = true;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    }
+}
+
+fn truncate(value: &str, limit: usize) -> String {
+    if value.chars().count() <= limit {
+        value.to_string()
+    } else {
+        let mut text: String = value.chars().take(limit).collect();
+        text.push_str("...");
+        text
+    }
+}
+
+fn redact_url(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    match reqwest_like_split(value) {
+        Some((scheme, rest)) => {
+            let without_user = rest.rsplit_once('@').map(|(_, host)| host).unwrap_or(rest);
+            let (path, _query) = without_user.split_once('?').unwrap_or((without_user, ""));
+            let had_query = without_user.contains('?');
+            if had_query {
+                format!("{scheme}://{path}?redacted")
+            } else {
+                format!("{scheme}://{path}")
+            }
+        }
+        None => value.to_string(),
+    }
+}
+
+fn reqwest_like_split(value: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = value.split_once("://")?;
+    if scheme.is_empty() || rest.is_empty() {
+        return None;
+    }
+    Some((scheme, rest))
+}
+
+const CLICK_SYNTHETIC_SCRIPT: &str = r#"(function(params){
+let candidates;
+try { candidates = Array.from(document.querySelectorAll(params.selector)); } catch (error) { return {status:'invalid', message: error.message}; }
+if (!candidates.length) return {status:'missing'};
+let element = params.visibleOnly ? candidates.find(candidate => {
+  if (candidate.hidden || candidate.disabled) return false;
+  if (candidate.closest('[hidden], [aria-hidden="true"]')) return false;
+  const style = getComputedStyle(candidate);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+  const rect = candidate.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}) : candidates[0];
+if (!element) return {status:'missing'};
+if (element instanceof HTMLAnchorElement && (element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
+  return {status:'special', element_id: element.id || null};
+}
+const form = element.form || element.closest('form');
+const isSubmit = ((element instanceof HTMLButtonElement && (element.type || 'submit').toLowerCase() === 'submit' && !!form) ||
+  (element instanceof HTMLInputElement && (element.type || '').toLowerCase() === 'submit' && !!form)) &&
+  (typeof form.checkValidity !== 'function' || form.checkValidity());
+const href = element instanceof HTMLAnchorElement ? (element.getAttribute('href') || '').trim() : '';
+const isNavLink = !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:');
+let mayNavigate = isSubmit || isNavLink;
+const navToken = mayNavigate ? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1) : null;
+let clickEvent = null;
+let submitEvent = null;
+const captureClick = event => { clickEvent = event; };
+const captureSubmit = event => { submitEvent = event; };
+if (mayNavigate) {
+  window.addEventListener('click', captureClick, true);
+  document.addEventListener('submit', captureSubmit, true);
+}
+element.click();
+if (mayNavigate) {
+  window.removeEventListener('click', captureClick, true);
+  document.removeEventListener('submit', captureSubmit, true);
+  const prevented = Boolean((clickEvent && clickEvent.defaultPrevented) || (submitEvent && submitEvent.defaultPrevented));
+  if (prevented) mayNavigate = false;
+}
+return mayNavigate ? {status:'matched', mayNavigate: true, navToken} : {status:'matched'};
+})"#;
+
+impl Browser {
+    pub fn downloads_dir(&self) -> String {
+        self.spec.downloads_dir.clone()
+    }
+
+    pub fn download_events(&self) -> Arc<Mutex<Vec<Value>>> {
+        self.download_events.clone()
+    }
+}
+
+pub async fn wait_download_redacted(
+    downloads_dir: &str,
+    download_events: Arc<Mutex<Vec<serde_json::Value>>>,
+    timeout_ms: u64,
+) -> Result<PyValue, PyException> {
+    let baseline = download_baseline(downloads_dir);
+    let event_index = download_events.lock().await.len();
+    let requested_at = created_at_secs();
+    let waiter = DownloadWaiter {
+        baseline,
+        timeout: Duration::from_millis(timeout_ms),
+        armed: Instant::now(),
+        requested_at,
+        event_index,
+    };
+    let outcome = wait_download(downloads_dir, &waiter)
+        .await
+        .map_err(|error| PyException {
+            class: "TimeoutError",
+            message: error,
+        })?;
+    let events = download_events.lock().await;
+    let begun = events[waiter.event_index.min(events.len())..]
+        .iter()
+        .find(|event| {
+            event.get("method").and_then(|item| item.as_str()) == Some("Browser.downloadWillBegin")
+        })
+        .cloned();
+    drop(events);
+    let params = begun
+        .as_ref()
+        .and_then(|event| event.get("params"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let guid = params
+        .get("guid")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let redacted_ref = if guid.is_empty() {
+        String::new()
+    } else {
+        let mut hasher = Sha256::new();
+        hasher.update(guid.as_bytes());
+        hex::encode(&hasher.finalize()[..6])
+    };
+    let url = redact_url(
+        params
+            .get("url")
+            .and_then(|item| item.as_str())
+            .unwrap_or(""),
+    );
+    let file_name = params
+        .get("suggestedFilename")
+        .and_then(|item| item.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            outcome
+                .get("file_name")
+                .and_then(|item| item.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    let path = outcome.get("path").cloned().unwrap_or(Value::Null);
+    let file_size = outcome.get("file_size").cloned().unwrap_or(Value::Null);
+    let file_type = Path::new(&file_name)
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase());
+    let finished_at = created_at_secs();
+    Ok(serde_to_py(&json!({
+        "auto_download": false,
+        "detail": Value::Null,
+        "download_ref": redacted_ref,
+        "duration_ms": (finished_at - requested_at).max(0.0) * 1000.0,
+        "error": Value::Null,
+        "file_name": truncate(&file_name, 300),
+        "file_size": file_size,
+        "file_type": file_type,
+        "finished_at": finished_at,
+        "from_cache": false,
+        "mime_type": Value::Null,
+        "path": truncate(path.as_str().unwrap_or(""), 300),
+        "phase": "completed",
+        "rejected": false,
+        "requested_at": requested_at,
+        "source": "cdp",
+        "stage": Value::Null,
+        "terminal": true,
+        "url": url,
+    })))
 }
 
 pub fn binary_sha256() -> String {
