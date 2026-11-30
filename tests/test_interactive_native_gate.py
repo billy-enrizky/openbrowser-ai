@@ -56,6 +56,8 @@ def make_row(
         "ok": True,
         "resource_ok": True,
         "resources": {"service_identity_observed": True},
+        "native_spec": {"sha256": SPEC},
+        "native_spec_file": {"sha256": SPEC, "declared_sha256": SPEC, "verified": True},
         "reported": dict(reported or {}),
     }
     if receipt is not _MISSING:
@@ -105,6 +107,30 @@ def test_spec_hash_pin_is_enforced() -> None:
     )
     assert gate["verified"] is False
     assert "launch spec hash" in row["native_error"]
+
+
+def test_missing_emitted_spec_hash_fails_closed() -> None:
+    row = make_row(receipt=make_receipt())
+    row.pop("native_spec")
+    gate = module.apply_native_gate([row], [("openbrowser-fast", "download")])
+    assert gate["verified"] is False
+    assert "emitted launch spec" in row["native_error"]
+
+
+def test_receipt_spec_must_match_emitted_spec() -> None:
+    row = make_row(receipt=make_receipt())
+    row["native_spec"] = {"sha256": "e" * 64}
+    gate = module.apply_native_gate([row], [("openbrowser-fast", "download")])
+    assert gate["verified"] is False
+    assert "receipt spec hash" in row["native_error"]
+
+
+def test_unverified_spec_file_fails_closed() -> None:
+    row = make_row(receipt=make_receipt())
+    row["native_spec_file"] = {"sha256": SPEC, "declared_sha256": SPEC, "verified": False}
+    gate = module.apply_native_gate([row], [("openbrowser-fast", "download")])
+    assert gate["verified"] is False
+    assert "launch spec file" in row["native_error"]
 
 
 def test_missing_service_identity_proof_fails_closed() -> None:
@@ -205,6 +231,8 @@ def _run_lane_harness(monkeypatch, tmp_path, samples: list[dict]):
         record.update(
             {
                 "resources": {"service_identity_observed": True},
+                "native_spec": {"sha256": SPEC},
+                "native_spec_file": {"sha256": SPEC, "declared_sha256": SPEC, "verified": True},
                 "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
                 "worker_timed_out": False,
             }
@@ -277,6 +305,7 @@ def _fake_benchmark_record(task, arm, sample, receipt):
         "tool_calls": 1,
         "process_starts": 1,
         "output_bytes": 1,
+        "native_spec": {"sha256": SPEC},
         "reported": {},
     }
     if receipt is not None:

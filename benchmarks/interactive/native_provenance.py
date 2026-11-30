@@ -29,9 +29,14 @@ def _require(condition: bool, message: str) -> None:
         raise NativeProvenanceError(message)
 
 
+def is_hex64(value: Any) -> bool:
+    """Return whether a value is a 64-character lowercase hex digest."""
+    return isinstance(value, str) and bool(HEX64.fullmatch(value))
+
+
 def _hex64(value: Any, field: str) -> str:
-    _require(isinstance(value, str) and bool(HEX64.fullmatch(value)), f"{field} must be 64 lowercase hex characters")
-    return value
+    _require(is_hex64(value), f"{field} must be 64 lowercase hex characters")
+    return cast(str, value)
 
 
 def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> dict[str, Any]:
