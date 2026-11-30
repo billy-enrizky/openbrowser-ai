@@ -36,6 +36,7 @@ pub const SPEC_SCHEMA_V2: &str = "openbrowser-native-spec-v2";
 pub const MARKER_SCHEMA: &str = "openbrowser-native-service-v1";
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(25);
+const DOWNLOAD_POLL: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchSpec {
@@ -925,6 +926,7 @@ impl Browser {
                         armed: Instant::now(),
                         requested_at: created_at_secs(),
                         event_index,
+                        receiver: self.cdp.subscribe(),
                     },
                 );
                 Ok(())
@@ -932,11 +934,12 @@ impl Browser {
             Action::DownloadAwait { task, store_as } => {
                 let waiter = state
                     .downloads
-                    .get(task)
+                    .get_mut(task)
                     .ok_or_else(|| format!("download task is not armed: {task}"))?;
+                let event_index = waiter.event_index;
                 let outcome = wait_download(&self.spec.downloads_dir, waiter).await?;
                 let events = self.download_events.lock().await;
-                let begun = events[waiter.event_index.min(events.len())..]
+                let begun = events[event_index.min(events.len())..]
                     .iter()
                     .find(|event| {
                         event.get("method").and_then(|item| item.as_str())
@@ -1150,6 +1153,7 @@ struct DownloadWaiter {
     armed: Instant,
     requested_at: f64,
     event_index: usize,
+    receiver: tokio::sync::broadcast::Receiver<Value>,
 }
 
 fn download_baseline(directory: &str) -> HashMap<String, (u64, f64)> {
@@ -1171,9 +1175,10 @@ fn download_baseline(directory: &str) -> HashMap<String, (u64, f64)> {
     baseline
 }
 
-async fn wait_download(directory: &str, waiter: &DownloadWaiter) -> Result<Value, String> {
+async fn wait_download(directory: &str, waiter: &mut DownloadWaiter) -> Result<Value, String> {
     let deadline = waiter.armed + waiter.timeout;
     let mut last_size: HashMap<String, u64> = HashMap::new();
+    let mut completed = false;
     loop {
         if Instant::now() >= deadline {
             return Err("download timeout".to_string());
@@ -1205,7 +1210,7 @@ async fn wait_download(directory: &str, waiter: &DownloadWaiter) -> Result<Value
                 if !is_new {
                     continue;
                 }
-                if last_size.get(&name) == Some(&metadata.len()) {
+                if completed || last_size.get(&name) == Some(&metadata.len()) {
                     return Ok(json!({
                         "path": entry.path().to_string_lossy(),
                         "file_name": name,
@@ -1216,7 +1221,25 @@ async fn wait_download(directory: &str, waiter: &DownloadWaiter) -> Result<Value
                 last_size.insert(name, metadata.len());
             }
         }
-        tokio::time::sleep(POLL).await;
+        tokio::select! {
+            event = waiter.receiver.recv() => {
+                if let Ok(value) = event {
+                    if value
+                        .get("method")
+                        .and_then(|item| item.as_str())
+                        == Some("Browser.downloadProgress")
+                        && value
+                            .get("params")
+                            .and_then(|item| item.get("state"))
+                            .and_then(|item| item.as_str())
+                            == Some("completed")
+                    {
+                        completed = true;
+                    }
+                }
+            }
+            _ = tokio::time::sleep(DOWNLOAD_POLL) => {}
+        }
     }
 }
 
@@ -1595,17 +1618,19 @@ impl Browser {
     }
 
     pub async fn helper_wait_download(&self, timeout_ms: u64) -> Result<PyValue, PyException> {
-        let baseline = download_baseline(&self.spec.downloads_dir);
-        let event_index = self.download_events.lock().await.len();
-        let requested_at = created_at_secs();
-        let waiter = DownloadWaiter {
+        let arm = arm_download(self, timeout_ms).await;
+        let baseline = arm.baseline;
+        let event_index = arm.event_index;
+        let requested_at = arm.requested_at;
+        let mut waiter = DownloadWaiter {
             baseline,
             timeout: Duration::from_millis(timeout_ms),
             armed: Instant::now(),
             requested_at,
             event_index,
+            receiver: self.cdp.subscribe(),
         };
-        let outcome = wait_download(&self.spec.downloads_dir, &waiter)
+        let outcome = wait_download(&self.spec.downloads_dir, &mut waiter)
             .await
             .map_err(|error| PyException {
                 class: "TimeoutError",
@@ -1663,7 +1688,7 @@ impl Browser {
             "auto_download": false,
             "detail": Value::Null,
             "download_ref": redacted_ref,
-            "duration_ms": (finished_at - requested_at).max(0.0) * 1000.0,
+            "duration_ms": (finished_at - waiter.requested_at).max(0.0) * 1000.0,
             "error": Value::Null,
             "file_name": truncate(&file_name, 300),
             "file_size": file_size,
@@ -1674,7 +1699,7 @@ impl Browser {
             "path": truncate(path.as_str().unwrap_or(""), 300),
             "phase": "completed",
             "rejected": false,
-            "requested_at": requested_at,
+            "requested_at": waiter.requested_at,
             "source": "cdp",
             "stage": Value::Null,
             "terminal": true,
@@ -2361,22 +2386,39 @@ impl Browser {
     }
 }
 
-pub async fn wait_download_redacted(
+pub struct DownloadArm {
+    baseline: HashMap<String, (u64, f64)>,
+    event_index: usize,
+    requested_at: f64,
+    timeout_ms: u64,
+    receiver: tokio::sync::broadcast::Receiver<Value>,
+}
+
+pub async fn arm_download(browser: &Browser, timeout_ms: u64) -> DownloadArm {
+    DownloadArm {
+        baseline: download_baseline(&browser.spec.downloads_dir),
+        event_index: browser.download_events.lock().await.len(),
+        requested_at: created_at_secs(),
+        timeout_ms,
+        receiver: browser.cdp.subscribe(),
+    }
+}
+
+pub async fn wait_download_redacted_armed(
     downloads_dir: &str,
     download_events: Arc<Mutex<Vec<serde_json::Value>>>,
-    timeout_ms: u64,
+    arm: DownloadArm,
 ) -> Result<PyValue, PyException> {
-    let baseline = download_baseline(downloads_dir);
-    let event_index = download_events.lock().await.len();
-    let requested_at = created_at_secs();
-    let waiter = DownloadWaiter {
-        baseline,
+    let timeout_ms = arm.timeout_ms;
+    let mut waiter = DownloadWaiter {
+        baseline: arm.baseline,
         timeout: Duration::from_millis(timeout_ms),
         armed: Instant::now(),
-        requested_at,
-        event_index,
+        requested_at: arm.requested_at,
+        event_index: arm.event_index,
+        receiver: arm.receiver,
     };
-    let outcome = wait_download(downloads_dir, &waiter)
+    let outcome = wait_download(downloads_dir, &mut waiter)
         .await
         .map_err(|error| PyException {
             class: "TimeoutError",
@@ -2433,7 +2475,7 @@ pub async fn wait_download_redacted(
         "auto_download": false,
         "detail": Value::Null,
         "download_ref": redacted_ref,
-        "duration_ms": (finished_at - requested_at).max(0.0) * 1000.0,
+        "duration_ms": (finished_at - waiter.requested_at).max(0.0) * 1000.0,
         "error": Value::Null,
         "file_name": truncate(&file_name, 300),
         "file_size": file_size,
@@ -2444,7 +2486,7 @@ pub async fn wait_download_redacted(
         "path": truncate(path.as_str().unwrap_or(""), 300),
         "phase": "completed",
         "rejected": false,
-        "requested_at": requested_at,
+        "requested_at": waiter.requested_at,
         "source": "cdp",
         "stage": Value::Null,
         "terminal": true,
@@ -2728,18 +2770,20 @@ mod download_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let baseline = download_baseline(dir.to_str().unwrap());
-        let waiter = DownloadWaiter {
+        let (_events, receiver) = tokio::sync::broadcast::channel(4);
+        let mut waiter = DownloadWaiter {
             baseline,
             timeout: Duration::from_secs(5),
             armed: Instant::now(),
             requested_at: created_at_secs(),
             event_index: 0,
+            receiver,
         };
         std::fs::write(dir.join("report.csv"), vec![7u8; 100]).unwrap();
         let started = Instant::now();
         let outcome = tokio::time::timeout(
             Duration::from_secs(2),
-            wait_download(dir.to_str().unwrap(), &waiter),
+            wait_download(dir.to_str().unwrap(), &mut waiter),
         )
         .await;
         let elapsed = started.elapsed();

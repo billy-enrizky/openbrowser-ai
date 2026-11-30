@@ -60,7 +60,7 @@ async fn serve_helpers(
 ) -> Result<(), String> {
     while let Some(request) = requests.recv().await {
         if request.background {
-            spawn_background(browser, request, replies.clone())?;
+            spawn_background(browser, request, replies.clone()).await?;
         } else {
             let reply = run_helper(browser, request).await;
             replies
@@ -71,7 +71,7 @@ async fn serve_helpers(
     Ok(())
 }
 
-fn spawn_background(
+async fn spawn_background(
     browser: &Browser,
     request: HelperRequest,
     replies: Sender<HelperReply>,
@@ -82,9 +82,10 @@ fn spawn_background(
             let downloads = browser.downloads_dir();
             let events = browser.download_events();
             let timeout_ms = int_arg(&request.args, 0).unwrap_or(30_000);
+            let arm = crate::actions::arm_download(browser, timeout_ms).await;
             tokio::spawn(async move {
                 let result =
-                    crate::actions::wait_download_redacted(&downloads, events, timeout_ms).await;
+                    crate::actions::wait_download_redacted_armed(&downloads, events, arm).await;
                 let result = match result {
                     Ok(value) => SendValue::from_value(&value),
                     Err(error) => Err(error),
