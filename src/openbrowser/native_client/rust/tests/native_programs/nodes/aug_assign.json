@@ -1,0 +1,1 @@
+{"kind":"aug_assign","op":"add","target":{"kind":"name","name":"x"},"value":{"kind":"const","value":1}}

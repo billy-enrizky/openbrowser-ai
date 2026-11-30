@@ -452,6 +452,50 @@ async def test_switch_observation_failure_is_typed_after_commit():
         await _stop_bus(session)
 
 
+async def test_focus_session_lookup_polls_faster_than_100ms():
+    session, _client, _focus, manager, replacement = _focused_session("PAGE-TARGET-000000", "page-session")
+    session._session_manager = manager
+    manager.get_live_session_for_target = AsyncMock(side_effect=[None, replacement])
+    started = asyncio.get_running_loop().time()
+    result = await session._get_focus_session_locked(
+        replacement.target_id,
+        FocusTransitionBudget.start(),
+    )
+    elapsed = asyncio.get_running_loop().time() - started
+    assert result is replacement
+    assert elapsed < 0.09
+
+
+async def test_initial_focus_notification_does_not_block_startup(capsys):
+    session, _client, _focus, _manager, _ = _focused_session("PAGE-TARGET-000000", "page-session")
+    session.event_bus = EventBus()
+    session._core_handlers_attached = False
+    session._attach_core_handlers()
+
+    async def failing_observer(event: AgentFocusChangedEvent):
+        raise RuntimeError("initial observer failed")
+
+    session.event_bus.on(AgentFocusChangedEvent, failing_observer)
+    try:
+        snapshot = session.focus_snapshot()
+        started = asyncio.get_running_loop().time()
+        await session._notify_focus_changed(
+            snapshot.target_id,
+            "",
+            FocusChangeReason.INITIAL,
+            FocusTransitionBudget.start(),
+            snapshot,
+            wait=False,
+        )
+        elapsed = asyncio.get_running_loop().time() - started
+        assert elapsed < 0.1
+        assert session._focus_observer_tasks
+        await _drain_focus_tasks(session)
+        assert session.agent_focus.target_id == snapshot.target_id
+    finally:
+        await _stop_bus(session)
+
+
 async def test_slow_navigation_observer_does_not_delay_focus_observation():
     session, _client, _focus, _manager, _ = _focused_session("PAGE-TARGET-000000", "page-session")
     session.event_bus = EventBus()

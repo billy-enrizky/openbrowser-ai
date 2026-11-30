@@ -1,0 +1,190 @@
+{
+  "nodes": [
+    {
+      "kind": "module",
+      "path": "tests/native_programs/nodes/module.json",
+      "sha256": "5baca6362e175c8878b1a5a57f625f13c04451f68c6d98cb38e9b59fdf961277"
+    },
+    {
+      "kind": "import",
+      "path": "tests/native_programs/nodes/import.json",
+      "sha256": "b252ff2b6c515ff9821a19703134a48320a8ca09ab05fcd751f7cda57f84ab7e"
+    },
+    {
+      "kind": "def",
+      "path": "tests/native_programs/nodes/def.json",
+      "sha256": "ce56ec88f58218d62a3bc488e2f8128cf7a4296cab381e20fb386314bbaf6535"
+    },
+    {
+      "kind": "param",
+      "path": "tests/native_programs/nodes/param.json",
+      "sha256": "381e958d905438b80f6ca6bd5a5c559eec2cda3ad278b3116f55dd7fb7f12902"
+    },
+    {
+      "kind": "handler",
+      "path": "tests/native_programs/nodes/handler.json",
+      "sha256": "e6c0c48e4d52ca5045fe1ddc924231744985cbb448f906bf3365e66b2707f18a"
+    },
+    {
+      "kind": "generator",
+      "path": "tests/native_programs/nodes/generator.json",
+      "sha256": "112ade5f6de68f1fef7a571ff82031e5b7507db52a415d3f32a1b442b9a1d902"
+    },
+    {
+      "kind": "assign",
+      "path": "tests/native_programs/nodes/assign.json",
+      "sha256": "cb612c9e193ab2ac28cb3ce0736552d824a786c6a7af31c6d649d7dfd696cd09"
+    },
+    {
+      "kind": "aug_assign",
+      "path": "tests/native_programs/nodes/aug_assign.json",
+      "sha256": "0abc586807010897fbdad57c6b3d81568b2115f6c85480172dbd37b35fa09c8a"
+    },
+    {
+      "kind": "expr",
+      "path": "tests/native_programs/nodes/expr.json",
+      "sha256": "3ab6701b68482f4de6d514a63ff943b3627d2a7cc502c4d6ade1d136f397f30a"
+    },
+    {
+      "kind": "if",
+      "path": "tests/native_programs/nodes/if.json",
+      "sha256": "7746fa41cf63971cb846de14870bf2c4bca52495c8600294ee89219dabcd8efa"
+    },
+    {
+      "kind": "while",
+      "path": "tests/native_programs/nodes/while.json",
+      "sha256": "2688e210865e7f752d21fce36378d61bdf595e0d3ce4fd76b3aa66ebece4536f"
+    },
+    {
+      "kind": "for",
+      "path": "tests/native_programs/nodes/for.json",
+      "sha256": "f66ff0320befac7ec1701949f92f8836f7eb2d830fe58045d8a6e125173286db"
+    },
+    {
+      "kind": "try",
+      "path": "tests/native_programs/nodes/try.json",
+      "sha256": "ba0b2c85dbdc5c520110bc128c402d17da14950c3ca8fc27e33a53e20076e37d"
+    },
+    {
+      "kind": "raise",
+      "path": "tests/native_programs/nodes/raise.json",
+      "sha256": "dd2fbb5c44f650fda529194e6974bbf1f5bb1bf522779bd20394ac808305d295"
+    },
+    {
+      "kind": "return",
+      "path": "tests/native_programs/nodes/return.json",
+      "sha256": "6bb52fcec8cb50bc7992f9c3ae6a70825a3efaa48c870142e723fd0f561ef92e"
+    },
+    {
+      "kind": "break",
+      "path": "tests/native_programs/nodes/break.json",
+      "sha256": "2f0851abf89b64ff56346dea127c6b7deaf0f4daf2aaeee49fde7bb8323ccc4d"
+    },
+    {
+      "kind": "continue",
+      "path": "tests/native_programs/nodes/continue.json",
+      "sha256": "bc76daecc241cb2107c4e504c1302b19b946435ffc862578169b21b868df2eaf"
+    },
+    {
+      "kind": "pass",
+      "path": "tests/native_programs/nodes/pass.json",
+      "sha256": "2f549bcb1ad03d2f8764eea7c4f949d07bdac03681d0e455daad082729b309e5"
+    },
+    {
+      "kind": "target_subscript",
+      "path": "tests/native_programs/nodes/target_subscript.json",
+      "sha256": "3d5cc8f6ed040b0fec6e0fec7b020de2fb9aefec52493a4977ca6acfb0085b8c"
+    },
+    {
+      "kind": "target_tuple",
+      "path": "tests/native_programs/nodes/target_tuple.json",
+      "sha256": "5cb1dc406e4b07b0158ab867415e909fcdb7064872dafb059aef4d16d5228f74"
+    },
+    {
+      "kind": "const_float",
+      "path": "tests/native_programs/nodes/const_float.json",
+      "sha256": "cf5938c80d909f2559ae0396bce1f86d7a3b39b01a37861fa2d58dc4da1d89bf"
+    },
+    {
+      "kind": "const_none",
+      "path": "tests/native_programs/nodes/const_none.json",
+      "sha256": "9cd77d2c79dc579e40bbca3e1ac6851708dd15adc512e9b82901ff5e0db69f22"
+    },
+    {
+      "kind": "name",
+      "path": "tests/native_programs/nodes/name.json",
+      "sha256": "0b40041e3a3c62a022b2e53d4225969abd5214db7124c4f012b0f4a7f27035fa"
+    },
+    {
+      "kind": "list",
+      "path": "tests/native_programs/nodes/list.json",
+      "sha256": "7ca5fa0ce5efebc7872a4207dd246032d0e398a254120f79a983823153545be9"
+    },
+    {
+      "kind": "tuple",
+      "path": "tests/native_programs/nodes/tuple.json",
+      "sha256": "6924244756df31ebc3034c683fcd5e6983f7c31458faea2b4ad77b4c636dc272"
+    },
+    {
+      "kind": "dict",
+      "path": "tests/native_programs/nodes/dict.json",
+      "sha256": "60bf127598bd76ab4b6c8cf916eb2323c74b9d19ef96cd76898258de7e193334"
+    },
+    {
+      "kind": "subscript",
+      "path": "tests/native_programs/nodes/subscript.json",
+      "sha256": "d847a8ef9b21fad56892b163d3c98d73e6f939cb8b5882d21855b91ea7dc9e63"
+    },
+    {
+      "kind": "attribute",
+      "path": "tests/native_programs/nodes/attribute.json",
+      "sha256": "bab31db973ede88c260070bcfd755dd5545b991dba258db8aea44ea03a0db929"
+    },
+    {
+      "kind": "call",
+      "path": "tests/native_programs/nodes/call.json",
+      "sha256": "5a23d1896230a98446b2fa836d2177b0bd2979dba04d4ce054ec5d19acf21772"
+    },
+    {
+      "kind": "await",
+      "path": "tests/native_programs/nodes/await.json",
+      "sha256": "f4775ac4b5a82956cbe8e901d2bccaa01b2d6a59f8336a244167d7bc25642823"
+    },
+    {
+      "kind": "unary",
+      "path": "tests/native_programs/nodes/unary.json",
+      "sha256": "78dcdb70853a7e83a51a026df67f861b68eb7ace1aae05f5dc2d31b7c2450297"
+    },
+    {
+      "kind": "boolop",
+      "path": "tests/native_programs/nodes/boolop.json",
+      "sha256": "3fba5e1e330522d613f6c519716eb77b54067e74584ae19f2e7f4bc953286458"
+    },
+    {
+      "kind": "compare",
+      "path": "tests/native_programs/nodes/compare.json",
+      "sha256": "b6b45d160a024465b78b905139fab9db85e36ae2f4eb4f513dafaa83ff83df64"
+    },
+    {
+      "kind": "binop",
+      "path": "tests/native_programs/nodes/binop.json",
+      "sha256": "74f61f0ae29b9ec53a3adb7b0cadb3de66ec4aff6dea3ab1762083ba294efec6"
+    },
+    {
+      "kind": "ifexp",
+      "path": "tests/native_programs/nodes/ifexp.json",
+      "sha256": "04dd20a1cfb07aeafedb6b211b377a3c8ff56e085e54cf963538bade91d33ac0"
+    },
+    {
+      "kind": "comprehension_list",
+      "path": "tests/native_programs/nodes/comprehension_list.json",
+      "sha256": "d7d91c5bfd211887d3a514208ee39bc6772a3a940d3614b68a10c8a6c811a745"
+    },
+    {
+      "kind": "comprehension_dict",
+      "path": "tests/native_programs/nodes/comprehension_dict.json",
+      "sha256": "a4fbdd9466a0454a1b16dda8b4e45586f1334649f94bbc3e66a9b8b462e1963b"
+    }
+  ],
+  "schema": "openbrowser-native-ir-nodes-v1"
+}

@@ -1,12 +1,7 @@
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING
-
-from cdp_use.cdp.accessibility.commands import GetFullAXTreeReturns
-from cdp_use.cdp.accessibility.types import AXNode
-from cdp_use.cdp.dom.types import Node
-from cdp_use.cdp.target import TargetID
+from typing import TYPE_CHECKING, Any
 
 from openbrowser.dom.enhanced_snapshot import (
 	REQUIRED_COMPUTED_STYLES,
@@ -26,7 +21,17 @@ from openbrowser.dom.views import (
 from openbrowser.observability import observe_debug
 
 if TYPE_CHECKING:
+	from cdp_use.cdp.accessibility.commands import GetFullAXTreeReturns
+	from cdp_use.cdp.accessibility.types import AXNode
+	from cdp_use.cdp.dom.types import Node
+	from cdp_use.cdp.target import TargetID
+
 	from openbrowser.browser.session import BrowserSession
+else:
+	GetFullAXTreeReturns = Any
+	AXNode = Any
+	Node = Any
+	TargetID = str
 
 # Note: iframe limits are now configurable via BrowserProfile.max_iframes and BrowserProfile.max_iframe_depth
 

@@ -127,9 +127,11 @@ Indices Work Only once. After page changes (click, navigation, DOM update), ALL 
 
 ### CSS selector fast path
 Use the CSS selector helpers when the page has a stable selector, such as an element id.
-Prefer indexed actions when the current browser state provides a valid index.
+Use CSS selector helpers when a stable selector exists; an element with `id="name"` is `#name`. When selectors are unknown but visible labels or text are stable, use `fill_by_label(label, text)` and `click_text(text)`; both avoid a state summary. Otherwise prefer indexed actions when the current browser state provides a valid index. Do not request browser state before every action. Use `get_browser_state_summary(cached=True)` for repeat reads on the same document. Complete a deterministic task in one code call when the selectors are known.
 
 ```python
+await fill_by_label('Full name', 'Alice Bench')
+await click_text('Next')
 await click_selector('#next')
 await fill_selector('#search', 'openbrowser')
 match_count = await wait_for_selector('.result', timeout=5)
@@ -142,7 +144,7 @@ detail_tab_id = await click_selector_and_wait_for_new_tab('#compare')
 await switch(tab_id=detail_tab_id)
 ```
 
-- `click_selector(selector, timeout=0.0)` clicks the first match through `evaluate()`. A zero timeout makes one lookup. A positive finite timeout waits for a match.
+- `click_selector(selector, timeout=0.0, visible_only=True)` clicks the first visible match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match.
 - `click_selector_and_wait_for_new_tab(selector, timeout=5.0)` clicks a visible `<a target="_blank">` with CDP mouse input and returns the full new page target ID. It does not switch tabs. Use `switch(tab_id=target_id)` to focus the new tab.
 - `fill_selector(selector, text, timeout=0.0)` sets a standard `<input>` or `<textarea>` with the native value setter. It dispatches bubbling `input` and `change` events. Use `input_text(index, text)` for rich editors or controls that need indexed interaction.
 - `wait_for_selector(selector, timeout=10.0)` returns the number of matches. Its timeout must be positive and finite.

@@ -63,7 +63,9 @@ The namespace is initialized with:
 - `crawl_site(url, max_pages=10, max_depth=2, format='markdown', selector=None, include=None, exclude=None, timeout_ms=None, concurrency=4)` - Follow same-origin links breadth first and return each page's content. No browser
 
 ### 1.2. CSS selector fast path
-- `click_selector(selector, timeout=0.0)` - Click the first CSS match through `evaluate()`. A zero timeout makes one lookup. A positive finite timeout waits for a match.
+- `click_text(text, exact=True, timeout=0.0, role=None)` - Click the first visible button, link, label, radio label, checkbox, option, or ARIA role whose text matches. It reads the DOM directly and avoids a state summary.
+- `fill_by_label(label, text, exact=True, timeout=0.0)` - Fill a visible standard input or textarea by its label, aria-label, placeholder, name, or id. It reads the DOM directly and avoids a state summary.
+- `click_selector(selector, timeout=0.0, visible_only=True)` - Click the first visible CSS match through `evaluate()`. Hidden, disabled, zero-size, and hidden-ancestor matches are skipped. Set `visible_only=False` to use the first DOM match. A zero timeout makes one lookup. A positive finite timeout waits for a match.
 - `click_selector_and_wait_for_new_tab(selector, timeout=5.0)` - Click a visible `<a target="_blank">` with CDP mouse input. Return its full page target ID after it opens. The helper does not switch tabs. Call `switch(tab_id=target_id)` to focus the new tab.
 - `fill_selector(selector, text, timeout=0.0)` - Set a standard `<input>` or `<textarea>` with the native value setter and dispatch bubbling `input` and `change` events. Use `input_text(index, text)` for rich editors and other controls.
 - `wait_for_selector(selector, timeout=10.0)` - Wait for a CSS match and return the number of matching elements. The timeout must be positive and finite.

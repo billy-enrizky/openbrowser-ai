@@ -11,8 +11,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-import anyio
-
 
 @dataclass(frozen=True)
 class _CleanupOutcome:
@@ -42,6 +40,8 @@ async def _drain_owned_completion(
 			caller_cancellation = error
 			if on_first_cancellation is not None:
 				on_first_cancellation()
+			import anyio
+
 			with anyio.CancelScope(shield=True):
 				while not completion.done():
 					try:

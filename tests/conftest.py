@@ -31,7 +31,9 @@ from mcp.server import Server as SDKServer
 # This allows consistent import paths across all test modules
 src_path = Path(__file__).parent.parent / "src"
 if str(src_path) not in sys.path:
-    sys.path.insert(0, str(src_path.parent))
+    # Put the package root on the path so a stale installed distribution cannot
+    # shadow the worktree under test.
+    sys.path.insert(0, str(src_path))
 
 from openbrowser.mcp import server as mcp_server_module  # noqa: E402
 

@@ -1,0 +1,222 @@
+{
+  "expressions": [
+    {
+      "expected_repr": "True",
+      "source": "not None"
+    },
+    {
+      "expected_repr": "True",
+      "source": "not False"
+    },
+    {
+      "expected_repr": "True",
+      "source": "not 0"
+    },
+    {
+      "expected_repr": "True",
+      "source": "not 0.0"
+    },
+    {
+      "expected_repr": "True",
+      "source": "not ''"
+    },
+    {
+      "expected_repr": "True",
+      "source": "not []"
+    },
+    {
+      "expected_repr": "True",
+      "source": "not {}"
+    },
+    {
+      "expected_repr": "True",
+      "source": "bool([0])"
+    },
+    {
+      "expected_repr": "True",
+      "source": "1 == 1.0"
+    },
+    {
+      "expected_repr": "True",
+      "source": "1 == True"
+    },
+    {
+      "expected_repr": "True",
+      "source": "0 == False"
+    },
+    {
+      "expected_repr": "True",
+      "source": "'a' in ['a', 'b']"
+    },
+    {
+      "expected_repr": "True",
+      "source": "'a' in {'a': 1}"
+    },
+    {
+      "expected_repr": "True",
+      "source": "'z' not in 'abc'"
+    },
+    {
+      "expected_repr": "1",
+      "source": "5 % 2"
+    },
+    {
+      "expected_repr": "'x7'",
+      "source": "'x%s' % 7"
+    },
+    {
+      "expected_repr": "'a-1'",
+      "source": "'%s-%s' % ('a', 1)"
+    },
+    {
+      "expected_repr": "0.5",
+      "source": "1 / 2"
+    },
+    {
+      "expected_repr": "2",
+      "source": "round(2.5)"
+    },
+    {
+      "expected_repr": "4",
+      "source": "round(3.5)"
+    },
+    {
+      "expected_repr": "2.67",
+      "source": "round(2.675, 2)"
+    },
+    {
+      "expected_repr": "'abc'",
+      "source": "'ABC'.lower()"
+    },
+    {
+      "expected_repr": "2",
+      "source": "{'a': 1}.get('b', 2)"
+    },
+    {
+      "expected_repr": "[('a', 1)]",
+      "source": "list({'a': 1}.items())"
+    },
+    {
+      "expected_repr": "None",
+      "source": "next((x for x in []), None)"
+    },
+    {
+      "expected_repr": "4",
+      "source": "next((x for x in [3, 4] if x > 3), None)"
+    },
+    {
+      "expected_repr": "[0, 2, 4]",
+      "source": "[i * 2 for i in range(3)]"
+    },
+    {
+      "expected_repr": "{'a': 1}",
+      "source": "{k: v for k, v in [('a', 1)]}"
+    },
+    {
+      "expected_repr": "2",
+      "source": "(1 if [] else 2)"
+    },
+    {
+      "expected_repr": "20",
+      "source": "[10, 20][1]"
+    },
+    {
+      "expected_repr": "1",
+      "source": "{'a': 1}['a']"
+    },
+    {
+      "expected_repr": "-3",
+      "source": "-3"
+    },
+    {
+      "expected_repr": "'x'",
+      "source": "0 or 'x'"
+    },
+    {
+      "expected_repr": "'y'",
+      "source": "1 and 'y'"
+    },
+    {
+      "expected_repr": "'1.0'",
+      "source": "str(1.0)"
+    },
+    {
+      "expected_repr": "'True'",
+      "source": "str(True)"
+    },
+    {
+      "expected_repr": "3",
+      "source": "len('abc')"
+    },
+    {
+      "expected_repr": "2",
+      "source": "len([1, 2])"
+    },
+    {
+      "expected_repr": "1",
+      "source": "len({'a': 1})"
+    },
+    {
+      "expected_repr": "[0, 1, 2]",
+      "source": "list(range(3))"
+    },
+    {
+      "expected_repr": "[2, 1]",
+      "source": "list(reversed([1, 2]))"
+    },
+    {
+      "expected_repr": "{'a': 1}",
+      "source": "dict([('a', 1)])"
+    }
+  ],
+  "programs": [
+    {
+      "expected_repr": "{'a': 1, 'b': 'x', 'c': 3}",
+      "name": "try_finally_order",
+      "result_name": "d",
+      "source": "d = {}\ntry:\n    d['a'] = 1\n    raise RuntimeError('x')\nexcept RuntimeError as e:\n    d['b'] = str(e)\nfinally:\n    d['c'] = 3\n"
+    },
+    {
+      "expected_repr": "'os'",
+      "name": "timeout_is_oserror",
+      "result_name": "r",
+      "source": "r = ''\ntry:\n    raise TimeoutError('t')\nexcept RuntimeError:\n    r = 'runtime'\nexcept OSError:\n    r = 'os'\n"
+    },
+    {
+      "expected_repr": "'exception'",
+      "name": "except_subclass",
+      "result_name": "r",
+      "source": "r = ''\ntry:\n    raise LookupError('l')\nexcept Exception:\n    r = 'exception'\n"
+    },
+    {
+      "expected_repr": "'v'",
+      "name": "bare_reraise",
+      "result_name": "r",
+      "source": "r = ''\ntry:\n    try:\n        raise ValueError('v')\n    except ValueError:\n        raise\nexcept ValueError as e:\n    r = str(e)\n"
+    },
+    {
+      "expected_repr": "{'a': 1, 'b': 2}",
+      "name": "tuple_for_target",
+      "result_name": "out",
+      "source": "out = {}\nfor k, v in {'a': 1, 'b': 2}.items():\n    out[k] = v\n"
+    },
+    {
+      "expected_repr": "[1, 3]",
+      "name": "while_break_continue",
+      "result_name": "out",
+      "source": "out = []\ni = 0\nwhile i < 5:\n    i = i + 1\n    if i == 2:\n        continue\n    if i == 4:\n        break\n    out = out + [i]\n"
+    },
+    {
+      "expected_repr": "{'a': 1.2, 'b': 2.5}",
+      "name": "dict_comprehension_tuple_target",
+      "result_name": "out",
+      "source": "out = {name: round(value, 1) for name, value in {'a': 1.25, 'b': 2.5}.items()}\n"
+    },
+    {
+      "expected_repr": "'missing'",
+      "name": "guard_truthiness",
+      "result_name": "r",
+      "source": "r = ''\noption = None\nif not option:\n    r = 'missing'\n"
+    }
+  ]
+}
