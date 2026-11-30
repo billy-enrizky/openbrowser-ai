@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
@@ -75,6 +76,7 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     program = receipt.get("action_program")
     program_sha = receipt.get("action_program_sha256")
     spec_sha = receipt.get("spec_sha256")
+    browser_identity = _validated_browser_identity(receipt.get("browser_identity"))
     if native:
         _require(fallback is None, "native receipt must not carry a fallback reason")
         _require(_hex64(spec_sha, "spec_sha256") == spec_sha, "native receipt needs the launch spec hash")
@@ -99,9 +101,29 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
         "action_program": program,
         "action_program_sha256": program_sha,
         "spec_sha256": spec_sha,
+        "browser_identity": browser_identity,
         "native_executed": native,
         "fallback_reason": fallback,
     }
+
+
+def _validated_browser_identity(value: Any) -> dict[str, Any] | None:
+    """Validate an optional per-invocation browser identity block."""
+    if value is None:
+        return None
+    _require(isinstance(value, Mapping), "browser_identity must be an object")
+    pid = value.get("pid")
+    _require(isinstance(pid, int) and not isinstance(pid, bool) and pid > 0, "browser_identity.pid must be positive")
+    start = value.get("start_time")
+    _require(
+        isinstance(start, (int, float)) and not isinstance(start, bool) and math.isfinite(start) and start > 0,
+        "browser_identity.start_time must be finite and positive",
+    )
+    executable = value.get("executable")
+    _require(isinstance(executable, str) and executable.strip() != "", "browser_identity.executable must be non-empty")
+    transport = value.get("transport")
+    _require(transport in ("pipe", "port"), "browser_identity.transport must be pipe or port")
+    return {"pid": pid, "start_time": float(start), "executable": executable, "transport": transport}
 
 
 def validate_invocation_receipts(
@@ -110,11 +132,14 @@ def validate_invocation_receipts(
     expected_templates: Mapping[str, str],
     expected_binary_sha256: str | None = None,
     expected_recognizer_version: str | None = None,
+    require_distinct_identities: bool = False,
 ) -> list[dict[str, Any]]:
     """Validate a multi-invocation cell sequence (for example auth login then reset-before read).
 
     The pin order defines the expected invocation order. Every phase must be native, carry the pinned template,
-    share one binary, and share one launch spec (the session is one engine with one spec).
+    share one binary, and share one launch spec (the session is one engine with one spec). With
+    ``require_distinct_identities`` every phase must carry a validated browser identity and no two phases may share
+    one identity, which is how a reset-before phase proves it ran on a fresh browser.
     """
     expected_roles = list(expected_templates.keys())
     _require(bool(expected_roles), "invocation pins are empty")
@@ -151,6 +176,14 @@ def validate_invocation_receipts(
         validated_phases.append({"role": role, **validated})
     _require(len(binary_hashes) == 1, "invocations span multiple binary hashes")
     _require(len(spec_hashes) == 1, "invocations span multiple launch specs")
+    if require_distinct_identities:
+        identities = []
+        for phase in validated_phases:
+            identity = phase.get("browser_identity")
+            _require(isinstance(identity, Mapping), f"invocation {phase['role']} has no browser identity")
+            identity = cast("Mapping[str, Any]", identity)
+            identities.append((identity["pid"], identity["start_time"]))
+        _require(len(set(identities)) == len(identities), "invocations must run on distinct browser identities")
     return validated_phases
 
 

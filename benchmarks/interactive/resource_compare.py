@@ -2171,6 +2171,7 @@ def apply_native_gate(
                     expected_templates=invocation_pins,
                     expected_binary_sha256=expected_binary_sha256,
                     expected_recognizer_version=expected_recognizer_version,
+                    require_distinct_identities=True,
                 )
                 record["native_invocation_phases"] = phases
             spec_file = record.get("native_spec_file")
