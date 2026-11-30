@@ -92,6 +92,10 @@ fn main() {
         run_recognize(&arguments[2]);
         return;
     }
+    if arguments.len() == 3 && arguments[1] == "__spec-check" {
+        run_spec_check(&arguments[2]);
+        return;
+    }
     match classify(&arguments) {
         Mode::Delegate => delegate_or_exit(&arguments),
         Mode::Fast(code) => {
@@ -160,6 +164,21 @@ fn main() {
             Ok(output) => println!("{output}"),
             Err(failure) => print_failure(&failure),
         },
+    }
+}
+
+fn run_spec_check(path: &OsStr) {
+    match openbrowser_native_client::actions::LaunchSpec::load(Path::new(path)) {
+        Ok(spec) => {
+            println!(
+                "{}",
+                serde_json::json!({"ok": true, "spec_sha256": spec.spec_sha256})
+            );
+        }
+        Err(reason) => {
+            println!("{}", serde_json::json!({"ok": false, "reason": reason}));
+            std::process::exit(1);
+        }
     }
 }
 
