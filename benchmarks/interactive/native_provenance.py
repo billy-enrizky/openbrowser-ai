@@ -96,6 +96,7 @@ def assert_rows_native(
     declared_native: bool,
     expected_binary_sha256: str | None = None,
     expected_program_sha256: str | None = None,
+    expected_program_template_sha256: str | None = None,
     expected_spec_sha256: str | None = None,
 ) -> None:
     """Fail closed if a native-claimed lane contains a row without native proof.
@@ -112,6 +113,8 @@ def assert_rows_native(
         _hex64(expected_binary_sha256, "expected_binary_sha256")
     if expected_program_sha256 is not None:
         _hex64(expected_program_sha256, "expected_program_sha256")
+    if expected_program_template_sha256 is not None:
+        _hex64(expected_program_template_sha256, "expected_program_template_sha256")
     if expected_spec_sha256 is not None:
         _hex64(expected_spec_sha256, "expected_spec_sha256")
     for index, row in enumerate(rows):
@@ -129,11 +132,39 @@ def assert_rows_native(
                 validated["action_program_sha256"] == expected_program_sha256,
                 f"row {index} action program hash does not match the recognized program",
             )
+        if expected_program_template_sha256 is not None:
+            _require(
+                canonical_program_template_sha256(validated["action_program"]) == expected_program_template_sha256,
+                f"row {index} action program template hash does not match the pre-registered program",
+            )
         if expected_spec_sha256 is not None:
             _require(
                 validated["spec_sha256"] == expected_spec_sha256,
                 f"row {index} launch spec hash does not match the emitted spec",
             )
+
+
+LOCAL_ORIGIN = re.compile(r"http://127\.0\.0\.1:\d{1,5}")
+
+
+def program_template(program: Any) -> Any:
+    """Return the action program with the ephemeral fixture origin normalized.
+
+    The adapter embeds the fixture's random port in the navigate URL, so the raw program hash changes per sample.
+    The template replaces only the loopback origin; every other op, key, literal, and ordering stays exact.
+    """
+    if isinstance(program, Mapping):
+        return {key: program_template(value) for key, value in program.items()}
+    if isinstance(program, list):
+        return [program_template(value) for value in program]
+    if isinstance(program, str):
+        return LOCAL_ORIGIN.sub("http://127.0.0.1:<fixture>", program)
+    return program
+
+
+def canonical_program_template_sha256(program: Mapping[str, Any] | list[Any]) -> str:
+    """Canonical digest of the program with the fixture origin normalized."""
+    return canonical_program_sha256(program_template(program))
 
 
 def canonical_program_sha256(program: Mapping[str, Any] | list[Any]) -> str:

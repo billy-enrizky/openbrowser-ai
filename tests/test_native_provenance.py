@@ -120,6 +120,7 @@ def test_rows_gate_noop_when_not_declared_native():
 def test_receipt_from_reported_present():
     reported = {"selected": "Project Atlas", "_native_runtime": native_receipt()}
     provenance = provenance_from_reported(reported, declared_native=True)
+    assert provenance is not None
     assert provenance["native_executed"] is True
 
 
@@ -178,3 +179,49 @@ def test_receipt_sha256_canonical():
     from benchmarks.interactive.native_provenance import receipt_sha256
 
     assert receipt_sha256(native_receipt()) == receipt_sha256(dict(reversed(list(native_receipt().items()))))
+
+
+def test_program_template_normalizes_only_the_fixture_origin():
+    from benchmarks.interactive.native_provenance import (
+        canonical_program_template_sha256,
+        program_template,
+    )
+
+    first = [{"op": "navigate", "url": "http://127.0.0.1:1111/download"}, {"op": "click", "selector": "#x"}]
+    second = [{"op": "navigate", "url": "http://127.0.0.1:2222/download"}, {"op": "click", "selector": "#x"}]
+    other = [{"op": "navigate", "url": "http://127.0.0.1:2222/elsewhere"}, {"op": "click", "selector": "#x"}]
+    assert program_template(first)[0]["url"] == "http://127.0.0.1:<fixture>/download"
+    assert canonical_program_template_sha256(first) == canonical_program_template_sha256(second)
+    assert canonical_program_template_sha256(first) != canonical_program_template_sha256(other)
+
+
+def test_rows_gate_rejects_a_different_template_program():
+    from benchmarks.interactive.native_provenance import (
+        canonical_program_sha256,
+        canonical_program_template_sha256,
+    )
+
+    receipt = native_receipt()
+    receipt["action_program"] = [{"op": "navigate", "url": "http://127.0.0.1:1/other"}]
+    receipt["action_program_sha256"] = canonical_program_sha256(receipt["action_program"])
+    row = attach_receipt({"arm": "openbrowser-fast"}, receipt, declared_native=True)
+    pin = canonical_program_template_sha256([{"op": "navigate", "url": "http://127.0.0.1:9/download"}])
+    with pytest.raises(NativeProvenanceError, match="template"):
+        assert_rows_native([row], declared_native=True, expected_program_template_sha256=pin)
+
+
+def test_rows_gate_accepts_a_matching_template_with_different_ports():
+    from benchmarks.interactive.native_provenance import (
+        canonical_program_sha256,
+        canonical_program_template_sha256,
+    )
+
+    programs = [[{"op": "navigate", "url": f"http://127.0.0.1:{port}/download"}] for port in (1111, 2222)]
+    rows = []
+    for index, program in enumerate(programs):
+        receipt = native_receipt()
+        receipt["action_program"] = program
+        receipt["action_program_sha256"] = canonical_program_sha256(program)
+        rows.append(attach_receipt({"arm": "openbrowser-fast", "sample": index}, receipt, declared_native=True))
+    pin = canonical_program_template_sha256(programs[0])
+    assert_rows_native(rows, declared_native=True, expected_program_template_sha256=pin)

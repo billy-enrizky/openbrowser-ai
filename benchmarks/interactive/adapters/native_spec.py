@@ -52,6 +52,12 @@ def emit_native_spec(ctx, *, env: dict[str, str] | None = None) -> dict[str, Any
         if name in child_env:
             os.environ[name] = child_env[name]
     os.environ["OPENBROWSER_CONFIG_DIR"] = str(ctx.config)
+    import openbrowser.config as product_config
+
+    # The harness process is reused across samples; the product's cached env-config and legacy config
+    # objects must be rebuilt so the current sample's config dir is the one that resolves.
+    product_config.CONFIG._env_config = None
+    product_config.CONFIG._old_config = None
     from openbrowser.daemon.server import DaemonServer
 
     server = DaemonServer(defer_config_load=False)
@@ -59,7 +65,20 @@ def emit_native_spec(ctx, *, env: dict[str, str] | None = None) -> dict[str, Any
     argv = list(profile.get_args())
     executable = str(profile.executable_path or "")
     if not executable:
-        raise NativeSpecError("profile resolution produced no executable_path")
+        from openbrowser.config import CONFIG
+
+        config_path = CONFIG._get_config_path()
+        detail = f"config_path={config_path} exists={config_path.is_file()}"
+        if config_path.is_file():
+            import json as _json
+
+            try:
+                payload = _json.loads(config_path.read_text())
+                bench = (payload.get("browser_profile") or {}).get("bench") or {}
+                detail += f" executable_path={bench.get('executable_path')!r} channel={bench.get('channel')!r}"
+            except ValueError:
+                detail += " config_json=invalid"
+        raise NativeSpecError(f"profile resolution produced no executable_path ({detail})")
     profile_dir = Path(str(profile.user_data_dir))
     if not profile_dir.is_absolute():
         raise NativeSpecError("resolved profile_dir is not absolute")
