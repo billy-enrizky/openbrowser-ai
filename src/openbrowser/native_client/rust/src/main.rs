@@ -1,5 +1,7 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 
+use openbrowser_native_client::actions::{binary_sha256, marker_path, LaunchSpec};
+use openbrowser_native_client::recognize;
 use serde_json::{json, Value};
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -82,17 +84,35 @@ impl Failure {
 
 fn main() {
     let arguments: Vec<OsString> = env::args_os().collect();
+    if arguments.len() == 2 && arguments[1] == "__native-serve" {
+        run_native_service();
+        return;
+    }
+    if arguments.len() == 3 && arguments[1] == "__recognize" {
+        run_recognize(&arguments[2]);
+        return;
+    }
     match classify(&arguments) {
         Mode::Delegate => delegate_or_exit(&arguments),
-        Mode::Fast(code) => match run_fast_request(&encode_request(&code, false), &arguments, true) {
-            Ok(output) => {
-                if !output.is_empty() {
-                    println!("{output}");
-                }
+        Mode::Fast(code) => {
+            match try_native(&code, false) {
+                Dispatch::NotAttempted => {}
+                Dispatch::Handled | Dispatch::Failed => return,
             }
-            Err(failure) => print_failure(&failure),
-        },
+            match run_fast_request(&encode_request(&code, false), &arguments, true) {
+                Ok(output) => {
+                    if !output.is_empty() {
+                        println!("{output}");
+                    }
+                }
+                Err(failure) => print_failure(&failure),
+            }
+        }
         Mode::FastResetThenExecute(code) => {
+            match try_native(&code, true) {
+                Dispatch::NotAttempted => {}
+                Dispatch::Handled | Dispatch::Failed => return,
+            }
             match run_fast_request(&encode_request(&code, true), &arguments, true) {
                 Ok(output) => {
                     if !output.is_empty() {
@@ -143,6 +163,46 @@ fn main() {
     }
 }
 
+fn run_recognize(path: &OsStr) {
+    let code = match fs::read_to_string(Path::new(path)) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("read program: {error}");
+            std::process::exit(2);
+        }
+    };
+    match openbrowser_native_client::recognize::recognize(&code) {
+        Ok(program) => {
+            let value = serde_json::json!({
+                "ok": true,
+                "actions": serde_json::to_value(&program.actions).unwrap_or(Value::Null),
+            });
+            println!("{value}");
+        }
+        Err(reason) => {
+            let value = serde_json::json!({"ok": false, "reason": reason});
+            println!("{value}");
+        }
+    }
+}
+
+fn run_native_service() {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("native service runtime: {error}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(error) = runtime.block_on(openbrowser_native_client::service::run()) {
+        eprintln!("native service: {error}");
+        std::process::exit(1);
+    }
+}
+
 enum Mode {
     Fast(String),
     FastResetThenExecute(String),
@@ -188,6 +248,301 @@ fn classify(arguments: &[OsString]) -> Mode {
         _ => return Mode::Delegate,
     };
     Mode::Fast(code.to_string())
+}
+
+#[cfg(unix)]
+fn env_truthy(name: &str) -> bool {
+    match env::var(name) {
+        Ok(value) => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => false,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Dispatch {
+    NotAttempted,
+    Handled,
+    #[allow(dead_code)]
+    Failed,
+}
+
+fn native_failure(code: &str, detail: &str, hint: &str) -> ! {
+    print_failure(&Failure {
+        code: code.to_string(),
+        output: String::new(),
+        detail: detail.to_string(),
+        hint: hint.to_string(),
+    })
+}
+
+/// Three-state dispatch. NotAttempted continues on the existing Python path;
+/// Handled printed the response; Failed exited. Once a native service is
+/// selected, every later error is a native failure, never a Python replay.
+#[cfg(unix)]
+fn try_native(code: &str, reset_before: bool) -> Dispatch {
+    let socket = match socket_path() {
+        Ok(socket) => socket,
+        Err(()) => return Dispatch::NotAttempted,
+    };
+    let marker = marker_path(&socket);
+    let activated = !env_truthy("OPENBROWSER_NATIVE_DISABLE")
+        && env::var_os("OPENBROWSER_NATIVE_SPEC").is_some();
+    let spec = if activated {
+        let spec_path = PathBuf::from(env::var_os("OPENBROWSER_NATIVE_SPEC").unwrap());
+        let spec_path = spec_path.canonicalize().unwrap_or(spec_path);
+        match LaunchSpec::load(&spec_path) {
+            Ok(spec) => Some((spec_path, spec)),
+            Err(error) => {
+                if native_owner_alive(&marker, None) {
+                    native_failure(
+                        "native_deactivated",
+                        &format!(
+                            "activation is unavailable while a native service is live: {error}"
+                        ),
+                        "Run `openbrowser-ai daemon stop` to leave the native session, then retry.",
+                    );
+                }
+                return Dispatch::NotAttempted;
+            }
+        }
+    } else {
+        if native_owner_alive(&marker, None) {
+            native_failure(
+                "native_deactivated",
+                "OPENBROWSER_NATIVE_SPEC is unset or disabled while a native service is live",
+                "Run `openbrowser-ai daemon stop` to leave the native session, then retry.",
+            );
+        }
+        return Dispatch::NotAttempted;
+    };
+    let (spec_path, spec) = spec.unwrap();
+
+    let program = match recognize::recognize(code) {
+        Ok(program) => program,
+        Err(reason) => {
+            if native_owner_alive(&marker, Some(&spec)) || native_identity(&socket, &marker, &spec)
+            {
+                native_failure(
+                    "native_unsupported",
+                    &reason,
+                    "Run `openbrowser-ai daemon stop` and retry to use the Python runtime.",
+                );
+            }
+            return Dispatch::NotAttempted;
+        }
+    };
+    let _ = program;
+
+    let live = native_identity(&socket, &marker, &spec);
+    if !live {
+        if connect(&socket, 0.2).is_ok() {
+            // A Python daemon owns this session; keep the session Python.
+            return Dispatch::NotAttempted;
+        }
+        if native_owner_alive(&marker, Some(&spec)) {
+            native_failure(
+                "native_service_unreachable",
+                "a native service owns this session but its socket is not reachable",
+                "Run `openbrowser-ai daemon force-stop` and retry.",
+            );
+        }
+        if let Err(error) = spawn_native_service(&spec_path, &spec.config_dir) {
+            native_failure(
+                "native_service_failed",
+                &error,
+                "Check the launch spec and socket path length.",
+            );
+        }
+        if let Err(error) = wait_for_service(&socket, &marker, &spec) {
+            native_failure(
+                "native_service_failed",
+                &error,
+                "Check the launch spec and socket path length.",
+            );
+        }
+    }
+    let request = encode_request(code, reset_before);
+    match send_request_direct(&socket, &request) {
+        Ok(output) => {
+            if !output.is_empty() {
+                println!("{output}");
+            }
+            Dispatch::Handled
+        }
+        Err(failure) => {
+            print_failure(&failure);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn try_native(_code: &str, _reset_before: bool) -> Dispatch {
+    Dispatch::NotAttempted
+}
+
+#[cfg(unix)]
+fn read_marker(marker: &Path) -> Option<Value> {
+    let text = fs::read_to_string(marker).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// True when the marker's pid is alive with the recorded start time.
+#[cfg(unix)]
+fn native_owner_alive(marker: &Path, spec: Option<&LaunchSpec>) -> bool {
+    let Some(value) = read_marker(marker) else {
+        return false;
+    };
+    if value.get("schema").and_then(|item| item.as_str())
+        != Some(openbrowser_native_client::actions::MARKER_SCHEMA)
+    {
+        return false;
+    }
+    if let Some(spec) = spec {
+        if value.get("spec_sha256").and_then(|item| item.as_str())
+            != Some(spec.spec_sha256.as_str())
+        {
+            return false;
+        }
+    }
+    let pid = value.get("pid").and_then(|item| item.as_i64()).unwrap_or(0);
+    if pid <= 0 || pid > i32::MAX as i64 {
+        return false;
+    }
+    let recorded = value.get("owner_start_time").and_then(|item| item.as_f64());
+    match recorded.zip(openbrowser_native_client::actions::process_start_time(
+        pid as i32,
+    )) {
+        Some((left, right)) => (left - right).abs() < 1e-6,
+        None => false,
+    }
+}
+
+/// Prove the socket belongs to the live native service: pid, nonce, binary and
+/// spec must all match. A different responder means a Python session.
+#[cfg(unix)]
+fn native_identity(socket: &Path, marker: &Path, spec: &LaunchSpec) -> bool {
+    let Some(value) = read_marker(marker) else {
+        return false;
+    };
+    let pid = value.get("pid").and_then(|item| item.as_i64()).unwrap_or(0);
+    let nonce = value
+        .get("nonce")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    if pid <= 0 || nonce.is_empty() {
+        return false;
+    }
+    let request = "{\"id\":0,\"action\":\"identity\"}\n".to_string();
+    let Ok(mut stream) = connect(socket, 0.2) else {
+        return false;
+    };
+    let duration = Duration::from_millis(500);
+    if stream.set_write_timeout(Some(duration)).is_err() {
+        return false;
+    }
+    if write_request(&mut stream, request.as_bytes(), duration, 0.5).is_err() {
+        return false;
+    }
+    let Ok(raw) = read_frame(&mut stream, 0.5, MAX_RESPONSE_BYTES) else {
+        return false;
+    };
+    let Ok(response) = serde_json::from_slice::<Value>(&raw) else {
+        return false;
+    };
+    if response.get("success").and_then(|item| item.as_bool()) != Some(true) {
+        return false;
+    }
+    let output = response
+        .get("output")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let Ok(identity) = serde_json::from_str::<Value>(output) else {
+        return false;
+    };
+    identity.get("pid").and_then(|item| item.as_i64()) == Some(pid)
+        && identity.get("nonce").and_then(|item| item.as_str()) == Some(nonce)
+        && identity.get("binary_sha256").and_then(|item| item.as_str())
+            == Some(binary_sha256().as_str())
+        && identity.get("spec_sha256").and_then(|item| item.as_str())
+            == Some(spec.spec_sha256.as_str())
+}
+
+#[cfg(unix)]
+fn spawn_native_service(spec_path: &Path, config_dir: &str) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+
+    let executable = env::current_exe().map_err(|error| format!("native service path: {error}"))?;
+    let log_path = Path::new(config_dir).join("native-service.log");
+    let log = fs::File::create(&log_path).map_err(|error| format!("service log: {error}"))?;
+    let log_err = log
+        .try_clone()
+        .map_err(|error| format!("service log clone: {error}"))?;
+    let mut command = Command::new(executable);
+    command
+        .arg("__native-serve")
+        .env("OPENBROWSER_NATIVE_SPEC", spec_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err));
+    unsafe {
+        command.pre_exec(|| {
+            if setsid() < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("spawn native service: {error}"))
+}
+
+#[cfg(unix)]
+fn wait_for_service(socket: &Path, marker: &Path, spec: &LaunchSpec) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if native_identity(socket, marker, spec) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let log = fs::read_to_string(Path::new(&spec.config_dir).join("native-service.log"))
+        .unwrap_or_default();
+    Err(format!(
+        "native service did not start: {}",
+        log.trim().chars().take(600).collect::<String>()
+    ))
+}
+
+#[cfg(unix)]
+fn send_request_direct(socket: &Path, request: &[u8]) -> Result<String, Failure> {
+    let connect_timeout =
+        match parse_timeout("OPENBROWSER_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT) {
+            TimeoutSpec::Value(value) => value,
+            TimeoutSpec::Delegate => DEFAULT_CONNECT_TIMEOUT,
+        };
+    let read_timeout = match parse_timeout("OPENBROWSER_READ_TIMEOUT", DEFAULT_READ_TIMEOUT) {
+        TimeoutSpec::Value(value) => value,
+        TimeoutSpec::Delegate => DEFAULT_READ_TIMEOUT,
+    };
+    let connect_duration = duration_from_seconds(connect_timeout)
+        .ok_or_else(|| Failure::invalid("invalid connect timeout"))?;
+    let mut stream = connect(socket, connect_timeout).map_err(|_| Failure {
+        code: "native_service_unavailable".to_string(),
+        output: String::new(),
+        detail: "the native service socket is not reachable".to_string(),
+        hint: "Retry, or run `openbrowser-ai daemon stop`.".to_string(),
+    })?;
+    stream
+        .set_write_timeout(Some(connect_duration))
+        .map_err(|error| Failure::connection_lost(format!("Daemon connection lost: {error}")))?;
+    write_request(&mut stream, request, connect_duration, read_timeout)?;
+    let raw = read_frame(&mut stream, read_timeout, MAX_RESPONSE_BYTES)?;
+    parse_response(&raw)
 }
 
 fn print_failure(failure: &Failure) -> ! {
