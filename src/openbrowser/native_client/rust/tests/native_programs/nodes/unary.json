@@ -1,0 +1,1 @@
+{"kind":"unary","op":"not","operand":{"kind":"const","value":true}}
