@@ -12,9 +12,10 @@ fn fixtures() -> PathBuf {
 #[test]
 fn program_fixture_hashes_match_the_manifest() {
     let root = fixtures();
-    let manifest: Value =
-        serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).expect("manifest"))
-            .expect("parse manifest");
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("manifest.json")).expect("manifest"),
+    )
+    .expect("parse manifest");
     let entries = manifest["entries"].as_array().expect("entries");
     assert_eq!(entries.len(), 18);
     let mut per_program: HashMap<String, HashSet<String>> = HashMap::new();
@@ -22,10 +23,21 @@ fn program_fixture_hashes_match_the_manifest() {
         let relative = entry["path"].as_str().expect("path");
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);
         let source = std::fs::read_to_string(&path).expect("fixture");
-        let program = recognize_program(&source).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        assert_eq!(program.sha256, entry["raw_sha256"].as_str().unwrap(), "{}", path.display());
+        let program = recognize_program(&source)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(
+            program.sha256,
+            entry["raw_sha256"].as_str().unwrap(),
+            "{}",
+            path.display()
+        );
         let template = program_template_sha256(&program.ir);
-        assert_eq!(template, entry["template_sha256"].as_str().unwrap(), "{}", path.display());
+        assert_eq!(
+            template,
+            entry["template_sha256"].as_str().unwrap(),
+            "{}",
+            path.display()
+        );
         per_program
             .entry(entry["program"].as_str().unwrap().to_string())
             .or_default()

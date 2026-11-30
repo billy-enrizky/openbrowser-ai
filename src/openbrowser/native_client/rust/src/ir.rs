@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::canonical::canonical_sha256;
 
-pub const RECOGNIZER_VERSION: &str = "native-program-v1";
+pub const RECOGNIZER_VERSION: &str = "native-program-v2";
 
 #[derive(Debug)]
 pub struct NativeProgram {
@@ -395,9 +395,9 @@ fn handler_parts(handler: &ast::ExceptHandlerExceptHandler) -> Result<(Value, Va
 
 fn serialize_target(target: &Expr) -> Result<Value, String> {
     match target {
-        Expr::Name(node) => Ok(json!({"kind": "name", "name": node.id.as_str()})),
+        Expr::Name(node) => Ok(json!({"kind": "name_target", "name": node.id.as_str()})),
         Expr::Subscript(node) => Ok(json!({
-            "kind": "subscript",
+            "kind": "subscript_target",
             "base": serialize_expr(&node.value)?,
             "index": serialize_expr(&node.slice)?,
         })),
@@ -406,7 +406,7 @@ fn serialize_target(target: &Expr) -> Result<Value, String> {
             for element in &node.elts {
                 items.push(serialize_target(element)?);
             }
-            Ok(json!({"kind": "tuple", "items": items}))
+            Ok(json!({"kind": "tuple_target", "items": items}))
         }
         Expr::Starred(_) => Err("starred assignment targets are unsupported".to_string()),
         other => Err(format!(
@@ -530,16 +530,19 @@ fn serialize_expr(expression: &Expr) -> Result<Value, String> {
         })),
         Expr::ListComp(node) => Ok(json!({
             "kind": "comprehension",
+            "form": "list",
             "elt": serialize_expr(&node.elt)?,
             "generators": serialize_generators(&node.generators)?,
         })),
         Expr::GeneratorExp(node) => Ok(json!({
             "kind": "comprehension",
+            "form": "generator",
             "elt": serialize_expr(&node.elt)?,
             "generators": serialize_generators(&node.generators)?,
         })),
         Expr::DictComp(node) => Ok(json!({
             "kind": "comprehension",
+            "form": "dict",
             "key": serialize_expr(&node.key)?,
             "value": serialize_expr(&node.value)?,
             "generators": serialize_generators(&node.generators)?,
