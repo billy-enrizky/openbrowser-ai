@@ -570,6 +570,7 @@ pub struct Browser {
     pid: Option<u32>,
     start_time: Option<f64>,
     executable_sha256: String,
+    sessions: std::sync::Mutex<HashMap<String, String>>,
 }
 
 impl Browser {
@@ -741,6 +742,8 @@ impl Browser {
             events,
         };
         let (target_id, session) = attach_page(&cdp).await?;
+        let mut sessions = HashMap::new();
+        sessions.insert(target_id.clone(), session.clone());
         let pid = child.id();
         let start_time = pid.and_then(|pid| process_start_time(pid as i32));
         let browser = Browser {
@@ -759,6 +762,7 @@ impl Browser {
             pid,
             start_time,
             executable_sha256,
+            sessions: std::sync::Mutex::new(sessions),
         };
         if let Some(storage_state) = &spec.storage_state {
             apply_storage_state(&browser.cdp, storage_state).await;
@@ -1606,6 +1610,38 @@ impl Browser {
             )
             .await
             .map_err(runtime_error)?;
+        let cached = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(target_id)
+            .cloned();
+        let session = match cached {
+            Some(session) => {
+                let probe = self.cdp.evaluate(&session, "1 + 1").await;
+                match probe {
+                    Ok(value) if value.as_i64() == Some(2) => session,
+                    _ => {
+                        self.sessions
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .remove(target_id);
+                        self.attach_target_session(target_id).await?
+                    }
+                }
+            }
+            None => self.attach_target_session(target_id).await?,
+        };
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(target_id.to_string(), session.clone());
+        self.session = session;
+        self.target_id = target_id.to_string();
+        Ok(())
+    }
+
+    async fn attach_target_session(&self, target_id: &str) -> Result<String, PyException> {
         let attached = self
             .cdp
             .send(
@@ -1624,23 +1660,7 @@ impl Browser {
             .send("Runtime.enable", json!({}), Some(&session))
             .await
             .map_err(runtime_error)?;
-        let probe = self
-            .cdp
-            .evaluate(&session, "1 + 1")
-            .await
-            .map_err(|error| PyException {
-                class: "RuntimeError",
-                message: format!("Target {target_id} is unresponsive: {error}"),
-            })?;
-        if probe.as_i64() != Some(2) {
-            return Err(PyException {
-                class: "RuntimeError",
-                message: format!("Target {target_id} failed the focus responsiveness probe"),
-            });
-        }
-        self.session = session;
-        self.target_id = target_id.to_string();
-        Ok(())
+        Ok(session)
     }
 
     pub async fn helper_get_tabs(&self) -> Result<PyValue, PyException> {
@@ -1747,6 +1767,7 @@ impl Browser {
     ) -> Result<PyValue, PyException> {
         let timeout = Duration::from_millis(timeout_ms.max(1));
         let deadline = Instant::now() + timeout;
+        native_debug(format!("popup step begin timeout_ms={timeout_ms}"));
         let params = json!({"selector": selector});
         let script = format!("{POPUP_SCRIPT}({params})");
         let value = self
@@ -1757,6 +1778,12 @@ impl Browser {
                 class: "EvaluateError",
                 message: error,
             })?;
+        native_debug(format!(
+            "popup script done remaining_ms={}",
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+        ));
         let (x, y) = match value.get("status").and_then(|item| item.as_str()) {
             Some("special") => (
                 value
@@ -1835,6 +1862,23 @@ impl Browser {
                 "The focused page is not present in the browser target list".to_string(),
             ));
         }
+        native_debug(format!(
+            "popup previous done remaining_ms={}",
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+        ));
+        // Pointer input acks can be throttled to the next BeginFrame when the
+        // tab is backgrounded; make the agent's page the active target first.
+        let _ = self
+            .cdp
+            .send(
+                "Target.activateTarget",
+                json!({"targetId": self.target_id}),
+                None,
+            )
+            .await;
+        let moved_started = Instant::now();
         self.cdp
             .send(
                 "Input.dispatchMouseEvent",
@@ -1843,6 +1887,11 @@ impl Browser {
             )
             .await
             .map_err(runtime_error)?;
+        native_debug(format!(
+            "popup mouseMoved took {:?}",
+            moved_started.elapsed()
+        ));
+        let pressed_started = Instant::now();
         self.cdp
             .send(
                 "Input.dispatchMouseEvent",
@@ -1851,6 +1900,11 @@ impl Browser {
             )
             .await
             .map_err(runtime_error)?;
+        native_debug(format!(
+            "popup mousePressed took {:?}",
+            pressed_started.elapsed()
+        ));
+        let released_started = Instant::now();
         self.cdp
             .send(
                 "Input.dispatchMouseEvent",
@@ -1859,6 +1913,16 @@ impl Browser {
             )
             .await
             .map_err(runtime_error)?;
+        native_debug(format!(
+            "popup mouseReleased took {:?}",
+            released_started.elapsed()
+        ));
+        native_debug(format!(
+            "popup mouse done remaining_ms={}",
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+        ));
         let new_target = loop {
             let pages = self.page_targets().await.map_err(|error| {
                 runtime_error(format!(
@@ -1925,6 +1989,7 @@ impl Browser {
             tokio::time::sleep(Duration::from_millis(2)).await;
         };
         if expects_navigation {
+            let attach_started = Instant::now();
             let attached = self
                 .cdp
                 .send(
@@ -1933,12 +1998,41 @@ impl Browser {
                     None,
                 )
                 .await;
+            native_debug(format!(
+                "popup attach took {:?} ok={}",
+                attach_started.elapsed(),
+                attached.is_ok()
+            ));
             if let Ok(attached) = attached {
                 if let Some(session) = attached.get("sessionId").and_then(|item| item.as_str()) {
-                    let _ = self
+                    self.sessions
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .insert(new_target.clone(), session.to_string());
+                    // The popup renderer can wait for a debugger when it has an
+                    // opener; Runtime must be enabled before the resume command
+                    // or the page stays on about:blank until the deadline.
+                    let enable_started = Instant::now();
+                    let enable = self
+                        .cdp
+                        .send("Runtime.enable", json!({}), Some(session))
+                        .await;
+                    native_debug(format!(
+                        "popup enable took {:?} ok={}",
+                        enable_started.elapsed(),
+                        enable.is_ok()
+                    ));
+                    let resume_started = Instant::now();
+                    let resumed = self
                         .cdp
                         .send("Runtime.runIfWaitingForDebugger", json!({}), Some(session))
                         .await;
+                    native_debug(format!(
+                        "popup resume took {:?} ok={}",
+                        resume_started.elapsed(),
+                        resumed.is_ok()
+                    ));
+                    let mut last_probe_log = Instant::now();
                     while Instant::now() < deadline {
                         let probe = self
                             .cdp
@@ -1947,6 +2041,12 @@ impl Browser {
                                 "({url: location.href || \"\", state: document.readyState || \"\"})",
                             )
                             .await;
+                        if std::env::var_os("OPENBROWSER_NATIVE_DEBUG").is_some()
+                            && last_probe_log.elapsed() > std::time::Duration::from_millis(300)
+                        {
+                            last_probe_log = Instant::now();
+                            native_debug(format!("popup probe={probe:?}"));
+                        }
                         if let Ok(value) = probe {
                             let url = value
                                 .get("url")
