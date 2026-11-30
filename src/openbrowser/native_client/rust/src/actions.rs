@@ -1166,22 +1166,28 @@ async fn click_selector(
     Ok(())
 }
 
+/// Escape key payloads for the page session.
+///
+/// `nativeVirtualKeyCode` must stay out of the payload: on macOS Chrome maps it through the native
+/// keycode table, and the value 27 matches a menu key equivalent that opens chrome://settings/help
+/// in a new tab. That WebUI load is a first-touch cost of roughly 60-180 ms of renderer CPU that
+/// lands on whatever task runs after the key press. The Python product helper dispatches only
+/// `key`, `code`, and `windowsVirtualKeyCode`, which keeps the key inside the renderer.
+fn escape_key_events() -> [Value; 2] {
+    [
+        json!({"type":"keyDown","key":"Escape","code":"Escape","windowsVirtualKeyCode":27}),
+        json!({"type":"keyUp","key":"Escape","code":"Escape","windowsVirtualKeyCode":27}),
+    ]
+}
+
 async fn send_keys(cdp: &Cdp, session: &str, keys: &str) -> Result<(), String> {
     if keys != "Escape" && keys != "Esc" {
         return Err(format!("unsupported key: {keys}"));
     }
-    cdp.send(
-        "Input.dispatchKeyEvent",
-        json!({"type":"keyDown","key":"Escape","code":"Escape","windowsVirtualKeyCode":27,"nativeVirtualKeyCode":27}),
-        Some(session),
-    )
-    .await?;
-    cdp.send(
-        "Input.dispatchKeyEvent",
-        json!({"type":"keyUp","key":"Escape","code":"Escape","windowsVirtualKeyCode":27,"nativeVirtualKeyCode":27}),
-        Some(session),
-    )
-    .await?;
+    for event in escape_key_events() {
+        cdp.send("Input.dispatchKeyEvent", event, Some(session))
+            .await?;
+    }
     Ok(())
 }
 
@@ -2542,6 +2548,21 @@ fn executable_sha256(path: &str, config_dir: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_key_events_omit_the_native_virtual_key_code() {
+        let [down, up] = escape_key_events();
+        for (event, expected_type) in [(&down, "keyDown"), (&up, "keyUp")] {
+            assert_eq!(event["type"], expected_type);
+            assert_eq!(event["key"], "Escape");
+            assert_eq!(event["code"], "Escape");
+            assert_eq!(event["windowsVirtualKeyCode"], 27);
+            assert!(
+                event.get("nativeVirtualKeyCode").is_none(),
+                "nativeVirtualKeyCode 27 opens chrome://settings/help on macOS"
+            );
+        }
+    }
 
     #[test]
     fn argv_template_is_stable_and_raw_is_not() {
