@@ -94,9 +94,15 @@ def _absolute_binary(value: object) -> Path:
     return path
 
 
-def _expected_service_executable(arm: str, binary: object) -> str:
-    """Derive the native executable from the declared launcher, not the PID."""
+def _expected_service_executable(arm: str, binary: object, service: str = "python") -> str:
+    """Derive the native executable from the declared launcher, not the PID.
+
+    A native service runs the entry binary itself; the Python path runs the interpreter behind the
+    launcher, so the expectation follows the service the worker actually started.
+    """
     path = _absolute_binary(binary)
+    if service == "native":
+        return str(path.resolve())
     if arm in _OPENBROWSER_ARMS:
         try:
             content = path.read_bytes()
@@ -187,7 +193,7 @@ def _native_request(arm: str, ready: dict, scope: NativeRunScope) -> NativeServi
     if expected_kind is None or native.get("kind") != expected_kind:
         raise ValueError("native_service_source")
     binary = native.get("binary")
-    executable = _expected_service_executable(arm, binary)
+    executable = _expected_service_executable(arm, binary, str(native.get("service") or "python"))
     native_identity = None
     if arm not in _FILE_SERVICE_ARMS:
         pid = native.get("pid")
@@ -350,7 +356,7 @@ def _worker_native_source(arm_name: str, arm: Any) -> dict:
         if not _valid_service_time(created_at):
             raise ValueError("native_service_create_time")
         return {"kind": "native_status", "binary": binary, "pid": pid, "created_at": created_at}
-    return {"kind": "pid_file", "binary": binary}
+    return {"kind": "pid_file", "service": "native" if os.environ.get("OPENBROWSER_NATIVE_SPEC") else "python", "binary": binary}
 
 
 def _fresh_identity(pid: int) -> ServiceIdentity:
