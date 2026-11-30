@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod canonical;
+pub mod helper_bridge;
 pub mod interp;
 pub mod recognize;
 pub mod service;
