@@ -171,6 +171,8 @@ Pinned Chrome `159.0.8154.6` exposes `document.modelContext` only with `--enable
 
 These interactive figures describe the configured native workflows. Every browser interface in the 2026-11-30 lanes uses the same pinned Chrome for Testing build, revision 1255, and complete executable bindings.
 
+Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path.
+
 The harness registers seven interfaces. Native frontend selection and the explicit Python command are described in the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). Each artifact records the installed build used for its observations.
 
 | Arm | Native scripted surface | Browser |

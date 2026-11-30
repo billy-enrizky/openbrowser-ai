@@ -654,6 +654,8 @@ Local deterministic fixtures, no LLM, and interleaved samples with exact oracles
 
 These interactive figures describe the configured native workflows. Every browser interface in the 2026-11-30 interactive lanes uses the same pinned Chrome for Testing build, revision 1255, and complete executable bindings. All four 2026-11-30 interactive lanes were recorded sequentially in one frozen cohort on the shipped OpenBrowser wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel, pins `4406be4c`). Read the older scraping reference lanes within their recorded dates and scopes.
 
+Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path.
+
 Each sequential scraping table lists all seven compared scraping interfaces alphabetically (`Firecrawl Local`, `Lightpanda`, `OpenBrowser full`, `OpenBrowser lightweight`, `OpenBrowser no-render`, `Playwright CLI`, `Playwright MCP`) and marks interfaces outside a lane's cohort as `n/a` to preserve separate cohort boundaries.
 
 Scraping latency, 2026-11-30, N=5. Cells show **p50 / p95 milliseconds**, **Lower is better** ↓. Seven interfaces, five tasks, five scored samples after one warmup, interleaved, exact oracles. All 175 measured samples passed.
