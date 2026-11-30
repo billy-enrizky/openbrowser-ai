@@ -33,7 +33,9 @@ def spec_sha256(spec: dict[str, Any]) -> str:
     return canonical_sha256({key: value for key, value in spec.items() if key != "spec_sha256"})
 
 
-def emit_native_spec(ctx, *, env: dict[str, str] | None = None) -> dict[str, Any]:
+def emit_native_spec(
+    ctx, *, env: dict[str, str] | None = None, blank_page_policy: str | None = None
+) -> dict[str, Any]:
     """Build and persist the native launch spec for one sample context.
 
     Imports product modules lazily so the worker's own startup is not polluted, and requires an explicit executable
@@ -103,8 +105,13 @@ def emit_native_spec(ctx, *, env: dict[str, str] | None = None) -> dict[str, Any
         "cwd": os.getcwd(),
         "engine_pin": engine_pin,
         "ownership_marker": MARKER_PREFIX + uuid.uuid4().hex,
-        "blank_page": blank_page,
     }
+    if blank_page_policy is None:
+        spec["blank_page"] = blank_page
+    else:
+        if blank_page_policy not in ("pristine", "always", "never"):
+            raise NativeSpecError(f"unknown blank page policy: {blank_page_policy!r}")
+        spec["blank_page_policy"] = blank_page_policy
     spec["spec_sha256"] = spec_sha256(spec)
     path = ctx.root / "native-spec.json"
     temporary = path.with_suffix(".tmp")

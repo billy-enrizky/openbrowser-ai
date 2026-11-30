@@ -168,7 +168,8 @@ def run_one(
         from .adapters.openbrowser import _write_config
 
         _write_config(ctx, extensions=openbrowser_extensions)
-        emitted = emit_native_spec(ctx)
+        policy = "pristine" if os.environ.get("OPENBROWSER_BENCH_NATIVE_M2") == "1" else None
+        emitted = emit_native_spec(ctx, blank_page_policy=policy)
         os.environ["OPENBROWSER_NATIVE_SPEC"] = str(emitted["path"])
         native_spec = {"sha256": emitted["sha256"]}
     else:
@@ -394,6 +395,11 @@ def main() -> int:
         help="Pin the native engine recognizer version for native rows",
     )
     parser.add_argument(
+        "--native-m2",
+        action="store_true",
+        help="M2 native mode: preflight programs before the lane, then require browser identity, pipe transport, recognizer, cell template, and per-role argv template pins",
+    )
+    parser.add_argument(
         "--native-require-browser-identity",
         action="store_true",
         help="Require a validated browser identity block on every native row",
@@ -433,6 +439,37 @@ def main() -> int:
     )
     if lane_error:
         parser.error(lane_error)
+    preflight_results: dict[str, dict[str, dict]] | None = None
+    preflight_undeclared: list[dict[str, str]] = []
+    if args.native_m2:
+        if not args.native_recognizer_version:
+            args.native_recognizer_version = "native-program-v2"
+        args.native_require_browser_identity = True
+        args.native_required_transport = "pipe"
+        os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
+        for arm, task in native_cells:
+            cell = f"{arm}:{task}"
+            if cell_templates is not None and cell not in cell_templates:
+                parser.error(f"--native-m2 requires a cell template pin for {cell}")
+            if cell_templates is None and (invocation_templates is None or cell not in invocation_templates):
+                parser.error(f"--native-m2 requires a cell or per-role template pin for {cell}")
+            if invocation_argv is None or cell not in invocation_argv:
+                parser.error(f"--native-m2 requires per-role argv template pins for {cell}")
+        from .adapters.openbrowser import _default_binary
+        from .native_preflight import declared_cells, run_preflight
+
+        preflight_results = run_preflight(
+            Path(_default_binary()),
+            args.workdir / "native-preflight",
+            expected_binary_sha256=args.native_binary_sha256,
+            recognizer_version=args.native_recognizer_version,
+        )
+        native_cells, preflight_undeclared = declared_cells(native_cells, preflight_results)
+        if preflight_undeclared:
+            for entry in preflight_undeclared:
+                print(f"[native-m2] cell stays Python: {entry['cell']}: {entry['reason']}", flush=True)
+        if not native_cells:
+            print("[native-m2] no cell passed preflight; the lane is a Python lane", flush=True)
     os.environ["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in native_cells)
 
     unknown_tasks = [task for task in args.tasks if task not in TASKS]
@@ -488,6 +525,14 @@ def main() -> int:
                 if record["error"]:
                     print(f"    error: {record['error'][:220]}")
 
+    if preflight_results is not None:
+        from .native_preflight import cell_preflight
+
+        declared = {f"{arm}:{task}" for arm, task in native_cells}
+        for record in records:
+            cell = f"{record.get('arm')}:{record.get('task')}"
+            if cell in declared:
+                record["native_preflight"] = cell_preflight(preflight_results, str(record.get("task")))
     native_gate = apply_native_gate(
         records,
         native_cells,
@@ -526,6 +571,8 @@ def main() -> int:
                 "mcp_transport": os.environ.get("OPENBROWSER_MCP_TRANSPORT", "lean"),
                 "playwright_browsers_path_available": host_playwright_cache() is not None,
                 "native_cells": [f"{arm}:{task}" for arm, task in native_cells],
+                "native_m2": bool(args.native_m2),
+                "native_preflight_undeclared": list(preflight_undeclared),
                 "native_program_sha256": args.native_program_sha256,
                 "native_program_template_sha256": args.native_program_template_sha256,
                 "native_cell_program_templates": dict(sorted((cell_templates or {}).items())),

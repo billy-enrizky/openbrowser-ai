@@ -1784,6 +1784,12 @@ def run_worker(task: str, arm: str, sample: int, workdir: Path, output: Path) ->
     ]
     keep = f"{arm}:{task}" in native_cells
     record = run_one(task, arm, sample, workdir, keep, record_binary_version=False)
+    if keep:
+        preflight_path = os.environ.get("OPENBROWSER_NATIVE_PREFLIGHT")
+        if preflight_path:
+            preflight = json.loads(Path(preflight_path).read_text()).get(task)
+            if preflight:
+                record["native_preflight"] = preflight
     output.write_text(json.dumps(record) + "\n")
 
 
@@ -2488,6 +2494,11 @@ def main() -> int:
         help="Pin the native engine recognizer version for every native row",
     )
     parser.add_argument(
+        "--native-m2",
+        action="store_true",
+        help="M2 native mode: preflight programs before the lane, then require browser identity, pipe transport, recognizer, cell template, and per-role argv template pins",
+    )
+    parser.add_argument(
         "--native-require-browser-identity",
         action="store_true",
         help="Require a validated browser identity block on every native row",
@@ -2539,6 +2550,36 @@ def main() -> int:
     )
     if lane_error:
         parser.error(lane_error)
+    preflight_undeclared: list[dict[str, str]] = []
+    if args.native_m2:
+        if not args.native_recognizer_version:
+            args.native_recognizer_version = "native-program-v2"
+        args.native_require_browser_identity = True
+        args.native_required_transport = "pipe"
+        os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
+        for arm, task in native_cells:
+            cell = f"{arm}:{task}"
+            if cell_templates is not None and cell not in cell_templates:
+                parser.error(f"--native-m2 requires a cell template pin for {cell}")
+            if cell_templates is None and (invocation_templates is None or cell not in invocation_templates):
+                parser.error(f"--native-m2 requires a cell or per-role template pin for {cell}")
+            if invocation_argv is None or cell not in invocation_argv:
+                parser.error(f"--native-m2 requires per-role argv template pins for {cell}")
+        from .adapters.openbrowser import _default_binary
+        from .native_preflight import declared_cells, run_preflight
+
+        preflight_results = run_preflight(
+            Path(_default_binary()),
+            args.workdir / "native-preflight",
+            expected_binary_sha256=args.native_binary_sha256,
+            recognizer_version=args.native_recognizer_version,
+        )
+        native_cells, preflight_undeclared = declared_cells(native_cells, preflight_results)
+        preflight_path = args.workdir / "native-preflight.json"
+        preflight_path.write_text(json.dumps(preflight_results, sort_keys=True) + "\n")
+        os.environ["OPENBROWSER_NATIVE_PREFLIGHT"] = str(preflight_path)
+        for entry in preflight_undeclared:
+            print(f"[native-m2] cell stays Python: {entry['cell']}: {entry['reason']}", flush=True)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     native_gate: dict = {}
     records = run_lane(
