@@ -1,7 +1,6 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 
 use openbrowser_native_client::actions::{binary_sha256, marker_path, LaunchSpec};
-use openbrowser_native_client::recognize;
 use serde_json::{json, Value};
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -88,8 +87,8 @@ fn main() {
         run_native_service();
         return;
     }
-    if arguments.len() == 3 && arguments[1] == "__recognize" {
-        run_recognize(&arguments[2]);
+    if arguments.len() == 3 && arguments[1] == "__recognize-program" {
+        run_recognize_program(&arguments[2]);
         return;
     }
     if arguments.len() == 3 && arguments[1] == "__spec-check" {
@@ -216,9 +215,24 @@ fn run_program_command_full(spec_path: &OsStr, program_path: &OsStr) {
             std::process::exit(2);
         }
     };
-    match runtime.block_on(openbrowser_native_client::program::run_program(
-        &spec, &source,
-    )) {
+    let recognized = match openbrowser_native_client::ir::recognize_program(&source) {
+        Ok(program) => program,
+        Err(reason) => {
+            eprintln!("recognize: {reason}");
+            std::process::exit(2);
+        }
+    };
+    match runtime.block_on(async {
+        let mut browser = openbrowser_native_client::actions::Browser::launch(&spec).await?;
+        let outcome = openbrowser_native_client::program::run_program(
+            &mut browser,
+            &source,
+            recognized.reachable.clone(),
+        )
+        .await;
+        browser.close().await;
+        outcome
+    }) {
         Ok(outcome) => {
             for line in outcome.output {
                 println!("{line}");
@@ -246,7 +260,7 @@ fn run_spec_check(path: &OsStr) {
     }
 }
 
-fn run_recognize(path: &OsStr) {
+fn run_recognize_program(path: &OsStr) {
     let code = match fs::read_to_string(Path::new(path)) {
         Ok(code) => code,
         Err(error) => {
@@ -256,12 +270,17 @@ fn run_recognize(path: &OsStr) {
     };
     match openbrowser_native_client::ir::recognize_program(&code) {
         Ok(program) => {
+            let template_sha256 =
+                openbrowser_native_client::ir::program_template_sha256(&program.ir);
             let value = serde_json::json!({
                 "schema": "openbrowser-native-recognition-v1",
                 "ok": true,
                 "native": true,
+                "reason": Value::Null,
                 "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
                 "program_sha256": program.sha256,
+                "program_template_sha256": template_sha256,
+                "binary_sha256": binary_sha256(),
                 "reachable": program.reachable,
                 "ir": program.ir,
             });
@@ -272,8 +291,11 @@ fn run_recognize(path: &OsStr) {
                 "schema": "openbrowser-native-recognition-v1",
                 "ok": false,
                 "native": false,
-                "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
                 "reason": reason,
+                "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
+                "program_sha256": Value::Null,
+                "program_template_sha256": Value::Null,
+                "binary_sha256": binary_sha256(),
             });
             println!("{value}");
         }
@@ -414,7 +436,7 @@ fn try_native(code: &str, reset_before: bool) -> Dispatch {
     };
     let (spec_path, spec) = spec.unwrap();
 
-    let program = match recognize::recognize(code) {
+    let program = match openbrowser_native_client::ir::recognize_program(code) {
         Ok(program) => program,
         Err(reason) => {
             if native_owner_alive(&marker, Some(&spec)) || native_identity(&socket, &marker, &spec)
@@ -432,6 +454,13 @@ fn try_native(code: &str, reset_before: bool) -> Dispatch {
 
     let live = native_identity(&socket, &marker, &spec);
     if !live {
+        if native_owner_alive(&marker, None) {
+            native_failure(
+                "native_identity_mismatch",
+                "a live native service does not match this binary, nonce, or launch spec",
+                "Run `openbrowser-ai daemon force-stop` and retry.",
+            );
+        }
         if connect(&socket, 0.2).is_ok() {
             // A Python daemon owns this session; keep the session Python.
             return Dispatch::NotAttempted;

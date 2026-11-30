@@ -42,7 +42,7 @@ print(_json.dumps({
 #[test]
 fn recognizes_the_tabs_program_shape() {
     let program = recognize_program(TABS_PROGRAM).expect("tabs program should be recognized");
-    assert_eq!(RECOGNIZER_VERSION, "native-program-v1");
+    assert_eq!(RECOGNIZER_VERSION, "native-program-v2");
     let kinds: Vec<&str> = program
         .ir
         .get("defs")
@@ -64,6 +64,27 @@ fn recognizes_the_tabs_program_shape() {
         last.get("kind").and_then(|item| item.as_str()),
         Some("expr")
     );
+}
+
+#[test]
+fn comprehension_forms_and_target_kinds_are_distinct() {
+    let program = recognize_program(TABS_PROGRAM).expect("tabs program");
+    let rendered = program.ir.to_string();
+    for form in ["\"form\":\"generator\"", "\"form\":\"dict\""] {
+        assert!(rendered.contains(form), "missing {form}");
+    }
+    let list_source = r#"
+import asyncio
+import json as _json
+
+ids = [tab["target_id"] for tab in await get_tabs()]
+print(_json.dumps({}))
+"#;
+    let list_program = recognize_program(list_source).expect("list comprehension program");
+    assert!(list_program.ir.to_string().contains("\"form\":\"list\""));
+    assert!(rendered.contains("\"kind\":\"name_target\""));
+    assert!(rendered.contains("\"kind\":\"subscript_target\""));
+    assert!(rendered.contains("\"kind\":\"tuple_target\""));
 }
 
 #[test]
@@ -122,6 +143,13 @@ print(_json.dumps({}))
 "#;
     let error = recognize_program(source).expect_err("attribute must reject");
     assert!(error.contains("unsupported attribute"), "{error}");
+}
+
+#[test]
+fn rejects_non_ascii_string_literals() {
+    let source = "import asyncio\nimport json as _json\n\nawait navigate('http://127.0.0.1:50001/\u{e9}')\nprint(_json.dumps({}))\n";
+    let error = recognize_program(source).expect_err("non-ascii literal must reject");
+    assert!(error.contains("printable ASCII"), "{error}");
 }
 
 #[test]

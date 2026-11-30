@@ -1,0 +1,1 @@
+{"elt":{"id":"item","kind":"name"},"generators":[{"ifs":[],"iter":{"id":"items","kind":"name"},"kind":"generator","target":{"kind":"name","name":"item"}}],"kind":"comprehension"}

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::canonical::canonical_sha256;
 
-pub const RECOGNIZER_VERSION: &str = "native-program-v1";
+pub const RECOGNIZER_VERSION: &str = "native-program-v2";
 
 #[derive(Debug)]
 pub struct NativeProgram {
@@ -54,6 +54,36 @@ impl<'a> DefRef<'a> {
     }
 }
 
+fn strip_docstring_refs<'a>(body: &'a [&'a Stmt]) -> &'a [&'a Stmt] {
+    if let Some(Stmt::Expr(node)) = body.first() {
+        if matches!(
+            node.value.as_ref(),
+            Expr::Constant(ast::ExprConstant {
+                value: Constant::Str(_),
+                ..
+            })
+        ) {
+            return &body[1..];
+        }
+    }
+    body
+}
+
+fn strip_docstring(body: &[Stmt]) -> &[Stmt] {
+    if let Some(Stmt::Expr(node)) = body.first() {
+        if matches!(
+            node.value.as_ref(),
+            Expr::Constant(ast::ExprConstant {
+                value: Constant::Str(_),
+                ..
+            })
+        ) {
+            return &body[1..];
+        }
+    }
+    body
+}
+
 pub fn recognize_program(code: &str) -> Result<NativeProgram, String> {
     let suite = ast::Suite::parse(code, "<openbrowser-native>")
         .map_err(|error| format!("parse: {error}"))?;
@@ -86,6 +116,11 @@ pub fn recognize_program(code: &str) -> Result<NativeProgram, String> {
     if body.is_empty() {
         return Err("empty program".to_string());
     }
+    let body: Vec<&Stmt> = strip_docstring_refs(&body).to_vec();
+    if body.is_empty() {
+        return Err("empty program".to_string());
+    }
+    validate_print_rule(&body)?;
     let defined: HashSet<String> = defs.iter().map(|def| def.name().to_string()).collect();
     let mut reachable: HashSet<String> = HashSet::new();
     let mut referenced = HashSet::new();
@@ -111,6 +146,16 @@ pub fn recognize_program(code: &str) -> Result<NativeProgram, String> {
             }
         }
         referenced.extend(next);
+    }
+    for statement in &body {
+        validate_call_names_stmt(statement, &defined)?;
+    }
+    for def in &defs {
+        if reachable.contains(def.name()) {
+            for statement in def.body() {
+                validate_call_names_stmt(statement, &defined)?;
+            }
+        }
     }
 
     let mut ir_imports = Vec::new();
@@ -142,6 +187,230 @@ pub fn recognize_program(code: &str) -> Result<NativeProgram, String> {
     })
 }
 
+fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
+    const BUILTINS: &[&str] = &[
+        "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool",
+    ];
+    const HELPERS: &[&str] = &[
+        "navigate",
+        "click_selector",
+        "fill_selector",
+        "wait_for_selector",
+        "evaluate",
+        "send_keys",
+        "get_tabs",
+        "switch",
+        "close",
+        "click_selector_and_wait_for_new_tab",
+        "wait_for_download",
+    ];
+    HELPERS.contains(&name)
+        || BUILTINS.contains(&name)
+        || is_exception_class(name)
+        || defined.contains(name)
+}
+
+fn validate_call_names_stmt(statement: &Stmt, defined: &HashSet<String>) -> Result<(), String> {
+    match statement {
+        Stmt::Assign(node) => {
+            validate_call_names_target(&node.targets[0], defined)?;
+            validate_call_names_expr(&node.value, defined)
+        }
+        Stmt::AugAssign(node) => {
+            validate_call_names_expr(&node.target, defined)?;
+            validate_call_names_expr(&node.value, defined)
+        }
+        Stmt::Expr(node) => validate_call_names_expr(&node.value, defined),
+        Stmt::If(node) => {
+            validate_call_names_expr(&node.test, defined)?;
+            for item in node.body.iter().chain(node.orelse.iter()) {
+                validate_call_names_stmt(item, defined)?;
+            }
+            Ok(())
+        }
+        Stmt::While(node) => {
+            validate_call_names_expr(&node.test, defined)?;
+            for item in &node.body {
+                validate_call_names_stmt(item, defined)?;
+            }
+            Ok(())
+        }
+        Stmt::For(node) => {
+            validate_call_names_expr(&node.iter, defined)?;
+            for item in &node.body {
+                validate_call_names_stmt(item, defined)?;
+            }
+            Ok(())
+        }
+        Stmt::Try(node) => {
+            for item in node.body.iter().chain(node.finalbody.iter()) {
+                validate_call_names_stmt(item, defined)?;
+            }
+            for handler in &node.handlers {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                for item in &handler.body {
+                    validate_call_names_stmt(item, defined)?;
+                }
+            }
+            Ok(())
+        }
+        Stmt::Raise(node) => match &node.exc {
+            Some(expression) => validate_call_names_expr(expression, defined),
+            None => Ok(()),
+        },
+        Stmt::Return(node) => match &node.value {
+            Some(expression) => validate_call_names_expr(expression, defined),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+fn validate_call_names_target(target: &Expr, defined: &HashSet<String>) -> Result<(), String> {
+    match target {
+        Expr::Tuple(node) => {
+            for element in &node.elts {
+                validate_call_names_target(element, defined)?;
+            }
+            Ok(())
+        }
+        other => validate_call_names_expr(other, defined),
+    }
+}
+
+fn validate_call_names_expr(expression: &Expr, defined: &HashSet<String>) -> Result<(), String> {
+    match expression {
+        Expr::Call(node) => {
+            if let Expr::Name(name) = node.func.as_ref() {
+                if !known_call_name(name.id.as_str(), defined) {
+                    return Err(format!("unsupported call: {}", name.id.as_str()));
+                }
+            }
+            validate_call_names_expr(&node.func, defined)?;
+            for argument in &node.args {
+                validate_call_names_expr(argument, defined)?;
+            }
+            for keyword in &node.keywords {
+                validate_call_names_expr(&keyword.value, defined)?;
+            }
+            Ok(())
+        }
+        Expr::List(node) => {
+            for element in &node.elts {
+                validate_call_names_expr(element, defined)?;
+            }
+            Ok(())
+        }
+        Expr::Tuple(node) => {
+            for element in &node.elts {
+                validate_call_names_expr(element, defined)?;
+            }
+            Ok(())
+        }
+        Expr::Dict(node) => {
+            for key in node.keys.iter().flatten() {
+                validate_call_names_expr(key, defined)?;
+            }
+            for value in &node.values {
+                validate_call_names_expr(value, defined)?;
+            }
+            Ok(())
+        }
+        Expr::Subscript(node) => {
+            validate_call_names_expr(&node.value, defined)?;
+            validate_call_names_expr(&node.slice, defined)
+        }
+        Expr::Attribute(node) => validate_call_names_expr(&node.value, defined),
+        Expr::Await(node) => validate_call_names_expr(&node.value, defined),
+        Expr::UnaryOp(node) => validate_call_names_expr(&node.operand, defined),
+        Expr::BoolOp(node) => {
+            for value in &node.values {
+                validate_call_names_expr(value, defined)?;
+            }
+            Ok(())
+        }
+        Expr::Compare(node) => {
+            validate_call_names_expr(&node.left, defined)?;
+            for comparator in &node.comparators {
+                validate_call_names_expr(comparator, defined)?;
+            }
+            Ok(())
+        }
+        Expr::BinOp(node) => {
+            validate_call_names_expr(&node.left, defined)?;
+            validate_call_names_expr(&node.right, defined)
+        }
+        Expr::IfExp(node) => {
+            validate_call_names_expr(&node.test, defined)?;
+            validate_call_names_expr(&node.body, defined)?;
+            validate_call_names_expr(&node.orelse, defined)
+        }
+        Expr::ListComp(node) => validate_call_names_expr(&node.elt, defined),
+        Expr::GeneratorExp(node) => validate_call_names_expr(&node.elt, defined),
+        Expr::DictComp(node) => {
+            validate_call_names_expr(&node.key, defined)?;
+            validate_call_names_expr(&node.value, defined)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_print_rule(body: &[&Stmt]) -> Result<(), String> {
+    let mut prints = 0;
+    for statement in body {
+        if let Stmt::Expr(node) = statement {
+            if is_print_call(&node.value) {
+                prints += 1;
+            }
+        }
+    }
+    if prints != 1 {
+        return Err(format!(
+            "exactly one module-level print statement is required, found {prints}"
+        ));
+    }
+    let last = body.last().expect("non-empty body");
+    let Stmt::Expr(node) = last else {
+        return Err("the print statement must be the final module statement".to_string());
+    };
+    let Expr::Call(call) = node.value.as_ref() else {
+        return Err("the final statement must be print(_json.dumps({...}))".to_string());
+    };
+    match call.func.as_ref() {
+        Expr::Name(name) if name.id.as_str() == "print" => {}
+        _ => return Err("the final statement must be print(_json.dumps({...}))".to_string()),
+    }
+    if call.args.len() != 1 || !call.keywords.is_empty() {
+        return Err("print must take exactly the json.dumps payload".to_string());
+    }
+    let Expr::Call(dumps) = &call.args[0] else {
+        return Err("print must wrap _json.dumps(...)".to_string());
+    };
+    match dumps.func.as_ref() {
+        Expr::Attribute(attribute)
+            if attribute.attr.as_str() == "dumps"
+                && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "_json") =>
+            {}
+        _ => return Err("print must wrap _json.dumps(...)".to_string()),
+    }
+    if dumps.args.len() != 1 || !dumps.keywords.is_empty() {
+        return Err("_json.dumps must take exactly one dict argument".to_string());
+    }
+    if !matches!(dumps.args[0], Expr::Dict(_)) {
+        return Err("_json.dumps must take a dict literal".to_string());
+    }
+    Ok(())
+}
+
+fn is_print_call(expression: &Expr) -> bool {
+    match expression {
+        Expr::Call(call) => {
+            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "print")
+        }
+        _ => false,
+    }
+}
+
 fn serialize_def(def: &DefRef) -> Result<Value, String> {
     let args = def.args();
     if !args.posonlyargs.is_empty() {
@@ -163,7 +432,7 @@ fn serialize_def(def: &DefRef) -> Result<Value, String> {
         }));
     }
     let mut body = Vec::new();
-    for statement in def.body() {
+    for statement in strip_docstring(def.body()) {
         body.push(serialize_stmt(statement)?);
     }
     Ok(json!({
@@ -304,9 +573,9 @@ fn handler_parts(handler: &ast::ExceptHandlerExceptHandler) -> Result<(Value, Va
 
 fn serialize_target(target: &Expr) -> Result<Value, String> {
     match target {
-        Expr::Name(node) => Ok(json!({"kind": "name", "name": node.id.as_str()})),
+        Expr::Name(node) => Ok(json!({"kind": "name_target", "name": node.id.as_str()})),
         Expr::Subscript(node) => Ok(json!({
-            "kind": "subscript",
+            "kind": "subscript_target",
             "base": serialize_expr(&node.value)?,
             "index": serialize_expr(&node.slice)?,
         })),
@@ -315,7 +584,7 @@ fn serialize_target(target: &Expr) -> Result<Value, String> {
             for element in &node.elts {
                 items.push(serialize_target(element)?);
             }
-            Ok(json!({"kind": "tuple", "items": items}))
+            Ok(json!({"kind": "tuple_target", "items": items}))
         }
         Expr::Starred(_) => Err("starred assignment targets are unsupported".to_string()),
         other => Err(format!(
@@ -343,7 +612,17 @@ fn serialize_expr(expression: &Expr) -> Result<Value, String> {
                 }
                 Ok(json!({"kind": "const", "value": value}))
             }
-            Constant::Str(value) => Ok(json!({"kind": "const", "value": value})),
+            Constant::Str(value) => {
+                if value
+                    .chars()
+                    .any(|ch| !ch.is_ascii() || (ch as u32) < 0x20 || ch as u32 == 0x7f)
+                {
+                    return Err(
+                        "string literals must be printable ASCII in the native subset".to_string(),
+                    );
+                }
+                Ok(json!({"kind": "const", "value": value}))
+            }
             _ => Err("unsupported constant literal".to_string()),
         },
         Expr::Name(node) => Ok(json!({"kind": "name", "id": node.id.as_str()})),
@@ -439,16 +718,19 @@ fn serialize_expr(expression: &Expr) -> Result<Value, String> {
         })),
         Expr::ListComp(node) => Ok(json!({
             "kind": "comprehension",
+            "form": "list",
             "elt": serialize_expr(&node.elt)?,
             "generators": serialize_generators(&node.generators)?,
         })),
         Expr::GeneratorExp(node) => Ok(json!({
             "kind": "comprehension",
+            "form": "generator",
             "elt": serialize_expr(&node.elt)?,
             "generators": serialize_generators(&node.generators)?,
         })),
         Expr::DictComp(node) => Ok(json!({
             "kind": "comprehension",
+            "form": "dict",
             "key": serialize_expr(&node.key)?,
             "value": serialize_expr(&node.value)?,
             "generators": serialize_generators(&node.generators)?,
@@ -526,6 +808,7 @@ fn validate_attribute(node: &ast::ExprAttribute) -> Result<(), String> {
             {
                 Ok(())
             }
+            _ if matches!(attr, "get" | "items" | "lower") => Ok(()),
             _ => Err(format!("unsupported attribute {attr:?} on a call result")),
         },
         _ => match attr {
@@ -867,4 +1150,74 @@ fn collect_generator_names(generators: &[ast::Comprehension], names: &mut HashSe
             collect_expr_names(condition, names);
         }
     }
+}
+
+pub fn normalize_program_template(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(normalize_template_string(text)),
+        Value::Array(items) => Value::Array(items.iter().map(normalize_program_template).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), normalize_program_template(item)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn normalize_template_string(text: &str) -> String {
+    let mut normalized = normalize_origin(text);
+    normalized = normalize_storage_state(&normalized);
+    normalized
+}
+
+fn normalize_origin(text: &str) -> String {
+    const PREFIX: &str = "http://127.0.0.1:";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(PREFIX) {
+        out.push_str(&rest[..index]);
+        out.push_str(PREFIX);
+        let after = &rest[index + PREFIX.len()..];
+        let digits = after.chars().take_while(|ch| ch.is_ascii_digit()).count();
+        out.push_str("<fixture>");
+        rest = &after[digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn normalize_storage_state(text: &str) -> String {
+    const SUFFIX: &str = "/storage_state.json";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(SUFFIX) {
+        let before = &rest[..index];
+        let mut start = index;
+        let bytes = before.as_bytes();
+        while start > 0 {
+            let ch = bytes[start - 1] as char;
+            if ch.is_whitespace() || ch == '"' || ch == '\'' {
+                break;
+            }
+            start -= 1;
+        }
+        if start == index {
+            out.push_str(before);
+            out.push_str(SUFFIX);
+        } else if bytes[start] == b'/' {
+            out.push_str(&before[..start]);
+            out.push_str("<run>/storage_state.json");
+        } else {
+            out.push_str(before);
+            out.push_str(SUFFIX);
+        }
+        rest = &rest[index + SUFFIX.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn program_template_sha256(ir: &Value) -> String {
+    canonical_sha256(&normalize_program_template(ir))
 }
