@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::pipe;
@@ -319,72 +319,6 @@ pub fn created_at_secs() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs_f64())
         .unwrap_or(0.0)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PrintValue {
-    pub key: String,
-    pub source: PrintSource,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PrintSource {
-    Js { expression: String },
-    Value { name: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum Action {
-    Navigate {
-        url: String,
-    },
-    Click {
-        selector: String,
-        #[serde(default)]
-        timeout_ms: u64,
-    },
-    Fill {
-        selector: String,
-        text: String,
-    },
-    WaitSelector {
-        selector: String,
-        timeout_ms: u64,
-    },
-    WaitJs {
-        expression: String,
-        timeout_ms: u64,
-    },
-    Evaluate {
-        expression: String,
-        store_as: Option<String>,
-    },
-    SendKeys {
-        keys: String,
-    },
-    DownloadArm {
-        task: String,
-        timeout_ms: u64,
-    },
-    DownloadAwait {
-        task: String,
-        store_as: String,
-    },
-    Guard {
-        name: String,
-        message: String,
-    },
-    ExportStorageState {
-        path: String,
-    },
-    Print {
-        values: Vec<PrintValue>,
-    },
-    Sleep {
-        ms: u64,
-    },
 }
 
 pub struct ProfileLease {
@@ -851,200 +785,6 @@ impl Browser {
         self.child.as_ref().and_then(|child| child.id())
     }
 
-    pub async fn execute(&mut self, actions: &[Action]) -> Result<Value, String> {
-        let mut state = ExecState::default();
-        for action in actions {
-            self.run_action(action, &mut state).await?;
-        }
-        Ok(Value::Object(state.printed))
-    }
-
-    async fn run_action(&mut self, action: &Action, state: &mut ExecState) -> Result<(), String> {
-        match action {
-            Action::Navigate { url } => self.navigate(url).await,
-            Action::Click {
-                selector,
-                timeout_ms,
-            } => {
-                let selector = resolve_selector(selector, &state.stored);
-                click_selector(
-                    &self.cdp,
-                    &self.session,
-                    &selector,
-                    Duration::from_millis(*timeout_ms),
-                )
-                .await
-            }
-            Action::Fill { selector, text } => {
-                let selector = resolve_selector(selector, &state.stored);
-                fill_selector(&self.cdp, &self.session, &selector, text).await
-            }
-            Action::WaitSelector {
-                selector,
-                timeout_ms,
-            } => {
-                let selector = resolve_selector(selector, &state.stored);
-                wait_selector(
-                    &self.cdp,
-                    &self.session,
-                    &selector,
-                    Duration::from_millis(*timeout_ms),
-                )
-                .await
-            }
-            Action::WaitJs {
-                expression,
-                timeout_ms,
-            } => {
-                wait_js(
-                    &self.cdp,
-                    &self.session,
-                    expression,
-                    Duration::from_millis(*timeout_ms),
-                )
-                .await
-            }
-            Action::Evaluate {
-                expression,
-                store_as,
-            } => {
-                let value = self.cdp.evaluate(&self.session, expression).await?;
-                if let Some(name) = store_as {
-                    state.stored.insert(name.clone(), value);
-                }
-                Ok(())
-            }
-            Action::SendKeys { keys } => send_keys(&self.cdp, &self.session, keys).await,
-            Action::DownloadArm { task, timeout_ms } => {
-                let baseline = download_baseline(&self.spec.downloads_dir);
-                let event_index = self.download_events.lock().await.len();
-                state.downloads.insert(
-                    task.clone(),
-                    DownloadWaiter {
-                        baseline,
-                        timeout: Duration::from_millis(*timeout_ms),
-                        armed: Instant::now(),
-                        requested_at: created_at_secs(),
-                        event_index,
-                        receiver: self.cdp.subscribe(),
-                    },
-                );
-                Ok(())
-            }
-            Action::DownloadAwait { task, store_as } => {
-                let waiter = state
-                    .downloads
-                    .get_mut(task)
-                    .ok_or_else(|| format!("download task is not armed: {task}"))?;
-                let event_index = waiter.event_index;
-                let outcome = wait_download(&self.spec.downloads_dir, waiter).await?;
-                let events = self.download_events.lock().await;
-                let begun = events[event_index.min(events.len())..]
-                    .iter()
-                    .find(|event| {
-                        event.get("method").and_then(|item| item.as_str())
-                            == Some("Browser.downloadWillBegin")
-                    })
-                    .cloned();
-                drop(events);
-                let params = begun
-                    .as_ref()
-                    .and_then(|event| event.get("params"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let guid = params
-                    .get("guid")
-                    .and_then(|item| item.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let download_id = if guid.is_empty() {
-                    format!("native-{:016x}", (waiter.requested_at * 1e6) as u64)
-                } else {
-                    guid
-                };
-                let url = params
-                    .get("url")
-                    .and_then(|item| item.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let suggested = params
-                    .get("suggestedFilename")
-                    .and_then(|item| item.as_str())
-                    .map(str::to_string);
-                let finished_at = created_at_secs();
-                let file_name = suggested
-                    .or_else(|| {
-                        outcome
-                            .get("file_name")
-                            .and_then(|item| item.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_default();
-                let path = outcome.get("path").cloned().unwrap_or(Value::Null);
-                let file_size = outcome.get("file_size").cloned().unwrap_or(Value::Null);
-                let file_type = Path::new(&file_name)
-                    .extension()
-                    .map(|ext| ext.to_string_lossy().to_lowercase());
-                let full = json!({
-                    "download_id": download_id,
-                    "phase": "completed",
-                    "terminal": true,
-                    "url": url,
-                    "path": path,
-                    "file_name": file_name,
-                    "file_size": file_size,
-                    "file_type": file_type,
-                    "mime_type": Value::Null,
-                    "source": "cdp",
-                    "stage": Value::Null,
-                    "error": Value::Null,
-                    "detail": Value::Null,
-                    "from_cache": false,
-                    "auto_download": false,
-                    "rejected": false,
-                    "requested_at": waiter.requested_at,
-                    "finished_at": finished_at,
-                    "duration_ms": (finished_at - waiter.requested_at).max(0.0) * 1000.0,
-                });
-                state.stored.insert(store_as.clone(), full);
-                Ok(())
-            }
-            Action::Guard { name, message } => {
-                let value = state
-                    .stored
-                    .get(name)
-                    .ok_or_else(|| format!("guard name is not assigned: {name}"))?;
-                if !truthy(value) {
-                    return Err(message.clone());
-                }
-                Ok(())
-            }
-            Action::ExportStorageState { path } => self.export_storage_state(path).await,
-            Action::Print { values } => {
-                let mut printed = Map::new();
-                for item in values {
-                    let value = match &item.source {
-                        PrintSource::Js { expression } => {
-                            self.cdp.evaluate(&self.session, expression).await?
-                        }
-                        PrintSource::Value { name } => state
-                            .stored
-                            .get(name)
-                            .cloned()
-                            .ok_or_else(|| format!("print value is not assigned: {name}"))?,
-                    };
-                    printed.insert(item.key.clone(), value);
-                }
-                state.printed = printed;
-                Ok(())
-            }
-            Action::Sleep { ms } => {
-                tokio::time::sleep(Duration::from_millis(*ms)).await;
-                Ok(())
-            }
-        }
-    }
-
     async fn navigate(&self, url: &str) -> Result<(), String> {
         let mut events = self.cdp.subscribe();
         let result = self
@@ -1138,13 +878,6 @@ impl Browser {
             lease.release();
         }
     }
-}
-
-#[derive(Default)]
-struct ExecState {
-    stored: HashMap<String, Value>,
-    downloads: HashMap<String, DownloadWaiter>,
-    printed: Map<String, Value>,
 }
 
 struct DownloadWaiter {
@@ -1241,30 +974,6 @@ async fn wait_download(directory: &str, waiter: &mut DownloadWaiter) -> Result<V
             _ = tokio::time::sleep(DOWNLOAD_POLL) => {}
         }
     }
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(item) => *item,
-        Value::Number(item) => item.as_f64().map(|number| number != 0.0).unwrap_or(true),
-        Value::String(item) => !item.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-    }
-}
-
-fn resolve_selector(selector: &str, stored: &HashMap<String, Value>) -> String {
-    let mut resolved = selector.to_string();
-    for (key, value) in stored {
-        let needle = format!("{{{{{key}}}}}");
-        let replacement = value
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| value.to_string());
-        resolved = resolved.replace(&needle, &replacement);
-    }
-    resolved
 }
 
 async fn attach_page(cdp: &Cdp) -> Result<(String, String), String> {
@@ -1398,64 +1107,6 @@ async fn click_selector(
     )
     .await?;
     Ok(())
-}
-
-async fn fill_selector(cdp: &Cdp, session: &str, selector: &str, text: &str) -> Result<(), String> {
-    let selector_json = serde_json::to_string(selector).map_err(|error| error.to_string())?;
-    let text_json = serde_json::to_string(text).map_err(|error| error.to_string())?;
-    let script = format!(
-        "(function(){{const el=document.querySelector({selector_json});if(!el)return {{status:'missing'}};if(!(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement))return {{status:'unsupported'}};const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(!setter)return {{status:'unsupported'}};setter.call(el,{text_json});el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));return {{status:'ok'}};}})()"
-    );
-    let value = cdp.evaluate(session, &script).await?;
-    match value.get("status").and_then(|item| item.as_str()) {
-        Some("ok") => Ok(()),
-        Some(status) => Err(format!("fill failed for {selector}: {status}")),
-        None => Err("fill returned an invalid result".to_string()),
-    }
-}
-
-async fn wait_selector(
-    cdp: &Cdp,
-    session: &str,
-    selector: &str,
-    timeout: Duration,
-) -> Result<(), String> {
-    let selector_json = serde_json::to_string(selector).map_err(|error| error.to_string())?;
-    let script = format!(
-        "(function(){{try{{return document.querySelectorAll({selector_json}).length;}}catch(error){{return -1;}}}})()"
-    );
-    let deadline = Instant::now() + timeout;
-    loop {
-        let value = cdp.evaluate(session, &script).await?;
-        match value.as_i64() {
-            Some(count) if count > 0 => return Ok(()),
-            Some(count) if count < 0 => return Err(format!("invalid selector: {selector}")),
-            _ => {}
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("selector timeout: {selector}"));
-        }
-        tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
-    }
-}
-
-async fn wait_js(
-    cdp: &Cdp,
-    session: &str,
-    expression: &str,
-    timeout: Duration,
-) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let value = cdp.evaluate(session, expression).await?;
-        if truthy(&value) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("timeout waiting for: {expression}"));
-        }
-        tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
-    }
 }
 
 async fn send_keys(cdp: &Cdp, session: &str, keys: &str) -> Result<(), String> {
