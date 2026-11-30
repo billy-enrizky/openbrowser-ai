@@ -1154,6 +1154,17 @@ class ProcessTreeSampler:
     ) -> None:
         if self._discovery_finalized:
             self._discovery_late_probes += 1
+            self._fence_late_discovery_probe(
+                probe_id=probe_id,
+                pid=pid,
+                before=before,
+                failed_at=failed_at,
+                operation=operation,
+                error=error,
+                effective_uid=effective_uid,
+                current_effective_uid=current_effective_uid,
+                detail_index=detail_index,
+            )
             return
         if len(self._pending_discovery_failures) >= MAX_DISCOVERY_END_FENCES:
             self._discovery_end_fences_dropped += 1
@@ -1283,6 +1294,96 @@ class ProcessTreeSampler:
                 proof=fence.as_dict(),
             ):
                 self._resolve_discovery_pid(item.pid)
+
+    def _fence_late_discovery_probe(
+        self,
+        *,
+        probe_id: int,
+        pid: int,
+        before: _IdentityProbe,
+        failed_at: float,
+        operation: str,
+        error: BaseException,
+        effective_uid: int | None,
+        current_effective_uid: int | None,
+        detail_index: int | None,
+    ) -> None:
+        """Fence a discovery read failure that arrived after the finalization barrier.
+
+        The end-fence pass has already run, so a late probe would otherwise become a permanent
+        cleanup failure with no resolution path. Apply the same validated-exit proof immediately:
+        only a provably ended or replaced identity resolves the event; a persistent unreadable
+        identity stays fatal.
+        """
+        if self._capture_phase != "final":
+            return
+        pid_fact = _exception_pid_fact(error, pid)
+        before_valid = (
+            _valid_pid(pid)
+            and _valid_create_time(before.ctime)
+            and before.status in _PROCESS_STATUSES
+            and before.running is True
+            and before.error_type is None
+        )
+        item = _PendingDiscoveryFailure(
+            probe_id=probe_id,
+            pid=pid,
+            capture_phase=self._capture_phase,
+            sample_index=self._ledger.samples,
+            failed_at=failed_at,
+            before=before,
+            operation=operation,
+            error_type=type(error).__name__,
+            error_pid=pid_fact.value,
+            error_pid_present=pid_fact.present,
+            error_pid_valid=pid_fact.valid,
+            error_pid_match=pid_fact.match,
+            effective_uid=effective_uid,
+            current_effective_uid=current_effective_uid,
+            detail_index=detail_index,
+            before_valid=before_valid,
+            same_user=current_effective_uid is not None and effective_uid == current_effective_uid,
+        )
+        for attempt in range(3):
+            fence_probe = self._probe_identity(pid)
+            validated_exit, exit_signal = _validated_discovery_close(before, fence_probe)
+            same_identity, state = _identity_state(before, fence_probe)
+            fence = _DiscoveryEndFence(
+                probe_id=probe_id,
+                pid=pid,
+                capture_phase=self._capture_phase,
+                sample_index=self._ledger.samples,
+                elapsed_s=max(0.0, time.monotonic() - failed_at),
+                same_identity=same_identity,
+                state=state,
+                fence=fence_probe,
+                barrier_phase=self._capture_phase,
+                barrier_sample_index=self._ledger.samples,
+                barrier_epoch=self._discovery_barrier_epoch,
+                validated_exit=validated_exit,
+                exit_signal=exit_signal,
+                error_type=type(error).__name__,
+                error_pid=pid_fact.value,
+                error_pid_present=pid_fact.present,
+                error_pid_valid=pid_fact.valid,
+                error_pid_match=pid_fact.match,
+                effective_uid=effective_uid,
+                current_effective_uid=current_effective_uid,
+            )
+            if len(self._discovery_end_fences) < MAX_DISCOVERY_END_FENCES:
+                self._discovery_end_fences.append(fence)
+            else:
+                self._discovery_end_fences_dropped += 1
+            if validated_exit:
+                if self._discovery_event_eligible(item, fence) and self._ledger.resolve_discovery_event(
+                    probe_id, detail_index=detail_index, proof=fence.as_dict()
+                ):
+                    self._resolve_discovery_pid(pid)
+                return
+            if state == "same_alive":
+                return
+            time.sleep(0.01)
+        return
 
     def _note_discovery_error(
         self,
@@ -2621,9 +2722,9 @@ def main() -> int:
         os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
         for arm, task in native_cells:
             cell = f"{arm}:{task}"
-            if cell_templates is not None and cell not in cell_templates:
-                parser.error(f"--native-m2 requires a cell template pin for {cell}")
-            if cell_templates is None and (invocation_templates is None or cell not in invocation_templates):
+            has_cell_template = cell_templates is not None and cell in cell_templates
+            has_invocation_template = invocation_templates is not None and cell in invocation_templates
+            if not (has_cell_template or has_invocation_template):
                 parser.error(f"--native-m2 requires a cell or per-role template pin for {cell}")
             if invocation_argv is None or cell not in invocation_argv:
                 parser.error(f"--native-m2 requires per-role argv template pins for {cell}")
