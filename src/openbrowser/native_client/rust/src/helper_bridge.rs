@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::interp::{exception, HelperCall, HelperRuntime, PyException, Value};
 use std::rc::Rc;
@@ -104,8 +105,13 @@ pub struct HelperReply {
     pub result: Result<SendValue, PyException>,
 }
 
+enum RequestSender {
+    Std(Sender<HelperRequest>),
+    Tokio(UnboundedSender<HelperRequest>),
+}
+
 pub struct ChannelHelpers {
-    requests: Sender<HelperRequest>,
+    requests: RequestSender,
     replies: Receiver<HelperReply>,
     next_id: u64,
     cached: HashMap<u64, Result<SendValue, PyException>>,
@@ -114,7 +120,19 @@ pub struct ChannelHelpers {
 impl ChannelHelpers {
     pub fn new(requests: Sender<HelperRequest>, replies: Receiver<HelperReply>) -> Self {
         Self {
-            requests,
+            requests: RequestSender::Std(requests),
+            replies,
+            next_id: 1,
+            cached: HashMap::new(),
+        }
+    }
+
+    pub fn with_tokio(
+        requests: UnboundedSender<HelperRequest>,
+        replies: Receiver<HelperReply>,
+    ) -> Self {
+        Self {
+            requests: RequestSender::Tokio(requests),
             replies,
             next_id: 1,
             cached: HashMap::new(),
@@ -134,15 +152,21 @@ impl ChannelHelpers {
             .iter()
             .map(|(key, value)| Ok((key.clone(), SendValue::from_value(value)?)))
             .collect::<Result<Vec<_>, PyException>>()?;
-        self.requests
-            .send(HelperRequest {
-                id,
-                method: call.name,
-                args,
-                kwargs,
-                background,
-            })
-            .map_err(|_| exception("RuntimeError", "helper runtime is not available"))?;
+        let request = HelperRequest {
+            id,
+            method: call.name,
+            args,
+            kwargs,
+            background,
+        };
+        match &self.requests {
+            RequestSender::Std(sender) => sender
+                .send(request)
+                .map_err(|_| exception("RuntimeError", "helper runtime is not available"))?,
+            RequestSender::Tokio(sender) => sender
+                .send(request)
+                .map_err(|_| exception("RuntimeError", "helper runtime is not available"))?,
+        }
         Ok(id)
     }
 

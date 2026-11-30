@@ -450,6 +450,7 @@ impl Interp {
         ] {
             globals.insert(builtin.to_string(), Value::Builtin(builtin));
         }
+        globals.insert("browser".to_string(), Value::Module("browser"));
         for helper in [
             "navigate",
             "click_selector",
@@ -1438,6 +1439,31 @@ fn monotonic_seconds() -> f64 {
     static START: OnceLock<Instant> = OnceLock::new();
     let start = START.get_or_init(Instant::now);
     start.elapsed().as_secs_f64()
+}
+
+pub fn serde_to_py(value: &serde_json::Value) -> Value {
+    match value {
+        serde_json::Value::Null => Value::None,
+        serde_json::Value::Bool(item) => Value::Bool(*item),
+        serde_json::Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                Value::Int(int)
+            } else {
+                Value::Float(number.as_f64().unwrap_or(0.0))
+            }
+        }
+        serde_json::Value::String(text) => Value::Str(Rc::from(text.as_str())),
+        serde_json::Value::Array(items) => Value::List(Rc::new(RefCell::new(
+            items.iter().map(serde_to_py).collect(),
+        ))),
+        serde_json::Value::Object(map) => {
+            let mut pairs = Vec::new();
+            for (key, item) in map {
+                pairs.push((Value::Str(Rc::from(key.as_str())), serde_to_py(item)));
+            }
+            Value::Dict(Rc::new(RefCell::new(pairs)))
+        }
+    }
 }
 
 pub fn value_to_json(value: &Value) -> Result<serde_json::Value, ExecError> {
