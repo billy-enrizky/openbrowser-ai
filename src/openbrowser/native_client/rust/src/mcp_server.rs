@@ -484,6 +484,9 @@ async fn dispatch_tool(
                 return ("Error: No code provided".to_string(), true, None);
             }
             if code.trim() == "pass" {
+                if let Err(error) = context_id_of(arguments, &state).await {
+                    return (error, true, None);
+                }
                 return (String::new(), false, None);
             }
             let context_id = match context_id_of(arguments, &state).await {
