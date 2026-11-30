@@ -17,6 +17,7 @@ import os
 import platform
 import resource as resource_module
 import statistics
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -35,7 +36,12 @@ from .scrape_compare import (
     _prepare,
     _resolve_firecrawl_binary,
     _summary,
+    assets_outcome,
+    js_list_outcome,
     make_scrape_arm,
+    pagination_outcome,
+    static_outcome,
+    table_outcome,
 )
 
 DEFAULT_ARMS = (
@@ -44,7 +50,182 @@ DEFAULT_ARMS = (
     "openbrowser-no-render",
     "firecrawl-local",
 )
-METHOD_VERSION = "scraping-resource-native-tree-v3"
+METHOD_IN_PROCESS = "scraping-resource-native-tree-v3"
+METHOD_EXTERNAL = "scraping-resource-external-tree-v4"
+WORKER_PROTOCOL_VERSION = "ob-scrape-worker-v1"
+OB_MODES = {
+    "openbrowser-full": "full",
+    "openbrowser-lightweight": "lightweight",
+    "openbrowser-no-render": "no-render",
+}
+
+
+class OpenBrowserWorkerArm:
+    """OpenBrowser render mode running in its own process tree (method v4).
+
+    The benchmark controller owns the sampler, the fixture server, and the
+    oracle. This worker owns only the shipped product and its Chrome, so
+    ``resource_root_pids`` is the worker pid and the sampler's own CPU is never
+    charged to the arm.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        render_mode: str,
+        engine: str = "auto",
+        chrome_path: str | None = None,
+        root: Path | None = None,
+        request_timeout: float = 180.0,
+        worker_module: str = "benchmarks.scraping.ob_worker",
+    ) -> None:
+        self.name = name
+        self.render_mode = render_mode
+        self.engine = engine
+        self.chrome_path = chrome_path
+        self._root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
+        self._request_timeout = request_timeout
+        self._worker_module = worker_module
+        self._process: asyncio.subprocess.Process | None = None
+        self.stdout_skipped = 0
+
+    async def start(self) -> None:
+        if self._process is not None:
+            return
+        env = dict(os.environ)
+        env.setdefault("ANONYMIZED_TELEMETRY", "false")
+        self._process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            self._worker_module,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            cwd=str(self._root),
+            env=env,
+        )
+        await self._request(
+            {
+                "op": "init",
+                "name": self.name,
+                "mode": self.render_mode,
+                "engine": self.engine,
+                "chrome_path": self.chrome_path,
+            }
+        )
+
+    async def _request(self, payload: dict) -> dict:
+        process = self._process
+        if process is None or process.stdin is None or process.stdout is None:
+            raise RuntimeError("worker is not running")
+        if process.returncode is not None:
+            raise RuntimeError(f"worker exited before request: rc={process.returncode}")
+        process.stdin.write((json.dumps(payload) + "\n").encode())
+        await process.stdin.drain()
+        skipped: list[str] = []
+        for _ in range(200):
+            try:
+                raw = await asyncio.wait_for(process.stdout.readline(), self._request_timeout)
+            except asyncio.TimeoutError as error:
+                raise RuntimeError(f"worker request timed out: {payload.get('op')}") from error
+            if not raw:
+                raise RuntimeError(f"worker closed the pipe: rc={process.returncode}")
+            text = raw.decode(errors="replace").strip()
+            if not text:
+                continue
+            try:
+                response = json.loads(text)
+            except json.JSONDecodeError:
+                skipped.append(text[:300])
+                continue
+            if isinstance(response, dict) and "ok" in response:
+                break
+            skipped.append(text[:300])
+        else:
+            raise RuntimeError(f"worker sent no protocol response for {payload.get('op')}")
+        self.stdout_skipped += len(skipped)
+        for line in skipped:
+            print(f"[worker stdout skipped] {line}", file=sys.stderr, flush=True)
+        if not response.get("ok"):
+            raise RuntimeError(response.get("error") or "worker request failed")
+        return response
+
+    async def prepare(self, task_name: str) -> None:
+        await self._request({"op": "prepare", "task": task_name})
+
+    async def _scrape(self, params: dict) -> dict:
+        response = await self._request({"op": "scrape", "params": params})
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise RuntimeError("worker returned no scrape result")
+        return result
+
+    async def run_static(self, base: str):
+        return static_outcome(await self._scrape({"url": f"{base}/static", "format": "markdown"}))
+
+    async def run_js_list(self, base: str):
+        return js_list_outcome(
+            await self._scrape(
+                {
+                    "url": f"{base}/js-list",
+                    "format": "json",
+                    "selector": "#items [data-sku]",
+                    "wait_for": '#items[data-count="30"]',
+                }
+            )
+        )
+
+    async def run_pagination(self, base: str):
+        results = []
+        for page in range(1, 6):
+            results.append(
+                await self._scrape(
+                    {
+                        "url": f"{base}/pagination?page={page}",
+                        "format": "json",
+                        "selector": "tbody tr",
+                    }
+                )
+            )
+        return pagination_outcome(results)
+
+    async def run_table(self, base: str):
+        return table_outcome(await self._scrape({"url": f"{base}/table", "format": "json", "selector": "tbody tr"}))
+
+    async def run_assets(self, base: str):
+        return assets_outcome(
+            await self._scrape(
+                {
+                    "url": f"{base}/assets",
+                    "format": "text",
+                    "wait_for": '#headlines[data-count="20"]',
+                }
+            )
+        )
+
+    def resource_root_pids(self) -> list[int]:
+        """Return the worker process; Chrome is its child."""
+        process = self._process
+        return [process.pid] if process is not None and process.returncode is None else []
+
+    async def stop(self) -> None:
+        process = self._process
+        if process is None:
+            return
+        try:
+            await self._request({"op": "stop"})
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await asyncio.wait_for(process.wait(), self._request_timeout)
+        except asyncio.TimeoutError:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), 10.0)
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
+        finally:
+            self._process = None
 
 
 class ResourceSampler:
@@ -183,13 +364,23 @@ class ResourceSampler:
         }
 
 
+def _chrome_version(path: str | None) -> str:
+    """Return the pinned Chrome version string, or an empty string when absent."""
+    if not path:
+        return ""
+    try:
+        completed = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    text = (completed.stdout or completed.stderr or "").strip()
+    return text.rsplit(" ", 1)[-1] if text else ""
+
+
 def _build_arm(name: str, args: argparse.Namespace, firecrawl_server: FirecrawlServer | None):
-    if name == "openbrowser-full":
-        return BrowserArm(name, "full", chrome_path=args.chrome)
-    if name == "openbrowser-lightweight":
-        return BrowserArm(name, "lightweight", chrome_path=args.chrome)
-    if name == "openbrowser-no-render":
-        return BrowserArm(name, "no-render", chrome_path=args.chrome)
+    if name in OB_MODES:
+        if getattr(args, "ob_in_process", False):
+            return BrowserArm(name, OB_MODES[name], chrome_path=args.chrome)
+        return OpenBrowserWorkerArm(name, OB_MODES[name], chrome_path=args.chrome)
     if name in {"playwright-mcp", "playwright-cli"}:
         return make_scrape_arm(name)
     if name == "firecrawl-local":
@@ -289,6 +480,7 @@ async def _run(args: argparse.Namespace) -> int:
     base = server.base_url
     records: list[dict] = []
     environments: dict[str, dict] = {}
+    cleanup_errors: list[str] = []
     try:
         for arm_name in args.arms:
             firecrawl_server: FirecrawlServer | None = None
@@ -362,7 +554,13 @@ async def _run(args: argparse.Namespace) -> int:
                             if result.detail:
                                 print(f"    error: {result.detail[:200]}", flush=True)
                 finally:
-                    await arm.stop()
+                    try:
+                        await arm.stop()
+                    except Exception as error:  # noqa: BLE001
+                        cleanup_errors.append(f"{arm_name}: {type(error).__name__}: {error}")
+                    skipped = getattr(arm, "stdout_skipped", None)
+                    if skipped is not None:
+                        environments[arm_name]["worker_skipped_stdout_lines"] = skipped
             except FileNotFoundError as error:
                 environments[arm_name] = {"loaded": False, "error": str(error)}
                 print(f"{arm_name} unavailable: {error}", flush=True)
@@ -385,12 +583,21 @@ async def _run(args: argparse.Namespace) -> int:
             "machine": platform.machine(),
             "python": sys.version.split()[0],
             "chrome_path": args.chrome or "",
+            "chrome_version": _chrome_version(args.chrome),
             "source_commit": os.environ.get("OPENBROWSER_SOURCE_COMMIT", ""),
             "load_average": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
             "arms": environments,
-            "method": METHOD_VERSION,
+            "method": METHOD_IN_PROCESS if args.ob_in_process else METHOD_EXTERNAL,
+            "ob_surface": "in-process" if args.ob_in_process else "worker-process",
+            "worker_protocol": None if args.ob_in_process else WORKER_PROTOCOL_VERSION,
+            "cleanup_completed": not cleanup_errors,
+            "cleanup_errors": cleanup_errors,
             "sampler_interval_ms": 50,
-            "scope": "controller process tree, including every live descendant and reaped child CPU",
+            "scope": (
+                "arm process tree only; sampler, fixture, controller, and oracle excluded"
+                if not args.ob_in_process
+                else "controller process tree, including every live descendant and reaped child CPU"
+            ),
             "note": "Resource lane. The sampler adds overhead; use scrape_compare for clean latency.",
         },
         "groups": groups,
@@ -426,6 +633,11 @@ def main() -> int:
     parser.add_argument("--firecrawl-bin", default=None)
     parser.add_argument("--firecrawl-url", default=None)
     parser.add_argument("--lightpanda-bin", default=None)
+    parser.add_argument(
+        "--ob-in-process",
+        action="store_true",
+        help="Reproduce method v3 (in-process OpenBrowser arms; CPU includes the sampler).",
+    )
     parser.add_argument("--output", type=Path, default=Path("benchmarks/scraping/results-resources.json"))
     args = parser.parse_args()
     return asyncio.run(_run(args))

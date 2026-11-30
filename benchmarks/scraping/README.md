@@ -19,7 +19,7 @@
   - [7.3. Correctness oracles](#73-correctness-oracles)
   - [7.4. Limits for this lane](#74-limits-for-this-lane)
 - [8. Limits](#8-limits)
-  - [8.1. Resource method version 3](#81-resource-method-version-3)
+  - [8.1. Resource method version 4](#81-resource-method-version-4)
 
 <!-- toc:end -->
 
@@ -341,14 +341,21 @@ The oracle is exact for every task and runs before latency counts.
   the 2026-11-26 MCP memory lane for memory results, and state their process
   boundaries before comparing them.
 
-### 8.1. Resource method version 3
+### 8.1. Resource method version 4
 
-The resource lane now reports `service_tree_rss_mb` and `service_tree_cpu_ms` for
-the native service each arm declares. These fields include detached service
-roots, such as the Playwright CLI session daemon, and exclude the benchmark
-controller when the arm runs as a separate service. OpenBrowser arms run
-in-process, so their declared root is the benchmark worker and the result
-includes the OpenBrowser Python process plus Chrome.
+The resource lane reports `service_tree_rss_mb` and `service_tree_cpu_ms` for the
+service process tree each interface declares. Every arm runs outside the
+benchmark controller: OpenBrowser render modes run in a dedicated worker
+process that owns the browser session and Chrome, and the Playwright interfaces
+keep their session processes. The controller keeps the sampler, the local
+fixture server, and the oracle, so its CPU and memory are excluded from every
+arm. This makes the CPU and RSS fields comparable between in-process libraries
+and external services.
+
+Method version 3 measured OpenBrowser inside the controller, so the sampler's
+own process-tree walks, the fixture server, and the oracle were charged to that
+arm only. `--ob-in-process` reproduces it for audit; its CPU is not a cross-arm
+comparison and must not be published as one.
 
 `primary_rss_mb_p50` selects `service_tree_rss_mb` when a service root exists.
 For a one-shot arm without a persistent root, such as Lightpanda, it selects the

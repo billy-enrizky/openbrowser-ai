@@ -308,6 +308,43 @@ class TaskResult:
     detail: str = ""
 
 
+def static_outcome(result: dict):
+    content = result.get("content") or ""
+    return exact_static(content), content, ""
+
+
+def js_list_outcome(result: dict):
+    skus = _skus_from_json(result)
+    return exact_js_list(skus), json.dumps(skus), ""
+
+
+def pagination_outcome(results: list[dict]):
+    ids: list[str] = []
+    for result in results:
+        for item in result.get("content") or []:
+            row_id = (item.get("attributes") or {}).get("data-id")
+            if row_id:
+                ids.append(row_id)
+    return exact_pagination(ids), json.dumps(ids), ""
+
+
+def table_outcome(result: dict):
+    items = result.get("content") or []
+    rows = [
+        [
+            str((item.get("attributes") or {}).get("data-id") or ""),
+            *[_cell_text(cell) for cell in re.findall(r"<td>(.*?)</td>", item.get("html") or "", re.S)],
+        ]
+        for item in items
+    ]
+    return exact_table(rows), json.dumps(rows), ""
+
+
+def assets_outcome(result: dict):
+    content = result.get("content") or ""
+    return exact_assets(content), content, ""
+
+
 class BrowserArm:
     def __init__(self, name: str, render_mode: str, engine: str = "auto", chrome_path: str | None = None):
         self.name = name
@@ -365,61 +402,43 @@ class BrowserArm:
         return result
 
     async def run_static(self, base: str):
-        result = await self.scrape(url=f"{base}/static", format="markdown")
-        content = result.get("content") or ""
-        ok = exact_static(content)
-        return ok, content, ""
+        return static_outcome(await self.scrape(url=f"{base}/static", format="markdown"))
 
     async def run_js_list(self, base: str):
         await self._ensure_started()
-        result = await self.scrape(
-            url=f"{base}/js-list",
-            format="json",
-            selector="#items [data-sku]",
-            wait_for='#items[data-count="30"]',
+        return js_list_outcome(
+            await self.scrape(
+                url=f"{base}/js-list",
+                format="json",
+                selector="#items [data-sku]",
+                wait_for='#items[data-count="30"]',
+            )
         )
-        skus = _skus_from_json(result)
-        ok = exact_js_list(skus)
-        return ok, json.dumps(skus), ""
 
     async def run_pagination(self, base: str):
-        ids: list[str] = []
+        results = []
         for page in range(1, PAGE_COUNT + 1):
-            result = await self.scrape(
-                url=f"{base}/pagination?page={page}",
-                format="json",
-                selector="tbody tr",
+            results.append(
+                await self.scrape(
+                    url=f"{base}/pagination?page={page}",
+                    format="json",
+                    selector="tbody tr",
+                )
             )
-            for item in result.get("content") or []:
-                row_id = (item.get("attributes") or {}).get("data-id")
-                if row_id:
-                    ids.append(row_id)
-        ok = exact_pagination(ids)
-        return ok, json.dumps(ids), ""
+        return pagination_outcome(results)
 
     async def run_table(self, base: str):
-        result = await self.scrape(url=f"{base}/table", format="json", selector="tbody tr")
-        items = result.get("content") or []
-        rows = [
-            [
-                str((item.get("attributes") or {}).get("data-id") or ""),
-                *[_cell_text(cell) for cell in re.findall(r"<td>(.*?)</td>", item.get("html") or "", re.S)],
-            ]
-            for item in items
-        ]
-        ok = exact_table(rows)
-        return ok, json.dumps(rows), ""
+        return table_outcome(await self.scrape(url=f"{base}/table", format="json", selector="tbody tr"))
 
     async def run_assets(self, base: str):
         await self._ensure_started()
-        result = await self.scrape(
-            url=f"{base}/assets",
-            format="text",
-            wait_for='#headlines[data-count="20"]',
+        return assets_outcome(
+            await self.scrape(
+                url=f"{base}/assets",
+                format="text",
+                wait_for='#headlines[data-count="20"]',
+            )
         )
-        content = result.get("content") or ""
-        ok = exact_assets(content)
-        return ok, content, ""
 
 
 # Firecrawl Local arms. Firecrawl Local serves the Firecrawl v2 API on loopback
