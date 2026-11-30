@@ -249,3 +249,19 @@ def test_receipts_from_output_is_empty_for_python_rows():
     from benchmarks.interactive.native_provenance import receipts_from_output
 
     assert receipts_from_output('{"secret": "a"}\nnoise\n') == []
+
+
+def test_program_template_normalizes_run_owned_storage_state_paths():
+    from benchmarks.interactive.native_provenance import canonical_program_template_sha256
+
+    first = [{"op": "export", "path": "/tmp/c-aaa/storage_state.json"}]
+    second = [{"op": "export", "path": "/private/tmp/c-bbb/storage_state.json"}]
+    other = [{"op": "export", "path": "/tmp/c-aaa/other.json"}]
+    assert canonical_program_template_sha256(first) == canonical_program_template_sha256(second)
+    assert canonical_program_template_sha256(first) != canonical_program_template_sha256(other)
+
+
+def test_rows_gate_rejects_a_mismatched_recognizer_version():
+    row = attach_receipt({"arm": "openbrowser-fast"}, native_receipt(), declared_native=True)
+    with pytest.raises(NativeProvenanceError, match="recognizer version"):
+        assert_rows_native(row and [row], declared_native=True, expected_recognizer_version="native-program-v1")

@@ -118,6 +118,7 @@ def assert_rows_native(
     expected_program_sha256: str | None = None,
     expected_program_template_sha256: str | None = None,
     expected_cell_program_templates: Mapping[str, str] | None = None,
+    expected_recognizer_version: str | None = None,
     expected_spec_sha256: str | None = None,
 ) -> None:
     """Fail closed if a native-claimed lane contains a row without native proof.
@@ -142,11 +143,21 @@ def assert_rows_native(
             _hex64(digest, f"expected_cell_program_templates[{cell}]")
     if expected_spec_sha256 is not None:
         _hex64(expected_spec_sha256, "expected_spec_sha256")
+    if expected_recognizer_version is not None:
+        _require(
+            isinstance(expected_recognizer_version, str) and expected_recognizer_version.strip() != "",
+            "expected_recognizer_version must be non-empty",
+        )
     for index, row in enumerate(rows):
         provenance = row.get("native_runtime")
         _require(isinstance(provenance, Mapping), f"row {index} lacks native_runtime provenance")
         validated = validate_receipt(cast("Mapping[str, Any]", provenance), declared_native=True)
         _require(validated["fallback_reason"] is None, f"row {index} carries a fallback reason")
+        if expected_recognizer_version is not None:
+            _require(
+                validated["recognizer_version"] == expected_recognizer_version,
+                f"row {index} recognizer version does not match the pinned engine",
+            )
         if expected_binary_sha256 is not None:
             _require(
                 validated["binary_sha256"] == expected_binary_sha256,
@@ -178,6 +189,7 @@ def assert_rows_native(
 
 
 LOCAL_ORIGIN = re.compile(r"http://127\.0\.0\.1:\d{1,5}")
+RUN_OWNED_STATE = re.compile(r"/[^\s\"']*/storage_state\.json")
 
 
 def program_template(program: Any) -> Any:
@@ -191,7 +203,8 @@ def program_template(program: Any) -> Any:
     if isinstance(program, list):
         return [program_template(value) for value in program]
     if isinstance(program, str):
-        return LOCAL_ORIGIN.sub("http://127.0.0.1:<fixture>", program)
+        normalized = RUN_OWNED_STATE.sub("<run>/storage_state.json", program)
+        return LOCAL_ORIGIN.sub("http://127.0.0.1:<fixture>", normalized)
     return program
 
 
