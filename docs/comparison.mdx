@@ -1,6 +1,6 @@
 ---
 title: "Benchmark Comparison"
-description: "Benchmark comparison of OpenBrowser against browser automation and scraping tools for the 2026-11-27 native lanes"
+description: "Benchmark comparison of OpenBrowser against browser automation and scraping frameworks for the 2026-11-30 native lanes"
 icon: "scale-balanced"
 ---
 
@@ -9,7 +9,7 @@ icon: "scale-balanced"
 
 - [1. Benchmark index](#1-benchmark-index)
 - [2. How to read this page](#2-how-to-read-this-page)
-- [3. Current interactive lanes, 2026-11-27](#3-current-interactive-lanes-2026-11-27)
+- [3. Current interactive lanes, 2026-11-30](#3-current-interactive-lanes-2026-11-30)
   - [3.1. Cold interactive](#31-cold-interactive)
   - [3.2. Warm interactive](#32-warm-interactive)
     - [3.2.1. Paired results](#321-paired-results)
@@ -19,7 +19,8 @@ icon: "scale-balanced"
 - [4. OpenBrowser no-browser memory, 2026-11-26](#4-openbrowser-no-browser-memory-2026-11-26)
   - [4.1. Published context from other scopes](#41-published-context-from-other-scopes)
 - [5. Configured scraping and local reference lanes](#5-configured-scraping-and-local-reference-lanes)
-  - [5.1. Ready-session scraping with Playwright, 2026-11-28](#51-ready-session-scraping-with-playwright-2026-11-28)
+  - [5.1. Scraping latency, 2026-11-30](#51-scraping-latency-2026-11-30)
+    - [5.1.1. Scraping resource lane, method v4, 2026-11-30](#511-scraping-resource-lane-method-v4-2026-11-30)
   - [5.2. Scraping latency against Firecrawl Local](#52-scraping-latency-against-firecrawl-local)
   - [5.3. Firecrawl Local batch](#53-firecrawl-local-batch)
   - [5.4. Render asset policy](#54-render-asset-policy)
@@ -36,14 +37,15 @@ icon: "scale-balanced"
 
 ## 1. Benchmark index
 
-Cold interactive and resource tables use the 2026-11-27 seven-interface lane. Warm interactive uses Warm-session readiness and OpenBrowser app `0.1.61.dev173+g9f630f7c6`. These method scopes are separate. Compare cold results with cold results and warm results with warm results. Scraping dates remain specific to each lane.
+Cold interactive, warm interactive, and resource tables use the 2026-11-30 seven-interface lanes with the shipped OpenBrowser wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d`). These method scopes are separate. Compare cold results with cold results and warm results with warm results. Scraping dates remain specific to each lane.
 
 | Run | Date | Scope | Status |
 | --- | --- | --- | --- |
-| [Cold interactive](#interactive-cold) | 2026-11-27 | Five tasks, seven interfaces, N=5, rotated order | Current |
-| [Warm interactive](#interactive-warm) | 2026-11-27 | Four tasks, seven interfaces, N=5, rotated order | Current |
-| [Interactive resource lane](#interactive-resources) | 2026-11-27 | Five cold and four warm tasks, seven interfaces, N=5, memory and CPU | Current |
-| [Ready-session scraping](#playwright-scraping) | 2026-11-28 | Five tasks, three OpenBrowser modes and two Playwright interfaces, N=5 | Current |
+| [Cold interactive](#interactive-cold) | 2026-11-30 | Five tasks, seven interfaces, five scored samples, rotated order | Current |
+| [Warm interactive](#interactive-warm) | 2026-11-30 | Four tasks, seven interfaces, five scored samples, rotated order | Current |
+| [Interactive resource lane](#interactive-resources) | 2026-11-30 | Five cold and four warm tasks, seven interfaces, five scored samples, memory and CPU | Current |
+| [Scraping latency](#scraping-latency-current) | 2026-11-30 | Five tasks, seven interfaces, five scored samples, interleaved | Current |
+| [Scraping resource lane](#scraping-resources-current) | 2026-11-30 | Five tasks, seven interfaces, method v4 service trees, memory and CPU | Current |
 | [WebMCP page tools](#webmcp) | 2026-11-27 | Two tasks, four browser surfaces | Capability check |
 | [OpenBrowser no-browser memory](#no-browser-memory) | 2026-11-26 | `scrape_web` RSS for one call and 25 concurrent calls | Retained |
 | [Firecrawl Local sequential scraping](#scraping-latency) | 2026-11-25 | Five tasks, N=10, interleaved | Retained |
@@ -67,103 +69,88 @@ A fixture is a local test page with a deterministic expected result. The native 
 
 For task time and memory, lower is better. Charts and tables that measure them carry a down arrow and the label **Lower is better**. If a chart shows a metric where higher is better, it says **Higher is better** with an up arrow.
 
-These interactive figures describe the configured native workflows. Every browser interface in the 2026-11-27 lanes uses the same pinned Chrome for Testing build, revision 1255, and complete executable bindings. Read the older scraping lanes within their recorded build scopes.
+These interactive figures describe the configured native workflows. Every browser interface in the 2026-11-30 lanes uses the same pinned Chrome for Testing build, revision 1255, and complete executable bindings. Read the older scraping lanes within their recorded build scopes.
 
 <a id="native-local-lanes"></a>
 
-## 3. Current interactive lanes, 2026-11-27
+## 3. Current interactive lanes, 2026-11-30
 
-These lanes use seven interfaces: OpenBrowser MCP, OpenBrowser CLI, Chrome DevTools MCP, agent-browser CLI, browser-use CLI, Playwright MCP, and Playwright CLI. Every task runs against a local fixture with an exact oracle. Each cell has N=5, and the arm order rotates between samples.
+Cold interactive, warm interactive, and resource tables use the 2026-11-30 seven-interface lanes on the shipped OpenBrowser wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel, pins `4406be4c`). These method scopes are separate. Compare cold results with cold results and warm results with warm results. Scraping dates remain specific to each lane.
 
-The cold lane measures five tasks and records 175 latency and 175 valid resource observations. The warm lane measures four tasks and records 140 latency and 140 valid resource observations. All 630 observations passed the oracle, keychain, engine, and cleanup checks. One machine and one pinned browser serve every arm: Chrome for Testing `159.0.8154.6`, revision 1255. OpenBrowser app `0.1.61.dev173+g9f630f7c6` starts at digest `847bbf45`.
+| Lane | Date | Scope | Status |
+| --- | --- | --- | --- |
+| [Cold interactive](#interactive-cold) | 2026-11-30 | Five tasks, seven interfaces, five scored samples, rotated order | Current |
+| [Warm interactive](#interactive-warm) | 2026-11-30 | Four tasks, seven interfaces, five scored samples, rotated order | Current |
+| [Interactive resource lane](#interactive-resources) | 2026-11-30 | Five cold and four warm tasks, seven interfaces, five scored samples, memory and CPU | Current |
 
 <a id="interactive-cold"></a>
 
 ### 3.1. Cold interactive
 
-The cold lane starts a fresh process tree, daemon or server, and browser for every task. Host load was 4.082, 4.409, 4.002 before and 3.808, 3.759, 3.809 after on 18 logical CPUs. All 175 runs passed the exact oracle and the mock-keychain check. The MCP transport was the lean variant. The host Playwright cache was exposed to every arm.
+Cold latency is time to result. The timer measures task completion and any in-task restart. Final adapter cleanup runs once after the timed interval for every arm, and the task timer excludes that cleanup.
 
-<img src="/images/native-interactive-cold-p50.png" alt="Cold interactive p50 latency for OpenBrowser MCP and CLI, Chrome DevTools MCP, agent-browser CLI, browser-use CLI, Playwright MCP, and Playwright CLI across five tasks. Lower is better." />
+<img src="/images/native-interactive-cold-p50.png" alt="Cold task p50 latency for agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP across five tasks. Lower is better." />
 
-Task time (ms) ↓ **Lower is better**. Each cell is median / p95. N=5, so p95 equals the slowest observation.
+Task time (ms) **Lower is better**. Each cell is median / p95. N=5, so p95 equals the slowest scored observation.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+Cold start latency ↓ **Lower is better**.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 699.861 / 1146.867 | 795.955 / 824.244 | 4195.437 / 4249.135 | 1534.293 / 1681.829 | 1107.908 / 1120.683 | 941.537 / 949.036 | 1732.262 / 1853.461 |
-| `modal` | 823.093 / 841.969 | 945.112 / 970.386 | 3421.781 / 3466.559 | 2132.221 / 2191.821 | 1313.729 / 1921.332 | 850.733 / 934.007 | 1709.790 / 1727.923 |
-| `download` | 978.479 / 1036.389 | 1075.754 / 1105.994 | 1432.855 / 1455.832 | 1450.081 / 1633.871 | 1122.297 / 1159.887 | 938.340 / 951.259 | 1738.421 / 1783.139 |
-| `tabs` | 722.224 / 768.955 | 812.648 / 814.743 | 2151.068 / 2207.647 | 1381.320 / 1450.256 | 766.152 / 779.134 | 669.406 / 691.612 | 1491.717 / 1561.706 |
-| `auth` | 1140.787 / 1188.648 | 1365.922 / 1452.703 | 3475.949 / 3523.551 | 2441.667 / 2545.621 | 2404.065 / 2430.624 | 1038.182 / 1078.800 | 2889.772 / 2955.748 |
+| `wizard` | 1495.280 / 1535.425 | 1145.772 / 1198.810 | 4226.875 / 4433.813 | 461.963 / 476.475 | 439.276 / 482.759 | 1735.569 / 1764.328 | 921.227 / 939.570 |
+| `modal` | 2092.845 / 2233.295 | 1471.825 / 1719.897 | 3490.874 / 3560.948 | 621.172 / 651.356 | 595.613 / 680.585 | 1733.238 / 2003.497 | 856.606 / 881.472 |
+| `download` | 1464.773 / 1517.536 | 1151.141 / 1177.669 | 1482.750 / 1645.263 | 746.411 / 763.082 | 731.270 / 746.666 | 1796.297 / 1849.098 | 948.236 / 972.632 |
+| `tabs` | 1389.007 / 1437.923 | 826.491 / 837.197 | 2289.491 / 2463.733 | 470.649 / 480.801 | 465.194 / 480.092 | 1525.242 / 1567.904 | 680.444 / 717.295 |
+| `auth` | 2410.234 / 2518.528 | 2503.483 / 2578.157 | 3584.669 / 3768.579 | 835.972 / 859.337 | 828.071 / 880.687 | 2989.625 / 3244.951 | 1081.646 / 1148.792 |
 
-Against Playwright, both OpenBrowser surfaces win 63 of 100 cold pairs. OpenBrowser MCP wins 8 of 25 pairs against Playwright MCP and 25 of 25 against Playwright CLI. OpenBrowser CLI wins 5 of 25 pairs against Playwright MCP and 25 of 25 against Playwright CLI. OpenBrowser wins 13 of 20 median comparisons and 12 of 20 p95 comparisons against the two Playwright surfaces. Against the two Playwright surfaces, every cold loss is against Playwright MCP. Across the five non-OpenBrowser interfaces, OpenBrowser wins 42 of 50 cold median groups and 40 of 50 cold p95 groups.
+OpenBrowser MCP holds the lowest cold p50 on all five tasks among all seven interfaces, with OpenBrowser CLI second by p50. Both surfaces stay below every other interface on all 50 of 50 cold p95 groups; the table shows the internal p95 split (CLI lower on wizard, modal, and auth; MCP lower on download and tabs). Across all five other interfaces, both OpenBrowser surfaces win **50 of 50 median groups, 50 of 50 p95 groups, and 250 of 250 sample pairs** (125 of 125 for each OpenBrowser surface). The two OpenBrowser surfaces split their head-to-head cold pairs 16 to 9 in favor of MCP.
 
-Against Chrome DevTools MCP and agent-browser CLI, both OpenBrowser surfaces win every one of 25 pairs. Against browser-use CLI, OpenBrowser MCP wins 24 of 25 pairs and OpenBrowser CLI wins 20 of 25. Three cold group losses go to browser-use: the OpenBrowser CLI `tabs` median (812.648 ms against 766.152 ms), the OpenBrowser CLI `tabs` p95 (814.743 ms against 779.134 ms), and the OpenBrowser MCP `wizard` p95 (1146.867 ms against 1120.683 ms). OpenBrowser MCP `tabs` at 722.224 ms is lower than browser-use.
-
-Cold latency is time to result. The timer measures task completion and any in-task restart. Final adapter cleanup runs once after the timed interval for every arm, and the task timer excludes that cleanup. An earlier harness version ran cleanup inside the timed interval and then again after it, so every arm paid that teardown twice. The current lane removes the duplicate. This is a harness correction. The product code is unchanged.
-
-Retained cold losses against Playwright (median, then p95):
-
-| Task | OpenBrowser surface | Metric | OpenBrowser ms | Playwright MCP ms |
-| --- | --- | --- | ---: | ---: |
-| `wizard` | OpenBrowser MCP | p95 | 1146.867 | 949.036 |
-| `modal` | OpenBrowser CLI | median | 945.112 | 850.733 |
-| `modal` | OpenBrowser CLI | p95 | 970.386 | 934.007 |
-| `download` | OpenBrowser MCP | median | 978.479 | 938.340 |
-| `download` | OpenBrowser MCP | p95 | 1036.389 | 951.259 |
-| `download` | OpenBrowser CLI | median | 1075.754 | 938.340 |
-| `download` | OpenBrowser CLI | p95 | 1105.994 | 951.259 |
-| `tabs` | OpenBrowser MCP | median | 722.224 | 669.406 |
-| `tabs` | OpenBrowser MCP | p95 | 768.955 | 691.612 |
-| `tabs` | OpenBrowser CLI | median | 812.648 | 669.406 |
-| `tabs` | OpenBrowser CLI | p95 | 814.743 | 691.612 |
-| `auth` | OpenBrowser MCP | median | 1140.787 | 1038.182 |
-| `auth` | OpenBrowser MCP | p95 | 1188.648 | 1078.800 |
-| `auth` | OpenBrowser CLI | median | 1365.922 | 1038.182 |
-| `auth` | OpenBrowser CLI | p95 | 1452.703 | 1078.800 |
-
-Raw data: [results-cold-seven-arm-2026-11-27-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-27-n5.jsonl), [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-27-n5.summary.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-27-n5.provenance.json).
+Raw data: [results-cold-seven-arm-2026-11-30-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.jsonl), [meta](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.meta.json), [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.summary.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.provenance.json).
 
 <a id="interactive-warm"></a>
 
 ### 3.2. Warm interactive
 
-Warm-session readiness uses the native session workflow with OpenBrowser app `0.1.61.dev173+g9f630f7c6`. Each arm starts once and every task gets a fresh fixture page. Host load was 4.705, 4.282, 4.488 before and 2.818, 3.580, 4.160 after. All 140 observations passed the adapter, exact oracle, keychain, and cleanup checks.
+Warm-session readiness uses the native session workflow with the same shipped wheel. Each arm starts once and every task gets a fresh fixture page. Host load was 6.215, 6.139, 5.759 before and 8.247, 7.238, 6.309 after. All 140 scored observations passed the adapter, exact oracle, keychain, and cleanup checks.
 
-<img src="/images/native-interactive-warm-current-p50.png" alt="Warm session p50 latency for OpenBrowser MCP and CLI, Chrome DevTools MCP, agent-browser CLI, browser-use CLI, Playwright MCP, and Playwright CLI across four tasks. Lower is better." />
+<img src="/images/native-interactive-warm-current-p50.png" alt="Warm-session p50 latency for agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP across four tasks. Lower is better." />
 
-Task time (ms) ↓ **Lower is better**. Each cell is median / p95. N=5, so p95 equals the slowest observation.
+Task time (ms) **Lower is better**. Each cell is median / p95. N=5, so p95 equals the slowest scored observation.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+Warm-session latency ↓ **Lower is better**.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 54.394 / 85.800 | 93.174 / 109.643 | 3507.588 / 3521.351 | 445.017 / 451.559 | 522.913 / 631.407 | 359.009 / 380.117 | 561.216 / 565.046 |
-| `modal` | 204.733 / 216.366 | 237.042 / 249.272 | 2770.595 / 2778.484 | 1180.606 / 1191.859 | 1346.820 / 1437.020 | 282.960 / 288.477 | 479.470 / 498.992 |
-| `download` | 342.371 / 359.854 | 364.725 / 371.380 | 778.532 / 787.500 | 422.595 / 425.037 | 543.508 / 658.885 | 371.945 / 378.389 | 570.364 / 587.300 |
-| `tabs` | 78.586 / 84.018 | 114.917 / 124.138 | 1492.026 / 1497.729 | 368.715 / 389.761 | 165.507 / 228.349 | 128.525 / 129.309 | 309.912 / 313.608 |
+| `wizard` | 546.009 / 557.283 | 599.297 / 645.297 | 3507.105 / 3516.671 | 78.783 / 107.425 | 57.726 / 72.305 | 621.142 / 653.565 | 387.865 / 420.288 |
+| `modal` | 1198.918 / 1225.681 | 764.426 / 1311.409 | 2753.674 / 2765.004 | 219.650 / 230.390 | 195.709 / 195.944 | 564.663 / 583.007 | 318.381 / 340.876 |
+| `download` | 445.496 / 568.550 | 630.930 / 693.105 | 785.505 / 795.712 | 366.225 / 371.716 | 327.400 / 332.928 | 669.702 / 756.731 | 384.386 / 413.936 |
+| `tabs` | 461.262 / 518.612 | 294.632 / 375.579 | 1501.151 / 1507.204 | 114.419 / 133.880 | 75.821 / 103.978 | 402.005 / 446.572 | 164.300 / 191.659 |
 
-OpenBrowser MCP has the lowest warm p50 on all four tasks among all seven interfaces. OpenBrowser CLI is second on all four tasks. Against the five other interfaces, OpenBrowser MCP wins all 100 pairs and OpenBrowser CLI wins 98 of 100. The two OpenBrowser CLI losses are one `modal` sample and one `tabs` sample against Playwright MCP. The two OpenBrowser interfaces split their head-to-head pairs 20 to 0 in favor of MCP. OpenBrowser wins 16 of 16 median and 16 of 16 p95 comparisons against the two Playwright surfaces.
+OpenBrowser MCP holds the lowest warm p50 and p95 on all four tasks among all seven interfaces. OpenBrowser CLI is second on all four tasks. Across all five other interfaces, both OpenBrowser surfaces win **40 of 40 median groups, 40 of 40 p95 groups, and 200 of 200 sample pairs** (100 of 100 for each OpenBrowser surface). The two OpenBrowser surfaces split their head-to-head warm pairs 20 to 0 in favor of MCP.
 
 #### 3.2.1. Paired results
 
-Pairs won: **Higher is better** ↑. Each cell has 5 pairs per task and 20 pairs per row. The underlying task time is **Lower is better** ↓.
+Pairs won: **Higher is better** ↑. Each cell counts matched samples where the column OpenBrowser surface recorded a lower task time than the row interface.
 
-| Interface | OpenBrowser MCP | OpenBrowser CLI |
-| --- | ---: | ---: |
-| OpenBrowser CLI | 20/20 | n/a |
-| Chrome DevTools MCP | 20/20 | 20/20 |
-| agent-browser CLI | 20/20 | 20/20 |
-| browser-use CLI | 20/20 | 20/20 |
-| Playwright MCP | 20/20 | 18/20 |
-| Playwright CLI | 20/20 | 20/20 |
+| Compared interface (row) | Cold: OpenBrowser CLI lower than row | Cold: OpenBrowser MCP lower than row | Warm: OpenBrowser CLI lower than row | Warm: OpenBrowser MCP lower than row |
+| --- | ---: | ---: | ---: | ---: |
+| agent-browser CLI | 25/25 | 25/25 | 20/20 | 20/20 |
+| browser-use CLI | 25/25 | 25/25 | 20/20 | 20/20 |
+| Chrome DevTools MCP | 25/25 | 25/25 | 20/20 | 20/20 |
+| OpenBrowser CLI | n/a | 16/25 | n/a | 20/20 |
+| OpenBrowser MCP | 9/25 | n/a | 0/20 | n/a |
+| Playwright CLI | 25/25 | 25/25 | 20/20 | 20/20 |
+| Playwright MCP | 25/25 | 25/25 | 20/20 | 20/20 |
 
 Raw data and method provenance:
 
-- [results-warm-seven-arm-2026-11-27-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-27-n5.jsonl)
-- [results-warm-seven-arm-2026-11-27-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-27-n5.summary.json)
-- [results-warm-seven-arm-2026-11-27-n5.controller.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-27-n5.controller.json)
+- [results-warm-seven-arm-2026-11-30-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.jsonl)
+- [results-warm-seven-arm-2026-11-30-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.summary.json)
+- [results-warm-seven-arm-2026-11-30-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.provenance.json)
 
 #### 3.2.2. Why the MCP surface
 
-In the warm seven-interface lane, OpenBrowser MCP has the lower p50 on every measured task. It keeps one server process and one context open across tasks, which matches the warm workflow. Use the CLI for a one-off command without a running server. The cold lane measures each whole task, including server startup, so read the CLI and MCP results as two workflow options.
+In both lanes OpenBrowser MCP has the lower p50 on every measured task. It keeps one server process and one context open across tasks, which matches the warm workflow. Use the CLI for a one-off command without a running server. The cold lane measures each whole task, including server startup, so read the CLI and MCP results as two workflow options.
 
 <a id="interactive-resources"></a>
 
@@ -171,80 +158,90 @@ In the warm seven-interface lane, OpenBrowser MCP has the lower p50 on every mea
 
 Memory and CPU: **Lower is better** ↓.
 
-<img src="/images/native-interactive-resources.png" alt="Two panels of memory in MiB for OpenBrowser MCP and CLI, Chrome DevTools MCP, agent-browser CLI, browser-use CLI, Playwright MCP, and Playwright CLI across five cold tasks. Lower is better." />
+<img src="/images/native-interactive-resources.png" alt="Two panels of memory in MiB for agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP across five cold tasks. Lower is better." />
 
-<img src="/images/native-interactive-warm-resources.png" alt="Two panels of memory in MiB for OpenBrowser MCP and CLI, Chrome DevTools MCP, agent-browser CLI, browser-use CLI, Playwright MCP, and Playwright CLI across four warm tasks. Lower is better." />
+<img src="/images/native-interactive-warm-resources.png" alt="Two panels of memory in MiB for the same seven interfaces across four warm tasks. Lower is better." />
 
 <img src="/images/native-interactive-cold-cpu.png" alt="Cold sampled native CPU time in seconds for all seven interfaces across five tasks. Lower is better." />
 
 <img src="/images/native-interactive-warm-cpu.png" alt="Warm sampled native CPU time in seconds for all seven interfaces across four tasks. Lower is better." />
 
-The cold lane runs 175 observations, five tasks by seven interfaces by five samples. The warm lane runs 140 observations, four tasks by seven interfaces by five samples. Every cell in both lanes passed the exact oracle, keychain check, resource gate, and cleanup. The launcher binding and application bytes were unchanged before and after each lane.
+The cold resource lane collects 210 observations, five tasks by seven interfaces by six samples, and scores five samples per cell after discarding sample 0. The warm lane collects 168 and scores 140. Every scored cell in both lanes passed the exact oracle, keychain check, resource gate, and cleanup. The launcher binding and application bytes were unchanged before and after each lane. No row needed a lower-bound exception.
 
-Cold browser child physical footprint (MiB) ↓ **Lower is better**.
+Cold native child footprint (MiB) ↓ **Lower is better**.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+The benchmark worker, controller, and fixture server are outside the score.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 404.7 | 420.0 | 501.5 | 550.3 | 606.3 | 467.3 | 544.6 |
-| `modal` | 401.8 | 423.3 | 509.6 | 539.4 | 602.4 | 441.7 | 524.5 |
-| `download` | 392.0 | 412.4 | 474.1 | 524.3 | 481.1 | 431.8 | 504.8 |
-| `tabs` | 399.3 | 417.9 | 491.4 | 549.2 | 503.9 | 447.8 | 527.2 |
-| `auth` | 399.3 | 417.5 | 483.7 | 536.4 | 597.5 | 444.7 | 522.7 |
+| `wizard` | 549.8 | 611.2 | 491.2 | 128.0 | 129.7 | 556.4 | 462.3 |
+| `modal` | 538.3 | 613.6 | 494.0 | 126.6 | 128.1 | 530.1 | 446.8 |
+| `download` | 533.2 | 487.7 | 480.4 | 119.3 | 119.4 | 515.0 | 436.5 |
+| `tabs` | 543.8 | 507.0 | 499.2 | 122.9 | 122.8 | 539.8 | 452.9 |
+| `auth` | 539.0 | 614.6 | 484.1 | 123.6 | 117.7 | 538.1 | 446.4 |
 
-Cold native child-tree RSS (MiB) ↓ **Lower is better**. This is the memory score. The benchmark worker, controller, and fixture server are outside the score.
+Cold native child-tree RSS (MiB) ↓ **Lower is better**. This is the memory score.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+The benchmark worker, controller, and fixture server are outside the score.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 720.4 | 746.5 | 862.7 | 1293.2 | 1281.9 | 806.5 | 918.3 |
-| `modal` | 718.9 | 750.1 | 926.8 | 1298.4 | 1276.8 | 788.8 | 901.7 |
-| `download` | 709.9 | 737.5 | 837.3 | 1279.0 | 1059.9 | 772.7 | 865.3 |
-| `tabs` | 723.5 | 752.5 | 853.6 | 1287.1 | 1038.9 | 792.3 | 897.7 |
-| `auth` | 727.4 | 749.1 | 846.4 | 1296.5 | 1273.6 | 797.7 | 902.0 |
+| `wizard` | 1290.6 | 1270.2 | 855.6 | 512.2 | 513.0 | 920.4 | 806.5 |
+| `modal` | 1293.8 | 1277.9 | 837.1 | 512.1 | 513.2 | 905.9 | 793.6 |
+| `download` | 1272.9 | 1059.9 | 823.2 | 498.9 | 499.0 | 878.0 | 771.5 |
+| `tabs` | 1288.8 | 1037.6 | 855.9 | 509.9 | 507.2 | 897.0 | 785.6 |
+| `auth` | 1286.6 | 1270.8 | 812.9 | 508.5 | 484.3 | 907.5 | 800.7 |
 
-Cold sampled native child CPU time (seconds) ↓ **Lower is better**. This is a sampled lower bound. The benchmark worker, controller, and fixture server are outside the score.
+Cold sampled native child CPU time (seconds) ↓ **Lower is better**.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+This is a sampled lower bound. The benchmark worker, controller, and fixture server are outside the score.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 1.151 | 1.239 | 1.722 | 1.644 | 1.720 | 1.199 | 1.918 |
-| `modal` | 1.076 | 1.202 | 1.571 | 1.517 | 1.597 | 1.068 | 1.732 |
-| `download` | 1.072 | 1.205 | 1.370 | 1.465 | 1.351 | 1.016 | 1.776 |
-| `tabs` | 1.148 | 1.327 | 1.603 | 1.589 | 1.356 | 1.081 | 1.889 |
-| `auth` | 1.929 | 2.115 | 2.613 | 2.842 | 2.646 | 1.785 | 3.534 |
+| `wizard` | 1.757 | 1.799 | 1.986 | 0.674 | 0.701 | 2.070 | 1.248 |
+| `modal` | 1.755 | 1.697 | 1.908 | 0.635 | 0.664 | 2.008 | 1.132 |
+| `download` | 1.633 | 1.421 | 1.602 | 0.626 | 0.692 | 1.824 | 1.093 |
+| `tabs` | 1.758 | 1.397 | 1.723 | 0.631 | 0.664 | 2.030 | 1.185 |
+| `auth` | 3.122 | 2.864 | 3.062 | 1.172 | 1.172 | 3.879 | 1.945 |
 
-Warm browser child physical footprint (MiB) ↓ **Lower is better**.
+Warm native child footprint (MiB) ↓ **Lower is better**.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 404.8 | 402.4 | 494.2 | 485.8 | 574.0 | 451.1 | 534.3 |
-| `modal` | 397.8 | 401.5 | 495.5 | 477.2 | 565.1 | 440.7 | 528.2 |
-| `download` | 394.9 | 398.9 | 489.4 | 472.2 | 542.1 | 438.6 | 451.5 |
-| `tabs` | 400.9 | 403.0 | 501.3 | 500.6 | 568.5 | 451.2 | 521.4 |
+| `wizard` | 474.2 | 557.8 | 480.6 | 133.2 | 134.2 | 546.6 | 461.2 |
+| `modal` | 461.9 | 547.8 | 482.2 | 127.2 | 128.0 | 536.1 | 446.0 |
+| `download` | 454.0 | 523.7 | 471.5 | 126.6 | 128.5 | 525.6 | 447.0 |
+| `tabs` | 474.8 | 555.4 | 488.8 | 129.5 | 129.9 | 531.5 | 462.8 |
 
-Warm process-tree RSS (MiB) ↓ **Lower is better**. This is the memory score.
+Warm native child-tree RSS (MiB) ↓ **Lower is better**. This is the memory score.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 662.1 | 667.6 | 860.5 | 1012.0 | 1292.5 | 740.0 | 847.9 |
-| `modal` | 656.2 | 662.4 | 862.2 | 1019.5 | 1243.4 | 730.8 | 850.2 |
-| `download` | 652.0 | 659.1 | 861.0 | 1009.5 | 1156.8 | 713.9 | 841.7 |
-| `tabs` | 658.1 | 664.4 | 861.1 | 1004.6 | 1191.1 | 736.8 | 845.0 |
+| `wizard` | 861.1 | 1090.5 | 681.3 | 488.6 | 489.7 | 826.5 | 710.3 |
+| `modal` | 856.1 | 1016.6 | 690.1 | 488.2 | 486.5 | 809.1 | 701.5 |
+| `download` | 851.7 | 962.7 | 663.8 | 480.7 | 482.7 | 792.1 | 696.2 |
+| `tabs` | 848.2 | 1000.4 | 663.9 | 483.6 | 485.7 | 807.5 | 692.3 |
 
-Warm observed task CPU delta (seconds) ↓ **Lower is better**. This is a sampled lower bound.
+Warm observed task CPU delta (seconds) ↓ **Lower is better**.
 
-| Task | OpenBrowser MCP | OpenBrowser CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI | Playwright MCP | Playwright CLI |
+This is a sampled lower bound.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 0.13 | 0.13 | 0.38 | 0.23 | 0.32 | 0.25 | 0.43 |
-| `modal` | 0.09 | 0.08 | 0.17 | 0.11 | 0.24 | 0.12 | 0.28 |
-| `download` | 0.07 | 0.07 | 0.09 | 0.07 | 0.19 | 0.07 | 0.24 |
-| `tabs` | 0.13 | 0.13 | 0.21 | 0.18 | 0.28 | 0.17 | 0.35 |
+| `wizard` | 0.249 | 0.381 | 0.435 | 0.097 | 0.089 | 0.482 | 0.272 |
+| `modal` | 0.127 | 0.284 | 0.191 | 0.052 | 0.053 | 0.297 | 0.127 |
+| `download` | 0.086 | 0.223 | 0.132 | 0.047 | 0.048 | 0.276 | 0.111 |
+| `tabs` | 0.186 | 0.346 | 0.230 | 0.086 | 0.085 | 0.362 | 0.182 |
 
-Both OpenBrowser surfaces use less median RSS than each of the five other interfaces on every cold and warm task. OpenBrowser MCP has the lowest median RSS on every task. Median and maximum RSS win all 90 groups against the five non-OpenBrowser interfaces. At pair level, OpenBrowser wins 899 of 900 footprint and RSS pairs. The single loss is one warm `download` sample: OpenBrowser MCP at 634.125 MiB against Chrome DevTools MCP at 632.172 MiB. OpenBrowser MCP has lower cold RSS than OpenBrowser CLI in every pair.
-
-CPU is a retained loss against Playwright MCP in the cold lane. The observed category split places the cold CPU difference in OpenBrowser Python client startup, import, and dispatch work, while Chrome CPU is generally lower for OpenBrowser. OpenBrowser MCP wins 7 of 25 cold CPU pairs and OpenBrowser CLI wins 0 of 25 against Playwright MCP. Against Playwright CLI, both OpenBrowser surfaces win 25 of 25 cold CPU pairs. Warm median CPU wins all 40 groups against the five non-OpenBrowser interfaces. Warm maximum CPU loses 3 groups on `download`. The cold resource boundary keeps final sampler and proof work outside the CPU delta.
+Both OpenBrowser surfaces use less median and maximum native child footprint, RSS, and CPU time than all five other interfaces on every cold and warm task: **90 of 90 median groups, 90 of 90 maximum groups, and 450 of 450 sample pairs** for native child footprint; **90 of 90 median groups, 90 of 90 maximum groups, and 450 of 450 sample pairs** for RSS; and **90 of 90 median groups, 90 of 90 maximum groups, and 450 of 450 sample pairs** for CPU (**1,350 of 1,350 resource sample pairs**). The cold resource boundary keeps final sampler and proof work outside the CPU delta.
 
 Limits: process-tree RSS can count shared pages more than once. Physical footprint uses the macOS rusage-info ABI and is null on hosts that do not support it. CPU is a sampled lower bound and includes native driver subprocesses. The interfaces use different scripts and adapters. Read this as a resource comparison of the configured surfaces.
 
-Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-27-n5.jsonl), [cold resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-27-n5.summary.json), [warm resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-27-n5.jsonl), [warm resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-27-n5.summary.json).
+Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-30-n5.jsonl), [cold resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-30-n5.summary.json), [cold resource provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-30-n5.provenance.json), [warm resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-30-n5.jsonl), [warm resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-30-n5.summary.json), [warm resource provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-30-n5.provenance.json).
 
 <a id="webmcp"></a>
 
@@ -257,6 +254,8 @@ The capability check runs two tasks on four surfaces: OpenBrowser CLI `-c`, Open
 This check is a page-API bridge. The fixture registers tools through the page API, and each surface calls them through its native scripted page API. Dedicated commands are outside this capability check. This section reports capability only and makes no latency or memory claim. The five interactive tasks stay unchanged.
 
 Runner: [webmcp_capability.py](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/webmcp_capability.py). Focused tests: [test_webmcp_capability.py](https://github.com/billy-enrizky/openbrowser-ai/blob/main/tests/test_webmcp_capability.py). Run the runner without arguments to print the inert plan. `--run-output` with the four browser binary paths runs the check. Default and flag probes are private evidence, and the runner reproduces them with `--without-feature`.
+
+<a id="no-browser-memory"></a>
 
 ## 4. OpenBrowser no-browser memory, 2026-11-26
 
@@ -292,55 +291,81 @@ Raw data: [results-mcp-scrape-web-resource-2026-11-26-n5.json](https://github.co
 
 ## 5. Configured scraping and local reference lanes
 
-These runs use local fixtures and exact oracles. Each lane retains its date, source, output format, and startup boundary. The current ready-session lane adds Playwright MCP and CLI; the Firecrawl Local and Lightpanda reference lanes retain their recorded scopes.
+These runs use local fixtures and exact oracles. Each lane retains its date, source, output format, and startup boundary. Every sequential scraping table below lists all seven compared scraping interfaces in alphabetical order (`Firecrawl Local`, `Lightpanda`, `OpenBrowser full`, `OpenBrowser lightweight`, `OpenBrowser no-render`, `Playwright CLI`, `Playwright MCP`) and marks interfaces outside a lane's cohort as `n/a` to preserve separate cohort boundaries.
 
-<a id="playwright-scraping"></a>
+<img src="/images/native-scraping-current-p50.png" alt="Configured scraping p50 times for Firecrawl Local, Lightpanda, OpenBrowser full, OpenBrowser lightweight, OpenBrowser no-render, Playwright CLI, and Playwright MCP across five tasks. Lower is better." />
 
-### 5.1. Ready-session scraping with Playwright, 2026-11-28
+The overview chart shows all seven configured scraping interfaces from the 2026-11-30 lane: five scored samples after one warmup, interleaved, with exact oracles. The older dated lanes remain below as retained reference cohorts with their own scopes.
 
-Each cell is **p50 / p95 task time in milliseconds**. **Lower is better** ↓. N=5 per cell, one warmup, alternating arm order. All 125 measured samples passed the complete ordered oracles.
+<a id="scraping-latency-current"></a>
 
-| Task | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright MCP | Playwright CLI |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `static_article` | 0.939 / 2.464 | 0.936 / 1.112 | 1.134 / 2.502 | 10.617 / 11.611 | 199.694 / 213.898 |
-| `pagination` | 3.463 / 5.598 | 3.819 / 4.139 | 5.878 / 19.941 | 236.454 / 246.150 | 433.178 / 445.965 |
-| `table` | 1.334 / 2.733 | 1.426 / 1.577 | 1.508 / 2.638 | 21.835 / 24.634 | 216.708 / 224.500 |
-| `js_list` | 17.291 / 20.144 | 17.381 / 22.852 | 16.952 / 19.736 | 26.058 / 28.122 | 219.976 / 222.342 |
-| `asset_heavy` | 23.891 / 25.217 | 19.311 / 23.543 | 19.070 / 23.573 | 30.157 / 31.576 | 228.246 / 238.457 |
+### 5.1. Scraping latency, 2026-11-30
 
-OpenBrowser uses the namespace `scrape_page` helper with automatic HTTP or browser selection. The Playwright arms use the official MCP and CLI scripted interfaces. All browser paths use Chrome for Testing 159.0.8154.6, revision 1255. Session startup, warmup, and cleanup are outside timing. Memory and CPU remain unmeasured in this lane.
+Seven interfaces, five tasks, five scored samples after one warmup, interleaved. OpenBrowser uses `scrape_page` with automatic HTTP or browser selection; Playwright uses its official MCP and CLI scripted interfaces; Firecrawl Local uses its local service; Lightpanda uses its own engine. All browser paths use Chrome for Testing 159.0.8154.6, revision 1255. Session startup, warmup, and cleanup are outside timing.
 
-HTTP handles the static article, pagination, and table tasks. The browser handles the JavaScript list and asset-heavy tasks. Playwright uses Chrome for every task. Each OpenBrowser mode has lower p50 and p95 on all five tasks against both Playwright interfaces: 30 of 30 groups and 150 of 150 sample pairs. The static-page serializers return different text layouts while preserving every required field.
+Each cell is **p50 / p95 task time in milliseconds**. **Lower is better** ↓. Five scored samples after one warmup, interleaved arm order. All 175 measured samples passed the complete ordered oracles.
 
-Host load was 3.82/3.04/3.01 before and 4.26/3.17/3.05 after on 18 logical cores. Background applications and an existing OpenBrowser daemon remained active. Interleaving shares that host load across the arms; these observations describe the configured run.
+| Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `static_article` | 1.730 / 2.466 | 199.722 / 281.292 | 1.056 / 2.013 | 1.004 / 1.049 | 0.992 / 1.536 | 204.808 / 220.902 | 14.178 / 17.075 |
+| `pagination` | 6.946 / 12.726 | 1254.034 / 1319.111 | 4.934 / 5.505 | 4.724 / 5.544 | 4.459 / 7.532 | 419.428 / 421.288 | 239.838 / 247.389 |
+| `table` | 4.186 / 6.626 | 220.934 / 293.673 | 1.658 / 2.749 | 1.719 / 1.805 | 1.591 / 3.337 | 204.683 / 223.858 | 21.462 / 34.128 |
+| `js_list` | 543.114 / 546.002 | 244.235 / 269.785 | 12.427 / 16.246 | 14.672 / 20.933 | 16.942 / 21.265 | 231.760 / 250.204 | 30.045 / 40.548 |
+| `asset_heavy` | 604.556 / 634.516 | 224.921 / 300.130 | 20.877 / 25.065 | 17.439 / 25.643 | 15.387 / 24.022 | 218.704 / 233.324 | 34.749 / 43.353 |
 
-[Raw observations](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-playwright-configured-2026-11-28-n5.jsonl), [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-playwright-configured-2026-11-28-n5.json), and [source and scope](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-playwright-configured-2026-11-28-n5.provenance.json).
+Each OpenBrowser render mode has lower p50 and p95 than both Playwright interfaces on all five tasks: **30 of 30 median groups, 30 of 30 p95 groups, and 150 of 150 sample pairs** across the three modes. Against Firecrawl Local, every OpenBrowser mode has a lower p50 on all five tasks; paired wins are 23/25 for full and 25/25 for lightweight and no-render. Against Lightpanda, every mode wins 25/25 pairs. The static-page serializers return different text layouts while preserving every required field.
 
-<img src="/images/native-scraping-playwright-2026-11-28-p50.png" alt="N=5 p50 ready-session scraping times for three OpenBrowser render modes, Playwright MCP, and Playwright CLI on five tasks. Lower is better." />
+Host load was 4.28/5.68/5.89 before the lane. Background applications and an existing OpenBrowser daemon remained active. Interleaving shares that host load across the arms; these observations describe the configured run.
+
+Raw data: [results-scraping-latency-seven-arm-2026-11-30-n5.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-11-30-n5.json), [raw JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-11-30-n5.jsonl), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-11-30-n5.provenance.json).
+
+<a id="scraping-resources-current"></a>
+
+### 5.1.1. Scraping resource lane, method v4, 2026-11-30
+
+Method v4 measures each interface's own service process tree. OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. This replaces method v3, whose in-process OpenBrowser root also charged the sampler and fixture to the OpenBrowser arm. See [the resource method section](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/README.md#211-scraping-resource-lane-method-v4-2026-11-30) for the measurement boundary.
+
+Native service-tree RSS, **median / maximum MiB**. **Lower is better** ↓.
+
+| Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `static_article` | 13.4 / 13.4 | 212.2 / 212.2 | 65.7 / 65.8 | 65.7 / 65.7 | 65.7 / 65.8 | 786.4 / 792.3 | 782.1 / 786.6 |
+| `pagination` | 1667.1 / 1667.1 | 212.2 / 212.2 | 574.0 / 574.4 | 576.3 / 576.3 | 575.9 / 575.9 | 904.6 / 934.1 | 911.5 / 939.8 |
+| `table` | 1668.3 / 1668.8 | 212.2 / 212.2 | 574.6 / 574.9 | 577.0 / 577.4 | 576.6 / 576.9 | 963.4 / 966.8 | 969.2 / 974.7 |
+| `js_list` | 1404.5 / 1666.6 | 212.2 / 212.2 | 568.4 / 573.4 | 569.3 / 575.4 | 570.7 / 575.8 | 815.7 / 823.5 | 819.0 / 831.6 |
+| `asset_heavy` | 2083.3 / 2191.1 | 212.2 / 212.2 | 594.3 / 604.2 | 595.0 / 602.1 | 593.2 / 601.2 | 976.7 / 979.2 | 983.3 / 986.1 |
+
+Native service-tree CPU, **median milliseconds**. **Lower is better** ↓.
+
+| Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `static_article` | 0.877 | 38.381 | 0.891 | 0.816 | 0.850 | 42.468 | 30.953 |
+| `pagination` | 2.679 | 175.828 | 4.970 | 3.296 | 4.162 | 265.509 | 261.993 |
+| `table` | 2.254 | 43.928 | 1.712 | 1.555 | 1.239 | 58.342 | 50.400 |
+| `js_list` | 118.689 | 42.627 | 25.181 | 26.976 | 26.378 | 67.486 | 50.169 |
+| `asset_heavy` | 163.755 | 43.893 | 64.678 | 30.973 | 27.921 | 87.089 | 79.126 |
+
+Formal resource cells compare OpenBrowser against the two Playwright interfaces only, because all five arms use the same pinned Chrome. All formal cells win: **60 of 60 RSS median and maximum cells and 30 of 30 CPU median cells**. Firecrawl Local and Lightpanda values are shown for transparency but are outside the formal resource cells because their engines differ from Chrome; the latency lane remains their comparison surface. Cleanup, source binding, provenance, and engine version are recorded in every row and the terminal record.
+
+Raw data: [results-scraping-resources-seven-arm-2026-11-30-n5-v4.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-11-30-n5-v4.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-11-30-n5-v4.provenance.json).
 
 <a id="scraping-latency"></a>
 
 ### 5.2. Scraping latency against Firecrawl Local
 
-Task time (ms) ↓ **Lower is better**.
+The Firecrawl table below uses N=10 per arm and task, 1 warmup, interleaved arm order (2026-11-25). All 150 measured runs passed the complete ordered oracle. HTTP-only tasks do not start a browser. Browser tasks start their browser before the timed sample. Interfaces marked `n/a` were outside this 2026-11-25 cohort.
 
-<img src="/images/native-scraping-current-p50.png" alt="Configured scraping p50 times for seven interfaces across five tasks. OpenBrowser and Playwright use the November 28 N=5 lane; Firecrawl Local and Lightpanda use November 25 N=10 reference lanes. Lower is better." />
+Task time (p50 ms) ↓ **Lower is better**.
 
-The overview chart uses November 28 N=5 OpenBrowser and Playwright cells alongside separately dated November 25 N=10 Firecrawl Local and Lightpanda cells. Startup and rendering scopes differ between these lanes.
+| Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `static_article` | 1.2 | n/a | 0.8 | 0.7 | n/a | n/a | n/a |
+| `pagination` | 4.4 | n/a | 2.8 | 2.9 | n/a | n/a | n/a |
+| `table` | 2.9 | n/a | 1.0 | 1.1 | n/a | n/a | n/a |
+| `js_list` | 556.4 | n/a | 13.1 | 15.1 | n/a | n/a | n/a |
+| `asset_heavy` | 570.7 | n/a | 56.8 | 17.1 | n/a | n/a | n/a |
 
-The Firecrawl table below uses N=10 per arm and task, 1 warmup, interleaved arm order. All 150 measured runs passed the complete ordered oracle. HTTP-only tasks do not start a browser. Browser tasks start their browser before the timed sample.
-
-Task time (ms) ↓ **Lower is better**.
-
-| Task | OpenBrowser full p50 ms | OpenBrowser lightweight p50 ms | Firecrawl Local p50 ms | Lightweight pairs |
-| --- | ---: | ---: | ---: | ---: |
-| `static_article` | 0.8 | 0.7 | 1.2 | 10/10 |
-| `pagination` | 2.8 | 2.9 | 4.4 | 10/10 |
-| `table` | 1.0 | 1.1 | 2.9 | 10/10 |
-| `js_list` | 13.1 | 15.1 | 556.4 | 10/10 |
-| `asset_heavy` | 56.8 | 17.1 | 570.7 | 10/10 |
-
-OpenBrowser lightweight won 50 of 50 paired samples. The full arm won 49 of 50, with one static sample 0.13 ms slower. Both arms have a lower p50 on every task than Firecrawl Local. A zero-warmup run passed all correctness checks. It can lose one first static pair per arm to HTTP client setup, so the published lane keeps one warmup. Firecrawl Local is the official local offering. Firecrawl Cloud and the full self-hosted service are separate products.
+OpenBrowser lightweight won 50 of 50 paired samples (10 of 10 on each task). The full arm won 49 of 50, with one static sample 0.13 ms slower. Both arms have a lower p50 on every task than Firecrawl Local. A zero-warmup run passed all correctness checks. It can lose one first static pair per arm to HTTP client setup, so the published lane keeps one warmup. Firecrawl Local is the official local offering. Firecrawl Cloud and the full self-hosted service are separate products.
 
 Raw data: [results-firecrawl-final6-2026-11-25-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-2026-11-25-n10-interleaved.json).
 
@@ -356,8 +381,8 @@ Task time (ms) ↓ **Lower is better**.
 
 | Arm | Samples | p50 ms | Pairs won |
 | --- | ---: | ---: | ---: |
-| OpenBrowser no-browser batch | 10 | 2.834 | 10/10 |
 | Firecrawl Local batch | 10 | 13.448 | 0/10 |
+| OpenBrowser no-browser batch | 10 | 2.834 | 10/10 |
 
 OpenBrowser was 4.75 times faster at p50. The arms return different artifacts: OpenBrowser returns selected row dictionaries, and Firecrawl returns markdown pages. Both satisfy the 100-name oracle. The Firecrawl job poll interval contributes to its latency.
 
@@ -395,21 +420,17 @@ openbrowser-ai --render-mode full --no-css --no-images -c "await navigate('https
 
 ### 5.5. Lightpanda no-render latency
 
-Task time (ms) ↓ **Lower is better**.
+N=10 per arm and task, 1 warmup, interleaved (2026-11-25). Lightpanda `1.0.5`. All 100 measured runs passed. Interfaces marked `n/a` were outside this 2026-11-25 cohort.
 
-<img src="/images/native-lightpanda-current-p50.png" alt="Log-scale chart of p50 latency in milliseconds for OpenBrowser no-render and Lightpanda across five local tasks." />
+Task time (p50 ms) ↓ **Lower is better**.
 
-N=10 per arm and task, 1 warmup, interleaved. Lightpanda `1.0.5`. All 100 measured runs passed.
-
-Task time (ms) ↓ **Lower is better**.
-
-| Task | OpenBrowser no-render p50 ms | Lightpanda p50 ms |
-| --- | ---: | ---: |
-| `static_article` | 1.9 | 236.7 |
-| `pagination` | 4.9 | 1160.3 |
-| `table` | 3.3 | 228.5 |
-| `js_list` | 14.5 | 209.9 |
-| `asset_heavy` | 16.1 | 219.5 |
+| Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `static_article` | n/a | 236.7 | n/a | n/a | 1.9 | n/a | n/a |
+| `pagination` | n/a | 1160.3 | n/a | n/a | 4.9 | n/a | n/a |
+| `table` | n/a | 228.5 | n/a | n/a | 3.3 | n/a | n/a |
+| `js_list` | n/a | 209.9 | n/a | n/a | 14.5 | n/a | n/a |
+| `asset_heavy` | n/a | 219.5 | n/a | n/a | 16.1 | n/a | n/a |
 
 Lightpanda starts one process per sample, so its startup dominates the static tasks. Use the ordering across arms. Read the Lightpanda absolute value within its per-sample startup scope. OpenBrowser no-render keeps Blink and V8 and blocks CSS, images, fonts, and media. Lightpanda uses its own engine. This lane measures latency only.
 
@@ -436,19 +457,19 @@ The measured paths use four areas of work. Each area maps to a lane on this page
 
 | Area | Mechanisms in the measured paths | Measured lane |
 | --- | --- | --- |
-| Request grouping and state reuse | Group several browser actions into one Python request, load optional libraries on first use, and use a small warm CLI client over standard-library IPC | Warm and cold interactive lanes |
+| Request grouping and lean runtime | Group several browser actions into one Python request, use a stdlib loopback CDP WebSocket client, defer heavy watchdog, event, settings, and namespace imports until needed, and handle warm `-c` and daemon stop commands in the native CLI client | Warm and cold interactive lanes |
 | Lean MCP entry | Serve `tools/list` from a generated catalog, keep stateful application setup lazy, and use a direct path for stateless tools | Cold and warm MCP lanes |
 | Strict HTTP | Fetch and parse static pages in a Python process, with a pooled batch client and bounded concurrency for CLI and namespace batches | Firecrawl Local batch and no-browser memory lane |
-| Targeted browser work | Use selector and CDP helpers for known targets, and block selected asset types in lightweight and no-render policies | Warm and cold interactive lanes and render asset lane |
+| Targeted browser work | Use selector and CDP helpers for known targets, avoid redundant navigation and focus probes, wake download waits on completion events, and block selected asset types in lightweight and no-render policies | Warm and cold interactive lanes and render asset lane |
 
-OpenBrowser 0.1.61 also provides a native warm-code CLI frontend on compatible platform wheels. The [CLI frontend reference](/customize/integrations/native-cli) explains the command boundary and explicit Python option. Each result artifact identifies its measured application build.
+OpenBrowser 0.1.61 also provides a native CLI frontend on compatible platform wheels. The [CLI frontend reference](/customize/integrations/native-cli) explains the command boundary and explicit Python option. Each result artifact identifies its measured application build.
 
 ### 6.1. What each area changes
 
-1. **Request grouping and state reuse.** The interactive MCP and CLI arms group several browser actions into one Python request for most tasks. The `auth` task uses a login program and an account program around the browser restart. A request can hold several actions and persistent variables. The namespace loads optional libraries on first use. Warm CLI calls use a small standard-library client over IPC, and cold CLI startup loads the full client.
+1. **Request grouping and lean runtime.** The interactive MCP and CLI arms group several browser actions into one Python request for most tasks. The `auth` task uses a login program and an account program around the browser restart. On local Chromium sessions, a lightweight stdlib RFC 6455 loopback CDP client avoids importing generated protocol stubs and third-party WebSocket stacks, while watchdog, event-schema, `.env`, and optional namespace imports stay lazy until first use. The native CLI frontend sends warm `-c` and `daemon stop`/`force-stop` requests directly over the local socket.
 2. **Lean MCP entry.** The lean stdio transport reads generated definitions for discovery. Stateful application setup stays lazy, and stateless tools use a direct path. The SDK escape hatch uses a different import path. Stateful task startup still includes browser and application work.
 3. **Strict HTTP.** Explicit `--no-browser` and `engine="http"` fetch and parse static pages in a Python process. CLI and namespace batches reuse one pooled HTTP client with bounded concurrency. The stateless MCP `scrape_web` call creates a one-shot client per call.
-4. **Targeted browser work.** Task scripts use selector and CDP helpers for known targets, which avoids a full DOM scan for those operations. Lightweight and no-render policies block selected asset types. The browser still loads Chromium, Blink, and V8. Indexed actions remain the general path for changing pages, and download and new-tab helpers keep their browser interaction.
+4. **Targeted browser work.** Task scripts use selector and CDP helpers for known targets, which avoids a full DOM scan for those operations. Navigation and download paths eliminate duplicate lifecycle events and wake download waits directly on `Browser.downloadProgress` completion. Lightweight and no-render policies block selected asset types. The browser still loads Chromium, Blink, and V8. Indexed actions remain the general path for changing pages, and download and new-tab helpers keep their browser interaction.
 
 ### 6.2. Scope
 
@@ -473,13 +494,14 @@ Task time and memory: **Lower is better** ↓. Pair counts: **Higher is better**
 
 | Question | Result | Limit |
 | --- | --- | --- |
-| Cold interactive time | OpenBrowser wins 13 of 20 median and 12 of 20 p95 comparisons against the two Playwright surfaces. Against the five other interfaces, OpenBrowser wins 42 of 50 median and 40 of 50 p95 groups. OpenBrowser MCP has the lowest p50 among all seven interfaces on 2 of 5 tasks. | 8 median and 10 p95 group losses stay in the retained queue. Three go to browser-use, and the rest go to Playwright MCP. |
-| Warm interactive time | OpenBrowser MCP is lowest on all four tasks and wins 100 of 100 pairs against the five other interfaces. OpenBrowser CLI is second and wins 98 of 100. | Two OpenBrowser CLI pair losses against Playwright MCP. |
+| Cold interactive time | Both OpenBrowser surfaces win 50 of 50 median groups, 50 of 50 p95 groups, and 250 of 250 pairs across all five other interfaces. OpenBrowser MCP has the lowest cold p50 on all five tasks; OpenBrowser CLI is second. | Measured on five scripted local fixtures with five scored samples after one discarded warmup, rotated arm order, and a pinned Chrome build. |
+| Warm interactive time | OpenBrowser MCP is lowest on all four tasks (100 of 100 pairs). OpenBrowser CLI is second (100 of 100 pairs). Both surfaces win 40 of 40 median and 40 of 40 p95 groups across all five other interfaces. | Five scored samples after one discarded warmup, persistent session, pinned Chrome build. |
 | No-browser memory | One `scrape_web` call: 46.188 MiB median. 25 concurrent calls: 63.188 MiB median. N=5 per series. Zero browser processes observed. | Process-tree RSS on one local fixture. Lightpanda and Firecrawl figures have separate workloads and process boundaries. |
-| Interactive memory | Both OpenBrowser surfaces use less median RSS than each of the five other interfaces on every cold and warm task. OpenBrowser MCP has the lowest median RSS on every task. Median and maximum RSS win all 90 groups. OpenBrowser wins 899 of 900 footprint and RSS pairs. | One warm `download` sample is 1.953 MiB above Chrome DevTools MCP. RSS can count shared pages more than once. |
-| Interactive CPU | Warm median CPU wins all 40 groups. Cold median CPU: OpenBrowser MCP wins 7 of 25 pairs and OpenBrowser CLI wins 0 of 25 against Playwright MCP. | 9 cold median and 12 maximum CPU group losses remain, with small absolute differences. |
-| Ready-session scraping vs Playwright | 30 of 30 p50 and p95 groups, 150 of 150 pairs. N=5. | OpenBrowser namespace modes against official Playwright MCP/CLI scripts; startup excluded, HTTP/browser policies differ, memory and CPU unmeasured. |
-| Sequential scraping vs Firecrawl Local | 50 of 50 pairs. Lower p50 on all five tasks for both OpenBrowser arms. | Firecrawl Local only. Different output artifacts. |
+| Interactive memory | Both OpenBrowser surfaces use less median and maximum physical footprint and RSS than all five other interfaces on every cold and warm task: 90 of 90 footprint medians, 90 of 90 RSS medians, 90 of 90 footprint maximums, 90 of 90 RSS maximums, and 900 of 900 footprint and RSS pairs. | RSS can count shared pages more than once. |
+| Interactive CPU | Both OpenBrowser surfaces win all 90 median CPU groups, all 90 maximum CPU groups, and all 450 of 450 CPU pairs across all five other interfaces (250 of 250 cold, 200 of 200 warm). | CPU is a sampled lower bound. |
+| Scraping latency | Each OpenBrowser mode wins 30 of 30 p50 groups, 30 of 30 p95 groups, and 150 of 150 pairs against Playwright MCP and CLI. Every mode has a lower p50 than Firecrawl Local on all five tasks; pairs are 23/25 for full and 25/25 for lightweight and no-render. Every mode wins 25/25 against Lightpanda. Five scored samples. | OpenBrowser namespace modes against Playwright MCP and CLI scripts; startup excluded; HTTP/browser policies differ. Memory and CPU are in the v4 resource lane. |
+| Scraping resources, method v4 | 60 of 60 RSS median and maximum cells and 30 of 30 CPU median cells win against Playwright MCP and CLI. | Each interface measured on its own service process tree; Firecrawl Local and Lightpanda recorded but excluded from formal cells because their engines differ from Chrome. |
+| Sequential scraping vs Firecrawl Local, 2026-11-25 reference | 50 of 50 pairs. Lower p50 on all five tasks for both OpenBrowser arms. | Retained historical lane. Firecrawl Local only. Different output artifacts. |
 | Batch vs Firecrawl Local | 10 of 10 pairs. 2.834 ms against 13.448 ms p50. 4.75 times faster. | Firecrawl poll interval contributes. Different artifacts. |
 | Lightpanda no-render latency | OpenBrowser no-render has a lower p50 on all five tasks. | Lightpanda starts a process per sample. Read the ordering within its startup-heavy scope. |
 
