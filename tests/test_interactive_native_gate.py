@@ -557,11 +557,15 @@ def test_invocation_pinned_cell_does_not_need_a_cell_pin_in_a_combined_lane() ->
 
     login = [{"op": "login", "path": "/tmp/c-a/storage_state.json"}]
     read = [{"op": "read"}]
-    auth = make_row(task="auth", receipt=make_receipt(program=read))
+    login_receipt = make_receipt(program=login)
+    login_receipt["browser_identity"] = {"pid": 101, "start_time": 1.0, "executable": "chrome", "transport": "pipe"}
+    read_receipt = make_receipt(program=read)
+    read_receipt["browser_identity"] = {"pid": 202, "start_time": 2.0, "executable": "chrome", "transport": "pipe"}
+    auth = make_row(task="auth", receipt=read_receipt)
     auth["native_invocation_roles"] = ["login", "read"]
     auth["native_receipts"] = [
-        {"role": "login", "receipt": make_receipt(program=login)},
-        {"role": "read", "receipt": make_receipt(program=read)},
+        {"role": "login", "receipt": login_receipt},
+        {"role": "read", "receipt": read_receipt},
     ]
     wizard = make_row(task="wizard", receipt=make_receipt(program=[{"op": "wizard"}]))
     gate = module.apply_native_gate(
@@ -578,3 +582,31 @@ def test_invocation_pinned_cell_does_not_need_a_cell_pin_in_a_combined_lane() ->
         },
     )
     assert gate["verified"] is True
+
+
+def test_invocation_pins_require_distinct_browser_identities() -> None:
+    from benchmarks.interactive.native_provenance import canonical_program_template_sha256
+
+    login = [{"op": "login"}]
+    read = [{"op": "read"}]
+    same = {"pid": 101, "start_time": 1.0, "executable": "chrome", "transport": "pipe"}
+    receipts = []
+    for role, program in (("login", login), ("read", read)):
+        receipt = make_receipt(program=program)
+        receipt["browser_identity"] = dict(same)
+        receipts.append({"role": role, "receipt": receipt})
+    row = make_row(task="auth", receipt=receipts[-1]["receipt"])
+    row["native_invocation_roles"] = ["login", "read"]
+    row["native_receipts"] = receipts
+    gate = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "auth")],
+        expected_invocation_templates={
+            "openbrowser-fast:auth": {
+                "login": canonical_program_template_sha256(login),
+                "read": canonical_program_template_sha256(read),
+            }
+        },
+    )
+    assert gate["verified"] is False
+    assert "distinct browser identities" in row["native_error"]
