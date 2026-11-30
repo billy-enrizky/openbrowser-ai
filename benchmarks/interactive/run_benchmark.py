@@ -325,7 +325,21 @@ def main() -> int:
         action="store_true",
         help="Measure the OpenBrowser default extension bundle instead of the lean automation profile.",
     )
+    parser.add_argument(
+        "--native-cells",
+        help="Comma-separated arm:task cells that must carry a valid native receipt",
+    )
+    parser.add_argument("--native-program-sha256", help="Pin the canonical action program hash for native rows")
+    parser.add_argument("--native-spec-sha256", help="Pin the launch spec hash for native rows")
+    parser.add_argument("--native-binary-sha256", help="Pin the installed native entry hash for native rows")
     args = parser.parse_args()
+
+    from .resource_compare import apply_native_gate, parse_native_cells
+
+    try:
+        native_cells = parse_native_cells(args.native_cells)
+    except ValueError as error:
+        parser.error(str(error))
 
     unknown_tasks = [task for task in args.tasks if task not in TASKS]
     if unknown_tasks:
@@ -380,9 +394,19 @@ def main() -> int:
                 if record["error"]:
                     print(f"    error: {record['error'][:220]}")
 
+    native_gate = apply_native_gate(
+        records,
+        native_cells,
+        expected_binary_sha256=args.native_binary_sha256,
+        expected_program_sha256=args.native_program_sha256,
+        expected_spec_sha256=args.native_spec_sha256,
+    )
     with args.output.open("w", encoding="utf-8") as handle:
         for record in records:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    if native_gate.get("declared"):
+        gate_path = args.output.with_suffix(".native.json")
+        gate_path.write_text(json.dumps(native_gate, indent=2, sort_keys=True) + "\n")
     rows = summarize(records)
     summary_path = args.output.with_suffix(".summary.json")
     summary_path.write_text(json.dumps(rows, indent=2) + "\n")
@@ -400,6 +424,11 @@ def main() -> int:
                 "load_after": _loads(),
                 "mcp_transport": os.environ.get("OPENBROWSER_MCP_TRANSPORT", "lean"),
                 "playwright_browsers_path_available": host_playwright_cache() is not None,
+                "native_cells": [f"{arm}:{task}" for arm, task in native_cells],
+                "native_program_sha256": args.native_program_sha256,
+                "native_spec_sha256": args.native_spec_sha256,
+                "native_binary_sha256": args.native_binary_sha256,
+                "native_gate": native_gate,
             },
             indent=2,
         )
@@ -411,6 +440,9 @@ def main() -> int:
     print(f"jsonl: {args.output}")
     print(f"summary: {summary_path}")
     print(f"meta: {meta_path}")
+    if native_gate.get("declared") and not native_gate.get("verified"):
+        print(f"native gate failed: {len(native_gate.get('failures', []))} row(s)")
+        return 1
     return 0
 
 

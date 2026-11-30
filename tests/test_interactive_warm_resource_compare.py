@@ -520,11 +520,11 @@ def test_all_four_warm_tasks_record_eligible_metrics(tmp_path):
     assert terminal["cleanup_verified"] is True
     assert terminal["provenance_verified"] is True
     assert terminal["observations"] == 8
-    assert terminal["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 7
+    assert terminal["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 8
     assert terminal["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
-    assert lines[0]["sampler_method_version"] == 7
+    assert lines[0]["sampler_method_version"] == 8
     assert lines[0]["native_service_method_version"] == 1
-    assert all(record["sampler_method_version"] == 7 for record in records)
+    assert all(record["sampler_method_version"] == 8 for record in records)
     assert all(record["native_service_method_version"] == 1 for record in records)
     assert all(session.closed for session in sessions)
 
@@ -972,7 +972,7 @@ def test_warm_header_keeps_warm_method_when_source_manifest_returns_cold_method(
     header = json.loads(output.read_text().splitlines()[0])
 
     assert header["method"] == warm.METHOD == "warm-session-resources-v3"
-    assert header["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 7
+    assert header["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 8
     assert header["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
 
 
@@ -1001,10 +1001,10 @@ def test_preflight_failure_writes_terminal_footer(tmp_path, monkeypatch):
     lines = [json.loads(line) for line in output.read_text().splitlines()]
     assert lines[0]["preflight_error"] == "RuntimeError"
     assert lines[0]["method"] == warm.METHOD == "warm-session-resources-v3"
-    assert lines[0]["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 7
+    assert lines[0]["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 8
     assert lines[0]["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
     assert lines[-1]["valid"] is False
-    assert lines[-1]["sampler_method_version"] == 7
+    assert lines[-1]["sampler_method_version"] == 8
     assert lines[-1]["native_service_method_version"] == 1
 
 

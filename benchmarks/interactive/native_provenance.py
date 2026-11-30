@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +49,14 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     fallback = receipt.get("fallback_reason")
     program = receipt.get("action_program")
     program_sha = receipt.get("action_program_sha256")
+    spec_sha = receipt.get("spec_sha256")
     if native:
         _require(fallback is None, "native receipt must not carry a fallback reason")
+        _require(_hex64(spec_sha, "spec_sha256") == spec_sha, "native receipt needs the launch spec hash")
         _require(
             isinstance(program, (Mapping, list)) and bool(program), "native receipt needs a non-empty action_program"
         )
-        expected = canonical_program_sha256(program)
+        expected = canonical_program_sha256(cast("Mapping[str, Any] | list[Any]", program))
         _require(
             _hex64(program_sha, "action_program_sha256") == expected,
             "action_program_sha256 does not match the canonical action program",
@@ -62,14 +64,16 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     else:
         _require(isinstance(fallback, str) and fallback.strip() != "", "fallback receipt needs a reason")
         _require(program is None and program_sha is None, "fallback receipt must not carry an action program or hash")
+        _require(spec_sha is None, "fallback receipt must not carry a launch spec hash")
     if declared_native:
-        _require(native, f"native cell contains a Python fallback row: {fallback}")
+        _require(bool(native), f"native cell contains a Python fallback row: {fallback}")
     return {
         "schema": SCHEMA,
         "binary_sha256": binary_sha,
-        "recognizer_version": recognizer.strip(),
+        "recognizer_version": cast(str, recognizer).strip(),
         "action_program": program,
         "action_program_sha256": program_sha,
+        "spec_sha256": spec_sha,
         "native_executed": native,
         "fallback_reason": fallback,
     }
@@ -87,6 +91,7 @@ def assert_rows_native(
     declared_native: bool,
     expected_binary_sha256: str | None = None,
     expected_program_sha256: str | None = None,
+    expected_spec_sha256: str | None = None,
 ) -> None:
     """Fail closed if a native-claimed lane contains a row without native proof.
 
@@ -102,10 +107,12 @@ def assert_rows_native(
         _hex64(expected_binary_sha256, "expected_binary_sha256")
     if expected_program_sha256 is not None:
         _hex64(expected_program_sha256, "expected_program_sha256")
+    if expected_spec_sha256 is not None:
+        _hex64(expected_spec_sha256, "expected_spec_sha256")
     for index, row in enumerate(rows):
         provenance = row.get("native_runtime")
         _require(isinstance(provenance, Mapping), f"row {index} lacks native_runtime provenance")
-        validated = validate_receipt(provenance, declared_native=True)
+        validated = validate_receipt(cast("Mapping[str, Any]", provenance), declared_native=True)
         _require(validated["fallback_reason"] is None, f"row {index} carries a fallback reason")
         if expected_binary_sha256 is not None:
             _require(
@@ -116,6 +123,11 @@ def assert_rows_native(
             _require(
                 validated["action_program_sha256"] == expected_program_sha256,
                 f"row {index} action program hash does not match the recognized program",
+            )
+        if expected_spec_sha256 is not None:
+            _require(
+                validated["spec_sha256"] == expected_spec_sha256,
+                f"row {index} launch spec hash does not match the emitted spec",
             )
 
 

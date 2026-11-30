@@ -12,6 +12,7 @@ from benchmarks.interactive.native_provenance import (
 
 BIN = "a" * 64
 PROGRAM = "b" * 64
+SPEC = "c" * 64
 
 
 def native_receipt():
@@ -26,6 +27,7 @@ def native_receipt():
         "fallback_reason": None,
         "action_program": program,
         "action_program_sha256": canonical_program_sha256(program),
+        "spec_sha256": SPEC,
     }
 
 
@@ -38,6 +40,7 @@ def fallback_receipt():
         "fallback_reason": "unsupported_statement",
         "action_program": None,
         "action_program_sha256": None,
+        "spec_sha256": None,
     }
 
 
@@ -60,7 +63,7 @@ def test_fallback_allowed_when_not_declared_native():
     assert provenance["fallback_reason"] == "unsupported_statement"
 
 
-@pytest.mark.parametrize("field", ["schema", "binary_sha256", "recognizer_version", "native_executed"])
+@pytest.mark.parametrize("field", ["schema", "binary_sha256", "recognizer_version", "native_executed", "spec_sha256"])
 def test_missing_required_field_rejected(field):
     receipt = native_receipt()
     receipt.pop(field)
@@ -146,6 +149,17 @@ def test_rows_gate_rejects_false_program_hash():
     rows = [attach_receipt({"arm": "openbrowser-fast"}, native_receipt(), declared_native=True)]
     with pytest.raises(NativeProvenanceError, match="action program hash does not match"):
         assert_rows_native(rows, declared_native=True, expected_program_sha256="d" * 64)
+
+
+def test_rows_gate_rejects_false_spec_hash():
+    rows = [attach_receipt({"arm": "openbrowser-fast"}, native_receipt(), declared_native=True)]
+    with pytest.raises(NativeProvenanceError, match="launch spec hash does not match"):
+        assert_rows_native(rows, declared_native=True, expected_spec_sha256="e" * 64)
+
+
+def test_rows_gate_accepts_matching_spec_hash():
+    rows = [attach_receipt({"arm": "openbrowser-fast"}, native_receipt(), declared_native=True)]
+    assert_rows_native(rows, declared_native=True, expected_spec_sha256=SPEC)
 
 
 def test_rows_gate_rejects_hand_built_fallback_reason():
