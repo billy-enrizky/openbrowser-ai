@@ -17,6 +17,29 @@ SCHEMA = "openbrowser-native-spec-v1"
 SCHEMA_V2 = "openbrowser-native-spec-v2"
 
 
+_SERVER_VERSION_CACHE: dict[str, str] = {}
+
+
+def _measured_server_version(binary: str | None) -> str:
+    """Return the version of the binary actually being measured, never a stale harness env."""
+    import subprocess
+
+    candidate = binary or os.environ.get("OPENBROWSER_BIN")
+    if candidate:
+        cached = _SERVER_VERSION_CACHE.get(candidate)
+        if cached:
+            return cached
+        try:
+            completed = subprocess.run([candidate, "--version"], capture_output=True, text=True, timeout=30)
+            value = completed.stdout.strip().splitlines()[0].strip() if completed.stdout.strip() else ""
+            if completed.returncode == 0 and value:
+                _SERVER_VERSION_CACHE[candidate] = value
+                return value
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return importlib_version("openbrowser-ai")
+
+
 def importlib_version(name: str) -> str:
     """Return the installed distribution version without importing the package."""
     from importlib.metadata import version
@@ -99,7 +122,7 @@ def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | Non
         raise NativeSpecError("resolved MCP argv does not carry the managed profile user-data-dir")
     if not any(argument == "--use-mock-keychain" for argument in argv):
         raise NativeSpecError("resolved MCP argv lacks --use-mock-keychain")
-    server_version = importlib_version("openbrowser-ai")
+    server_version = _measured_server_version(child_env.get("OPENBROWSER_BIN"))
     spec: dict[str, Any] = {
         "schema": SCHEMA_V2,
         "surface": "mcp",

@@ -2234,7 +2234,9 @@ def apply_native_gate(
     from .native_provenance import (
         NativeProvenanceError,
         attach_receipt,
-        canonical_program_template_sha256,
+        SCHEMA_V2,
+    SCHEMA_V3,
+    canonical_program_template_sha256,
         is_hex64,
         validate_invocation_receipts,
     )
@@ -2275,6 +2277,13 @@ def apply_native_gate(
                 raise NativeProvenanceError("receipt binary_sha256 does not match the bound installed entry")
             if expected_program_sha256 is not None and provenance["action_program_sha256"] != expected_program_sha256:
                 raise NativeProvenanceError("action program hash does not match the pinned program")
+            arm_name = str(record.get("arm"))
+            if arm_name == "openbrowser-mcp-fast":
+                if provenance.get("schema") != SCHEMA_V3:
+                    raise NativeProvenanceError("MCP arm row must carry a v3 surface-mcp receipt")
+            elif arm_name == "openbrowser-fast":
+                if provenance.get("schema") != SCHEMA_V2:
+                    raise NativeProvenanceError("CLI arm row must carry a v2 receipt")
             template = provenance.get("action_program_template_sha256") or canonical_program_template_sha256(
                 provenance["action_program"]
             )
@@ -2297,6 +2306,12 @@ def apply_native_gate(
                     raise NativeProvenanceError(f"cell {cell} has no pinned program template")
                 if template != pinned:
                     raise NativeProvenanceError(f"action program template hash does not match the cell pin for {cell}")
+            single_role_argv = (expected_invocation_argv or {}).get(cell)
+            if single_role_argv and not invocation_pins and not allow_missing_argv_pins:
+                launch = provenance.get("effective_launch") or {}
+                role_pin = single_role_argv.get("execute") or next(iter(single_role_argv.values()))
+                if launch.get("argv_template_sha256") != role_pin:
+                    raise NativeProvenanceError(f"cell {cell} effective argv template does not match its pin")
             emitted = record.get("native_spec")
             if not isinstance(emitted, dict):
                 raise NativeProvenanceError("native row lacks the emitted launch spec hash")
@@ -2622,6 +2637,11 @@ def main() -> int:
         help="Pin the native engine recognizer version for every native row",
     )
     parser.add_argument(
+        "--native-require-all",
+        action="store_true",
+        help="Fail the lane when any requested native cell fails preflight instead of relabeling it Python",
+    )
+    parser.add_argument(
         "--native-mixed",
         action="store_true",
         help="Seven-arm mode: native CLI spec for openbrowser-fast and MCP spec for openbrowser-mcp-fast in one lane",
@@ -2762,7 +2782,15 @@ def main() -> int:
             expected_binary_sha256=getattr(args, "_pins_binary_sha256", None),
             recognizer_version=args.native_recognizer_version,
         )
+        requested_cells = list(native_cells)
         native_cells, preflight_undeclared = declared_cells(native_cells, preflight_results)
+        if getattr(args, "native_require_all", False) and preflight_undeclared:
+            parser.error(
+                "native preflight failed for requested cells: "
+                + ", ".join(f"{entry['cell']} ({entry['reason']})" for entry in preflight_undeclared)
+            )
+        if getattr(args, "native_require_all", False) and not native_cells:
+            parser.error("no requested native cell passed preflight")
         preflight_path = args.workdir / "native-preflight.json"
         preflight_path.write_text(json.dumps(preflight_results, sort_keys=True) + "\n")
         os.environ["OPENBROWSER_NATIVE_PREFLIGHT"] = str(preflight_path)

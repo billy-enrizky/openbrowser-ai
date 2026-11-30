@@ -22,23 +22,34 @@ def make_receipt(
     fallback: str | None = None,
     program_sha: str | None = None,
 ) -> dict:
-    action_program = program
-    if native:
-        action_program = PROGRAM if program is None else program
-        digest = native_provenance.canonical_program_sha256(action_program) if program_sha is None else program_sha
-    else:
-        action_program = None
-        digest = None
-    return {
-        "schema": "openbrowser-native-runtime-receipt-v1",
+    action_program = PROGRAM if program is None else program
+    digest = native_provenance.canonical_program_sha256(action_program) if program_sha is None else program_sha
+    receipt = {
+        "schema": "openbrowser-native-runtime-receipt-v2",
         "binary_sha256": binary,
-        "recognizer_version": "native-m1",
-        "action_program": action_program,
-        "action_program_sha256": digest,
+        "recognizer_version": "native-program-v2",
+        "program_sha256": digest if native else None,
+        "program_template_sha256": (
+            native_provenance.canonical_program_template_sha256(action_program) if native else None
+        ),
         "native_executed": native,
         "fallback_reason": fallback,
         "spec_sha256": SPEC if native else None,
+        "effective_launch": {
+            "argv_sha256": "c" * 64,
+            "argv_template_sha256": "e" * 64,
+            "blank_page_policy": "pristine",
+            "blank_page_appended": False,
+            "profile_pristine": False,
+        },
+        "browser": {
+            "pid": 4242,
+            "start_time": 1796024000.5,
+            "executable_sha256": "f" * 64,
+            "transport": "pipe",
+        },
     }
+    return receipt
 
 
 def make_row(
@@ -61,6 +72,13 @@ def make_row(
         "reported": dict(reported or {}),
     }
     if receipt is not _MISSING:
+        if arm == "openbrowser-mcp-fast" and isinstance(receipt, dict):
+            receipt = {
+                **receipt,
+                "schema": "openbrowser-native-runtime-receipt-v3",
+                "surface": "mcp",
+                "context_id": "1" * 32,
+            }
         row["reported"]["_native_runtime"] = receipt
     return row
 
@@ -351,7 +369,7 @@ def _run_benchmark_main(monkeypatch, tmp_path, *, receipt, native: bool):
             "--native-binary-sha256",
             BINARY,
             "--native-recognizer-version",
-            "native-m1",
+            "native-program-v2",
         ]
     monkeypatch.setattr(sys, "argv", argv)
     return runner.main(), output
@@ -558,7 +576,13 @@ def test_invocation_pinned_cell_does_not_need_a_cell_pin_in_a_combined_lane() ->
     login = [{"op": "login", "path": "/tmp/c-a/storage_state.json"}]
     read = [{"op": "read"}]
     login_receipt = make_receipt(program=login)
-    launch = {"argv_sha256": "1" * 64, "blank_page_appended": True, "profile_pristine": True}
+    launch = {
+        "argv_sha256": "1" * 64,
+        "argv_template_sha256": "1" * 64,
+        "blank_page_policy": "pristine",
+        "blank_page_appended": True,
+        "profile_pristine": True,
+    }
     login_receipt["browser"] = {"pid": 101, "start_time": 1.0, "executable": "chrome", "transport": "pipe"}
     login_receipt["effective_launch"] = dict(launch)
     read_receipt = make_receipt(program=read)
@@ -566,6 +590,7 @@ def test_invocation_pinned_cell_does_not_need_a_cell_pin_in_a_combined_lane() ->
     read_receipt["effective_launch"] = {
         **launch,
         "argv_sha256": "2" * 64,
+        "argv_template_sha256": "2" * 64,
         "blank_page_appended": False,
         "profile_pristine": False,
     }
@@ -599,7 +624,13 @@ def test_invocation_pins_require_distinct_browser_identities() -> None:
     login = [{"op": "login"}]
     read = [{"op": "read"}]
     same = {"pid": 101, "start_time": 1.0, "executable": "chrome", "transport": "pipe"}
-    launch = {"argv_sha256": "3" * 64, "blank_page_appended": True, "profile_pristine": True}
+    launch = {
+        "argv_sha256": "3" * 64,
+        "argv_template_sha256": "3" * 64,
+        "blank_page_policy": "pristine",
+        "blank_page_appended": True,
+        "profile_pristine": True,
+    }
     receipts = []
     for role, program in (("login", login), ("read", read)):
         receipt = make_receipt(program=program)
@@ -633,6 +664,7 @@ def test_invocation_pins_require_an_effective_launch_block() -> None:
     for role, program, pid in (("login", login, 101), ("read", read, 202)):
         receipt = make_receipt(program=program)
         receipt["browser"] = {"pid": pid, "start_time": float(pid), "executable": "chrome", "transport": "pipe"}
+        receipt.pop("effective_launch")
         receipts.append({"role": role, "receipt": receipt})
     row = make_row(task="auth", receipt=receipts[-1]["receipt"])
     row["native_invocation_roles"] = ["login", "read"]
@@ -662,7 +694,12 @@ def test_invocation_launch_argv_pins_are_enforced() -> None:
     for role, program, pid, argv in (("login", login, 101, "4" * 64), ("read", read, 202, "5" * 64)):
         receipt = make_receipt(program=program)
         receipt["browser"] = {"pid": pid, "start_time": float(pid), "executable": "chrome", "transport": "pipe"}
-        receipt["effective_launch"] = {"argv_sha256": argv, **launch}
+        receipt["effective_launch"] = {
+            "argv_sha256": argv,
+            "argv_template_sha256": argv,
+            "blank_page_policy": "pristine",
+            **launch,
+        }
         receipts.append({"role": role, "receipt": receipt})
     row = make_row(task="auth", receipt=receipts[-1]["receipt"])
     row["native_invocation_roles"] = ["login", "read"]
@@ -695,6 +732,7 @@ def test_invocation_launch_argv_pins_are_enforced() -> None:
 
 def test_browser_identity_and_pipe_transport_can_be_required() -> None:
     row = make_row(receipt=make_receipt())
+    row["reported"]["_native_runtime"].pop("browser")
     gate = module.apply_native_gate(
         [row],
         [("openbrowser-fast", "download")],
@@ -742,6 +780,7 @@ def test_launch_argv_pins_with_a_single_role_cell_template_are_accepted() -> Non
     receipt["effective_launch"] = {
         "argv_sha256": "2" * 64,
         "argv_template_sha256": "1" * 64,
+        "blank_page_policy": "pristine",
         "blank_page_appended": False,
         "profile_pristine": False,
     }
@@ -752,7 +791,7 @@ def test_launch_argv_pins_with_a_single_role_cell_template_are_accepted() -> Non
         expected_cell_program_templates={
             "openbrowser-fast:download": __import__(
                 "benchmarks.interactive.native_provenance", fromlist=["canonical_program_template_sha256"]
-            ).canonical_program_template_sha256(receipt["action_program"])
+            ).canonical_program_template_sha256(PROGRAM)
         },
         expected_invocation_argv={"openbrowser-fast:download": {"execute": "1" * 64}},
     )

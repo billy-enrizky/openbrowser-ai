@@ -299,7 +299,7 @@ def summarize(records: list[dict]) -> list[dict]:
         groups.setdefault((record["task"], record["arm"]), []).append(record)
     rows = []
     for (task, arm), items in groups.items():
-        successes = [item for item in items if item["ok"]]
+        successes = [item for item in items if item["ok"] and item.get("native_verified") is not False]
         latencies = [item["latency_ms"] for item in successes]
         rows.append(
             {
@@ -408,6 +408,11 @@ def main() -> int:
         "--native-pin-capture",
         type=Path,
         help="Gate-2 capture: run the lane, then write native-pins.json from the verified receipts",
+    )
+    parser.add_argument(
+        "--native-require-all",
+        action="store_true",
+        help="Fail the lane when any requested native cell fails preflight instead of relabeling it Python",
     )
     parser.add_argument(
         "--native-mixed",
@@ -539,7 +544,15 @@ def main() -> int:
             expected_binary_sha256=args.native_binary_sha256,
             recognizer_version=args.native_recognizer_version,
         )
+        requested_cells = list(native_cells)
         native_cells, preflight_undeclared = declared_cells(native_cells, preflight_results)
+        if getattr(args, "native_require_all", False) and preflight_undeclared:
+            parser.error(
+                "native preflight failed for requested cells: "
+                + ", ".join(f"{entry['cell']} ({entry['reason']})" for entry in preflight_undeclared)
+            )
+        if getattr(args, "native_require_all", False) and not native_cells:
+            parser.error("no requested native cell passed preflight")
         if preflight_undeclared:
             for entry in preflight_undeclared:
                 print(f"[native-{surface}] cell stays Python: {entry['cell']}: {entry['reason']}", flush=True)
