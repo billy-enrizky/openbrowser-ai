@@ -361,6 +361,10 @@ def main() -> int:
         metavar="ARM:TASK:SHA256",
         help="Pin one native cell's fixture-normalized action program hash; repeat per cell",
     )
+    parser.add_argument(
+        "--native-recognizer-version",
+        help="Pin the native engine recognizer version for native rows",
+    )
     parser.add_argument("--native-spec-sha256", help="Pin the launch spec hash for native rows")
     parser.add_argument("--native-binary-sha256", help="Pin the installed native entry hash for native rows")
     args = parser.parse_args()
@@ -372,6 +376,11 @@ def main() -> int:
         cell_templates = parse_cell_templates(args.native_cell_program_template) or None
     except ValueError as error:
         parser.error(str(error))
+    if native_cells:
+        if not args.native_binary_sha256:
+            parser.error("native cells require --native-binary-sha256 from the verified installed entry")
+        if not (cell_templates or args.native_program_template_sha256 or args.native_program_sha256):
+            parser.error("native cells require --native-program-template-sha256 or --native-cell-program-template")
     os.environ["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in native_cells)
 
     unknown_tasks = [task for task in args.tasks if task not in TASKS]
@@ -434,6 +443,7 @@ def main() -> int:
         expected_program_sha256=args.native_program_sha256,
         expected_program_template_sha256=args.native_program_template_sha256,
         expected_cell_program_templates=cell_templates,
+        expected_recognizer_version=args.native_recognizer_version,
         expected_spec_sha256=args.native_spec_sha256,
     )
     with args.output.open("w", encoding="utf-8") as handle:
@@ -463,6 +473,7 @@ def main() -> int:
                 "native_program_sha256": args.native_program_sha256,
                 "native_program_template_sha256": args.native_program_template_sha256,
                 "native_cell_program_templates": dict(sorted((cell_templates or {}).items())),
+                "native_recognizer_version": args.native_recognizer_version,
                 "native_spec_sha256": args.native_spec_sha256,
                 "native_binary_sha256": args.native_binary_sha256,
                 "native_gate": native_gate,

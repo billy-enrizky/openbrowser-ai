@@ -441,3 +441,42 @@ def test_per_cell_pin_mismatch_and_missing_pin_fail_closed() -> None:
     assert missing["verified"] is False
     assert "no pinned program template" in missing_row["native_error"]
     assert canonical_program_template_sha256(program) != "9" * 64
+
+
+def test_recognizer_version_pin_is_enforced() -> None:
+    row = make_row(receipt=make_receipt())
+    gate = module.apply_native_gate(
+        [row],
+        [("openbrowser-fast", "download")],
+        expected_recognizer_version="native-program-v1",
+    )
+    assert gate["verified"] is False
+    assert "recognizer version" in row["native_error"]
+
+
+def test_run_benchmark_requires_binary_and_program_pins_for_native_cells(monkeypatch, tmp_path) -> None:
+    import sys
+
+    from benchmarks.interactive import run_benchmark as runner
+
+    base = [
+        "run_benchmark",
+        "--arms",
+        "openbrowser-fast",
+        "--tasks",
+        "download",
+        "--samples",
+        "1",
+        "--output",
+        str(tmp_path / "latency.jsonl"),
+        "--workdir",
+        str(tmp_path / "w"),
+        "--native-cells",
+        "openbrowser-fast:download",
+    ]
+    monkeypatch.setattr(sys, "argv", base)
+    with pytest.raises(SystemExit):
+        runner.main()
+    monkeypatch.setattr(sys, "argv", [*base, "--native-binary-sha256", BINARY])
+    with pytest.raises(SystemExit):
+        runner.main()
