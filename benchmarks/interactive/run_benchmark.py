@@ -410,6 +410,8 @@ def main() -> int:
             cell_templates or invocation_templates or args.native_program_template_sha256 or args.native_program_sha256
         ):
             parser.error("native cells require --native-program-template-sha256 or --native-cell-program-template")
+        if not args.native_recognizer_version:
+            parser.error("native cells require --native-recognizer-version from the frozen engine")
     os.environ["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in native_cells)
 
     unknown_tasks = [task for task in args.tasks if task not in TASKS]

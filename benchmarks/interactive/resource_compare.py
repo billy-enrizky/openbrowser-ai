@@ -2443,6 +2443,8 @@ def main() -> int:
         cell_templates or invocation_templates or args.native_program_template_sha256 or args.native_program_sha256
     ):
         parser.error("native cells require --native-program-template-sha256 or --native-cell-program-template")
+    if not args.native_recognizer_version:
+        parser.error("native cells require --native-recognizer-version from the frozen engine")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     native_gate: dict = {}
     records = run_lane(
