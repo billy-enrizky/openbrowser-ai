@@ -46,7 +46,7 @@ jobs:
           rustup default "$RUST_VERSION"
           rustc -vV
       - name: Install Python dependencies
-        run: uv sync --locked --all-extras
+        run: uv sync --locked --all-extras --no-install-project
       - name: Build native wheel
         shell: bash
         env:
@@ -104,7 +104,7 @@ jobs:
           set -euo pipefail
           WHEEL=$(ls dist/*.whl)
           export OPENBROWSER_BENCH_EXPECTED_WHEEL_SHA256=$(shasum -a 256 "$WHEEL" | awk '{print $1}')
-          uv run --locked python benchmarks/interactive/ci_cohort.py \
+          .venv/bin/python benchmarks/interactive/ci_cohort.py \
             --source "$GITHUB_WORKSPACE" \
             --prefix "$RUNNER_TEMP/prefix" \
             --wheel "$WHEEL" \
@@ -123,7 +123,7 @@ jobs:
           set -euo pipefail
           WHEEL=$(ls dist/*.whl)
           export OPENBROWSER_BENCH_EXPECTED_WHEEL_SHA256=$(shasum -a 256 "$WHEEL" | awk '{print $1}')
-          uv run --locked python benchmarks/interactive/ci_cohort.py \
+          .venv/bin/python benchmarks/interactive/ci_cohort.py \
             --source "$GITHUB_WORKSPACE" \
             --prefix "$RUNNER_TEMP/prefix" \
             --wheel "$WHEEL" \
