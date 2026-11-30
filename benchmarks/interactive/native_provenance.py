@@ -104,6 +104,56 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     }
 
 
+def validate_invocation_receipts(
+    receipts_with_roles: Sequence[Mapping[str, Any]],
+    *,
+    expected_templates: Mapping[str, str],
+    expected_binary_sha256: str | None = None,
+    expected_recognizer_version: str | None = None,
+) -> list[dict[str, Any]]:
+    """Validate a multi-invocation cell sequence (for example auth login then reset-before read).
+
+    The pin order defines the expected invocation order. Every phase must be native, carry the pinned template,
+    share one binary, and share one launch spec (the session is one engine with one spec).
+    """
+    expected_roles = list(expected_templates.keys())
+    _require(bool(expected_roles), "invocation pins are empty")
+    roles = [entry.get("role") for entry in receipts_with_roles]
+    _require(
+        roles == expected_roles,
+        f"invocation sequence {roles} does not match the pinned roles {expected_roles}",
+    )
+    validated_phases: list[dict[str, Any]] = []
+    spec_hashes: set[str] = set()
+    binary_hashes: set[str] = set()
+    for entry in receipts_with_roles:
+        role = entry["role"]
+        receipt = entry.get("receipt")
+        _require(isinstance(receipt, Mapping), f"invocation {role} has no receipt")
+        validated = validate_receipt(cast("Mapping[str, Any]", receipt), declared_native=True)
+        if expected_recognizer_version is not None:
+            _require(
+                validated["recognizer_version"] == expected_recognizer_version,
+                f"invocation {role} recognizer version does not match the pinned engine",
+            )
+        template = canonical_program_template_sha256(validated["action_program"])
+        _require(
+            template == expected_templates[role],
+            f"invocation {role} action program template hash does not match its pin",
+        )
+        if expected_binary_sha256 is not None:
+            _require(
+                validated["binary_sha256"] == expected_binary_sha256,
+                f"invocation {role} binary hash does not match the installed entry",
+            )
+        binary_hashes.add(validated["binary_sha256"])
+        spec_hashes.add(validated["spec_sha256"])
+        validated_phases.append({"role": role, **validated})
+    _require(len(binary_hashes) == 1, "invocations span multiple binary hashes")
+    _require(len(spec_hashes) == 1, "invocations span multiple launch specs")
+    return validated_phases
+
+
 def attach_receipt(row: dict[str, Any], receipt: Mapping[str, Any], *, declared_native: bool) -> dict[str, Any]:
     """Attach validated provenance to a row and return the row."""
     row["native_runtime"] = validate_receipt(receipt, declared_native=declared_native)

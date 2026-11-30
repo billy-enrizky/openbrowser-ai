@@ -2046,6 +2046,20 @@ def parse_cell_templates(values: list[str] | None) -> dict[str, str]:
     return pins
 
 
+def parse_invocation_templates(values: list[str] | None) -> dict[str, dict[str, str]]:
+    """Parse repeatable ARM:TASK:ROLE:SHA256 pins into an ordered per-cell role map."""
+    pins: dict[str, dict[str, str]] = {}
+    for raw in values or []:
+        parts = raw.split(":", 3)
+        if len(parts) != 4 or not all(parts):
+            raise ValueError(f"invocation pin must be ARM:TASK:ROLE:SHA256, got {raw!r}")
+        arm, task, role, digest = (part.strip() for part in parts)
+        if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
+            raise ValueError(f"invocation pin digest must be 64 lowercase hex characters: {raw!r}")
+        pins.setdefault(f"{arm}:{task}", {})[role] = digest
+    return pins
+
+
 def apply_native_gate(
     records: list[dict],
     native_cells: list[tuple[str, str]],
@@ -2054,6 +2068,7 @@ def apply_native_gate(
     expected_program_sha256: str | None = None,
     expected_program_template_sha256: str | None = None,
     expected_cell_program_templates: dict[str, str] | None = None,
+    expected_invocation_templates: dict[str, dict[str, str]] | None = None,
     expected_recognizer_version: str | None = None,
     expected_spec_sha256: str | None = None,
 ) -> dict:
@@ -2068,6 +2083,7 @@ def apply_native_gate(
         attach_receipt,
         canonical_program_template_sha256,
         is_hex64,
+        validate_invocation_receipts,
     )
 
     declared = list(dict.fromkeys(native_cells))
@@ -2120,6 +2136,16 @@ def apply_native_gate(
                 raise NativeProvenanceError("receipt spec hash does not match the emitted launch spec")
             if expected_spec_sha256 is not None and provenance["spec_sha256"] != expected_spec_sha256:
                 raise NativeProvenanceError("launch spec hash does not match the pinned spec")
+            cell_name = f"{record.get('arm')}:{record.get('task')}"
+            invocation_pins = (expected_invocation_templates or {}).get(cell_name)
+            if invocation_pins:
+                phases = validate_invocation_receipts(
+                    record.get("native_receipts") or [],
+                    expected_templates=invocation_pins,
+                    expected_binary_sha256=expected_binary_sha256,
+                    expected_recognizer_version=expected_recognizer_version,
+                )
+                record["native_invocation_phases"] = phases
             resources = record.get("resources")
             if isinstance(resources, dict):
                 spec_file = record.get("native_spec_file")
@@ -2160,6 +2186,9 @@ def apply_native_gate(
         "expected_program_sha256": expected_program_sha256,
         "expected_program_template_sha256": expected_program_template_sha256,
         "expected_cell_program_templates": dict(sorted((expected_cell_program_templates or {}).items())),
+        "expected_invocation_templates": {
+            cell: dict(roles) for cell, roles in sorted((expected_invocation_templates or {}).items())
+        },
         "expected_recognizer_version": expected_recognizer_version,
         "expected_spec_sha256": expected_spec_sha256,
     }
@@ -2178,6 +2207,7 @@ def run_lane(
     native_program_sha256: str | None = None,
     native_program_template_sha256: str | None = None,
     native_cell_program_templates: dict[str, str] | None = None,
+    native_invocation_program_templates: dict[str, dict[str, str]] | None = None,
     native_recognizer_version: str | None = None,
     native_spec_sha256: str | None = None,
     gate_out: dict | None = None,
@@ -2204,6 +2234,9 @@ def run_lane(
             "native_program_sha256": native_program_sha256,
             "native_program_template_sha256": native_program_template_sha256,
             "native_cell_program_templates": dict(sorted((native_cell_program_templates or {}).items())),
+            "native_invocation_program_templates": {
+                cell: dict(roles) for cell, roles in sorted((native_invocation_program_templates or {}).items())
+            },
             "native_recognizer_version": native_recognizer_version,
             "native_spec_sha256": native_spec_sha256,
         }
@@ -2273,6 +2306,7 @@ def run_lane(
             expected_program_sha256=native_program_sha256,
             expected_program_template_sha256=native_program_template_sha256,
             expected_cell_program_templates=native_cell_program_templates,
+            expected_invocation_templates=native_invocation_program_templates,
             expected_recognizer_version=native_recognizer_version,
             expected_spec_sha256=native_spec_sha256,
         )
@@ -2364,6 +2398,13 @@ def main() -> int:
         help="Pin one native cell's fixture-normalized action program hash; repeat per cell",
     )
     parser.add_argument(
+        "--native-invocation-program-template",
+        action="append",
+        default=[],
+        metavar="ARM:TASK:ROLE:SHA256",
+        help="Pin one invocation's template in a multi-invocation native cell; repeat per role in order",
+    )
+    parser.add_argument(
         "--native-recognizer-version",
         help="Pin the native engine recognizer version for every native row",
     )
@@ -2396,9 +2437,12 @@ def main() -> int:
     try:
         native_cells = parse_native_cells(args.native_cells)
         cell_templates = parse_cell_templates(args.native_cell_program_template) or None
+        invocation_templates = parse_invocation_templates(args.native_invocation_program_template) or None
     except ValueError as error:
         parser.error(str(error))
-    if native_cells and not (cell_templates or args.native_program_template_sha256 or args.native_program_sha256):
+    if native_cells and not (
+        cell_templates or invocation_templates or args.native_program_template_sha256 or args.native_program_sha256
+    ):
         parser.error("native cells require --native-program-template-sha256 or --native-cell-program-template")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     native_gate: dict = {}
@@ -2414,6 +2458,7 @@ def main() -> int:
         native_program_sha256=args.native_program_sha256,
         native_program_template_sha256=args.native_program_template_sha256,
         native_cell_program_templates=cell_templates,
+        native_invocation_program_templates=invocation_templates,
         native_recognizer_version=args.native_recognizer_version,
         native_spec_sha256=args.native_spec_sha256,
         gate_out=native_gate,
