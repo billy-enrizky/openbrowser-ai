@@ -494,9 +494,9 @@ def main() -> int:
         os.environ["OPENBROWSER_BENCH_NATIVE_M2"] = "1"
         for arm, task in native_cells:
             cell = f"{arm}:{task}"
-            if cell_templates is not None and cell not in cell_templates:
-                parser.error(f"--native-m2 requires a cell template pin for {cell}")
-            if cell_templates is None and (invocation_templates is None or cell not in invocation_templates):
+            has_cell_template = cell_templates is not None and cell in cell_templates
+            has_invocation_template = invocation_templates is not None and cell in invocation_templates
+            if not (has_cell_template or has_invocation_template):
                 parser.error(f"--native-m2 requires a cell or per-role template pin for {cell}")
             if invocation_argv is None or cell not in invocation_argv:
                 if args.native_pin_capture is None:
