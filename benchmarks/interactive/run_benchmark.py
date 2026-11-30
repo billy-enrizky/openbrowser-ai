@@ -13,6 +13,7 @@ every adapter cleans up its daemons and browser processes before returning.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import UTC, datetime
@@ -31,7 +33,11 @@ from .adapters.browser_use import BrowserUseArm
 from .adapters.chrome_devtools import ChromeDevToolsArm
 from .adapters.openbrowser import OpenBrowserArm
 from .adapters.openbrowser_mcp import OpenBrowserMcpArm
+from .arms import CANONICAL_ARMS
+from .engine_preflight import configured_engine_pin
+from .engine_session import EngineSession
 from .fixtures.server import FixtureServer
+from .measurement import MEASUREMENT_METHOD, TaskTimer
 from .tasks import ORACLES, TASKS
 
 HERE = Path(__file__).resolve().parent
@@ -84,6 +90,14 @@ def make_arm(name: str, *, openbrowser_extensions: bool = False):
         return AgentBrowserArm()
     if name == "browser-use":
         return BrowserUseArm()
+    if name == "playwright-mcp":
+        from .adapters.playwright_mcp import PlaywrightMcpArm
+
+        return PlaywrightMcpArm()
+    if name == "playwright-cli":
+        from .adapters.playwright_cli import PlaywrightCliArm
+
+        return PlaywrightCliArm()
     raise ValueError(f"unknown arm {name}")
 
 
@@ -91,7 +105,7 @@ def percentile(values: list[float], fraction: float) -> float | None:
     if not values:
         return None
     ordered = sorted(values)
-    index = max(0, min(len(ordered) - 1, int(round(fraction * (len(ordered) - 1)))))
+    index = max(0, min(len(ordered) - 1, round(fraction * (len(ordered) - 1))))
     return ordered[index]
 
 
@@ -109,10 +123,9 @@ def stop_fixture(server: FixtureServer, thread: threading.Thread) -> None:
 
 
 def make_context(task: str, arm: str, sample: int, base_url: str, workdir: Path) -> RunContext:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    root = workdir / stamp / f"{task}-{arm}-s{sample}"
-    if root.exists():
-        shutil.rmtree(root)
+    workdir = workdir.resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="c-", dir=workdir))
     for name in ("downloads", "profile", "home", "tmp", "config"):
         (root / name).mkdir(parents=True, exist_ok=True)
     return RunContext(
@@ -138,14 +151,24 @@ def run_one(
     keep: bool,
     *,
     openbrowser_extensions: bool = False,
+    record_binary_version: bool = True,
 ) -> dict:
+    engine_session = EngineSession(configured_engine_pin())
+    engine_observation = None
     server, thread = start_fixture()
     ctx = make_context(task, arm_name, sample, server.base_url, workdir)
     arm = None
-    started = time.monotonic()
+    timer = None
+    setup_started = time.perf_counter_ns()
+    setup_ns = None
     try:
-        arm = make_arm(arm_name, openbrowser_extensions=openbrowser_extensions)
-        result = arm.run(ctx, cleanup=False)
+        try:
+            arm = make_arm(arm_name, openbrowser_extensions=openbrowser_extensions)
+        finally:
+            setup_ns = time.perf_counter_ns() - setup_started
+        timer = TaskTimer()
+        with engine_session.task_scope(), timer:
+            result = arm.run(ctx, cleanup=False)
     except FileNotFoundError as exc:
         result = None
         error = f"unavailable: {exc}"
@@ -153,12 +176,13 @@ def run_one(
         result = None
         error = f"adapter crashed: {exc}"
     finally:
-        elapsed_ms = (time.monotonic() - started) * 1000.0
+        measurement = timer.public() if timer is not None else None
+        elapsed_ms = measurement["task_ns"] / 1_000_000 if measurement is not None else None
         if arm is not None:
-            try:
+            engine_observation = engine_session.observe(arm, ctx)
+        if arm is not None:
+            with contextlib.suppress(Exception):
                 arm.cleanup(ctx)
-            except Exception:
-                pass
         terminate_matching(str(ctx.root))
         state = server.state.snapshot()
         stop_fixture(server, thread)
@@ -216,10 +240,16 @@ def run_one(
             "keychain_flag": "--use-mock-keychain",
             "keychain_verified": result.keychain_verified,
             "openbrowser_extensions": openbrowser_extensions if arm_name == "openbrowser" else None,
-            "binary_version": _binary_version(getattr(arm, "binary", "")) if arm is not None else "",
+            "binary_version": (_binary_version(getattr(arm, "binary", "")) if arm is not None else "")
+            if record_binary_version
+            else None,
         }
     if not keep:
         shutil.rmtree(ctx.root, ignore_errors=True)
+    record["measurement_method"] = MEASUREMENT_METHOD
+    record["measurement"] = measurement
+    record["adapter_setup_ns"] = setup_ns
+    engine_session.stamp(record, engine_observation)
     return record
 
 
@@ -277,7 +307,7 @@ def main() -> int:
     parser.add_argument(
         "--arms",
         nargs="+",
-        default=["openbrowser", "chrome-devtools-mcp", "agent-browser", "browser-use"],
+        default=list(CANONICAL_ARMS),
     )
     parser.add_argument("--tasks", nargs="+", default=list(TASKS))
     parser.add_argument("--samples", type=int, default=1)
@@ -341,8 +371,9 @@ def main() -> int:
                 record["order"] = order_index
                 records.append(record)
                 status = "ok" if record["ok"] else ("unavailable" if record["unavailable"] else "fail")
+                latency = f"{record['latency_ms']:.0f}ms" if record["latency_ms"] is not None else "n/a"
                 print(
-                    f"    {status} latency={record['latency_ms']:.0f}ms "
+                    f"    {status} latency={latency} "
                     f"calls={record['tool_calls']} procs={record['process_starts']} "
                     f"bytes={record['output_bytes']}"
                 )

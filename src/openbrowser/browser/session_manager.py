@@ -6,16 +6,55 @@ events, ensuring the session pool always reflects the current browser state.
 
 import asyncio
 import inspect
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-
-from cdp_use.cdp.target import AttachedToTargetEvent, DetachedFromTargetEvent, SessionID, TargetID
-from cdp_use.cdp.target.events import TargetCrashedEvent
 
 from openbrowser.browser.focus import FocusChangeReason, FocusPhase, FocusTransitionBudget
 from openbrowser.browser.tabs import TabState
 
 if TYPE_CHECKING:
+	from cdp_use.cdp.target import AttachedToTargetEvent, DetachedFromTargetEvent, SessionID, TargetID
+	from cdp_use.cdp.target.events import TargetCrashedEvent
+
 	from openbrowser.browser.session import BrowserSession, CDPSession
+else:
+	AttachedToTargetEvent = Any
+	DetachedFromTargetEvent = Any
+	TargetCrashedEvent = Any
+	SessionID = str
+	TargetID = str
+
+
+_SKIP_BROWSER_UI_URL_PREFIX = "chrome://omnibox-popup"
+
+
+def should_skip_browser_ui(target_info: Mapping[str, Any]) -> bool:
+    """Skip only the omnibox popup browser UI target, not every browser UI page."""
+    if target_info.get("type") != "browser_ui":
+        return False
+    url = target_info.get("url")
+    return isinstance(url, str) and url.startswith(_SKIP_BROWSER_UI_URL_PREFIX)
+
+
+@dataclass(frozen=True, slots=True)
+class _AttachContext:
+	"""Immutable registration identity for target-attach callbacks."""
+
+	root: Any
+	generation: int | None
+
+
+@dataclass(slots=True)
+class _AutoAttachAttempt:
+	"""One session's recursive autoattach work and completion signal."""
+
+	session_id: SessionID
+	target_id: TargetID
+	context: _AttachContext
+	outcome: asyncio.Future[bool]
+	task: asyncio.Task[Any] | None = None
 
 
 class SessionManager:
@@ -48,7 +87,12 @@ class SessionManager:
 
 		# Track callbacks so reset can retire them before dropping the client.
 		self._event_tasks: set[asyncio.Task[Any]] = set()
+		self._target_attached_observers: dict[
+			str, Callable[[AttachedToTargetEvent, SessionID | None], Any]
+		] = {}
 		self._closed = False
+		self._attach_context: _AttachContext | None = None
+		self._auto_attach_attempts: dict[SessionID, _AutoAttachAttempt] = {}
 		self._crash_listener_registered = False
 		self._monitored_root = getattr(browser_session, '_cdp_client_root', None)
 		self._monitored_connection_generation = self._session_connection_generation()
@@ -58,6 +102,17 @@ class SessionManager:
 		health = getattr(self.browser_session, '_cdp_health', None)
 		generation = getattr(health, 'connection_generation', None)
 		return generation if isinstance(generation, int) else None
+
+	def _event_context_is_current(self, context: _AttachContext) -> bool:
+		"""Return True while the callback's exact registration still owns events."""
+		if self._closed or self._attach_context is not context:
+			return False
+		root = self.browser_session._cdp_client_root
+		if root is None or root is not context.root:
+			return False
+		if context.generation is None:
+			return True
+		return self._session_connection_generation() == context.generation
 
 	def _crash_context_is_current(self) -> bool:
 		"""Return True while the monitored root and connection generation still own crashes."""
@@ -69,6 +124,100 @@ class SessionManager:
 		if self._monitored_connection_generation is None:
 			return True
 		return self._session_connection_generation() == self._monitored_connection_generation
+
+	def set_target_attached_observer(
+		self,
+		key: str,
+		callback: Callable[[AttachedToTargetEvent, SessionID | None], Any],
+	) -> None:
+		"""Set the one observer for a stable key on the manager's attach callback."""
+		if self._closed:
+			raise RuntimeError('SessionManager is closed')
+		if not isinstance(key, str) or not key:
+			raise ValueError('Target attach observer key must be a non-empty string')
+		if not callable(callback):
+			raise TypeError('Target attach observer callback must be callable')
+		self._target_attached_observers[key] = callback
+
+	@contextmanager
+	def observe_target_attached(
+		self,
+		key: str,
+		callback: Callable[[AttachedToTargetEvent, SessionID | None], Any],
+	) -> Iterator[None]:
+		"""Scope one synchronous wake observer to this registration and callback.
+
+		Queued snapshots become inert on exit, replacement, rebind, or retirement.
+		Existing asynchronous observers continue to use the stable-key setter.
+		"""
+		if not callable(callback) or inspect.iscoroutinefunction(callback):
+			raise TypeError('Scoped target attach observer must be synchronous')
+		if self._closed:
+			yield
+			return
+		context = self._attach_context
+		active = True
+
+		def scoped(event: AttachedToTargetEvent, session_id: SessionID | None = None) -> None:
+			if (
+				not active
+				or self._target_attached_observers.get(key) is not scoped
+				or context is None
+				or not self._event_context_is_current(context)
+			):
+				return
+			result = callback(event, session_id)
+			if inspect.isawaitable(result):
+				if inspect.iscoroutine(result):
+					result.close()
+				raise TypeError('Scoped target attach observer must be synchronous')
+
+		self.set_target_attached_observer(key, scoped)
+		try:
+			yield
+		finally:
+			active = False
+			if self._target_attached_observers.get(key) is scoped:
+				del self._target_attached_observers[key]
+
+	async def wait_for_auto_attach(self, session_id: SessionID) -> bool:
+		"""Wait for this registration's recursive autoattach acknowledgement."""
+		attempt = self._auto_attach_attempts.get(session_id)
+		if attempt is None or not self._event_context_is_current(attempt.context):
+			return False
+
+		# wait() does not cancel its awaitable when the caller is cancelled.
+		await asyncio.wait({attempt.outcome})
+		if attempt.outcome.cancelled() or not attempt.outcome.done():
+			return False
+		try:
+			acknowledged = attempt.outcome.result()
+		except Exception:
+			return False
+		if acknowledged is not True:
+			return False
+		if self._auto_attach_attempts.get(session_id) is not attempt:
+			return False
+		return self._event_context_is_current(attempt.context)
+
+	def _complete_auto_attach_attempt(self, attempt: _AutoAttachAttempt, succeeded: bool) -> None:
+		"""Publish one attempt outcome once."""
+		if not attempt.outcome.done():
+			attempt.outcome.set_result(bool(succeeded))
+
+	def _discard_auto_attach_attempt(self, session_id: SessionID) -> None:
+		"""Retire and remove one session's autoattach attempt."""
+		attempt = self._auto_attach_attempts.pop(session_id, None)
+		if attempt is None:
+			return
+		self._complete_auto_attach_attempt(attempt, False)
+		if attempt.task is not None and not attempt.task.done():
+			attempt.task.cancel()
+
+	def _retire_auto_attach_attempts(self) -> None:
+		"""Retire all tracked autoattach work before a connection context changes."""
+		for session_id in tuple(self._auto_attach_attempts):
+			self._discard_auto_attach_attempt(session_id)
 
 	def _health_machine(self) -> Any | None:
 		"""Return the session health tracker when it is the real explicit model."""
@@ -82,30 +231,47 @@ class SessionManager:
 
 		Registers CDP event handlers to keep the session pool synchronized with browser state.
 		"""
+		if self._closed:
+			raise RuntimeError('SessionManager is closed')
 		if not self.browser_session._cdp_client_root:
 			raise RuntimeError('CDP client not initialized')
 
-		self._closed = False
+		self._retire_auto_attach_attempts()
+
 		# Capture cdp_client_root in closure to avoid type errors
 		cdp_client = self.browser_session._cdp_client_root
+		generation = self._session_connection_generation()
+		attach_context = _AttachContext(root=cdp_client, generation=generation)
+		self._attach_context = attach_context
 		self._monitored_root = cdp_client
-		self._monitored_connection_generation = self._session_connection_generation()
+		self._monitored_connection_generation = generation
 
 		# Register synchronous event handlers (CDP requirement)
 		def on_attached(event: AttachedToTargetEvent, session_id: SessionID | None = None):
+			if not self._event_context_is_current(attach_context):
+				return
 			event_session_id = event['sessionId']
 			target_type = event['targetInfo'].get('type', 'unknown')
+			if should_skip_browser_ui(event['targetInfo']):
+				return
+			observers = tuple(self._target_attached_observers.items())
 
 			# Enable auto-attach for this session's children
-			async def _enable_auto_attach():
+			async def _enable_auto_attach(attempt: _AutoAttachAttempt):
+				acknowledged = False
 				try:
+					if not self._event_context_is_current(attempt.context):
+						return False
 					await cdp_client.send.Target.setAutoAttach(
 						params={'autoAttach': True, 'waitForDebuggerOnStart': False, 'flatten': True},
 						session_id=event_session_id,
 					)
+					acknowledged = True
 					self.logger.debug(
 						f'[SessionManager] Auto-attach enabled for {target_type} session {event_session_id[:8]}...'
 					)
+				except asyncio.CancelledError:
+					raise
 				except Exception as e:
 					error_str = str(e)
 					# Expected for short-lived targets (workers, temp iframes) that detach before task executes
@@ -116,10 +282,25 @@ class SessionManager:
 						)
 					else:
 						self.logger.debug(f'[SessionManager] Auto-attach failed for {target_type}: {e}')
+				finally:
+					succeeded = acknowledged and self._event_context_is_current(attempt.context)
+					self._complete_auto_attach_attempt(attempt, succeeded)
+				return acknowledged and self._event_context_is_current(attempt.context)
 
-			# Schedule auto-attach and pool management
-			self._schedule_task(_enable_auto_attach())
-			self._schedule_task(self._handle_target_attached(event))
+			self._discard_auto_attach_attempt(event_session_id)
+			attempt = _AutoAttachAttempt(
+				session_id=event_session_id,
+				target_id=event['targetInfo']['targetId'],
+				context=attach_context,
+				outcome=asyncio.get_running_loop().create_future(),
+			)
+			self._auto_attach_attempts[event_session_id] = attempt
+			attempt.task = self._schedule_task(_enable_auto_attach(attempt))
+
+			# Schedule pool management and observers after auto-attach work.
+			self._schedule_task(
+				self._handle_target_attached_and_notify(event, session_id, observers, attach_context)
+			)
 
 		def on_detached(event: DetachedFromTargetEvent, session_id: SessionID | None = None):
 			self._schedule_task(self._handle_target_detached(event))
@@ -262,6 +443,9 @@ class SessionManager:
 	def cancel_pending(self) -> None:
 		"""Cancel callback tasks without awaiting, for forced runtime reset."""
 		self._closed = True
+		self._attach_context = None
+		self._retire_auto_attach_attempts()
+		self._target_attached_observers.clear()
 		current = asyncio.current_task()
 		for task in list(self._event_tasks):
 			if task is not current and not task.done():
@@ -271,6 +455,9 @@ class SessionManager:
 	async def clear(self) -> None:
 		"""Clear all session tracking and retire tracked callbacks."""
 		self._closed = True
+		self._attach_context = None
+		self._retire_auto_attach_attempts()
+		self._target_attached_observers.clear()
 		current = asyncio.current_task()
 		tasks = {task for task in self._event_tasks if task is not current and not task.done()}
 		for task in tasks:
@@ -300,7 +487,53 @@ class SessionManager:
 				return False
 			return len(self._target_sessions[target_id]) > 0
 
-	async def _handle_target_attached(self, event: AttachedToTargetEvent) -> None:
+	async def _handle_target_attached_and_notify(
+		self,
+		event: AttachedToTargetEvent,
+		callback_session_id: SessionID | None,
+		observers: tuple[tuple[str, Callable[[AttachedToTargetEvent, SessionID | None], Any]], ...],
+		context: _AttachContext,
+	) -> None:
+		"""Update the base pool before invoking attach observers once."""
+		if not self._event_context_is_current(context):
+			return
+		await self._handle_target_attached(event, context=context)
+		if not self._event_context_is_current(context):
+			return
+		await self._notify_target_attached_observers(event, callback_session_id, observers, context)
+
+	async def _notify_target_attached_observers(
+		self,
+		event: AttachedToTargetEvent,
+		callback_session_id: SessionID | None,
+		observers: tuple[tuple[str, Callable[[AttachedToTargetEvent, SessionID | None], Any]], ...],
+		context: _AttachContext,
+	) -> None:
+		"""Invoke each attach observer, isolating one ordinary failure."""
+		for key, callback in observers:
+			if not self._event_context_is_current(context):
+				return
+			try:
+				result = callback(event, callback_session_id)
+				if inspect.isawaitable(result):
+					await result
+					if not self._event_context_is_current(context):
+						return
+			except asyncio.CancelledError:
+				raise
+			except Exception as error:
+				self.logger.warning(
+					'[SessionManager] Target attach observer failed: key=%s error_type=%s',
+					key,
+					type(error).__name__,
+				)
+
+	async def _handle_target_attached(
+		self,
+		event: AttachedToTargetEvent,
+		*,
+		context: _AttachContext | None = None,
+	) -> None:
 		"""Handle Target.attachedToTarget event.
 
 		Called automatically by Chrome when a new target/session is created.
@@ -311,6 +544,9 @@ class SessionManager:
 		target_type = event['targetInfo']['type']
 		waiting_for_debugger = event.get('waitingForDebugger', False)
 
+		if context is not None and not self._event_context_is_current(context):
+			return
+
 		self.logger.debug(
 			f'[SessionManager] Target attached: {target_id[:8]}... (session={session_id[:8]}..., '
 			f'type={target_type}, waitingForDebugger={waiting_for_debugger})'
@@ -319,6 +555,8 @@ class SessionManager:
 		rebound_session = None
 		async with self._lock:
 			if self._closed:
+				return
+			if context is not None and not self._event_context_is_current(context):
 				return
 			# Track this session for the target
 			if target_id not in self._target_sessions:
@@ -335,10 +573,11 @@ class SessionManager:
 			# that a committed focus snapshot may still reference.
 			from openbrowser.browser.session import CDPSession
 
-			assert self.browser_session._cdp_client_root is not None, 'Root CDP client required'
+			root = context.root if context is not None else self.browser_session._cdp_client_root
+			assert root is not None, 'Root CDP client required'
 			existing = self.browser_session._cdp_session_pool.get(target_id)
 			rebound_session = CDPSession(
-				cdp_client=self.browser_session._cdp_client_root,
+				cdp_client=root,
 				target_id=target_id,
 				session_id=session_id,
 				title=event['targetInfo'].get('title', getattr(existing, 'title', 'Unknown title')),
@@ -375,6 +614,8 @@ class SessionManager:
 						state=TabState.OPEN,
 					)
 
+		if context is not None and not self._event_context_is_current(context):
+			return
 		if rebound_session is not None:
 			handler = getattr(self.browser_session, '_handle_attached_session', None)
 			if callable(handler):
@@ -388,11 +629,16 @@ class SessionManager:
 						f'{type(error).__name__}: {error}'
 					)
 
-		# Resume execution if waiting for debugger
-		if waiting_for_debugger:
+		if context is not None and not self._event_context_is_current(context):
+			return
+
+		# Resume execution if waiting for debugger, or for newly attached opener popups
+		# (Chromium can hold rel="opener" popup navigation until runIfWaitingForDebugger runs).
+		if waiting_for_debugger or (target_type == 'page' and bool(event['targetInfo'].get('openerId'))):
 			try:
-				assert self.browser_session._cdp_client_root is not None
-				await self.browser_session._cdp_client_root.send.Runtime.runIfWaitingForDebugger(session_id=session_id)
+				root = context.root if context is not None else self.browser_session._cdp_client_root
+				assert root is not None
+				await root.send.Runtime.runIfWaitingForDebugger(session_id=session_id)
 				self.logger.debug(f'[SessionManager] Resumed execution for session {session_id[:8]}...')
 			except Exception as e:
 				self.logger.warning(f'[SessionManager] Failed to resume execution: {e}')
@@ -405,6 +651,7 @@ class SessionManager:
 		"""
 		session_id = event['sessionId']
 		target_id = event.get('targetId')  # May be empty
+		self._discard_auto_attach_attempt(session_id)
 
 		# If targetId not in event, look it up via session mapping
 		if not target_id:

@@ -1,4 +1,4 @@
-"""Run warm-session interactive benchmarks for OpenBrowser and competitors.
+"""Run warm-session interactive benchmarks for native browser interfaces.
 
 The cold lane starts a new process tree, daemon, and browser for every task.
 This lane starts each arm once, then runs every task against a fresh fixture
@@ -16,16 +16,22 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .adapters.base import RunContext
+from .adapters.base import ArmResult, RunContext
 from .adapters.openbrowser import _write_config
+from .arms import CANONICAL_ARMS, SUPPORTED_ARMS, WARM_METHOD_ID, WARM_METHOD_LABEL
+from .engine_preflight import configured_engine_pin
+from .engine_session import EngineSession
 from .fixtures.server import FixtureServer
+from .measurement import MEASUREMENT_METHOD, TaskTimer
 from .run_benchmark import _loads, make_arm
 from .tasks import ORACLES
 
@@ -33,16 +39,9 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = HERE / "results" / "results-warm.jsonl"
 DEFAULT_WORKDIR = Path("/tmp/obib-warm-runs")
 DEFAULT_COLD_RESULTS = None
+CONTEXT_LAYOUT_VERSION = "private-token-v2"
 WARM_TASKS = ("wizard", "modal", "download", "tabs")
-DEFAULT_ARMS = (
-    "openbrowser",
-    "openbrowser-fast",
-    "openbrowser-mcp",
-    "openbrowser-mcp-fast",
-    "chrome-devtools-mcp",
-    "agent-browser",
-    "browser-use",
-)
+DEFAULT_ARMS = CANONICAL_ARMS
 
 
 def percentile(values: list[float], fraction: float) -> float | None:
@@ -54,8 +53,9 @@ def percentile(values: list[float], fraction: float) -> float | None:
 
 
 def make_context(workdir: Path, arm_name: str) -> RunContext:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    root = workdir / stamp / f"warm-{arm_name}"
+    workdir = workdir.resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="w-", dir=workdir))
     for name in ("downloads", "profile", "home", "tmp", "config"):
         (root / name).mkdir(parents=True, exist_ok=True)
     token = hashlib.sha1(f"warm-{arm_name}-{time.time_ns()}".encode()).hexdigest()[:10]
@@ -99,7 +99,7 @@ def summarize(records: list[dict], cold: dict[tuple[str, str], float | None]) ->
         groups.setdefault((record["task"], record["arm"]), []).append(record)
     rows: list[dict] = []
     for task in WARM_TASKS:
-        for arm in DEFAULT_ARMS:
+        for arm in SUPPORTED_ARMS:
             items = groups.get((task, arm), [])
             if not items:
                 continue
@@ -175,6 +175,12 @@ def _binary_version(binary: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+def _cleanup_warm_arm(arm: Any, ctx: RunContext, *, keep_runs: bool) -> None:
+    arm.cleanup(ctx)
+    if not keep_runs:
+        shutil.rmtree(ctx.root, ignore_errors=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arms", nargs="+", default=list(DEFAULT_ARMS))
@@ -196,7 +202,7 @@ def main() -> int:
         parser.error(f"unknown tasks: {unknown_tasks}")
     if "auth" in args.tasks:
         parser.error("auth belongs to the cold lane because it restarts the browser")
-    unknown_arms = [arm for arm in args.arms if arm not in DEFAULT_ARMS]
+    unknown_arms = [arm for arm in args.arms if arm not in SUPPORTED_ARMS]
     if unknown_arms:
         parser.error(f"unknown arms: {unknown_arms}")
 
@@ -204,99 +210,112 @@ def main() -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     records: list[dict] = []
     environments: dict[str, dict] = {}
-    prepared: dict[str, tuple[RunContext, Any, dict, float]] = {}
-    for arm_name in args.arms:
-        root_ctx = make_context(args.workdir, arm_name)
-        if arm_name in {"openbrowser", "openbrowser-fast", "openbrowser-mcp", "openbrowser-mcp-fast"}:
-            _write_config(root_ctx, extensions=False)
-        arm = make_arm(arm_name)
-        try:
-            warmup_payload, warmup_ms = arm.warmup(root_ctx)
-        except FileNotFoundError as error:
-            print(f"{arm_name:<20} unavailable: {error}", flush=True)
-            environments[arm_name] = {"unavailable": str(error)}
-            arm.cleanup(root_ctx)
-            if not args.keep_runs:
-                shutil.rmtree(root_ctx.root, ignore_errors=True)
-            continue
-        prepared[arm_name] = (root_ctx, arm, warmup_payload, warmup_ms)
-        environments[arm_name] = {
-            "platform": platform.platform(),
-            "machine": platform.machine(),
-            "binary": redact(getattr(arm, "binary", "")),
-            "version": warmup_payload.get("browser_version")
-            or (_binary_version(getattr(arm, "binary", "")) if getattr(arm, "binary", "") else ""),
-            "warmup_ms": round(warmup_ms, 3),
-            "warmup_payload": warmup_payload,
-        }
-        print(
-            f"{arm_name:<20} warmup {warmup_ms:.0f} ms {json.dumps(warmup_payload, ensure_ascii=False)[:180]}",
-            flush=True,
-        )
+    prepared: dict[str, tuple[RunContext, Any, dict, float, EngineSession]] = {}
+    engine_pin = configured_engine_pin()
+    with ExitStack() as ownership:
+        for arm_name in args.arms:
+            root_ctx = make_context(args.workdir, arm_name)
+            if arm_name in {"openbrowser", "openbrowser-fast", "openbrowser-mcp", "openbrowser-mcp-fast"}:
+                _write_config(root_ctx, extensions=False)
+            arm = make_arm(arm_name)
+            engine_session = EngineSession(engine_pin)
+            arm_ownership = ownership.enter_context(ExitStack())
+            arm_ownership.callback(_cleanup_warm_arm, arm, root_ctx, keep_runs=args.keep_runs)
+            try:
+                warmup_payload, warmup_ms = arm.warmup(root_ctx)
+                engine_warmup = engine_session.capture_warm(arm, root_ctx)
+                if engine_warmup is not None:
+                    warmup_payload = {**warmup_payload, "engine": engine_warmup.public_proof()}
+            except FileNotFoundError as error:
+                print(f"{arm_name:<20} unavailable: {error}", flush=True)
+                environments[arm_name] = {"unavailable": str(error)}
+                arm_ownership.close()
+                continue
+            prepared[arm_name] = (root_ctx, arm, warmup_payload, warmup_ms, engine_session)
+            environments[arm_name] = {
+                "platform": platform.platform(),
+                "machine": platform.machine(),
+                "binary": redact(getattr(arm, "binary", "")),
+                "version": warmup_payload.get("browser_version")
+                or (_binary_version(getattr(arm, "binary", "")) if getattr(arm, "binary", "") else ""),
+                "warmup_ms": round(warmup_ms, 3),
+                "warmup_payload": warmup_payload,
+            }
+            print(
+                f"{arm_name:<20} warmup {warmup_ms:.0f} ms {json.dumps(warmup_payload, ensure_ascii=False)[:180]}",
+                flush=True,
+            )
 
-    active_arms = [arm for arm in args.arms if arm in prepared]
-    load_before = _loads()
-    for sample in range(args.samples):
-        for task in args.tasks:
-            arm_order = list(active_arms)
-            if args.rotate_arms and arm_order:
-                shift = sample % len(arm_order)
-                arm_order = arm_order[shift:] + arm_order[:shift]
-            for order_index, arm_name in enumerate(arm_order):
-                root_ctx, arm, warmup_payload, warmup_ms = prepared[arm_name]
-                server, thread = start_fixture()
-                ctx = replace(root_ctx, task=task, sample=sample, base_url=server.base_url)
-                if task == "download":
-                    clean_downloads(ctx.downloads)
-                try:
-                    started = time.monotonic()
-                    result = arm.run(ctx, cleanup=False)
-                    latency_ms = (time.monotonic() - started) * 1000.0
-                    state = server.state.snapshot()
-                    oracle = ORACLES[task](state, result.reported, ctx.downloads)
-                finally:
-                    stop_fixture(server, thread)
-                record = {
-                    "run_id": f"warm-{arm_name}-{task}-s{sample}",
-                    "timestamp": datetime.now(UTC).isoformat(),
-                    "lane": "warm",
-                    "task": task,
-                    "arm": arm_name,
-                    "sample": sample,
-                    "arm_order": arm_order,
-                    "order": order_index,
-                    "ok": bool(result.ok and oracle.ok),
-                    "adapter_ok": result.ok,
-                    "oracle_ok": oracle.ok,
-                    "oracle_detail": oracle.detail,
-                    "error": result.error,
-                    "latency_ms": latency_ms,
-                    "warmup_ms": warmup_ms,
-                    "warmup_payload": warmup_payload,
-                    "tool_calls": result.tool_calls,
-                    "process_starts": result.process_starts,
-                    "output_bytes": len(result.stdout.encode()),
-                    "stderr_bytes": len(result.stderr.encode()),
-                    "browser_version": result.browser_version,
-                    "reported": result.reported,
-                    "requests": state.get("request_count", 0),
-                    "request_bytes": state.get("request_bytes", 0),
-                    "keychain_verified": result.keychain_verified,
-                }
-                records.append(record)
-                status = "ok" if record["ok"] else "fail"
-                print(
-                    f"{arm_name:<20} {task:<10} sample {sample} {status} {latency_ms:.0f} ms "
-                    f"calls={result.tool_calls} procs={result.process_starts}",
-                    flush=True,
-                )
-                if record["error"]:
-                    print(f"    error: {record['error'][:200]}", flush=True)
-
-    for _arm_name, (root_ctx, arm, _payload, _ms) in prepared.items():
-        arm.cleanup(root_ctx)
-        if not args.keep_runs:
-            shutil.rmtree(root_ctx.root, ignore_errors=True)
+        active_arms = [arm for arm in args.arms if arm in prepared]
+        load_before = _loads()
+        for sample in range(args.samples):
+            for task in args.tasks:
+                arm_order = list(active_arms)
+                if args.rotate_arms and arm_order:
+                    shift = sample % len(arm_order)
+                    arm_order = arm_order[shift:] + arm_order[:shift]
+                for order_index, arm_name in enumerate(arm_order):
+                    root_ctx, arm, warmup_payload, warmup_ms, engine_session = prepared[arm_name]
+                    server, thread = start_fixture()
+                    ctx = replace(root_ctx, task=task, sample=sample, base_url=server.base_url)
+                    if task == "download":
+                        clean_downloads(ctx.downloads)
+                    try:
+                        engine_before = engine_session.verify_warm(arm, ctx)
+                        with TaskTimer() as timer:
+                            result = (
+                                arm.run(ctx, cleanup=False)
+                                if engine_before is None or engine_before.eligible
+                                else ArmResult(ok=False, error=f"matched_engine_before:{engine_before.status}")
+                            )
+                        measurement = timer.public()
+                        latency_ms = measurement["task_ns"] / 1_000_000
+                        engine_after = engine_session.verify_warm(arm, ctx)
+                        state = server.state.snapshot()
+                        oracle = ORACLES[task](state, result.reported, ctx.downloads)
+                    finally:
+                        stop_fixture(server, thread)
+                    record = {
+                        "run_id": f"warm-{arm_name}-{task}-s{sample}",
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "lane": "warm",
+                        "methodology": WARM_METHOD_ID,
+                        "context_layout_version": CONTEXT_LAYOUT_VERSION,
+                        "task": task,
+                        "arm": arm_name,
+                        "sample": sample,
+                        "arm_order": arm_order,
+                        "order": order_index,
+                        "ok": bool(result.ok and oracle.ok),
+                        "adapter_ok": result.ok,
+                        "oracle_ok": oracle.ok,
+                        "oracle_detail": oracle.detail,
+                        "error": result.error,
+                        "latency_ms": latency_ms,
+                        "measurement_method": MEASUREMENT_METHOD,
+                        "measurement": measurement,
+                        "warmup_ms": warmup_ms,
+                        "warmup_payload": warmup_payload,
+                        "tool_calls": result.tool_calls,
+                        "process_starts": result.process_starts,
+                        "output_bytes": len(result.stdout.encode()),
+                        "stderr_bytes": len(result.stderr.encode()),
+                        "browser_version": result.browser_version,
+                        "reported": result.reported,
+                        "requests": state.get("request_count", 0),
+                        "request_bytes": state.get("request_bytes", 0),
+                        "keychain_verified": result.keychain_verified,
+                    }
+                    engine_session.stamp(record, engine_after, before=engine_before)
+                    records.append(record)
+                    status = "ok" if record["ok"] else "fail"
+                    print(
+                        f"{arm_name:<20} {task:<10} sample {sample} {status} {latency_ms:.0f} ms "
+                        f"calls={result.tool_calls} procs={result.process_starts}",
+                        flush=True,
+                    )
+                    if record["error"]:
+                        print(f"    error: {record['error'][:200]}", flush=True)
 
     with args.output.open("w", encoding="utf-8") as handle:
         for record in records:
@@ -308,6 +327,9 @@ def main() -> int:
         json.dumps(
             {
                 "environment": {
+                    "methodology": WARM_METHOD_ID,
+                    "methodology_label": WARM_METHOD_LABEL,
+                    "context_layout_version": CONTEXT_LAYOUT_VERSION,
                     "cold_results": str(args.cold_results) if args.cold_results is not None else None,
                     "tasks": args.tasks,
                     "samples": args.samples,
@@ -327,7 +349,7 @@ def main() -> int:
     print()
     print(f"jsonl: {args.output}")
     print(f"summary: {summary_path}")
-    return 0 if all(row["ok"] == row["runs"] for row in rows) else 1
+    return 0 if len(prepared) == len(args.arms) and rows and all(row["ok"] == row["runs"] for row in rows) else 1
 
 
 if __name__ == "__main__":

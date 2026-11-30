@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import json
 import os
 import platform
@@ -20,7 +19,6 @@ import resource as resource_module
 import statistics
 import sys
 import threading
-import time
 from pathlib import Path
 
 import psutil
@@ -34,8 +32,10 @@ from .scrape_compare import (
     FixtureServer,
     LightpandaArm,
     _measure,
+    _prepare,
     _resolve_firecrawl_binary,
     _summary,
+    make_scrape_arm,
 )
 
 DEFAULT_ARMS = (
@@ -44,26 +44,62 @@ DEFAULT_ARMS = (
     "openbrowser-no-render",
     "firecrawl-local",
 )
+METHOD_VERSION = "scraping-resource-native-tree-v3"
 
 
 class ResourceSampler:
-    """Sample the benchmark process tree while one task runs."""
+    """Sample the benchmark tree and the arm's native service tree.
 
-    def __init__(self, interval: float = 0.05) -> None:
+    The legacy ``peak_rss_mb`` covers the controller plus every descendant. The
+    ``service_tree_*`` fields cover only the roots the arm declares as its
+    native service. Detached daemons such as the Playwright CLI session are
+    included there and excluded from the controller's own memory.
+    """
+
+    def __init__(self, interval: float = 0.05, roots: list[int] | None = None) -> None:
         self.interval = interval
         self._root = psutil.Process(os.getpid())
+        self._roots: list[psutil.Process] = []
+        for pid in roots or []:
+            try:
+                if pid == os.getpid():
+                    self._roots.append(self._root)
+                else:
+                    self._roots.append(psutil.Process(pid))
+            except psutil.Error:
+                continue
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._peak_rss = 0
+        self._peak_service_rss = 0
         self._start_cpu: dict[int, float] = {}
+        self._start_service_cpu: dict[int, float] = {}
         self._start_children = resource_module.getrusage(resource_module.RUSAGE_CHILDREN)
 
     def _tree(self) -> list[psutil.Process]:
-        processes = [self._root]
-        try:
-            processes.extend(self._root.children(recursive=True))
-        except psutil.Error:
-            pass
+        processes: list[psutil.Process] = []
+        seen: set[int] = set()
+        for root in [self._root, *self._roots]:
+            try:
+                for process in [root, *root.children(recursive=True)]:
+                    if process.pid not in seen:
+                        seen.add(process.pid)
+                        processes.append(process)
+            except psutil.Error:
+                continue
+        return processes
+
+    def _service_processes(self) -> list[psutil.Process]:
+        processes: list[psutil.Process] = []
+        seen: set[int] = set()
+        for root in self._roots:
+            try:
+                for process in [root, *root.children(recursive=True)]:
+                    if process.pid not in seen:
+                        seen.add(process.pid)
+                        processes.append(process)
+            except psutil.Error:
+                continue
         return processes
 
     @staticmethod
@@ -80,6 +116,14 @@ class ResourceSampler:
             except psutil.Error:
                 continue
         self._peak_rss = max(self._peak_rss, total)
+        service_total = 0
+        for process in self._service_processes():
+            try:
+                if process.is_running():
+                    service_total += process.memory_info().rss
+            except psutil.Error:
+                continue
+        self._peak_service_rss = max(self._peak_service_rss, service_total)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -89,6 +133,7 @@ class ResourceSampler:
     def start(self) -> None:
         self._sample_once()
         self._start_cpu = {process.pid: self._cpu_seconds(process) for process in self._tree()}
+        self._start_service_cpu = {process.pid: self._cpu_seconds(process) for process in self._service_processes()}
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
@@ -102,6 +147,11 @@ class ResourceSampler:
         for pid, started in self._start_cpu.items():
             if pid in end_cpu:
                 live_cpu += max(0.0, end_cpu[pid] - started)
+        end_service_cpu = {process.pid: self._cpu_seconds(process) for process in self._service_processes()}
+        service_cpu = 0.0
+        for pid, started in self._start_service_cpu.items():
+            if pid in end_service_cpu:
+                service_cpu += max(0.0, end_service_cpu[pid] - started)
         end_children = resource_module.getrusage(resource_module.RUSAGE_CHILDREN)
         reaped_cpu = max(
             0.0,
@@ -114,9 +164,12 @@ class ResourceSampler:
             maxrss_mb = end_children.ru_maxrss / 1024
         return {
             "peak_rss_mb": round(self._peak_rss / (1024 * 1024), 3),
+            "service_tree_rss_mb": round(self._peak_service_rss / (1024 * 1024), 3) if self._roots else None,
             "live_tree_cpu_ms": round(live_cpu * 1000, 3),
+            "service_tree_cpu_ms": round(service_cpu * 1000, 3) if self._roots else None,
             "reaped_child_cpu_ms": round(reaped_cpu * 1000, 3),
             "child_maxrss_mb": round(maxrss_mb, 3),
+            "service_root_count": len(self._roots),
         }
 
 
@@ -127,6 +180,8 @@ def _build_arm(name: str, args: argparse.Namespace, firecrawl_server: FirecrawlS
         return BrowserArm(name, "lightweight", chrome_path=args.chrome)
     if name == "openbrowser-no-render":
         return BrowserArm(name, "no-render", chrome_path=args.chrome)
+    if name in {"playwright-mcp", "playwright-cli"}:
+        return make_scrape_arm(name)
     if name == "firecrawl-local":
         assert firecrawl_server is not None
         return FirecrawlArm(name, firecrawl_server, {"asset_heavy": FIRECRAWL_ASSET_WAIT_MS})
@@ -158,6 +213,49 @@ def _group(records: list[dict]) -> list[dict]:
                 "latency": _summary([item["latency_ms"] for item in ok]),
                 "peak_rss_mb_max": max((item["peak_rss_mb"] for item in ok), default=None),
                 "peak_rss_mb_p50": statistics.median([item["peak_rss_mb"] for item in ok]) if ok else None,
+                "service_tree_rss_mb_max": max(
+                    (item.get("service_tree_rss_mb") for item in ok if item.get("service_tree_rss_mb") is not None),
+                    default=None,
+                ),
+                "service_tree_rss_mb_p50": statistics.median(
+                    [item["service_tree_rss_mb"] for item in ok if item.get("service_tree_rss_mb") is not None]
+                )
+                if any(item.get("service_tree_rss_mb") is not None for item in ok)
+                else None,
+                "primary_rss_mb_max": max(
+                    (
+                        item.get("service_tree_rss_mb")
+                        if item.get("service_tree_rss_mb") is not None
+                        else item["child_maxrss_mb"]
+                        for item in ok
+                    ),
+                    default=None,
+                ),
+                "primary_rss_mb_p50": statistics.median(
+                    [
+                        item.get("service_tree_rss_mb")
+                        if item.get("service_tree_rss_mb") is not None
+                        else item["child_maxrss_mb"]
+                        for item in ok
+                    ]
+                )
+                if ok
+                else None,
+                "service_tree_cpu_ms_p50": statistics.median(
+                    [item["service_tree_cpu_ms"] for item in ok if item.get("service_tree_cpu_ms") is not None]
+                )
+                if any(item.get("service_tree_cpu_ms") is not None for item in ok)
+                else None,
+                "primary_cpu_ms_p50": statistics.median(
+                    [
+                        item.get("service_tree_cpu_ms")
+                        if item.get("service_tree_cpu_ms") is not None
+                        else item["reaped_child_cpu_ms"]
+                        for item in ok
+                    ]
+                )
+                if ok
+                else None,
                 "live_tree_cpu_ms_p50": statistics.median([item["live_tree_cpu_ms"] for item in ok]) if ok else None,
                 "reaped_child_cpu_ms_p50": statistics.median([item["reaped_child_cpu_ms"] for item in ok])
                 if ok
@@ -207,10 +305,13 @@ async def _run(args: argparse.Namespace) -> int:
                 try:
                     for task_name in args.tasks:
                         method = TASKS[task_name]
+                        await _prepare(arm, task_name)
                         for _ in range(args.warmups):
                             await _measure(arm, task_name, method, base, server.state)
                         for sample in range(args.samples):
-                            sampler = ResourceSampler()
+                            root_provider = getattr(arm, "resource_root_pids", None)
+                            roots = root_provider() if callable(root_provider) else []
+                            sampler = ResourceSampler(roots=list(roots))
                             sampler.start()
                             result = await _measure(arm, task_name, method, base, server.state)
                             resources = sampler.stop()
@@ -228,12 +329,23 @@ async def _run(args: argparse.Namespace) -> int:
                                 **resources,
                             }
                             records.append(record)
+                            service_rss = (
+                                resources["service_tree_rss_mb"]
+                                if resources["service_tree_rss_mb"] is not None
+                                else resources["child_maxrss_mb"]
+                            )
+                            service_cpu = (
+                                resources["service_tree_cpu_ms"]
+                                if resources["service_tree_cpu_ms"] is not None
+                                else resources["reaped_child_cpu_ms"]
+                            )
                             print(
                                 f"{arm_name:<24} {task_name:<15} sample {sample} "
                                 f"{'ok' if result.ok else 'fail'} "
                                 f"rss={resources['peak_rss_mb']:.1f}MB "
+                                f"service_rss={service_rss:.1f}MB "
                                 f"cpu={resources['live_tree_cpu_ms']:.0f}ms "
-                                f"child_cpu={resources['reaped_child_cpu_ms']:.0f}ms "
+                                f"service_cpu={service_cpu:.0f}ms "
                                 f"latency={result.latency_ms:.0f}ms",
                                 flush=True,
                             )
@@ -265,6 +377,9 @@ async def _run(args: argparse.Namespace) -> int:
             "chrome_path": args.chrome or "",
             "load_average": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
             "arms": environments,
+            "method": METHOD_VERSION,
+            "sampler_interval_ms": 50,
+            "scope": "controller process tree, including every live descendant and reaped child CPU",
             "note": "Resource lane. The sampler adds overhead; use scrape_compare for clean latency.",
         },
         "groups": groups,
@@ -272,15 +387,14 @@ async def _run(args: argparse.Namespace) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, indent=2) + "\n")
     print(
-        f"{'task':<16} {'arm':<24} {'ok':>5} {'rss max':>9} {'rss p50':>9} "
-        f"{'cpu p50':>8} {'child cpu':>10} {'lat p50':>8}"
+        f"{'task':<16} {'arm':<24} {'ok':>5} {'rss max':>9} {'primary':>9} {'cpu p50':>8} {'primary':>8} {'lat p50':>8}"
     )
     for group in groups:
         print(
             f"{group['task']:<16} {group['arm']:<24} "
             f"{group['successes']}/{group['runs']:<3} "
-            f"{group['peak_rss_mb_max'] or 0:9.1f} {group['peak_rss_mb_p50'] or 0:9.1f} "
-            f"{group['live_tree_cpu_ms_p50'] or 0:8.0f} {group['reaped_child_cpu_ms_p50'] or 0:10.0f} "
+            f"{group['peak_rss_mb_max'] or 0:9.1f} {group['primary_rss_mb_p50'] or 0:9.1f} "
+            f"{group['live_tree_cpu_ms_p50'] or 0:8.0f} {group['primary_cpu_ms_p50'] or 0:8.0f} "
             f"{group['latency'].get('p50_ms') or 0:8.0f}"
         )
         for error in group["errors"]:

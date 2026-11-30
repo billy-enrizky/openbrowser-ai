@@ -1,0 +1,139 @@
+name: Benchmark cohort
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+  UV_VERSION: "0.9.15"
+  RUST_VERSION: "1.100.0"
+  NODE_VERSION: "24"
+
+jobs:
+  cohort:
+    name: Seven-interface N=5 cohort
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install pinned Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustc -vV
+      - name: Install Python dependencies
+        run: uv sync --locked --all-extras
+      - name: Build native wheel
+        shell: bash
+        env:
+          OPENBROWSER_BUILD_NATIVE: "1"
+        run: |
+          set -euo pipefail
+          env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS uv build --wheel
+          ls -l dist/*.whl
+      - name: Install candidate prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv venv --python "$PYTHON_VERSION" "$RUNNER_TEMP/prefix"
+          uv pip install --python "$RUNNER_TEMP/prefix/bin/python" dist/*.whl
+          "$RUNNER_TEMP/prefix/bin/openbrowser-ai" --version
+      - name: Install pinned comparison tools
+        shell: bash
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: |
+          set -euo pipefail
+          TOOLS="$RUNNER_TEMP/tools"
+          mkdir -p "$TOOLS/npm" "$TOOLS/playwright-native-0.0.86-0.1.25"
+          npm install --prefix "$TOOLS/npm" --no-audit --no-fund \
+            agent-browser@0.43.0 chrome-devtools-mcp@1.13.0
+          npm install --prefix "$TOOLS/playwright-native-0.0.86-0.1.25" --no-audit --no-fund \
+            @playwright/cli@0.1.25 @playwright/mcp@0.0.86 \
+            playwright@1.66.0-alpha-2026-11-18
+          uv venv "$TOOLS/browser-use-venv" --python "$PYTHON_VERSION"
+          uv pip install --python "$TOOLS/browser-use-venv/bin/python" browser-use==1.0.8
+          "$TOOLS/playwright-native-0.0.86-0.1.25/node_modules/.bin/playwright" install chromium
+          "$TOOLS/npm/node_modules/.bin/agent-browser" --version
+          "$TOOLS/npm/node_modules/.bin/chrome-devtools-mcp" --version
+          "$TOOLS/playwright-native-0.0.86-0.1.25/node_modules/.bin/playwright-cli" --version
+          "$TOOLS/playwright-native-0.0.86-0.1.25/node_modules/.bin/playwright-mcp" --version
+          "$TOOLS/browser-use-venv/bin/browser-use" --version
+          find "$PLAYWRIGHT_BROWSERS_PATH" -maxdepth 3 -name 'Google Chrome for Testing' -print
+      - name: Verify pinned browser
+        shell: bash
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: |
+          set -euo pipefail
+          CHROME_PATH="$PLAYWRIGHT_BROWSERS_PATH/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          test -x "$CHROME_PATH"
+          "$CHROME_PATH" --version
+          test "$("$CHROME_PATH" --version)" = "Google Chrome for Testing 159.0.8154.6"
+      - name: Run N=1 correctness and resource pilot
+        shell: bash
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+          OPENBROWSER_BENCH_EXPECTED_SOURCE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          WHEEL=$(ls dist/*.whl)
+          export OPENBROWSER_BENCH_EXPECTED_WHEEL_SHA256=$(shasum -a 256 "$WHEEL" | awk '{print $1}')
+          uv run --locked python benchmarks/interactive/ci_cohort.py \
+            --source "$GITHUB_WORKSPACE" \
+            --prefix "$RUNNER_TEMP/prefix" \
+            --wheel "$WHEEL" \
+            --browser-cache "$PLAYWRIGHT_BROWSERS_PATH" \
+            --tools-cache "$RUNNER_TEMP/tools" \
+            --output "$RUNNER_TEMP/n1" \
+            --samples 1 \
+            --max-load 100 \
+            --measure
+      - name: Run whole N=5 cohort
+        shell: bash
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+          OPENBROWSER_BENCH_EXPECTED_SOURCE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          WHEEL=$(ls dist/*.whl)
+          export OPENBROWSER_BENCH_EXPECTED_WHEEL_SHA256=$(shasum -a 256 "$WHEEL" | awk '{print $1}')
+          uv run --locked python benchmarks/interactive/ci_cohort.py \
+            --source "$GITHUB_WORKSPACE" \
+            --prefix "$RUNNER_TEMP/prefix" \
+            --wheel "$WHEEL" \
+            --browser-cache "$PLAYWRIGHT_BROWSERS_PATH" \
+            --tools-cache "$RUNNER_TEMP/tools" \
+            --output "$RUNNER_TEMP/n5" \
+            --samples 5 \
+            --max-load 100 \
+            --measure
+      - name: Upload cohort evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-cohort-${{ github.sha }}
+          path: |
+            dist/*.whl
+            ${{ runner.temp }}/n1
+            ${{ runner.temp }}/n5
+          if-no-files-found: warn

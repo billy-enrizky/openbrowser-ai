@@ -91,19 +91,58 @@ def _version_fast_path(argv: list[str]) -> bool:
     return True
 
 
+def _mcp_fast_path(argv: list[str]) -> bool:
+    """Start the lean MCP server without importing runpy or openbrowser.cli."""
+    if select_cli_mode(argv[1:]) is not CliMode.MCP:
+        return False
+    import os
+
+    transport = os.environ.get("OPENBROWSER_MCP_TRANSPORT", "lean").strip().lower()
+    if transport != "lean":
+        return False
+    import asyncio
+    import logging
+
+    os.environ["OPENBROWSER_LOGGING_LEVEL"] = "critical"
+    os.environ["OPENBROWSER_SETUP_LOGGING"] = "false"
+
+    from openbrowser.mcp.lean import main as lean_mcp_main
+
+    logging.disable(logging.CRITICAL)
+    asyncio.run(lean_mcp_main())
+    return True
+
+
 def _daemon_stop_fast_path(argv: list[str]) -> bool:
-    """Stop or force-stop the daemon without importing the Click tree."""
+    """Stop, force-stop, or reset the daemon without importing the Click tree."""
     if select_cli_mode(argv[1:]) is not CliMode.DAEMON:
         return False
     args = argv[1:]
-    if len(args) != 2 or args[1] not in {"stop", "force-stop"}:
+    prewarm = len(args) == 3 and args[1] == "reset" and args[2] == "--prewarm"
+    if len(args) != 2 and not prewarm:
+        return False
+    if not prewarm and args[1] not in {"stop", "force-stop", "reset"}:
         return False
     import asyncio
 
     from openbrowser.daemon.client import DaemonClient
 
     client = DaemonClient()
-    operation = client.stop if args[1] == "stop" else client.force_stop
+    if args[1] == "stop":
+        operation = client.stop
+        default_output = "Daemon stopped"
+    elif args[1] == "force-stop":
+        operation = client.force_stop
+        default_output = "Daemon force-stopped"
+    elif prewarm:
+
+        async def operation():
+            return await client.reset(prewarm=True)
+
+        default_output = "Session reset"
+    else:
+        operation = client.reset
+        default_output = "Session reset"
     response = asyncio.run(operation())
     if not response.success:
         print(response.output or response.error, file=sys.stderr)
@@ -112,7 +151,7 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
         if response.hint:
             print(f"Hint: {response.hint}", file=sys.stderr)
         raise SystemExit(1)
-    print(response.output or ("Daemon stopped" if args[1] == "stop" else "Daemon force-stopped"))
+    print(response.output or default_output)
     return True
 
 
@@ -127,26 +166,36 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
     code = argv[code_index + 1] if code_index + 1 < len(argv) else None
     if code is None:
         return False
+    trailing = argv[code_index + 2 :]
+    if trailing not in ([], ["--reset-before"]):
+        return False
+    reset_before = trailing == ["--reset-before"]
     if code == "-":
         code = sys.stdin.read().strip()
 
-    from openbrowser.daemon.thin_client import execute_code_sync
+    from openbrowser.daemon import thin_client
 
-    response = execute_code_sync(code)
+    response = thin_client.execute_code_sync(code, reset_before=reset_before)
     if response is None:
-        # No warm daemon. Start it through the full client without loading the
-        # Click command tree or the agent stack.
-        try:
-            from dotenv import load_dotenv
+        import os
 
-            load_dotenv()
-        except ImportError:
-            pass
+        if os.path.isfile(".env"):
+            try:
+                from dotenv import load_dotenv
+
+                load_dotenv()
+            except ImportError:
+                pass
+        if thin_client.execute_code_sync is thin_client._DEFAULT_EXECUTE_CODE_SYNC:
+            response = thin_client.start_and_execute_sync(code, reset_before=reset_before)
+    if response is None:
+        # Stale files, lock contention, Windows, or early startup error: fall
+        # back to the full async client without loading the Click command tree.
         import asyncio
 
         from openbrowser.daemon.client import execute_code_via_daemon
 
-        response = asyncio.run(execute_code_via_daemon(code))
+        response = asyncio.run(execute_code_via_daemon(code, reset_before=reset_before))
     if response.success:
         if response.output:
             print(response.output)
@@ -297,7 +346,15 @@ def _execute_scrape_fast_path(argv: list[str]) -> bool:
 
 
 def cli() -> None:
+    if sys.argv:
+        program = sys.argv[0]
+        name = program.replace("\\", "/").rsplit("/", 1)[-1]
+        if name in {"openbrowser-ai-py", "openbrowser-ai-py.exe"}:
+            prefix, suffix = program.rsplit("openbrowser-ai-py", 1)
+            sys.argv[0] = prefix + "openbrowser-ai" + suffix
     if _version_fast_path(sys.argv):
+        return
+    if _mcp_fast_path(sys.argv):
         return
     if _daemon_stop_fast_path(sys.argv):
         return
