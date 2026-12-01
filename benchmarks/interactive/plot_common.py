@@ -6,6 +6,8 @@ The helpers keep four promises:
 2. An unknown value stays unknown. It is drawn as ``n/a`` and never as zero.
 3. Bar groups stay inside their task slot, so adjacent tasks cannot overlap.
 4. Captions derive N and eligibility from the artifact, not from a constant.
+5. Within each task group, bars are ordered by the plotted value with the best
+   (lowest) first; the legend keeps the canonical alphabetical arm order.
 """
 
 from __future__ import annotations
@@ -455,6 +457,24 @@ def style_axes(ax) -> None:
     ax.tick_params(axis="x", length=0, pad=8)
 
 
+def task_bar_order(
+    task: str,
+    styles: Sequence[ArmStyle],
+    values: Mapping[tuple[str, str], float | None],
+) -> tuple[ArmStyle, ...]:
+    """Return one task's bars, best (lowest value) first and unknown bars last."""
+    known: list[tuple[float, int, ArmStyle]] = []
+    unknown: list[ArmStyle] = []
+    for index, style in enumerate(styles):
+        value = positive_number(values.get((task, style.name)))
+        if value is None:
+            unknown.append(style)
+        else:
+            known.append((value, index, style))
+    known.sort(key=lambda item: (item[0], item[1]))
+    return tuple(style for _, _, style in known) + tuple(unknown)
+
+
 def draw_grouped_bars(
     ax,
     *,
@@ -465,15 +485,20 @@ def draw_grouped_bars(
     formatter,
     log: bool = False,
 ) -> list[float]:
-    """Draw one horizontal group per task and mark every unknown explicitly."""
+    """Draw one horizontal group per task, best first, and mark every unknown.
+
+    Every chart in this suite inverts the y-axis, so the first bar in each task
+    group appears at the top. The legend keeps the canonical alphabetical order.
+    """
     positions = list(range(len(tasks)))
+    orders = {task: task_bar_order(task, styles, values) for task in tasks}
     drawn: list[tuple[float, float]] = []
-    for style, offset in zip(styles, layout.offsets, strict=True):
-        for position, task in zip(positions, tasks, strict=True):
+    for position, task in zip(positions, tasks, strict=True):
+        for index, style in enumerate(orders[task]):
             value = positive_number(values.get((task, style.name)))
             if value is None:
                 continue
-            y = position + offset
+            y = position + layout.offsets[index]
             ax.barh([y], [value], height=layout.height, color=style.color, zorder=3)
             drawn.append((value, y))
 
@@ -509,12 +534,12 @@ def draw_grouped_bars(
             color=MUTED,
         )
 
-    for style, offset in zip(styles, layout.offsets, strict=True):
-        for position, task in zip(positions, tasks, strict=True):
+    for position, task in zip(positions, tasks, strict=True):
+        for index, style in enumerate(orders[task]):
             if positive_number(values.get((task, style.name))) is None:
                 ax.text(
                     0.012,
-                    position + offset,
+                    position + layout.offsets[index],
                     UNKNOWN_LABEL,
                     transform=ax.get_yaxis_transform(),
                     va="center",
