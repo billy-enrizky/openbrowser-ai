@@ -34,6 +34,34 @@ def test_bar_layout_scales_for_two_and_five_arms():
     assert five.legend_rows == 2
 
 
+def test_task_bar_order_puts_the_best_first_and_unknown_last():
+    styles = plot.interactive_styles(("openbrowser-fast", "playwright-mcp", "browser-use", "chrome-devtools-mcp"))
+    values = {
+        ("wizard", "openbrowser-fast"): 12.0,
+        ("wizard", "playwright-mcp"): 8.0,
+        ("wizard", "browser-use"): None,
+        ("wizard", "chrome-devtools-mcp"): 20.0,
+    }
+    order = plot.task_bar_order("wizard", styles, values)
+    assert [style.name for style in order] == [
+        "playwright-mcp",
+        "openbrowser-fast",
+        "chrome-devtools-mcp",
+        "browser-use",
+    ]
+
+
+def test_task_bar_order_keeps_style_order_for_ties():
+    styles = plot.interactive_styles(("openbrowser-fast", "playwright-mcp", "browser-use"))
+    values = {
+        ("wizard", "openbrowser-fast"): 10.0,
+        ("wizard", "playwright-mcp"): 10.0,
+        ("wizard", "browser-use"): 5.0,
+    }
+    order = plot.task_bar_order("wizard", styles, values)
+    assert [style.name for style in order] == ["browser-use", "openbrowser-fast", "playwright-mcp"]
+
+
 def test_memory_labels_keep_one_decimal():
     assert plot.format_mib(1205.04) == "1205.0"
     assert plot.format_mib(132.94) == "132.9"
