@@ -80,7 +80,7 @@ def bar_layout(
     *,
     max_span: float = 0.88,
     preferred_pitch: float = 0.150,
-    gap_ratio: float = 0.70,
+    gap_ratio: float = 0.55,
     max_legend_columns: int = 4,
 ) -> BarLayout:
     """Return a grouped-bar layout with a visible gap between arms.

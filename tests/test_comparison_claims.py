@@ -40,11 +40,16 @@ def _matrix_tables(text):
             while cursor < len(lines) and lines[cursor].startswith("|"):
                 rows.append([cell.strip() for cell in lines[cursor].strip().strip("|").split("|")])
                 cursor += 1
-            numeric = all(
-                cell.lower() == "n/a" or re.fullmatch(r"-?\d+(?:\.\d+)?(?:\s*/\s*-?\d+(?:\.\d+)?)?", _clean_cell(cell))
-                for row in rows
-                for cell in row[1:]
-            ) if rows else False
+            numeric = (
+                all(
+                    cell.lower() == "n/a"
+                    or re.fullmatch(r"-?\d+(?:\.\d+)?(?:\s*/\s*-?\d+(?:\.\d+)?)?", _clean_cell(cell))
+                    for row in rows
+                    for cell in row[1:]
+                )
+                if rows
+                else False
+            )
             if header and header[0].lower() == "task" and len(header) >= 3 and numeric:
                 yield header, rows
             index = cursor
@@ -223,7 +228,8 @@ def test_http_memory_values_match_all_public_markdown_copies():
 
 
 def test_benchmark_matrix_tables_drop_n_a_columns_and_order_by_median():
-    for name in ("README.md", "docs/comparison.mdx", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md"):
+    names = ("README.md", "docs/comparison.mdx", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
+    for name in names:
         text = (ROOT / name).read_text()
         tables = list(_matrix_tables(text))
         assert tables, name
@@ -238,19 +244,29 @@ def test_benchmark_matrix_tables_drop_n_a_columns_and_order_by_median():
 
 
 def test_benchmark_matrix_tables_mark_the_best_value_per_row_in_green():
-    for name in ("README.md", "docs/comparison.mdx", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md"):
+    names = ("README.md", "docs/comparison.mdx", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
+    for name in names:
         text = (ROOT / name).read_text()
         for header, rows in _matrix_tables(text):
             for row in rows:
-                values = [(value, column) for column in range(1, len(header)) if (value := _first_number(row[column])) is not None]
+                values = [
+                    (value, column)
+                    for column in range(1, len(header))
+                    if (value := _first_number(row[column])) is not None
+                ]
                 best_column = min(values)[1]
                 assert '<strong style="color:#15803d">' in row[best_column], (name, header, row)
 
 
 def test_comparison_batch_table_lists_openbrowser_first():
     text = _page("comparison.mdx")
-    match = re.search(r"\| Arm \| Samples \| p50 ms \| Pairs won \|\n\| --- \| ---: \| ---: \| ---: \|\n(\|.*?\n)+", text)
+    table = r"\| Arm \| Samples \| p50 ms \| Pairs won \|\n\| --- \| ---: \| ---: \| ---: \|\n(\|.*?\n)+"
+    match = re.search(table, text)
     assert match is not None
-    rows = [line for line in match.group(0).splitlines() if line.startswith("| OpenBrowser") or line.startswith("| Firecrawl")]
+    rows = [
+        line
+        for line in match.group(0).splitlines()
+        if line.startswith("| OpenBrowser") or line.startswith("| Firecrawl")
+    ]
     assert rows[0].startswith("| OpenBrowser no-browser batch")
     assert '<strong style="color:#15803d">2.834</strong>' in rows[0]
