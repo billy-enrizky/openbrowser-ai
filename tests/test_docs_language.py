@@ -273,6 +273,7 @@ def test_cli_skill_cleanup_traps_require_an_owned_daemon() -> None:
     ):
         text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
         assert "OPENBROWSER_DAEMON_OWNED" in text
+        assert "run the workflow and cleanup in one shell block" in text
         assert 'if [ "${OPENBROWSER_DAEMON_OWNED:-0}" != "1" ]; then' in text
         assert "Bash(sleep:*)" in text
 

@@ -432,16 +432,6 @@ Run this step after the task, whether it succeeded or failed.
 
 **Do not stop a daemon you did not start.** Check `openbrowser-ai daemon status` before the first browser call. If it already reports a running daemon, reuse it and leave it running at the end. If it reports `daemon_not_running`, this run starts one and must clean it up.
 
-Before the first browser call, record whether this run owns the daemon:
-
-```bash
-status=$(openbrowser-ai daemon status 2>&1 || true)
-case "$status" in
-  *daemon_not_running*) export OPENBROWSER_DAEMON_OWNED=1 ;;
-  *) export OPENBROWSER_DAEMON_OWNED=0 ;;
-esac
-```
-
 For a daemon started by this run:
 
 ```bash
@@ -450,9 +440,15 @@ openbrowser-ai daemon stop
 
 `daemon stop` only acknowledges the request and returns. Poll `openbrowser-ai daemon status` until it reports `daemon_not_running`, up to about 30 seconds. If the daemon does not exit, run `openbrowser-ai daemon force-stop`, which waits and verifies listener, owner, and browser cleanup.
 
-If the task can fail mid-workflow, guarantee cleanup for the daemon this run started:
+If the task can fail mid-workflow, run the workflow and cleanup in one shell block. The same shell detects daemon ownership before installing the EXIT trap:
 
 ```bash
+status=$(openbrowser-ai daemon status 2>&1 || true)
+case "$status" in
+  *daemon_not_running*) OPENBROWSER_DAEMON_OWNED=1 ;;
+  *) OPENBROWSER_DAEMON_OWNED=0 ;;
+esac
+
 cleanup() {
   if [ "${OPENBROWSER_DAEMON_OWNED:-0}" != "1" ]; then
     return 0
@@ -470,7 +466,7 @@ cleanup() {
   openbrowser-ai daemon force-stop >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-# ... openbrowser-ai -c calls here ...
+# Place every openbrowser-ai -c call for this run in this same shell block.
 ```
 
 Persist results to disk before stopping the daemon. `daemon reset` clears the Python namespace. Call `done()` only to mark the task complete inside the agent loop. Persist results and stop the daemon for cleanup.
