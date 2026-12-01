@@ -1,0 +1,62 @@
+{
+  "schema": "openbrowser-freeze-equivalence-public-v1",
+  "freeze_source_commit": "c8be2a777591adef1220b0e23ff40e293b0d631f",
+  "product_source_commit": "6102a7c83",
+  "src_diff": "empty (git diff --name-only 6102a7c83..c8be2a777 -- src/)",
+  "wheel": {
+    "filename": "openbrowser_ai-0.1.61-py3-none-macosx_11_0_arm64.whl",
+    "sha256": "f8adbbb2ad34d3228ef67e04f1d9e899acf9531e282d9150f73b6aa59f6f1345",
+    "entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
+    "app_payload_sha256": "cff8af5dcfc87ec70622ef8ecb9c88948322692fd2a4c1c4cd04d0a40615c541",
+    "app_files": 296
+  },
+  "measured_wheel": {
+    "filename": "openbrowser_ai-0.1.61-py3-none-macosx_11_0_arm64.whl",
+    "sha256": "fe70062d454780c62e47d8f2c1b3f909a6727aa13d57628cd513b1d0c0a4ee4e",
+    "entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
+    "app_payload_sha256": "cff8af5dcfc87ec70622ef8ecb9c88948322692fd2a4c1c4cd04d0a40615c541",
+    "app_files": 296
+  },
+  "equality": {
+    "entry_equal": true,
+    "app_payload_equal": true,
+    "native_source_files_equal": true
+  },
+  "release_venv_entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
+  "release_venv_version": "0.1.61",
+  "pins_recapture": {
+    "sealed_n5": {
+      "binary": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
+      "catalog": "fc4b523c776a4b5795837c9d1c265c5bff2863e421bbc49a425ac9a4246598af",
+      "pins": "4406be4c28726da24f3d8b4ce3d89dc28bc6bd1e21e88997ddc08b2fc2a60b50",
+      "spec": "439b284e320c6737987f0fbebb582492db9bb0199cb0a83214199b6374af7008",
+      "goldens": "dedee112d07f3485e75739baddef153fc75f4780ced32ff5f0c14a0623b9360b"
+    },
+    "recaptured_cli": {
+      "binary": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
+      "schema": "openbrowser-native-pins-v1",
+      "pins": "78907d43e69f76df0feb3d9793475ff3d9292222a85de2e39781cb26c73786e1",
+      "spec": "0eaade76098a021ff9cdca401d2963388ee22bee2e84cc856368d03d04af4c5e",
+      "goldens": "dedee112d07f3485e75739baddef153fc75f4780ced32ff5f0c14a0623b9360b",
+      "programs_equal": true,
+      "roles_equal": true
+    },
+    "recaptured_mcp": {
+      "binary": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
+      "schema": "openbrowser-native-pins-v2",
+      "catalog": "fc4b523c776a4b5795837c9d1c265c5bff2863e421bbc49a425ac9a4246598af",
+      "pins": "7bfd3430a587b3b7b2c1df594dbe18ffb60eb9b2ffe1f3e7bcea4affb328f1a1",
+      "spec": "d1552fdb589cecc67e71ba64c09bff8af82844ed00ae74c55ddc613114a3928e",
+      "goldens": "dedee112d07f3485e75739baddef153fc75f4780ced32ff5f0c14a0623b9360b",
+      "programs_equal": true,
+      "roles_equal": true,
+      "catalog_equal": true
+    },
+    "combined_roles_equal": true,
+    "sealed_m3": {
+      "pins": "78e175956ceee961448b3736117e6f0b067580c412adc13f6a08e64b0efd9358",
+      "spec": "a9b026b7d1a25f9d56f8bda519921cb4070dc2dbd4f03871f736a4072013517d",
+      "catalog": "fc4b523c776a4b5795837c9d1c265c5bff2863e421bbc49a425ac9a4246598af"
+    }
+  }
+}

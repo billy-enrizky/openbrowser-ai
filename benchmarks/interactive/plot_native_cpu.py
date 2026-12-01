@@ -39,8 +39,8 @@ from benchmarks.interactive.plot_common import (
 )
 
 HERE = Path(__file__).resolve().parent
-COLD = HERE / "results/results-cold-resources-seven-arm-2026-11-27-n5.summary.json"
-WARM = HERE / "results/results-warm-resources-seven-arm-2026-11-27-n5.summary.json"
+COLD = HERE / "results/results-cold-resources-seven-arm-2026-12-01-n5.summary.json"
+WARM = HERE / "results/results-warm-resources-seven-arm-2026-12-01-n5.summary.json"
 IMAGES = ROOT / "docs/images"
 TASKS = ("wizard", "modal", "download", "tabs", "auth")
 

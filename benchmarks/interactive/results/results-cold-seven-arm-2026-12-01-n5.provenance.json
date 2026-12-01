@@ -1,0 +1,29 @@
+{
+  "schema": "openbrowser-publication-provenance-v1",
+  "lane": "interactive-cold-latency",
+  "date": "2026-12-01",
+  "product_source_commit": "6102a7c83",
+  "harness_freeze_commit": "c8be2a777591adef1220b0e23ff40e293b0d631f",
+  "wheel": {
+    "filename": "openbrowser_ai-0.1.61-py3-none-macosx_11_0_arm64.whl",
+    "sha256": "f8adbbb2ad34d3228ef67e04f1d9e899acf9531e282d9150f73b6aa59f6f1345",
+    "entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
+    "app_payload_sha256": "cff8af5dcfc87ec70622ef8ecb9c88948322692fd2a4c1c4cd04d0a40615c541"
+  },
+  "pins": {
+    "n5": "4406be4c28726da24f3d8b4ce3d89dc28bc6bd1e21e88997ddc08b2fc2a60b50",
+    "m3": "78e175956ceee961448b3736117e6f0b067580c412adc13f6a08e64b0efd9358"
+  },
+  "artifact": {
+    "path": "benchmarks/interactive/results/results-cold-seven-arm-2026-12-01-n5.jsonl",
+    "sha256": "cc25e0c41dee2babb6d2216bd452628becaa14a97f4155a9ea140faa453bb2a5"
+  },
+  "protocol": {
+    "collected_samples": 6,
+    "scored_samples": 5,
+    "discard_first": true
+  },
+  "release_venv_entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
+  "freeze_equivalence": "benchmarks/interactive/results/results-freeze-equivalence-2026-12-01-n5.json",
+  "board": "benchmarks/interactive/results/results-seven-arm-2026-12-01-n5.scoreboard.md"
+}

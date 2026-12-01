@@ -4,11 +4,11 @@
 ## Contents
 
 - [1. How to read these numbers](#1-how-to-read-these-numbers)
-- [2. Current results, 2026-11-30, rotated, five scored samples](#2-current-results-2026-11-30-rotated-five-scored-samples)
+- [2. Current results, 2026-12-01, rotated, five scored samples](#2-current-results-2026-12-01-rotated-five-scored-samples)
   - [2.1. Cold interactive](#21-cold-interactive)
   - [2.2. Warm interactive](#22-warm-interactive)
   - [2.3. Timer and cleanup boundary](#23-timer-and-cleanup-boundary)
-- [3. Interactive resource lane, 2026-11-30](#3-interactive-resource-lane-2026-11-30)
+- [3. Interactive resource lane, 2026-12-01](#3-interactive-resource-lane-2026-12-01)
   - [3.1. WebMCP capability lane](#31-webmcp-capability-lane)
 - [4. Arms](#4-arms)
 - [5. Tasks](#5-tasks)
@@ -42,7 +42,7 @@ server-side oracle.
 - Cold latency is time to result. The timer measures task completion and any in-task restart. Final adapter cleanup runs once after the timed interval for every arm. The task timer excludes that cleanup.
 - A paired win means one arm was faster on an individual sample matched against the same task and fixture. Treat it as a sample comparison; run a significance test for statistical claims.
 
-## 2. Current results, 2026-11-30, rotated, five scored samples
+## 2. Current results, 2026-12-01, rotated, five scored samples
 
 Seven interfaces run in both lanes (listed alphabetically): agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. Every lane collects six samples per cell and scores five after discarding sample 0; the arm order rotates between samples. One machine and one pinned browser serve every arm: Chrome for Testing `159.0.8154.6`, revision 1255. All four lanes were recorded sequentially in one frozen cohort on OpenBrowser `0.1.61`.
 
@@ -60,14 +60,14 @@ Latency (ms) ↓ **Lower is better**. Each cell is median / p95. N=5, so p95 equ
 | tabs | 1389.007 / 1437.923 | 826.491 / 837.197 | 2289.491 / 2463.733 | 470.649 / 480.801 | 465.194 / 480.092 | 1525.242 / 1567.904 | 680.444 / 717.295 |
 | auth | 2410.234 / 2518.528 | 2503.483 / 2578.157 | 3584.669 / 3768.579 | 835.972 / 859.337 | 828.071 / 880.687 | 2989.625 / 3244.951 | 1081.646 / 1148.792 |
 
-Across all five other interfaces, both OpenBrowser surfaces win 50 of 50 cold median groups, 50 of 50 cold p95 groups, and 250 of 250 cold pairs (125 of 125 for each surface). OpenBrowser MCP holds the lowest cold p50 on all five tasks, and OpenBrowser CLI is second by p50. Both surfaces stay below every other interface on all cold p95 groups; the table shows the internal p95 split (CLI lower on wizard, modal, and auth; MCP lower on download and tabs). Full breakdown is in [the comparison page](https://docs.openbrowser.me/comparison) and [results-seven-arm-2026-11-30-n5.scoreboard.md](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-seven-arm-2026-11-30-n5.scoreboard.md).
+Across all five other interfaces, both OpenBrowser surfaces win 50 of 50 cold median groups, 50 of 50 cold p95 groups, and 250 of 250 cold pairs (125 of 125 for each surface). OpenBrowser MCP holds the lowest cold p50 on all five tasks, and OpenBrowser CLI is second by p50. Both surfaces stay below every other interface on all cold p95 groups; the table shows the internal p95 split (CLI lower on wizard, modal, and auth; MCP lower on download and tabs). Full breakdown is in [the comparison page](https://docs.openbrowser.me/comparison) and [results-seven-arm-2026-12-01-n5.scoreboard.md](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-seven-arm-2026-12-01-n5.scoreboard.md).
 
 Raw evidence:
 
-- [results-cold-seven-arm-2026-11-30-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.jsonl)
-- [results-cold-seven-arm-2026-11-30-n5.meta.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.meta.json)
-- [results-cold-seven-arm-2026-11-30-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.summary.json)
-- [results-cold-seven-arm-2026-11-30-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.provenance.json)
+- [results-cold-seven-arm-2026-12-01-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-12-01-n5.jsonl)
+- [results-cold-seven-arm-2026-12-01-n5.meta.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-12-01-n5.meta.json)
+- [results-cold-seven-arm-2026-12-01-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-12-01-n5.summary.json)
+- [results-cold-seven-arm-2026-12-01-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-12-01-n5.provenance.json)
 
 ### 2.2. Warm interactive
 
@@ -86,9 +86,9 @@ OpenBrowser MCP has the lowest warm p50 and p95 on all four tasks among all seve
 
 Raw data and method provenance:
 
-- [results-warm-seven-arm-2026-11-30-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.jsonl)
-- [results-warm-seven-arm-2026-11-30-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.summary.json)
-- [results-warm-seven-arm-2026-11-30-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.provenance.json)
+- [results-warm-seven-arm-2026-12-01-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-12-01-n5.jsonl)
+- [results-warm-seven-arm-2026-12-01-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-12-01-n5.summary.json)
+- [results-warm-seven-arm-2026-12-01-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-12-01-n5.provenance.json)
 
 ### 2.3. Timer and cleanup boundary
 
@@ -96,7 +96,7 @@ The timer runs from the start of `arm.run` to its return. Cleanup runs once afte
 
 This is a harness change. The cold table above is the current measurement. An earlier harness version included teardown in the timed interval; the current lane excludes it.
 
-## 3. Interactive resource lane, 2026-11-30
+## 3. Interactive resource lane, 2026-12-01
 
 Memory and CPU: **Lower is better** ↓.
 
@@ -161,7 +161,7 @@ Warm observed task CPU delta (seconds) ↓ **Lower is better**. This is a sample
 
 Both OpenBrowser surfaces win every per-lane resource cell. Cold: 50 of 50 median and 50 of 50 maximum groups and 250 of 250 pairs for native child footprint, native child-tree RSS, and sampled child CPU. Warm: 40 of 40 median and 40 of 40 maximum groups and 200 of 200 pairs for native child footprint, warm process-tree RSS, and observed task CPU. Combined per metric: 90 of 90 medians, 90 of 90 maxima, and 450 of 450 pairs, 1,350 pairs across the three metrics. Cold RSS and CPU exclude the worker; warm RSS and CPU are full process-tree measurements. No row needed a lower-bound exception; CPU remains a sampled lower bound.
 
-CPU charts: [cold](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-cold-cpu.png) and [warm](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-warm-cpu.png). Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-30-n5.jsonl), [cold resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-11-30-n5.summary.json), [warm resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-30-n5.jsonl), [warm resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-11-30-n5.summary.json).
+CPU charts: [cold](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-cold-cpu.png) and [warm](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-warm-cpu.png). Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-12-01-n5.jsonl), [cold resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-2026-12-01-n5.summary.json), [warm resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-12-01-n5.jsonl), [warm resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-2026-12-01-n5.summary.json).
 
 ### 3.1. WebMCP capability lane
 
@@ -234,7 +234,7 @@ are killed after every run.
 
 - `p50` and `p95`: nearest-rank over successful runs. The current cold and
   warm lanes use five samples per arm and task. These are descriptive values,
-  not a significance test. Older sections state their own sample count.
+  not a significance test. Some sections state their own sample count.
 - `tool calls`: MCP `tools/call` count for chrome-devtools-mcp, CLI command
   count for agent-browser, helper count for browser-use, and `-c` cell count
   for OpenBrowser. OpenBrowser batches many browser actions inside one cell,
