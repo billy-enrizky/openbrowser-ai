@@ -35,6 +35,14 @@ def slug(text: str) -> str:
     return lowered.strip("-")
 
 
+def slug_mintlify(text: str) -> str:
+    """Mintlify-style anchor slug: section dots become hyphens."""
+    lowered = text.strip().lower().replace(".", "-")
+    lowered = re.sub(r"[^\w\s-]", "", lowered)
+    lowered = re.sub(r"\s+", "-", lowered)
+    return re.sub(r"-+", "-", lowered).strip("-")
+
+
 def split_frontmatter(lines: list[str]) -> tuple[list[str], list[str]]:
     if lines and lines[0].strip() == "---":
         for index in range(1, len(lines)):
@@ -59,7 +67,9 @@ def _heading_levels(body: list[str]) -> list[int]:
     return levels
 
 
-def number_sections(body: list[str]) -> tuple[list[str], list[tuple[int, str, str]], dict[str, str]]:
+def number_sections(
+    body: list[str], *, mintlify: bool = False
+) -> tuple[list[str], list[tuple[int, str, str]], dict[str, str]]:
     """Rewrite headings in ``body`` and return the new body, TOC entries, and link map.
 
     A document that starts at H3 is numbered from 1, not 0.0.1. The shallowest
@@ -96,18 +106,24 @@ def number_sections(body: list[str]) -> tuple[list[str], list[tuple[int, str, st
         heading_index += 1
         level = max(2, min(4, len(match.group(1)) - shift))
         title = match.group(2).strip()
-        old_slug = slug(title)
+        slug_title = _display_title(title)
+        old_slug = slug(slug_title)
         if NUMBERED.match(title):
             title = NUMBERED.sub("", title, count=1).strip()
+            slug_title = _display_title(title)
         index = level - 2
         counters[index] += 1
         for deeper in range(index + 1, 3):
             counters[deeper] = 0
         number = ".".join(str(value) for value in counters[: index + 1])
         numbered_title = f"{number}. {title}"
-        new_slug = slug(numbered_title)
+        slug_numbered_title = f"{number}. {slug_title}"
+        github_numbered_slug = slug(slug_numbered_title)
+        new_slug = slug_mintlify(slug_numbered_title) if mintlify else github_numbered_slug
         if old_slug and old_slug != new_slug:
             link_map[old_slug] = new_slug
+        if github_numbered_slug != new_slug:
+            link_map[github_numbered_slug] = new_slug
         toc.append((level, numbered_title, new_slug))
         heading_prefix = "#" * level
         output.append(f"{heading_prefix} {numbered_title}")
@@ -196,7 +212,7 @@ def process(path: Path) -> str:
     if insert_at is None:
         insert_at = (title_index + 1) if title_index is not None else 0
 
-    numbered, toc, link_map = number_sections(rest)
+    numbered, toc, link_map = number_sections(rest, mintlify=path.suffix.lower() == ".mdx")
     numbered = rewrite_links(numbered, link_map)
     toc_block = build_toc(toc, mdx=path.suffix.lower() == ".mdx") if toc else []
     if toc_block:

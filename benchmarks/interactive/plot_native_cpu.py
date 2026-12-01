@@ -30,6 +30,7 @@ from benchmarks.interactive.plot_common import (
     bar_layout,
     draw_grouped_bars,
     figure_legend,
+    ranked_styles,
     interactive_styles,
     resource_counts,
     resource_values,
@@ -39,8 +40,8 @@ from benchmarks.interactive.plot_common import (
 )
 
 HERE = Path(__file__).resolve().parent
-COLD = HERE / "results/results-cold-resources-seven-arm-2026-12-01-n5.summary.json"
-WARM = HERE / "results/results-warm-resources-seven-arm-2026-12-01-n5.summary.json"
+COLD = HERE / "results/results-cold-resources-seven-arm-n5.summary.json"
+WARM = HERE / "results/results-warm-resources-seven-arm-n5.summary.json"
 IMAGES = ROOT / "docs/images"
 TASKS = ("wizard", "modal", "download", "tabs", "auth")
 
@@ -55,9 +56,10 @@ def render(source: Path, output: Path, *, warm: bool) -> None:
     values = resource_values(rows, tasks, styles, field=field)
     runs, eligible, total = resource_counts(rows, tasks, styles, field=field)
     apply_rc()
-    fig, axis = plt.subplots(figsize=(14, 8 if warm else 9.3), dpi=180)
+    fig, axis = plt.subplots(figsize=(15, 9.8 if warm else 10.4), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     axis.set_facecolor("#ffffff")
+    legend_styles = ranked_styles(styles, (values,))
     draw_grouped_bars(
         axis,
         tasks=tasks,
@@ -66,12 +68,12 @@ def render(source: Path, output: Path, *, warm: bool) -> None:
         layout=layout,
         formatter=lambda value: f"{value:.3f}",
     )
-    axis.set_yticks(range(len(tasks)), [INTERACTIVE_TASK_LABELS[task] for task in tasks], fontsize=12)
+    axis.set_yticks(range(len(tasks)), [INTERACTIVE_TASK_LABELS[task] for task in tasks], fontsize=17)
     axis.invert_yaxis()
-    axis.set_xlabel("Sampled native CPU time (seconds) ↓ Lower is better", fontsize=11)
+    axis.set_xlabel("Sampled native CPU time (seconds) ↓ Lower is better", fontsize=15)
     style_axes(axis)
     lane = "warm session" if warm else "cold start"
-    fig.suptitle(f"Native CPU, {lane} ↓ Lower is better", fontsize=20, x=0.06, ha="left", y=0.99, fontweight="bold")
+    fig.suptitle(f"Native CPU, {lane} ↓ Lower is better", fontsize=28, x=0.06, ha="left", y=0.99, fontweight="bold")
     window = (
         "Per-task CPU delta after warmup. Native services and browsers included."
         if warm
@@ -82,9 +84,9 @@ def render(source: Path, output: Path, *, warm: bool) -> None:
         + window
         + "\nSampled CPU is a lower bound. Worker, controller, and fixture CPU are excluded. Unknown values remain n/a."
     )
-    fig.text(0.06, 0.94, caption, fontsize=9.5, color="#6b7280", ha="left", va="top")
-    figure_legend(fig, styles, layout, y=0.84)
-    fig.subplots_adjust(left=0.145, right=0.98, top=0.72, bottom=0.11)
+    fig.text(0.06, 0.945, caption, fontsize=14, color="#6b7280", ha="left", va="top")
+    figure_legend(fig, legend_styles, layout, y=0.78)
+    fig.subplots_adjust(left=0.155, right=0.985, top=0.68, bottom=0.09)
     save_figure(fig, output)
     plt.close(fig)
     logging.info("Wrote %s", output)

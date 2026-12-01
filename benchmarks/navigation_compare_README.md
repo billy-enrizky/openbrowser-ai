@@ -17,9 +17,9 @@ Run the same navigation, JavaScript input assignment, and POST through OpenBrows
 
 Use Python 3.12 or later. The coordinator and each worker need `psutil` and `websockets>=15.0.1`. The OpenBrowser worker also needs the selected source revision's dependencies. Use an existing environment or prepare an isolated environment before measurement. The script never installs packages or downloads browsers.
 
-The adapter versions used for the 2026-11-15 diagnostic were Lightpanda `1.0.4`, agent-browser `0.43.0`, browser-use `1.0.5`, and browser-harness `0.1.13`. That run is historical. The checked-in example pin uses browser-use `1.0.6`. A pinned run must refresh the pin from official metadata before anyone calls the result current. The browser-use adapter uses the `Browser('chromium')` API introduced in 1.0.5. A later incompatible API fails startup.
+The adapter versions used for the earlier diagnostic were Lightpanda `1.0.4`, agent-browser `0.43.0`, browser-use `1.0.5`, and browser-harness `0.1.13`. That run is historical. The checked-in example pin uses browser-use `1.0.6`. A pinned run must refresh the pin from official metadata before anyone calls the result current. The browser-use adapter uses the `Browser('chromium')` API introduced in 1.0.5. A later incompatible API fails startup.
 
-To prepare a separate browser-use environment, run these commands outside the measurement. The 2026-11-15 historical run used browser-use 1.0.5; to rebuild that historical environment, replace `browser-use==1.0.6` with `browser-use==1.0.5` in the command below. The current example pin uses 1.0.6.
+To prepare a separate browser-use environment, run these commands outside the measurement. The earlier historical run used browser-use 1.0.5; to rebuild that historical environment, replace `browser-use==1.0.6` with `browser-use==1.0.5` in the command below. The current example pin uses 1.0.6.
 
 ```sh
 uv venv "$TOOLS/browser-use-env" --python 3.12

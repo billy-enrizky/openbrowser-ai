@@ -13,8 +13,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_INPUT = HERE / "results" / "results-mcp-scrape-web-resource-2026-12-01-n5.json"
-DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-mcp-http-memory-2026-12-01.png"
+DEFAULT_INPUT = HERE / "results" / "results-mcp-scrape-web-resource-n5.json"
+DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-mcp-http-memory.png"
 
 
 def main() -> int:
@@ -58,10 +58,10 @@ def main() -> int:
         )
     )
 
-    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 12})
-    fig, ax = plt.subplots(figsize=(12, 5.6), dpi=180)
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 14})
+    fig, ax = plt.subplots(figsize=(12.5, 6.4), dpi=180)
     fig.patch.set_facecolor("#ffffff")
-    bars = ax.barh(labels, values, color=colors, height=0.45, zorder=3)
+    bars = ax.barh(labels, values, color=colors, height=0.5, zorder=3)
     ax.invert_yaxis()
     for bar, value in zip(bars, values, strict=True):
         ax.text(
@@ -69,10 +69,10 @@ def main() -> int:
             bar.get_y() + bar.get_height() / 2,
             f"{value:.3f} MiB",
             va="center",
-            fontsize=12,
+            fontsize=15,
             fontweight="bold",
         )
-    ax.set_xlabel("Peak process-tree RSS (MiB) \u2193 Lower is better")
+    ax.set_xlabel("Peak process-tree RSS (MiB) \u2193 Lower is better", fontsize=16)
     ax.set_xlim(0, max(values) * 1.28)
     ax.grid(axis="x", color="#e5e7eb", zorder=0)
     ax.set_axisbelow(True)
@@ -82,8 +82,8 @@ def main() -> int:
     ax.set_title(
         "No-browser MCP scraping memory \u2193 Lower is better",
         loc="left",
-        pad=32,
-        fontsize=19,
+        pad=40,
+        fontsize=25,
         fontweight="bold",
     )
     ax.text(
@@ -95,7 +95,7 @@ def main() -> int:
             + (f" Excluded {excluded} invalid observations." if excluded else "")
         ),
         transform=ax.transAxes,
-        fontsize=9.5,
+        fontsize=13.5,
         color="#6b7280",
         va="bottom",
     )

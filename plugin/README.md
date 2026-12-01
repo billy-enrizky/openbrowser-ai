@@ -169,7 +169,11 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 4. Benchmark: Native Local Lanes
 
-The 2026-12-01 interactive lanes compare seven interfaces in alphabetical order: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. All 630 scored observations passed their task oracles and keychain checks, with six collected samples per cell, sample 0 discarded, and five scored. The resource lanes add terminal cleanup and provenance checks; the latency lanes report task time and correctness. All four lanes were recorded sequentially in one frozen cohort on OpenBrowser `0.1.61` using pinned Chrome for Testing `159.0.8154.6` (revision 1255).
+Last updated: December 1, 2026.
+
+Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use CLI `1.0.8`, Chrome DevTools MCP `1.13.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.5`, and Chrome for Testing `159.0.8154.6` (revision 1255).
+
+The interactive lanes compare seven interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. All 630 scored observations passed their task oracles and keychain checks, with six collected samples per cell, sample 0 discarded, and five scored. The resource lanes add terminal cleanup and provenance checks; the latency lanes report task time and correctness. All four lanes were recorded sequentially in one frozen cohort on OpenBrowser `0.1.61` using pinned Chrome for Testing `159.0.8154.6` (revision 1255).
 
 Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior. The native fast path serves as an opt-in benchmark surface; the default product surface uses the full Python path.
 
@@ -192,7 +196,7 @@ With five scored samples the harness p95 equals the maximum sample. Across all 1
 OpenBrowser reuses its daemon and MCP context between warm tasks. Code execution batches browser actions and returns text or structured values.
 Other frameworks also reuse sessions and batch actions. The measurements describe the configured interfaces.
 
-Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-arm-2026-12-01-n5.scoreboard.md) for the measured values.
+Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-arm-n5.scoreboard.md) for the measured values.
 [Benchmark Comparison](https://docs.openbrowser.me/comparison) includes the full interactive and scraping benchmark lanes.
 
 ## 5. Native web search

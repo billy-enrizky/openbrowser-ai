@@ -1,7 +1,6 @@
 {
   "schema": "openbrowser-publication-provenance-v1",
   "lane": "interactive-cold-resources",
-  "date": "2026-12-01",
   "product_source_commit": "6102a7c83",
   "harness_freeze_commit": "c8be2a777591adef1220b0e23ff40e293b0d631f",
   "wheel": {
@@ -15,7 +14,7 @@
     "m3": "78e175956ceee961448b3736117e6f0b067580c412adc13f6a08e64b0efd9358"
   },
   "artifact": {
-    "path": "benchmarks/interactive/results/results-cold-resources-seven-arm-2026-12-01-n5.jsonl",
+    "path": "benchmarks/interactive/results/results-cold-resources-seven-arm-n5.jsonl",
     "sha256": "a76328a32cc2bb356577927e9f50a4d8b40fa689a43c8ae550a1ab8ba301bb93"
   },
   "protocol": {
@@ -24,6 +23,6 @@
     "discard_first": true
   },
   "release_venv_entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
-  "freeze_equivalence": "benchmarks/interactive/results/results-freeze-equivalence-2026-12-01-n5.json",
-  "board": "benchmarks/interactive/results/results-seven-arm-2026-12-01-n5.scoreboard.md"
+  "freeze_equivalence": "benchmarks/interactive/results/results-freeze-equivalence-n5.json",
+  "board": "benchmarks/interactive/results/results-seven-arm-n5.scoreboard.md"
 }

@@ -7,7 +7,7 @@ The helpers keep four promises:
 3. Bar groups stay inside their task slot, so adjacent tasks cannot overlap.
 4. Captions derive N and eligibility from the artifact, not from a constant.
 5. Within each task group, bars are ordered by the plotted value with the best
-   (lowest) first; the legend keeps the canonical alphabetical arm order.
+   (lowest) first; the legend orders arms by their median result across tasks.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ BACKGROUND = "#ffffff"
 TEXT = "#171717"
 MUTED = "#6b7280"
 GRID = "#e5e7eb"
+GROUP_DIVIDER = "#eceef1"
 UNKNOWN_LABEL = "n/a"
 
 CANONICAL_INTERACTIVE_ARMS = (
@@ -77,21 +78,30 @@ class BarLayout:
 def bar_layout(
     arm_count: int,
     *,
-    max_span: float = 0.72,
-    preferred_height: float = 0.16,
+    max_span: float = 0.80,
+    preferred_pitch: float = 0.135,
+    gap_ratio: float = 0.30,
     max_legend_columns: int = 4,
 ) -> BarLayout:
-    """Return a non-overlapping grouped-bar layout for one task slot."""
+    """Return a grouped-bar layout with a visible gap between arms.
+
+    ``pitch`` is the centre-to-centre distance between neighbouring bars.
+    ``height`` is the painted bar, so each pair keeps ``gap_ratio`` of the
+    pitch as white space. The task slot stays inside ``max_span``.
+    """
     if arm_count < 1:
         raise ValueError("at least one arm is required")
     if not 0 < max_span < 1:
         raise ValueError("max_span must be between zero and one")
-    height = min(preferred_height, max_span / arm_count)
-    offsets = tuple((index - (arm_count - 1) / 2) * height for index in range(arm_count))
+    if not 0 <= gap_ratio < 1:
+        raise ValueError("gap_ratio must be in [0, 1)")
+    pitch = min(preferred_pitch, max_span / arm_count)
+    height = pitch * (1 - gap_ratio)
+    offsets = tuple((index - (arm_count - 1) / 2) * pitch for index in range(arm_count))
     columns = min(max_legend_columns, arm_count)
     rows = math.ceil(arm_count / columns)
-    label_size = 10.5 if arm_count <= 5 else 8.5
-    return BarLayout(height, offsets, height * arm_count, columns, rows, label_size)
+    label_size = 13.0 if arm_count <= 5 else 12.0
+    return BarLayout(height, offsets, pitch * arm_count, columns, rows, label_size)
 
 
 def finite_number(value: Any) -> float | None:
@@ -176,6 +186,9 @@ def method_line(environment: Mapping[str, Any] | None) -> str:
     from .arms import WARM_METHOD_LABEL
 
     environment = environment or {}
+    version = environment.get("application_version")
+    if isinstance(version, str) and version:
+        return f"Method: {WARM_METHOD_LABEL} | OpenBrowser app: {version}"
     app = environment.get("application_digest")
     if not isinstance(app, str) or not app:
         application = environment.get("application")
@@ -438,12 +451,16 @@ def apply_rc() -> None:
     plt.rcParams.update(
         {
             "font.family": "DejaVu Sans",
-            "font.size": 12,
+            "font.size": 14,
             "axes.edgecolor": GRID,
             "axes.labelcolor": MUTED,
+            "axes.labelsize": 14.5,
+            "axes.titlesize": 18,
             "text.color": TEXT,
             "xtick.color": MUTED,
+            "xtick.labelsize": 14,
             "ytick.color": TEXT,
+            "ytick.labelsize": 15,
         }
     )
 
@@ -475,6 +492,46 @@ def task_bar_order(
     return tuple(style for _, _, style in known) + tuple(unknown)
 
 
+def ranked_styles(
+    styles: Sequence[ArmStyle],
+    value_maps: Iterable[Mapping[tuple[str, str], float | None]],
+) -> tuple[ArmStyle, ...]:
+    """Order the legend by median result across tasks, best first.
+
+    Each value map produces one rank per arm. Multi-panel figures combine the
+    per-panel ranks by median, then break ties with the first panel median.
+    """
+    positions: dict[str, list[int]] = {style.name: [] for style in styles}
+    first_medians: dict[str, float] = {}
+    for values in value_maps:
+        rows: list[tuple[float, str]] = []
+        for style in styles:
+            samples: list[float] = []
+            for (task, arm), value in values.items():
+                if arm != style.name:
+                    continue
+                number = positive_number(value)
+                if number is not None:
+                    samples.append(number)
+            if samples:
+                rows.append((statistics.median(samples), style.name))
+        rows.sort(key=lambda item: (item[0], next(i for i, s in enumerate(styles) if s.name == item[1])))
+        for rank, (median, name) in enumerate(rows):
+            positions[name].append(rank)
+            first_medians.setdefault(name, median)
+    style_index = {style.name: index for index, style in enumerate(styles)}
+    return tuple(
+        sorted(
+            styles,
+            key=lambda style: (
+                statistics.median(positions[style.name]) if positions[style.name] else float("inf"),
+                first_medians.get(style.name, float("inf")),
+                style_index[style.name],
+            ),
+        )
+    )
+
+
 def draw_grouped_bars(
     ax,
     *,
@@ -491,6 +548,8 @@ def draw_grouped_bars(
     group appears at the top. The legend keeps the canonical alphabetical order.
     """
     positions = list(range(len(tasks)))
+    for position in positions[:-1]:
+        ax.axhline(position + 0.5, color=GROUP_DIVIDER, linewidth=1.1, zorder=1)
     orders = {task: task_bar_order(task, styles, values) for task in tasks}
     drawn: list[tuple[float, float]] = []
     for position, task in zip(positions, tasks, strict=True):
@@ -508,9 +567,9 @@ def draw_grouped_bars(
             minimum = min(value for value, _ in drawn)
             ax.set_xlim(minimum * 0.7, maximum * 1.55)
         else:
-            ax.set_xlim(0, maximum * 1.20)
+            ax.set_xlim(0, maximum * 1.22)
         for value, y in drawn:
-            pad = value * 0.06 if log else maximum * 0.012
+            pad = value * 0.06 if log else maximum * 0.014
             ax.text(
                 value + pad,
                 y,
@@ -552,19 +611,33 @@ def draw_grouped_bars(
 
 
 def figure_legend(fig, styles: Sequence[ArmStyle], layout: BarLayout, *, y: float) -> Any:
+    """Draw the legend in rank order when read left to right.
+
+    Matplotlib fills legend columns top to bottom. Reorder the handles so the
+    visual rows follow the ranked ``styles`` sequence.
+    """
     from matplotlib.patches import Patch
 
-    handles = [Patch(facecolor=style.color, edgecolor="none", label=style.label) for style in styles]
+    columns = layout.legend_columns
+    rows = math.ceil(len(styles) / columns)
+    visual: list[ArmStyle] = []
+    for column in range(columns):
+        for row in range(rows):
+            index = row * columns + column
+            if index < len(styles):
+                visual.append(styles[index])
+    handles = [Patch(facecolor=style.color, edgecolor="none", label=style.label) for style in visual]
     return fig.legend(
         handles=handles,
-        labels=[style.label for style in styles],
+        labels=[style.label for style in visual],
         loc="upper center",
         bbox_to_anchor=(0.5, y),
         ncol=layout.legend_columns,
         frameon=False,
-        fontsize=10.5,
-        handlelength=1.2,
-        columnspacing=1.4,
+        fontsize=14.5,
+        handlelength=1.5,
+        handleheight=1.25,
+        columnspacing=2.0,
     )
 
 
