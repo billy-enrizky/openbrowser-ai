@@ -4,14 +4,14 @@
   "product_source_commit": "6102a7c83",
   "src_diff": "empty (git diff --name-only 6102a7c83..c8be2a777 -- src/)",
   "wheel": {
-    "filename": "openbrowser_ai-0.1.61.dev359+gc8be2a777-py3-none-macosx_11_0_arm64.whl",
+    "filename": "openbrowser_ai-0.1.61-py3-none-macosx_11_0_arm64.whl",
     "sha256": "f8adbbb2ad34d3228ef67e04f1d9e899acf9531e282d9150f73b6aa59f6f1345",
     "entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
     "app_payload_sha256": "cff8af5dcfc87ec70622ef8ecb9c88948322692fd2a4c1c4cd04d0a40615c541",
     "app_files": 296
   },
   "measured_wheel": {
-    "filename": "openbrowser_ai-0.1.61.dev354+g6102a7c83-py3-none-macosx_11_0_arm64.whl",
+    "filename": "openbrowser_ai-0.1.61-py3-none-macosx_11_0_arm64.whl",
     "sha256": "fe70062d454780c62e47d8f2c1b3f909a6727aa13d57628cd513b1d0c0a4ee4e",
     "entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
     "app_payload_sha256": "cff8af5dcfc87ec70622ef8ecb9c88948322692fd2a4c1c4cd04d0a40615c541",
@@ -23,7 +23,7 @@
     "native_source_files_equal": true
   },
   "release_venv_entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
-  "release_venv_version": "0.1.61.dev359+gc8be2a777",
+  "release_venv_version": "0.1.61",
   "pins_recapture": {
     "sealed_n5": {
       "binary": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",

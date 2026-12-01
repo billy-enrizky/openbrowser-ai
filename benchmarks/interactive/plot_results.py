@@ -48,7 +48,7 @@ from benchmarks.interactive.plot_common import (
 HERE = Path(__file__).resolve().parent
 
 
-DEFAULT_INPUT = HERE / "results" / "results-warm-seven-arm-2026-11-27-n5.summary.json"
+DEFAULT_INPUT = HERE / "results" / "results-warm-seven-arm-2026-12-01-n5.summary.json"
 DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-interactive-warm-current-p50.png"
 TASKS = ("wizard", "modal", "download", "tabs")
 

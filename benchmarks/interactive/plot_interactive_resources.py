@@ -49,10 +49,10 @@ from benchmarks.interactive.plot_common import (
 )
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_INPUT = HERE / "results" / "results-cold-resources-seven-arm-2026-11-29-n5.summary.json"
+DEFAULT_INPUT = HERE / "results" / "results-cold-resources-seven-arm-2026-12-01-n5.summary.json"
 DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-interactive-resources.png"
 DEFAULT_WARM_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-interactive-warm-resources.png"
-DEFAULT_WARM_INPUT = HERE / "results" / "results-warm-resources-seven-arm-2026-11-29-n5.jsonl"
+DEFAULT_WARM_INPUT = HERE / "results" / "results-warm-resources-seven-arm-2026-12-01-n5.jsonl"
 TASKS = ("wizard", "modal", "download", "tabs", "auth")
 WARM_TASKS = ("wizard", "modal", "download", "tabs")
 METRICS = (

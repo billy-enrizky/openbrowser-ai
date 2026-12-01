@@ -4,13 +4,13 @@
 ## Contents
 
 - [1. How to read these numbers](#1-how-to-read-these-numbers)
-- [2. Current results, 2026-11-30, and reference lanes](#2-current-results-2026-11-30-and-reference-lanes)
-  - [2.1. Scraping latency, 2026-11-30](#21-scraping-latency-2026-11-30)
-  - [2.2. Scraping resource lane, method v4, 2026-11-30](#22-scraping-resource-lane-method-v4-2026-11-30)
-  - [2.3. OpenBrowser no-browser MCP scrape_web memory lane, 2026-11-26](#23-openbrowser-no-browser-mcp-scrape_web-memory-lane-2026-11-26)
-  - [2.4. Firecrawl Local sequential, 2026-11-25, N=10](#24-firecrawl-local-sequential-2026-11-25-n10)
-  - [2.5. Firecrawl Local batch, 2026-11-24, N=10](#25-firecrawl-local-batch-2026-11-24-n10)
-  - [2.6. Lightpanda no-render latency, 2026-11-25, N=10](#26-lightpanda-no-render-latency-2026-11-25-n10)
+- [2. Current results, 2026-12-01, and reference lanes](#2-current-results-2026-12-01-and-reference-lanes)
+  - [2.1. Scraping latency, 2026-12-01](#21-scraping-latency-2026-12-01)
+  - [2.2. Scraping resource lane, method v4, 2026-12-01](#22-scraping-resource-lane-method-v4-2026-12-01)
+  - [2.3. OpenBrowser no-browser MCP scrape_web memory lane, 2026-12-01](#23-openbrowser-no-browser-mcp-scrape_web-memory-lane-2026-12-01)
+  - [2.4. Firecrawl Local sequential, 2026-12-01, N=10](#24-firecrawl-local-sequential-2026-12-01-n10)
+  - [2.5. Firecrawl Local batch, 2026-12-01, N=10](#25-firecrawl-local-batch-2026-12-01-n10)
+  - [2.6. Lightpanda no-render latency, 2026-12-01, N=10](#26-lightpanda-no-render-latency-2026-12-01-n10)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -31,18 +31,18 @@ Measure OpenBrowser render modes on deterministic local pages. No external netwo
 - Latency is lower is better ↓. Memory is lower is better ↓.
 - Latency is in milliseconds. Memory is process-tree RSS in MiB, divided by 1048576.
 - The `scrape_web` memory lane uses N=5 for both one call and 25 concurrent calls. The Firecrawl Local and Lightpanda latency lanes use N=10 per arm and task.
-- The memory lane is from 2026-11-26. The Firecrawl Local sequential and Lightpanda reference lanes are from 2026-11-25. The Firecrawl Local batch lane is from 2026-11-24.
+- All lanes below are part of the 2026-12-01 benchmark report. Each lane keeps its task scope, artifact links, and host metadata.
 - No AWS or cloud browser was used.
-- The 2026-11-30 scraping latency and resource lanes record host load and background activity. Each earlier reference lane retains its own host metadata.
+- Each lane records host load and background activity in its artifact metadata.
 - Published Lightpanda and Firecrawl figures provide context and come from other measurement scopes.
 
-## 2. Current results, 2026-11-30, and reference lanes
+## 2. Current results, 2026-12-01, and reference lanes
 
 Each scraping table keeps all seven compared scraping interfaces in alphabetical order (`Firecrawl Local`, `Lightpanda`, `OpenBrowser full`, `OpenBrowser lightweight`, `OpenBrowser no-render`, `Playwright CLI`, `Playwright MCP`) and marks interfaces outside a given lane's measured cohort as `n/a` to preserve separate cohort boundaries.
 
-Overview chart covering all seven configured scraping interfaces from the 2026-11-30 lane: [native-scraping-current-p50.png](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-scraping-current-p50.png).
+Overview chart covering all seven configured scraping interfaces from the 2026-12-01 lane: [native-scraping-current-p50.png](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-scraping-current-p50.png).
 
-### 2.1. Scraping latency, 2026-11-30
+### 2.1. Scraping latency, 2026-12-01
 
 Each cell is **p50 / p95 task time in milliseconds**. **Lower is better** ↓. Seven interfaces, five scored samples after one runner warmup, interleaved arm order. All 175 measured samples passed the complete ordered oracles. The lane ran on OpenBrowser `0.1.61`.
 
@@ -60,9 +60,9 @@ HTTP handles the static article, pagination, and table tasks. The browser handle
 
 Host load was 4.28/5.68/5.89 at lane start on 18 logical cores. Background applications and an existing OpenBrowser daemon remained active. Interleaving shares that host load across the arms; these observations describe the configured run.
 
-[Raw observations](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-11-30-n5.jsonl), [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-11-30-n5.json), and [source and scope](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-11-30-n5.provenance.json).
+[Raw observations](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-12-01-n5.jsonl), [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-12-01-n5.json), and [source and scope](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-12-01-n5.provenance.json).
 
-### 2.2. Scraping resource lane, method v4, 2026-11-30
+### 2.2. Scraping resource lane, method v4, 2026-12-01
 
 Method v4 measures each interface's own service process tree on OpenBrowser `0.1.61`. OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. Method v3 measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; v3 is retained only for audit.
 
@@ -88,9 +88,9 @@ Native CPU, median milliseconds, service tree where the arm declares one, lower 
 
 Lightpanda declares no service root, so its RSS is primary-process RSS and its CPU is the live-tree fallback. Firecrawl Local and Lightpanda remain outside the formal cells. Formal cells compare the configured OpenBrowser `scrape_page` surface with the Playwright browser surface across all five tasks. OpenBrowser selects HTTP for `static_article`, `pagination`, and `table` and Chrome for `js_list` and `asset_heavy`; Playwright uses Chrome for all five. The two browser-vs-browser tasks share the pinned Chrome for Testing build; the three HTTP tasks compare an HTTP product path against a browser path. All formal cells win: 60 of 60 RSS median and maximum cells and 30 of 30 CPU median cells. Cleanup status, source binding, engine version, and the worker protocol are recorded in the environment record and provenance sidecar; every group is 5/5 with zero errors.
 
-Raw data: [results-scraping-resources-seven-arm-2026-11-30-n5-v4.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-11-30-n5-v4.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-11-30-n5-v4.provenance.json).
+Raw data: [results-scraping-resources-seven-arm-2026-12-01-n5-v4.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-12-01-n5-v4.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-2026-12-01-n5-v4.provenance.json).
 
-### 2.3. OpenBrowser no-browser MCP scrape_web memory lane, 2026-11-26
+### 2.3. OpenBrowser no-browser MCP scrape_web memory lane, 2026-12-01
 
 The `scrape_web` MCP tool runs without Chromium, Blink, or V8. It performs an HTTP fetch and parses the response. It does not run JavaScript, take screenshots, or use browser cookies.
 
@@ -105,10 +105,10 @@ Each of the ten observations started a fresh MCP server. All 130 calls passed th
 
 Raw evidence:
 
-- [results-mcp-scrape-web-resource-2026-11-26-n5.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-11-26-n5.json)
-- [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-11-26-n5.provenance.json)
+- [results-mcp-scrape-web-resource-2026-12-01-n5.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-12-01-n5.json)
+- [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-12-01-n5.provenance.json)
 
-Chart: [native-mcp-http-memory-2026-11-26.png](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-mcp-http-memory-2026-11-26.png). The chart has been regenerated from the same artifact with these medians and is labeled `Lower is better ↓` for memory. It shows only OpenBrowser process-tree RSS and does not overlay Lightpanda or Firecrawl.
+Chart: [native-mcp-http-memory-2026-12-01.png](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-mcp-http-memory-2026-12-01.png). The chart has been regenerated from the same artifact with these medians and is labeled `Lower is better ↓` for memory. It shows only OpenBrowser process-tree RSS and does not overlay Lightpanda or Firecrawl.
 
 Published context from other measurement scopes:
 
@@ -126,11 +126,11 @@ Scope rules:
 - The no-browser mode cannot execute JavaScript, take screenshots, or use browser cookies.
 - State our numbers only as OpenBrowser process-tree RSS for this local fixture.
 
-### 2.4. Firecrawl Local sequential, 2026-11-25, N=10
+### 2.4. Firecrawl Local sequential, 2026-12-01, N=10
 
 OpenBrowser lightweight won 50 of 50 paired samples across five tasks. The full arm won 49 of 50, with one static sample 0.13 ms slower. Each task used 10 pairs. All 150 measured runs passed the complete ordered oracle. HTTP-only tasks do not start a browser. Browser tasks start their browser before the timed sample. A zero-warmup run also passed all 150 correctness checks, but the first static sample per arm pays the HTTP client setup and can lose one pair. The published lane keeps one warmup so both arms compare steady-state task work.
 
-Lower is better for latency ↓ (p50 ms). Interfaces marked `n/a` were outside this 2026-11-25 cohort.
+Lower is better for latency ↓ (p50 ms). Interfaces marked `n/a` were outside this 2026-12-01 cohort.
 
 | Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -144,10 +144,10 @@ Chart: [native-scraping-current-p50.png](https://github.com/billy-enrizky/openbr
 
 Raw evidence:
 
-- [results-firecrawl-final6-2026-11-25-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-2026-11-25-n10-interleaved.json)
-- [results-firecrawl-final6-2026-11-25-n10-interleaved.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-2026-11-25-n10-interleaved.jsonl)
+- [results-firecrawl-final6-2026-12-01-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-2026-12-01-n10-interleaved.json)
+- [results-firecrawl-final6-2026-12-01-n10-interleaved.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-2026-12-01-n10-interleaved.jsonl)
 
-### 2.5. Firecrawl Local batch, 2026-11-24, N=10
+### 2.5. Firecrawl Local batch, 2026-12-01, N=10
 
 Lower is better for latency ↓.
 
@@ -158,11 +158,11 @@ Lower is better for latency ↓.
 
 OpenBrowser won 10 of 10 pairs and was 4.75 times faster at p50. Raw evidence:
 
-- [results-batch-firecrawl-final-2026-11-24-n10.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-batch-firecrawl-final-2026-11-24-n10.json)
+- [results-batch-firecrawl-final-2026-12-01-n10.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-batch-firecrawl-final-2026-12-01-n10.json)
 
-### 2.6. Lightpanda no-render latency, 2026-11-25, N=10
+### 2.6. Lightpanda no-render latency, 2026-12-01, N=10
 
-Lower is better for latency ↓ (p50 ms). Interfaces marked `n/a` were outside this 2026-11-25 cohort.
+Lower is better for latency ↓ (p50 ms). Interfaces marked `n/a` were outside this 2026-12-01 cohort.
 
 | Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -180,8 +180,8 @@ Caveat: Lightpanda starts one process per sample, so its startup dominates stati
 
 Raw evidence:
 
-- [results-lightpanda-final6-2026-11-25-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-lightpanda-final6-2026-11-25-n10-interleaved.json)
-- [results-lightpanda-final6-2026-11-25-n10-interleaved.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-lightpanda-final6-2026-11-25-n10-interleaved.jsonl)
+- [results-lightpanda-final6-2026-12-01-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-lightpanda-final6-2026-12-01-n10-interleaved.json)
+- [results-lightpanda-final6-2026-12-01-n10-interleaved.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-lightpanda-final6-2026-12-01-n10-interleaved.jsonl)
 
 ## 3. Arms
 
@@ -216,8 +216,8 @@ checked before latency counts. A failed run counts as a failure.
 
 ```sh
 uv run --locked python benchmarks/scraping/scrape_compare.py \
-  --samples 3 --warmups 1 \
-  --output benchmarks/scraping/results-firecrawl-local-n3.json
+ --samples 3 --warmups 1 \
+ --output benchmarks/scraping/results-firecrawl-local-n3.json
 ```
 
 For a longer run, use `--samples 30`. Report p50 and p95 with confidence
@@ -233,8 +233,8 @@ Warmup samples are not included in the JSONL file. The summary JSON remains at
 
 ```sh
 uv run --locked python benchmarks/scraping/batch_compare.py \
-  --samples 10 --warmups 1 --concurrency 4 \
-  --output /tmp/openbrowser-batch-results.json
+ --samples 10 --warmups 1 --concurrency 4 \
+ --output /tmp/openbrowser-batch-results.json
 ```
 
 The batch harness serves five deterministic pages with 20 rows each. Both
@@ -255,27 +255,27 @@ Recorded paths replace the user home directory with `$HOME`.
 
 ```sh
 cargo install firecrawl-local --version 0.1.1 --locked \
-  --root "$HOME/.local/firecrawl-tools"
+ --root "$HOME/.local/firecrawl-tools"
 "$HOME/.local/firecrawl-tools/bin/firecrawl-local" --version
 # firecrawl-local 0.1.1
 
 CHROME="$HOME/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
 
 uv run --locked python benchmarks/scraping/scrape_compare.py \
-  --arms openbrowser-full openbrowser-lightweight openbrowser-no-render \
-    firecrawl-local firecrawl-local-auto \
-  --samples 10 --warmups 2 \
-  --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
-  --chrome "$CHROME" \
-  --output benchmarks/scraping/results-firecrawl-local.json
+ --arms openbrowser-full openbrowser-lightweight openbrowser-no-render \
+ firecrawl-local firecrawl-local-auto \
+ --samples 10 --warmups 2 \
+ --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
+ --chrome "$CHROME" \
+ --output benchmarks/scraping/results-firecrawl-local.json
 
 uv run --locked python benchmarks/scraping/scrape_compare.py \
-  --arms openbrowser-full openbrowser-lightweight openbrowser-no-render \
-    firecrawl-local firecrawl-local-auto \
-  --samples 3 --warmups 1 \
-  --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
-  --chrome "$CHROME" \
-  --output benchmarks/scraping/results-firecrawl-local-n3.json
+ --arms openbrowser-full openbrowser-lightweight openbrowser-no-render \
+ firecrawl-local firecrawl-local-auto \
+ --samples 3 --warmups 1 \
+ --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
+ --chrome "$CHROME" \
+ --output benchmarks/scraping/results-firecrawl-local-n3.json
 ```
 
 The harness starts `firecrawl-local serve` on a free loopback port with
@@ -302,32 +302,32 @@ blocked page.
 ### 7.2. Fairness rules
 
 - One browser binary for both arms. `--chrome` sets
-  `BrowserProfile.executable_path` for OpenBrowser and `FIRECRAWL_CHROME_PATH`
-  for Firecrawl Local. The recorded run used Google Chrome for Testing
-  159.0.8154.6, the Playwright chromium-1255 build.
+ `BrowserProfile.executable_path` for OpenBrowser and `FIRECRAWL_CHROME_PATH`
+ for Firecrawl Local. The recorded run used Google Chrome for Testing
+ 159.0.8154.6, the Playwright chromium-1255 build.
 - Headless only. OpenBrowser launches add `--use-mock-keychain`. Firecrawl
-  Local already passes that flag. With those flags, neither launch reads or
-  writes the macOS login keychain, and no benchmark step resets or modifies the
-  Keychain.
+ Local already passes that flag. With those flags, neither launch reads or
+ writes the macOS login keychain, and no benchmark step resets or modifies the
+ Keychain.
 - Firecrawl Local runs with `FIRECRAWL_CLOUD=off`, `maxAge: 0`, and
-  `storeInCache: false`. OpenBrowser arms run with default extensions disabled
-  and a fresh in-process fixture.
+ `storeInCache: false`. OpenBrowser arms run with default extensions disabled
+ and a fresh in-process fixture.
 - The fair Firecrawl arm passes `waitFor: 1` for `asset_heavy` only. Without a
-  request-level wait, Firecrawl Local's router chose the static fetch for that
-  page and returned zero JavaScript-rendered headlines. One millisecond forces
-  the local browser and adds no measurable sleep. The `firecrawl-local-auto`
-  arm keeps the product default and exists to show that behavior.
+ request-level wait, Firecrawl Local's router chose the static fetch for that
+ page and returned zero JavaScript-rendered headlines. One millisecond forces
+ the local browser and adds no measurable sleep. The `firecrawl-local-auto`
+ arm keeps the product default and exists to show that behavior.
 - Each arm runs its warmups and samples in sequence. The recorded run used 2
-  warmups and 10 measured samples per arm and task.
+ warmups and 10 measured samples per arm and task.
 - Firecrawl Local behaves like it launches a browser for each JavaScript
-  scrape. Every measured JavaScript run stays near 600 ms after warmup, and the
-  `metadata.engine` field reports `local-browser` on every run. OpenBrowser keeps
-  one browser per arm. That is a product architecture difference, measured as it
-  behaves.
+ scrape. Every measured JavaScript run stays near 600 ms after warmup, and the
+ `metadata.engine` field reports `local-browser` on every run. OpenBrowser keeps
+ one browser per arm. That is a product architecture difference, measured as it
+ behaves.
 - Firecrawl Local skips the `json` format and ignores `actions`. Every Firecrawl
-  task therefore returns markdown, while the OpenBrowser arms can return
-  structured JSON rows for `js_list`, `pagination`, and `table`. Output bytes are
-  the raw bytes each tool returned.
+ task therefore returns markdown, while the OpenBrowser arms can return
+ structured JSON rows for `js_list`, `pagination`, and `table`. Output bytes are
+ the raw bytes each tool returned.
 
 ### 7.3. Correctness oracles
 
@@ -344,28 +344,28 @@ The oracle is exact for every task and runs before latency counts.
 ### 7.4. Limits for this lane
 
 - This is Firecrawl Local 0.1.1. It has no `json` or
-  `summary` format, no screenshots without Chrome, no page actions, and
-  in-memory crawl jobs. Do not compare these numbers to Cloud latency.
+ `summary` format, no screenshots without Chrome, no page actions, and
+ in-memory crawl jobs. Do not compare these numbers to Cloud latency.
 - `serve` refuses loopback and private targets unless `--allow-private` is set.
-  The harness sets it for the fixture only.
+ The harness sets it for the fixture only.
 - Ten samples on a shared host are a smoke-scale result. Sub 10 ms ratios are
-  order-of-magnitude values.
+ order-of-magnitude values.
 - Local fixtures do not cover anti-bot behavior, real login providers, or live
-  sites.
+ sites.
 - Report the split on each task. Scope every claim to the measured task.
 
 ## 8. Limits
 
 - Local fixtures do not cover anti-bot pages, real login providers, CAPTCHAs,
-  or the full diversity of production sites.
+ or the full diversity of production sites.
 - Three samples are a smoke baseline. Use 30 or more before claiming a
-  statistically meaningful difference.
+ statistically meaningful difference.
 - The HTTP path strips scripts before extraction. A browser page with a
-  trivial script but substantial server text correctly uses the HTTP path.
+ trivial script but substantial server text correctly uses the HTTP path.
 - `no-render` still runs Blink layout internally. It disables screenshots and
-  visual-only actions while Blink layout continues. Do not claim Lightpanda-level
-  memory or startup.
-- The 2026-11-30 latency lane does not measure peak RSS or CPU. Use the v4
-  resource lane for same-surface memory and CPU and the 2026-11-26 MCP memory
-  lane for the no-browser path, and state their process boundaries before
-  comparing them.
+ visual-only actions while Blink layout continues. Do not claim Lightpanda-level
+ memory or startup.
+- The 2026-12-01 latency lane does not measure peak RSS or CPU. Use the v4
+ resource lane for same-surface memory and CPU and the 2026-12-01 MCP memory
+ lane for the no-browser path, and state their process boundaries before
+ comparing them.
