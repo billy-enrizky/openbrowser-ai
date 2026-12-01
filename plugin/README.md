@@ -203,7 +203,7 @@ Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-a
 
 Use `openbrowser-ai web-search "your query"` to search with the package-native DDGS client without starting a browser. The command runs the package DDGS client in process. Use `--json` for a JSON array or `--urls-only` for one URL per line. Search snippets are discovery previews. Scrape and read source pages before you cite them.
 
-OpenBrowser 0.1.61 provides `openbrowser-ai web-search`. To install the source branch, run `uv tool install --force "openbrowser-ai @ git+https://github.com/billy-enrizky/openbrowser-ai.git@main"`. A git URL install uses the Python CLI. To run the source build once without changing the installed CLI, use `uvx --from git+https://github.com/billy-enrizky/openbrowser-ai.git@main openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.61` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json
