@@ -58,8 +58,8 @@ def main() -> int:
         )
     )
 
-    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 14})
-    fig, ax = plt.subplots(figsize=(12.5, 6.4), dpi=180)
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 15})
+    fig, ax = plt.subplots(figsize=(12.5, 7.2), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     bars = ax.barh(labels, values, color=colors, height=0.5, zorder=3)
     ax.invert_yaxis()
@@ -69,10 +69,10 @@ def main() -> int:
             bar.get_y() + bar.get_height() / 2,
             f"{value:.3f} MiB",
             va="center",
-            fontsize=15,
+            fontsize=16,
             fontweight="bold",
         )
-    ax.set_xlabel("Peak process-tree RSS (MiB) \u2193 Lower is better", fontsize=16)
+    ax.set_xlabel("Peak process-tree RSS (MiB) \u2193 Lower is better", fontsize=17)
     ax.set_xlim(0, max(values) * 1.28)
     ax.grid(axis="x", color="#e5e7eb", zorder=0)
     ax.set_axisbelow(True)
@@ -83,7 +83,7 @@ def main() -> int:
         "No-browser MCP scraping memory \u2193 Lower is better",
         loc="left",
         pad=40,
-        fontsize=25,
+        fontsize=26,
         fontweight="bold",
     )
     ax.text(
@@ -95,7 +95,7 @@ def main() -> int:
             + (f" Excluded {excluded} invalid observations." if excluded else "")
         ),
         transform=ax.transAxes,
-        fontsize=13.5,
+        fontsize=14,
         color="#6b7280",
         va="bottom",
     )

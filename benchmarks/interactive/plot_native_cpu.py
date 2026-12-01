@@ -56,7 +56,7 @@ def render(source: Path, output: Path, *, warm: bool) -> None:
     values = resource_values(rows, tasks, styles, field=field)
     runs, eligible, total = resource_counts(rows, tasks, styles, field=field)
     apply_rc()
-    fig, axis = plt.subplots(figsize=(15, 15.0 if warm else 15.5), dpi=180)
+    fig, axis = plt.subplots(figsize=(15, 19.0 if warm else 20.0), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     axis.set_facecolor("#ffffff")
     legend_styles = ranked_styles(styles, (values,))
@@ -68,12 +68,12 @@ def render(source: Path, output: Path, *, warm: bool) -> None:
         layout=layout,
         formatter=lambda value: f"{value:.3f}",
     )
-    axis.set_yticks(range(len(tasks)), [INTERACTIVE_TASK_LABELS[task] for task in tasks], fontsize=17)
+    axis.set_yticks(range(len(tasks)), [INTERACTIVE_TASK_LABELS[task] for task in tasks], fontsize=18)
     axis.invert_yaxis()
-    axis.set_xlabel("Sampled native CPU time (seconds) ↓ Lower is better", fontsize=15)
+    axis.set_xlabel("Sampled native CPU time (seconds) ↓ Lower is better", fontsize=16)
     style_axes(axis)
     lane = "warm session" if warm else "cold start"
-    fig.suptitle(f"Native CPU, {lane} ↓ Lower is better", fontsize=28, x=0.06, ha="left", y=0.99, fontweight="bold")
+    fig.suptitle(f"Native CPU, {lane} ↓ Lower is better", fontsize=30, x=0.06, ha="left", y=0.99, fontweight="bold")
     window = (
         "Per-task CPU delta after warmup. Native services and browsers included."
         if warm
@@ -84,9 +84,9 @@ def render(source: Path, output: Path, *, warm: bool) -> None:
         + window
         + "\nSampled CPU is a lower bound. Worker, controller, and fixture CPU are excluded. Unknown values remain n/a."
     )
-    fig.text(0.06, 0.945, caption, fontsize=14, color="#6b7280", ha="left", va="top")
-    figure_legend(fig, legend_styles, layout, y=0.78)
-    fig.subplots_adjust(left=0.155, right=0.985, top=0.68, bottom=0.09)
+    fig.text(0.06, 0.945, caption, fontsize=15, color="#6b7280", ha="left", va="top")
+    figure_legend(fig, legend_styles, layout, y=0.84)
+    fig.subplots_adjust(left=0.155, right=0.985, top=0.78, bottom=0.08)
     save_figure(fig, output)
     plt.close(fig)
     logging.info("Wrote %s", output)

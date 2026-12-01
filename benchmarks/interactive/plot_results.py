@@ -74,7 +74,7 @@ def main() -> int:
     layout = bar_layout(len(styles))
 
     apply_rc()
-    fig, ax = plt.subplots(figsize=(15, 15.5), dpi=180)
+    fig, ax = plt.subplots(figsize=(15, 20.0), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     ax.set_facecolor("#ffffff")
 
@@ -88,9 +88,9 @@ def main() -> int:
         formatter=format_ms,
     )
     positions = list(range(len(TASKS)))
-    ax.set_yticks(positions, [INTERACTIVE_TASK_LABELS[task] for task in TASKS], fontsize=17)
+    ax.set_yticks(positions, [INTERACTIVE_TASK_LABELS[task] for task in TASKS], fontsize=18)
     ax.invert_yaxis()
-    ax.set_xlabel("Task time, p50 (ms) \u2193 Lower is better", fontsize=15.5)
+    ax.set_xlabel("Task time, p50 (ms) \u2193 Lower is better", fontsize=16.5)
     style_axes(ax)
 
     fig.suptitle(
@@ -99,7 +99,7 @@ def main() -> int:
         y=0.99,
         ha="left",
         va="top",
-        fontsize=28,
+        fontsize=30,
         fontweight="bold",
     )
     note = (
@@ -114,12 +114,12 @@ def main() -> int:
         header_text,
         ha="left",
         va="top",
-        fontsize=14.5,
+        fontsize=15.5,
         color="#6b7280",
         wrap=True,
     )
-    figure_legend(fig, legend_styles, layout, y=0.845)
-    fig.subplots_adjust(left=0.17, right=0.98, top=top_margin(layout, base=0.745), bottom=0.10)
+    figure_legend(fig, legend_styles, layout, y=0.86)
+    fig.subplots_adjust(left=0.17, right=0.98, top=top_margin(layout, base=0.80), bottom=0.085)
     save_figure(fig, args.output)
     plt.close(fig)
     print(args.output)

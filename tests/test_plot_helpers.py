@@ -16,7 +16,7 @@ def test_bar_layout_keeps_seven_arms_inside_one_task_slot():
     assert layout.height < 0.125
     assert layout.legend_columns == 4
     assert layout.legend_rows == 2
-    assert layout.label_size == 12.0
+    assert layout.label_size == 13.0
     ordered = sorted(layout.offsets)
     pitches = [right - left for left, right in itertools.pairwise(ordered)]
     assert all(pitch > layout.height for pitch in pitches)
@@ -29,13 +29,13 @@ def test_bar_layout_scales_for_two_and_five_arms():
     assert two.span == pytest.approx(0.30)
     assert two.legend_columns == 2
     assert two.legend_rows == 1
-    assert two.label_size == 13.0
+    assert two.label_size == 14.0
 
     five = plot.bar_layout(5)
     assert five.span == pytest.approx(0.75)
     assert five.legend_columns == 4
     assert five.legend_rows == 2
-    assert five.label_size == 13.0
+    assert five.label_size == 14.0
 
 
 def test_ranked_styles_orders_the_legend_by_median_result():
