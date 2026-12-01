@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import runpy
-import statistics
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,14 +20,23 @@ def test_generated_docs_data_matches_its_sources():
     data = generated["build_dataset"]()
     assert generated["render"](data) == OUTPUT.read_text(encoding="utf-8")
     lanes = {lane["id"]: lane for lane in data["lanes"]}
-    assert set(lanes) == {"cold", "warm", "scraping"}
+    expected_arms = {
+        "cold": 7,
+        "warm": 7,
+        "scraping": 7,
+        "firecrawl": 3,
+        "firecrawl-batch": 2,
+        "render-policy": 4,
+        "lightpanda": 2,
+    }
+    assert set(lanes) == set(expected_arms)
     for lane in lanes.values():
-        assert len(lane["arms"]) == 7
+        assert len(lane["arms"]) == expected_arms[lane["id"]]
         assert lane["metrics"]
         for metric in lane["metrics"]:
             assert set(metric["rows"]) == {task["id"] for task in lane["tasks"]}
             for task_rows in metric["rows"].values():
-                assert len(task_rows) == 7
+                assert len(task_rows) == expected_arms[lane["id"]]
 
 
 def test_docs_latency_medians_match_the_cold_summary():
@@ -52,5 +60,5 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert 'from "react"' not in component
     page = (ROOT / "docs" / "comparison.mdx").read_text(encoding="utf-8")
     assert 'import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"' in page
-    assert '<BenchmarkExplorer defaultLane="cold" />' in page
-    assert '<BenchmarkExplorer defaultLane="scraping" />' in page
+    assert 'defaultLane="cold"' in page
+    assert 'defaultLane="scraping"' in page

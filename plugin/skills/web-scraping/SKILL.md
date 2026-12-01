@@ -2,10 +2,23 @@
 name: web-scraping
 description: |
   Extract structured data from websites, scrape page content, and collect information across multiple pages.
-  Runs through keyless `openbrowser-ai scrape` and `-c`, or local MCP code tools. No separate API key is required.
+  Routes through keyless local MCP `scrape_web`, `create_context`, and `execute_code` tools plus `openbrowser-ai scrape` and `-c`. No separate API key is required.
   Trigger when the user asks to: extract data from a website, scrape a page, collect information from URLs,
   pull content from web pages, gather data across multiple pages, or download page content.
-allowed-tools: Bash(openbrowser-ai:*) Bash(curl:*) Bash(uv:*) Bash(irm:*) Read Write
+allowed-tools:
+  - Bash(openbrowser-ai:*)
+  - Bash(curl:*)
+  - Bash(uv:*)
+  - Bash(irm:*)
+  - Read
+  - Write
+  - mcp__plugin_openbrowser_openbrowser__create_context
+  - mcp__plugin_openbrowser_openbrowser__execute_code
+  - mcp__plugin_openbrowser_openbrowser__get_status
+  - mcp__plugin_openbrowser_openbrowser__reset_browser
+  - mcp__plugin_openbrowser_openbrowser__close_context
+  - mcp__plugin_openbrowser_openbrowser__web_search
+  - mcp__plugin_openbrowser_openbrowser__scrape_web
 ---
 
 # Web Scraping
@@ -30,11 +43,13 @@ allowed-tools: Bash(openbrowser-ai:*) Bash(curl:*) Bash(uv:*) Bash(irm:*) Read W
 
 Extract structured data from websites using Python code execution with browser automation functions. Handles JavaScript-rendered content, pagination, and multi-page scraping.
 
-All code runs via `openbrowser-ai -c`. The daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
+The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
 `openbrowser-ai -c` needs no separate OpenAI, OpenBrowser, or MCP API key.
 
 The CLI daemon persists cookies and login state in the Chrome user-data directory at `~/.config/openbrowser/profiles/daemon`, so authenticated sessions can be reused across later runs. No `storage_state.json` file is written unless you configure one explicitly.
+
+**Best route.** Use MCP `scrape_web` or `openbrowser-ai scrape URL --no-browser` for static pages. Use `--engine http` when a browser must not start. Batch static URLs with `--jsonl --concurrency 8` or `scrape_pages(..., engine='http', concurrency=8)`. Use `--selector`, `--only-main-content`, `--include-tag`, `--exclude-tag`, and `--max-chars` to return the smallest complete result. Use `map` and `crawl` for site discovery. Use the browser for JavaScript-rendered or cookie-bound pages, with `--render-mode lightweight` or `no-render` when visuals are outside the result. For a multi-step browser scrape, call `create_context` once, pass its `context_id` to every `execute_code` call, and call `close_context` when the task ends. Use `openbrowser-ai -c` for a one-off CLI scrape or when MCP is unavailable, and run `openbrowser-ai warm` once before repeated CLI calls. Both routes need no separate API key. Use `get_status` after a failed or stalled call, and `reset_browser` only when no usable page target remains.
 
 ## 1. Setup
 
@@ -272,13 +287,15 @@ EOF
 - Use `evaluate()` for structured DOM extraction -- it returns Python objects directly.
 - Use Python for post-processing: filtering, sorting, deduplication, format conversion.
 - For large datasets, process pages incrementally to keep memory bounded.
-- Check for rate limiting; add `await wait(2)` between page loads if needed.
+- Check for rate limiting; use bounded concurrency and retry failed URLs after the batch completes. Use `wait_for_selector` when a page renders asynchronously.
 - Use `get_tabs()` to list tabs without a DOM scan. Pass a returned `tab_id` to `switch()` or `close()` when a page opens a new tab.
 - Variables persist between `-c` calls while the daemon is running, so you can build up results across multiple calls.
 
 ## 5. Cleanup
 
 Run this step after the task, whether it succeeded or failed.
+
+**MCP route cleanup.** Call `close_context` with the same `context_id` after the last `execute_code` call. When the result is `close_failed` with `retryable: true`, call `close_context` again. Keep the close result in the task record.
 
 **Do not stop a daemon you did not start.** Check `openbrowser-ai daemon status` before the first browser call. If it already reports a running daemon, reuse it and leave it running at the end. If it reports `daemon_not_running`, this run starts one and must clean it up.
 

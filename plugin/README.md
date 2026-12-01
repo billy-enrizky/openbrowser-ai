@@ -181,13 +181,13 @@ The table reports each interface's median range across the five cold tasks and f
 
 | Interface | Cold median time (ms) | Warm median time (ms) | Cold median RSS (MiB) | Warm median RSS (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| agent-browser CLI | 1389.0 to 2410.2 | 445.5 to 1198.9 | 1272.9 to 1293.8 | 848.2 to 861.1 |
-| browser-use CLI | 826.5 to 2503.5 | 294.6 to 764.4 | 1037.6 to 1277.9 | 962.7 to 1090.5 |
-| Chrome DevTools MCP | 1482.8 to 4226.9 | 785.5 to 3507.1 | 812.9 to 855.9 | 663.8 to 690.1 |
-| OpenBrowser CLI | 462.0 to 836.0 | 78.8 to 366.2 | 498.9 to 512.2 | 480.7 to 488.6 |
-| OpenBrowser MCP | 439.3 to 828.1 | 57.7 to 327.4 | 484.3 to 513.2 | 482.7 to 489.7 |
-| Playwright CLI | 1525.2 to 2989.6 | 402.0 to 669.7 | 878.0 to 920.4 | 792.1 to 826.5 |
+| OpenBrowser MCP | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">439.3 to 828.1</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">57.7 to 327.4</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">484.3 to 513.2</strong> | 482.7 to 489.7 |
+| OpenBrowser CLI | 462.0 to 836.0 | 78.8 to 366.2 | 498.9 to 512.2 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">480.7 to 488.6</strong> |
 | Playwright MCP | 680.4 to 1081.6 | 164.3 to 387.9 | 771.5 to 806.5 | 692.3 to 710.3 |
+| browser-use CLI | 826.5 to 2503.5 | 294.6 to 764.4 | 1037.6 to 1277.9 | 962.7 to 1090.5 |
+| agent-browser CLI | 1389.0 to 2410.2 | 445.5 to 1198.9 | 1272.9 to 1293.8 | 848.2 to 861.1 |
+| Chrome DevTools MCP | 1482.8 to 4226.9 | 785.5 to 3507.1 | 812.9 to 855.9 | 663.8 to 690.1 |
+| Playwright CLI | 1525.2 to 2989.6 | 402.0 to 669.7 | 878.0 to 920.4 | 792.1 to 826.5 |
 
 Cold RSS is native child-tree RSS with the worker excluded; warm RSS is process-tree RSS including the worker.
 
@@ -280,7 +280,7 @@ Set these in your `.mcp.json`:
 
 ## 8. Skills
 
-The plugin includes 8 built-in skills that provide guided workflows for common browser automation tasks. All skills use the CLI-first approach via `openbrowser-ai -c` for direct code execution. Each skill is triggered automatically when the user's request matches its description.
+The plugin includes 8 built-in skills that provide guided workflows for common browser automation tasks. Each skill chooses the fastest route that preserves correctness. Static search and scraping use MCP `web_search` and `scrape_web`, or CLI `web-search` and `scrape --engine http`. Multi-step browser work uses one MCP `create_context` plus one batched `execute_code`, or `openbrowser-ai warm` plus `-c` when MCP is unavailable. Each skill is triggered automatically when the user's request matches its description.
 
 | Skill | Directory | Description |
 |-------|-----------|-------------|
@@ -293,14 +293,9 @@ The plugin includes 8 built-in skills that provide guided workflows for common b
 | `accessibility-audit` | `skills/accessibility-audit/` | Audit pages for WCAG compliance, heading structure, labels, alt text, ARIA, and landmarks |
 | `file-download` | `skills/file-download/` | Download files (PDFs, CSVs, images) using the browser's authenticated session and read content |
 
-Each skill file (`SKILL.md`) contains YAML frontmatter with trigger conditions and a step-by-step workflow. All skills use `openbrowser-ai -c` via the Bash tool for CLI-first browser automation.
+Each skill file (`SKILL.md`) contains YAML frontmatter with trigger conditions, namespaced MCP tool permissions, and a step-by-step workflow. The skills use CSS selector and visible text helpers before indexed browser-state reads, and they batch related actions into one code call.
 
 ## 9. Testing and Benchmarks
-
-```bash
-# E2E test the MCP server against the published PyPI package
-uv run python benchmarks/e2e_published_test.py
-```
 
 Run the current native harnesses from the package repository:
 

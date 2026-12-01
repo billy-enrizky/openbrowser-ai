@@ -652,7 +652,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 13. Benchmark: Native Local Lanes
 
-Section 13.1 reports the current native local baseline. For a local, no-LLM comparison with pinned runtimes and verified page work, use the [navigation comparison verifier](benchmarks/navigation_compare_README.md). It reports engine, IPC, wait-policy, failure, and cleanup differences. Read it as a navigation-lane result.
+Section 13.1 reports the current native local baseline.
 
 ### 13.1. Native Local Benchmarks
 
@@ -674,23 +674,23 @@ Scraping latency, N=5. Cells show **p50 / p95 milliseconds**, **Lower is better*
 
 | Task | OpenBrowser no-render | OpenBrowser lightweight | OpenBrowser full | Firecrawl Local | Playwright MCP | Playwright CLI | Lightpanda |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `static_article` | <strong style="color:#15803d">0.992 / 1.536</strong> | 1.004 / 1.049 | 1.056 / 2.013 | 1.730 / 2.466 | 14.178 / 17.075 | 204.808 / 220.902 | 199.722 / 281.292 |
-| `pagination` | <strong style="color:#15803d">4.459 / 7.532</strong> | 4.724 / 5.544 | 4.934 / 5.505 | 6.946 / 12.726 | 239.838 / 247.389 | 419.428 / 421.288 | 1254.034 / 1319.111 |
-| `table` | <strong style="color:#15803d">1.591 / 3.337</strong> | 1.719 / 1.805 | 1.658 / 2.749 | 4.186 / 6.626 | 21.462 / 34.128 | 204.683 / 223.858 | 220.934 / 293.673 |
-| `js_list` | 16.942 / 21.265 | 14.672 / 20.933 | <strong style="color:#15803d">12.427 / 16.246</strong> | 543.114 / 546.002 | 30.045 / 40.548 | 231.760 / 250.204 | 244.235 / 269.785 |
-| `asset_heavy` | <strong style="color:#15803d">15.387 / 24.022</strong> | 17.439 / 25.643 | 20.877 / 25.065 | 604.556 / 634.516 | 34.749 / 43.353 | 218.704 / 233.324 | 224.921 / 300.130 |
+| `static_article` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.992 / 1.536</strong> | 1.004 / 1.049 | 1.056 / 2.013 | 1.730 / 2.466 | 14.178 / 17.075 | 204.808 / 220.902 | 199.722 / 281.292 |
+| `pagination` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">4.459 / 7.532</strong> | 4.724 / 5.544 | 4.934 / 5.505 | 6.946 / 12.726 | 239.838 / 247.389 | 419.428 / 421.288 | 1254.034 / 1319.111 |
+| `table` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">1.591 / 3.337</strong> | 1.719 / 1.805 | 1.658 / 2.749 | 4.186 / 6.626 | 21.462 / 34.128 | 204.683 / 223.858 | 220.934 / 293.673 |
+| `js_list` | 16.942 / 21.265 | 14.672 / 20.933 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">12.427 / 16.246</strong> | 543.114 / 546.002 | 30.045 / 40.548 | 231.760 / 250.204 | 244.235 / 269.785 |
+| `asset_heavy` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">15.387 / 24.022</strong> | 17.439 / 25.643 | 20.877 / 25.065 | 604.556 / 634.516 | 34.749 / 43.353 | 218.704 / 233.324 | 224.921 / 300.130 |
 
-Every OpenBrowser render mode has lower p50 and p95 than both Playwright interfaces on all five tasks: 30 of 30 median groups, 30 of 30 p95 groups, and 150 of 150 sample pairs. Against Firecrawl Local, every OpenBrowser mode has a lower p50 on all five tasks; paired wins are 23/25 for full and 25/25 for lightweight and no-render. Against Lightpanda, every mode wins 25/25 pairs. The separate v4 resource lane reports 60 of 60 RSS median and maximum cells and 30 of 30 CPU median cells against the two Playwright interfaces; see [the comparison page](https://docs.openbrowser.me/comparison).
+Every OpenBrowser render mode has lower p50 and p95 than both Playwright interfaces on all five tasks: 30 of 30 median groups, 30 of 30 p95 groups, and 150 of 150 sample pairs. Against Firecrawl Local, every OpenBrowser mode has a lower p50 on all five tasks; paired wins are 23/25 for full and 25/25 for lightweight and no-render. Against Lightpanda, every mode wins 25/25 pairs. The separate resource lane reports 60 of 60 RSS median and maximum cells and 30 of 30 CPU median cells against the two Playwright interfaces; see [the comparison page](https://docs.openbrowser.me/comparison).
 
 Sequential scraping reference cohort, N=10, Firecrawl Local `0.1.1` (p50 ms, **Lower is better** ↓):
 
 | Task | OpenBrowser full | OpenBrowser lightweight | Firecrawl Local |
 | --- | ---: | ---: | ---: |
-| `static_article` | 0.8 | <strong style="color:#15803d">0.7</strong> | 1.2 |
-| `pagination` | <strong style="color:#15803d">2.8</strong> | 2.9 | 4.4 |
-| `table` | <strong style="color:#15803d">1.0</strong> | 1.1 | 2.9 |
-| `js_list` | <strong style="color:#15803d">13.1</strong> | 15.1 | 556.4 |
-| `asset_heavy` | 56.8 | <strong style="color:#15803d">17.1</strong> | 570.7 |
+| `static_article` | 0.8 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.7</strong> | 1.2 |
+| `pagination` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">2.8</strong> | 2.9 | 4.4 |
+| `table` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">1.0</strong> | 1.1 | 2.9 |
+| `js_list` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">13.1</strong> | 15.1 | 556.4 |
+| `asset_heavy` | 56.8 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">17.1</strong> | 570.7 |
 
 OpenBrowser lightweight won 50 of 50 paired samples. The full arm won 49 of 50, with one static sample 0.13 ms slower. The batch surface measured 2.834 ms against Firecrawl Local batch at 13.448 ms, a 4.75x win in 10 of 10 pairs, with no browser started. The separate Lightpanda `1.0.5` no-render reference cohort (N=10) is tabulated in [benchmarks/scraping/README.md](benchmarks/scraping/README.md).
 
@@ -700,7 +700,7 @@ No-browser MCP memory. Peak process-tree RSS (MiB) ↓ **Lower is better**. Each
 
 | Mode | Peak process-tree RSS | Browser processes observed | Correct results |
 | --- | ---: | ---: | ---: |
-| One `scrape_web` call | 46.188 MiB median (45.859 to 51.641, N=5) | 0 | 5 of 5 |
+| One `scrape_web` call | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">46.188 MiB median (45.859 to 51.641, N=5)</strong> | 0 | 5 of 5 |
 | 25 concurrent `scrape_web` calls | 63.188 MiB median (60.781 to 65.250, N=5) | 0 | 25 of 25 in 5 of 5 runs |
 
 [Raw memory data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-n5.json) and [build provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-n5.provenance.json). These values describe one local static fixture and the observed MCP process tree.
@@ -711,10 +711,10 @@ Warm-session readiness uses the native session workflow with OpenBrowser `0.1.61
 
 | Task | OpenBrowser MCP | OpenBrowser CLI | Playwright MCP | agent-browser CLI | Playwright CLI | browser-use CLI | Chrome DevTools MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | <strong style="color:#15803d">57.726 / 72.305</strong> | 78.783 / 107.425 | 387.865 / 420.288 | 546.009 / 557.283 | 621.142 / 653.565 | 599.297 / 645.297 | 3507.105 / 3516.671 |
-| `modal` | <strong style="color:#15803d">195.709 / 195.944</strong> | 219.650 / 230.390 | 318.381 / 340.876 | 1198.918 / 1225.681 | 564.663 / 583.007 | 764.426 / 1311.409 | 2753.674 / 2765.004 |
-| `download` | <strong style="color:#15803d">327.400 / 332.928</strong> | 366.225 / 371.716 | 384.386 / 413.936 | 445.496 / 568.550 | 669.702 / 756.731 | 630.930 / 693.105 | 785.505 / 795.712 |
-| `tabs` | <strong style="color:#15803d">75.821 / 103.978</strong> | 114.419 / 133.880 | 164.300 / 191.659 | 461.262 / 518.612 | 402.005 / 446.572 | 294.632 / 375.579 | 1501.151 / 1507.204 |
+| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">57.726 / 72.305</strong> | 78.783 / 107.425 | 387.865 / 420.288 | 546.009 / 557.283 | 621.142 / 653.565 | 599.297 / 645.297 | 3507.105 / 3516.671 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">195.709 / 195.944</strong> | 219.650 / 230.390 | 318.381 / 340.876 | 1198.918 / 1225.681 | 564.663 / 583.007 | 764.426 / 1311.409 | 2753.674 / 2765.004 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">327.400 / 332.928</strong> | 366.225 / 371.716 | 384.386 / 413.936 | 445.496 / 568.550 | 669.702 / 756.731 | 630.930 / 693.105 | 785.505 / 795.712 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">75.821 / 103.978</strong> | 114.419 / 133.880 | 164.300 / 191.659 | 461.262 / 518.612 | 402.005 / 446.572 | 294.632 / 375.579 | 1501.151 / 1507.204 |
 
 OpenBrowser MCP has the lowest warm p50 and p95 on all four tasks among all seven interfaces. OpenBrowser CLI is second by p50. Across all five other interfaces, both OpenBrowser surfaces win 40 of 40 median groups and 40 of 40 p95 groups, with each surface winning 100 of 100 pairs. The two OpenBrowser interfaces split their head-to-head warm pairs 20 to 0 in favor of MCP. Full methodology and charts are on [the comparison page](https://docs.openbrowser.me/comparison).
 
@@ -724,11 +724,11 @@ Cold interactive, six collected samples per cell with sample 0 discarded and fiv
 
 | Task | OpenBrowser MCP | OpenBrowser CLI | Playwright MCP | browser-use CLI | agent-browser CLI | Playwright CLI | Chrome DevTools MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | <strong style="color:#15803d">439.276 / 482.759</strong> | 461.963 / 476.475 | 921.227 / 939.570 | 1145.772 / 1198.810 | 1495.280 / 1535.425 | 1735.569 / 1764.328 | 4226.875 / 4433.813 |
-| `modal` | <strong style="color:#15803d">595.613 / 680.585</strong> | 621.172 / 651.356 | 856.606 / 881.472 | 1471.825 / 1719.897 | 2092.845 / 2233.295 | 1733.238 / 2003.497 | 3490.874 / 3560.948 |
-| `download` | <strong style="color:#15803d">731.270 / 746.666</strong> | 746.411 / 763.082 | 948.236 / 972.632 | 1151.141 / 1177.669 | 1464.773 / 1517.536 | 1796.297 / 1849.098 | 1482.750 / 1645.263 |
-| `tabs` | <strong style="color:#15803d">465.194 / 480.092</strong> | 470.649 / 480.801 | 680.444 / 717.295 | 826.491 / 837.197 | 1389.007 / 1437.923 | 1525.242 / 1567.904 | 2289.491 / 2463.733 |
-| `auth` | <strong style="color:#15803d">828.071 / 880.687</strong> | 835.972 / 859.337 | 1081.646 / 1148.792 | 2503.483 / 2578.157 | 2410.234 / 2518.528 | 2989.625 / 3244.951 | 3584.669 / 3768.579 |
+| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">439.276 / 482.759</strong> | 461.963 / 476.475 | 921.227 / 939.570 | 1145.772 / 1198.810 | 1495.280 / 1535.425 | 1735.569 / 1764.328 | 4226.875 / 4433.813 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">595.613 / 680.585</strong> | 621.172 / 651.356 | 856.606 / 881.472 | 1471.825 / 1719.897 | 2092.845 / 2233.295 | 1733.238 / 2003.497 | 3490.874 / 3560.948 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">731.270 / 746.666</strong> | 746.411 / 763.082 | 948.236 / 972.632 | 1151.141 / 1177.669 | 1464.773 / 1517.536 | 1796.297 / 1849.098 | 1482.750 / 1645.263 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">465.194 / 480.092</strong> | 470.649 / 480.801 | 680.444 / 717.295 | 826.491 / 837.197 | 1389.007 / 1437.923 | 1525.242 / 1567.904 | 2289.491 / 2463.733 |
+| `auth` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">828.071 / 880.687</strong> | 835.972 / 859.337 | 1081.646 / 1148.792 | 2503.483 / 2578.157 | 2410.234 / 2518.528 | 2989.625 / 3244.951 | 3584.669 / 3768.579 |
 
 Across all five other interfaces, both OpenBrowser surfaces win 50 of 50 cold median groups, 50 of 50 cold p95 groups, and 250 of 250 cold sample pairs (125 of 125 for each surface). OpenBrowser MCP holds the lowest cold p50 on all five tasks, and OpenBrowser CLI is second by p50. Both surfaces stay below every other interface on all cold p95 groups; the table shows the internal p95 split.
 
@@ -833,8 +833,7 @@ openbrowser-ai/
 │   └── tools/                 # Action registry
 ├── benchmarks/                # Interactive and scraping harnesses
 │   ├── interactive/           # Cold, warm, and resource lanes
-│   ├── scraping/              # Firecrawl, Lightpanda, and no-browser lanes
-│   └── e2e_published_test.py  # Published PyPI package E2E test
+│   └── scraping/              # Firecrawl, Lightpanda, and no-browser lanes
 └── tests/                     # Test suite
 ```
 
@@ -846,9 +845,6 @@ pytest tests/
 
 # Run with verbose output
 pytest tests/ -v
-
-# E2E test the MCP server against the published PyPI package
-uv run python benchmarks/e2e_published_test.py
 ```
 
 ### 16.1. Benchmarks

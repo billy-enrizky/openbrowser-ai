@@ -2,10 +2,23 @@
 name: file-download
 description: |
   Download files from websites, save PDFs, and read downloaded content.
-  Runs through keyless `openbrowser-ai -c` or local MCP code tools. No separate API key is required.
+  Routes through keyless local MCP `create_context` and `execute_code` tools plus the `openbrowser-ai -c` CLI. No separate API key is required.
   Trigger when the user asks to: download a file, save a PDF, export a document,
   fetch a file from a URL, grab a report, download and read a PDF, or save page content as a file.
-allowed-tools: Bash(openbrowser-ai:*) Bash(curl:*) Bash(uv:*) Bash(irm:*) Read Write
+allowed-tools:
+  - Bash(openbrowser-ai:*)
+  - Bash(curl:*)
+  - Bash(uv:*)
+  - Bash(irm:*)
+  - Read
+  - Write
+  - mcp__plugin_openbrowser_openbrowser__create_context
+  - mcp__plugin_openbrowser_openbrowser__execute_code
+  - mcp__plugin_openbrowser_openbrowser__get_status
+  - mcp__plugin_openbrowser_openbrowser__reset_browser
+  - mcp__plugin_openbrowser_openbrowser__close_context
+  - mcp__plugin_openbrowser_openbrowser__web_search
+  - mcp__plugin_openbrowser_openbrowser__scrape_web
 ---
 
 # File Download
@@ -33,11 +46,13 @@ Download files from websites using the browser's authenticated session. Handles 
 
 Authenticated downloads need the browser session. OpenBrowser no-browser mode starts no Chrome, Blink, or V8 process, but it does not send browser cookies and cannot run JavaScript, so use `download_file()` for files that depend on a login.
 
-All code runs via `openbrowser-ai -c`. The daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
+The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
 `openbrowser-ai -c` needs no separate OpenAI, OpenBrowser, or MCP API key.
 
 The CLI daemon persists cookies and login state in the Chrome user-data directory at `~/.config/openbrowser/profiles/daemon`, so authenticated sessions can be reused across later runs. No `storage_state.json` file is written unless you configure one explicitly.
+
+**Best route.** Call `download_file` for URL downloads and cookie-bound files. For a click-triggered download, create the `wait_for_download` task before the click in the same `execute_code` call, then await it. Use `download_outcomes()` and `download_failures()` for synchronous history, and `list_downloads()` for the directory listing. Keep one MCP context or CLI daemon through login and download so the browser session and cookies stay attached. For MCP, call `create_context` once, pass its `context_id` to every `execute_code` call, and call `close_context` when the task ends. Use `openbrowser-ai -c` for a one-off CLI download or when MCP is unavailable, and run `openbrowser-ai warm` once before repeated CLI calls. Both routes need no separate API key. Use `get_status` after a failed or stalled call, and `reset_browser` only when no usable page target remains.
 
 ## 1. Setup
 
@@ -248,6 +263,8 @@ EOF
 ## 4. Cleanup
 
 Run this step after the task, whether it succeeded or failed.
+
+**MCP route cleanup.** Call `close_context` with the same `context_id` after the last `execute_code` call. When the result is `close_failed` with `retryable: true`, call `close_context` again. Keep the close result in the task record.
 
 **Do not stop a daemon you did not start.** Check `openbrowser-ai daemon status` before the first browser call. If it already reports a running daemon, reuse it and leave it running at the end. If it reports `daemon_not_running`, this run starts one and must clean it up.
 

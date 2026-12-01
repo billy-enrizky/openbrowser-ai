@@ -7,6 +7,7 @@ export const benchmarkData = {
     {
       "id": "cold",
       "label": "Cold interactive",
+      "subject": "Interfaces",
       "tasks": [
         {
           "id": "wizard",
@@ -122,6 +123,59 @@ export const benchmarkData = {
               "openbrowser-mcp-fast": 828.071042,
               "playwright-cli": 2989.624959,
               "playwright-mcp": 1081.646334
+            }
+          }
+        },
+        {
+          "id": "p95",
+          "label": "Task time p95",
+          "unit": "ms",
+          "kind": "ms",
+          "rows": {
+            "wizard": {
+              "agent-browser": 1535.424791,
+              "browser-use": 1198.810167,
+              "chrome-devtools-mcp": 4433.813125,
+              "openbrowser-fast": 476.475375,
+              "openbrowser-mcp-fast": 482.758792,
+              "playwright-cli": 1764.328125,
+              "playwright-mcp": 939.570293
+            },
+            "modal": {
+              "agent-browser": 2233.294792,
+              "browser-use": 1719.897166,
+              "chrome-devtools-mcp": 3560.947875,
+              "openbrowser-fast": 651.356291,
+              "openbrowser-mcp-fast": 680.585168,
+              "playwright-cli": 2003.497292,
+              "playwright-mcp": 881.472291
+            },
+            "download": {
+              "agent-browser": 1517.536084,
+              "browser-use": 1177.668541,
+              "chrome-devtools-mcp": 1645.262875,
+              "openbrowser-fast": 763.081542,
+              "openbrowser-mcp-fast": 746.665708,
+              "playwright-cli": 1849.098084,
+              "playwright-mcp": 972.631625
+            },
+            "tabs": {
+              "agent-browser": 1437.923166,
+              "browser-use": 837.196959,
+              "chrome-devtools-mcp": 2463.733334,
+              "openbrowser-fast": 480.800749,
+              "openbrowser-mcp-fast": 480.091792,
+              "playwright-cli": 1567.904208,
+              "playwright-mcp": 717.294625
+            },
+            "auth": {
+              "agent-browser": 2518.528001,
+              "browser-use": 2578.15675,
+              "chrome-devtools-mcp": 3768.579332,
+              "openbrowser-fast": 859.336666,
+              "openbrowser-mcp-fast": 880.687041,
+              "playwright-cli": 3244.950667,
+              "playwright-mcp": 1148.792084
             }
           }
         },
@@ -289,6 +343,7 @@ export const benchmarkData = {
     {
       "id": "warm",
       "label": "Warm interactive",
+      "subject": "Interfaces",
       "tasks": [
         {
           "id": "wizard",
@@ -390,6 +445,50 @@ export const benchmarkData = {
               "openbrowser-mcp-fast": 75.820626,
               "playwright-cli": 402.005,
               "playwright-mcp": 164.299833
+            }
+          }
+        },
+        {
+          "id": "p95",
+          "label": "Task time p95",
+          "unit": "ms",
+          "kind": "ms",
+          "rows": {
+            "wizard": {
+              "agent-browser": 557.283416,
+              "browser-use": 645.296833,
+              "chrome-devtools-mcp": 3516.6715,
+              "openbrowser-fast": 107.425291,
+              "openbrowser-mcp-fast": 72.304833,
+              "playwright-cli": 653.565417,
+              "playwright-mcp": 420.287583
+            },
+            "modal": {
+              "agent-browser": 1225.68125,
+              "browser-use": 1311.409167,
+              "chrome-devtools-mcp": 2765.004125,
+              "openbrowser-fast": 230.390458,
+              "openbrowser-mcp-fast": 195.944084,
+              "playwright-cli": 583.007333,
+              "playwright-mcp": 340.876167
+            },
+            "download": {
+              "agent-browser": 568.549791,
+              "browser-use": 693.104917,
+              "chrome-devtools-mcp": 795.712459,
+              "openbrowser-fast": 371.716042,
+              "openbrowser-mcp-fast": 332.927709,
+              "playwright-cli": 756.731166,
+              "playwright-mcp": 413.936375
+            },
+            "tabs": {
+              "agent-browser": 518.612,
+              "browser-use": 375.579125,
+              "chrome-devtools-mcp": 1507.203875,
+              "openbrowser-fast": 133.880125,
+              "openbrowser-mcp-fast": 103.978041,
+              "playwright-cli": 446.571875,
+              "playwright-mcp": 191.659125
             }
           }
         },
@@ -528,8 +627,348 @@ export const benchmarkData = {
       ]
     },
     {
+      "id": "firecrawl",
+      "label": "Firecrawl sequential",
+      "subject": "Interfaces",
+      "note": "N=10 per arm and task, one warmup, interleaved. Firecrawl returns markdown pages; OpenBrowser returns structured rows.",
+      "tasks": [
+        {
+          "id": "static_article",
+          "label": "Static article",
+          "badge": "HTTP / Static"
+        },
+        {
+          "id": "pagination",
+          "label": "Pagination",
+          "badge": "HTTP / Static"
+        },
+        {
+          "id": "table",
+          "label": "Table",
+          "badge": "HTTP / Static"
+        },
+        {
+          "id": "js_list",
+          "label": "JS list",
+          "badge": "Browser / JS"
+        },
+        {
+          "id": "asset_heavy",
+          "label": "Asset heavy",
+          "badge": "Browser / JS"
+        }
+      ],
+      "arms": [
+        {
+          "id": "firecrawl-local",
+          "label": "Firecrawl Local",
+          "color": "#c25b2a"
+        },
+        {
+          "id": "openbrowser-full",
+          "label": "OpenBrowser full",
+          "color": "#0f6270"
+        },
+        {
+          "id": "openbrowser-lightweight",
+          "label": "OpenBrowser lightweight",
+          "color": "#6db3ab"
+        }
+      ],
+      "metrics": [
+        {
+          "id": "latency",
+          "label": "Task time",
+          "unit": "ms",
+          "kind": "ms",
+          "rows": {
+            "static_article": {
+              "firecrawl-local": 1.215,
+              "openbrowser-full": 0.782,
+              "openbrowser-lightweight": 0.718
+            },
+            "pagination": {
+              "firecrawl-local": 4.375,
+              "openbrowser-full": 2.82,
+              "openbrowser-lightweight": 2.931
+            },
+            "table": {
+              "firecrawl-local": 2.859,
+              "openbrowser-full": 1.017,
+              "openbrowser-lightweight": 1.05
+            },
+            "js_list": {
+              "firecrawl-local": 556.356,
+              "openbrowser-full": 13.122,
+              "openbrowser-lightweight": 15.11
+            },
+            "asset_heavy": {
+              "firecrawl-local": 570.71,
+              "openbrowser-full": 56.758,
+              "openbrowser-lightweight": 17.078
+            }
+          }
+        },
+        {
+          "id": "p95",
+          "label": "Task time p95",
+          "unit": "ms",
+          "kind": "ms",
+          "rows": {
+            "static_article": {
+              "firecrawl-local": 1.329,
+              "openbrowser-full": 1.32,
+              "openbrowser-lightweight": 1.269
+            },
+            "pagination": {
+              "firecrawl-local": 4.646,
+              "openbrowser-full": 4.087,
+              "openbrowser-lightweight": 3.686
+            },
+            "table": {
+              "firecrawl-local": 2.954,
+              "openbrowser-full": 1.107,
+              "openbrowser-lightweight": 1.246
+            },
+            "js_list": {
+              "firecrawl-local": 571.594,
+              "openbrowser-full": 33.747,
+              "openbrowser-lightweight": 24.603
+            },
+            "asset_heavy": {
+              "firecrawl-local": 578.892,
+              "openbrowser-full": 82.82,
+              "openbrowser-lightweight": 27.761
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "firecrawl-batch",
+      "label": "Firecrawl batch",
+      "subject": "Implementations",
+      "note": "Five pagination URLs. OpenBrowser uses scrape_pages concurrency 5 with no browser; Firecrawl submits one batch job.",
+      "tasks": [
+        {
+          "id": "batch",
+          "label": "Five-page batch",
+          "badge": "HTTP / Batch"
+        }
+      ],
+      "arms": [
+        {
+          "id": "openbrowser-batch",
+          "label": "OpenBrowser no-browser batch",
+          "color": "#0f6270"
+        },
+        {
+          "id": "firecrawl-batch",
+          "label": "Firecrawl Local batch",
+          "color": "#c25b2a"
+        }
+      ],
+      "metrics": [
+        {
+          "id": "latency",
+          "label": "Task time",
+          "unit": "ms",
+          "kind": "ms",
+          "rows": {
+            "batch": {
+              "openbrowser-batch": 2.833875,
+              "firecrawl-batch": 13.447854
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "render-policy",
+      "label": "Render asset policy",
+      "subject": "Render modes",
+      "note": "One local policy run with two stylesheets, one web font, 20 images, and 20 JavaScript headlines.",
+      "tasks": [
+        {
+          "id": "policy",
+          "label": "Render asset policy",
+          "badge": "Browser / Policy"
+        }
+      ],
+      "arms": [
+        {
+          "id": "full",
+          "label": "Full",
+          "color": "#0f6270"
+        },
+        {
+          "id": "lightweight",
+          "label": "Lightweight",
+          "color": "#6db3ab"
+        },
+        {
+          "id": "no-render",
+          "label": "No-render",
+          "color": "#2f7f8a"
+        },
+        {
+          "id": "text-only",
+          "label": "Text-only",
+          "color": "#8871b4"
+        }
+      ],
+      "metrics": [
+        {
+          "id": "requests",
+          "label": "Requests",
+          "unit": "requests",
+          "kind": "count",
+          "rows": {
+            "policy": {
+              "full": 25,
+              "lightweight": 4,
+              "no-render": 2,
+              "text-only": 2
+            }
+          }
+        },
+        {
+          "id": "bytes",
+          "label": "Bytes",
+          "unit": "bytes",
+          "kind": "count",
+          "rows": {
+            "policy": {
+              "full": 2908,
+              "lightweight": 1336,
+              "no-render": 1174,
+              "text-only": 1174
+            }
+          }
+        },
+        {
+          "id": "latency",
+          "label": "Task time",
+          "unit": "ms",
+          "kind": "ms",
+          "rows": {
+            "policy": {
+              "full": 44.6,
+              "lightweight": 44.6,
+              "no-render": 31.3,
+              "text-only": 31.6
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "lightpanda",
+      "label": "Lightpanda no-render",
+      "subject": "Interfaces",
+      "note": "N=10 per arm and task, one warmup, interleaved. Lightpanda starts one process per sample.",
+      "tasks": [
+        {
+          "id": "static_article",
+          "label": "Static article",
+          "badge": "HTTP / Static"
+        },
+        {
+          "id": "pagination",
+          "label": "Pagination",
+          "badge": "HTTP / Static"
+        },
+        {
+          "id": "table",
+          "label": "Table",
+          "badge": "HTTP / Static"
+        },
+        {
+          "id": "js_list",
+          "label": "JS list",
+          "badge": "Browser / JS"
+        },
+        {
+          "id": "asset_heavy",
+          "label": "Asset heavy",
+          "badge": "Browser / JS"
+        }
+      ],
+      "arms": [
+        {
+          "id": "openbrowser-no-render",
+          "label": "OpenBrowser no-render",
+          "color": "#2f7f8a"
+        },
+        {
+          "id": "lightpanda",
+          "label": "Lightpanda",
+          "color": "#8871b4"
+        }
+      ],
+      "metrics": [
+        {
+          "id": "latency",
+          "label": "Task time",
+          "unit": "ms",
+          "kind": "ms",
+          "rows": {
+            "static_article": {
+              "openbrowser-no-render": 1.865,
+              "lightpanda": 236.696
+            },
+            "pagination": {
+              "openbrowser-no-render": 4.852,
+              "lightpanda": 1160.348
+            },
+            "table": {
+              "openbrowser-no-render": 3.274,
+              "lightpanda": 228.472
+            },
+            "js_list": {
+              "openbrowser-no-render": 14.505,
+              "lightpanda": 209.861
+            },
+            "asset_heavy": {
+              "openbrowser-no-render": 16.072,
+              "lightpanda": 219.486
+            }
+          }
+        },
+        {
+          "id": "p95",
+          "label": "Task time p95",
+          "unit": "ms",
+          "kind": "ms",
+          "rows": {
+            "static_article": {
+              "openbrowser-no-render": 3.819,
+              "lightpanda": 350.162
+            },
+            "pagination": {
+              "openbrowser-no-render": 8.157,
+              "lightpanda": 1813.274
+            },
+            "table": {
+              "openbrowser-no-render": 4.368,
+              "lightpanda": 276.831
+            },
+            "js_list": {
+              "openbrowser-no-render": 24.338,
+              "lightpanda": 260.712
+            },
+            "asset_heavy": {
+              "openbrowser-no-render": 25.182,
+              "lightpanda": 284.017
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": "scraping",
       "label": "Scraping",
+      "subject": "Interfaces",
       "tasks": [
         {
           "id": "static_article",
@@ -646,6 +1085,59 @@ export const benchmarkData = {
               "openbrowser-no-render": 15.387,
               "playwright-cli": 218.704,
               "playwright-mcp": 34.749
+            }
+          }
+        },
+        {
+          "id": "p95",
+          "label": "Task time p95",
+          "unit": "ms",
+          "kind": "ms",
+          "rows": {
+            "static_article": {
+              "firecrawl-local": 2.466,
+              "lightpanda": 281.292,
+              "openbrowser-full": 2.013,
+              "openbrowser-lightweight": 1.049,
+              "openbrowser-no-render": 1.536,
+              "playwright-cli": 220.902,
+              "playwright-mcp": 17.075
+            },
+            "pagination": {
+              "firecrawl-local": 12.726,
+              "lightpanda": 1319.111,
+              "openbrowser-full": 5.505,
+              "openbrowser-lightweight": 5.544,
+              "openbrowser-no-render": 7.532,
+              "playwright-cli": 421.288,
+              "playwright-mcp": 247.389
+            },
+            "table": {
+              "firecrawl-local": 6.626,
+              "lightpanda": 293.673,
+              "openbrowser-full": 2.749,
+              "openbrowser-lightweight": 1.805,
+              "openbrowser-no-render": 3.337,
+              "playwright-cli": 223.858,
+              "playwright-mcp": 34.128
+            },
+            "js_list": {
+              "firecrawl-local": 546.002,
+              "lightpanda": 269.785,
+              "openbrowser-full": 16.246,
+              "openbrowser-lightweight": 20.933,
+              "openbrowser-no-render": 21.265,
+              "playwright-cli": 250.204,
+              "playwright-mcp": 40.548
+            },
+            "asset_heavy": {
+              "firecrawl-local": 634.516,
+              "lightpanda": 300.13,
+              "openbrowser-full": 25.065,
+              "openbrowser-lightweight": 25.643,
+              "openbrowser-no-render": 24.022,
+              "playwright-cli": 233.324,
+              "playwright-mcp": 43.353
             }
           }
         },
