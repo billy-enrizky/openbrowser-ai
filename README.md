@@ -168,7 +168,7 @@ uv tool install openbrowser-ai
 
 Run without installing the CLI. `uvx` downloads and caches the package.
 
-The canonical `web-search` command is on the current source branch. PyPI 0.1.60 exposes the same feature as `openbrowser-ai search`. The examples below run the source build directly with `uvx`. To make `openbrowser-ai web-search` available in your shell, run `uv tool install --force "openbrowser-ai @ git+https://github.com/billy-enrizky/openbrowser-ai.git@main"` once.
+OpenBrowser `0.1.61` provides the canonical `web-search` command. The examples below run the published package with `uvx`.
 
 ```bash
 # MCP server mode
@@ -177,10 +177,10 @@ uvx openbrowser-ai --mcp
 # CLI daemon mode
 uvx openbrowser-ai -c "await navigate('https://example.com')"
 
-# Native web search on the current source branch. This command does not start Chromium.
-uvx --from git+https://github.com/billy-enrizky/openbrowser-ai.git@main openbrowser-ai web-search "OpenBrowser MCP docs"
-uvx --from git+https://github.com/billy-enrizky/openbrowser-ai.git@main openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json
-uvx --from git+https://github.com/billy-enrizky/openbrowser-ai.git@main openbrowser-ai web-search "OpenBrowser MCP docs" --urls-only --output web-search-urls.txt
+# Native web search. This command does not start Chromium.
+uvx openbrowser-ai web-search "OpenBrowser MCP docs"
+uvx openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json
+uvx openbrowser-ai web-search "OpenBrowser MCP docs" --urls-only --output web-search-urls.txt
 uvx openbrowser-ai scrape --urls-file web-search-urls.txt --no-browser --output scraped-pages.jsonl --output-format jsonl
 
 # OpenBrowser no-browser mode: no Chrome, Blink, or V8 process

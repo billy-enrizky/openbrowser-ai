@@ -29,6 +29,11 @@ function barPosition(value, best, worst) {
   return 4 + 96 * Math.max(0, Math.min(1, position));
 }
 
+function formatTick(value) {
+  if (value >= 10) return Math.round(value).toString();
+  return value.toFixed(1).replace(/\.0$/, "");
+}
+
 function axisTicks(best, worst) {
   const maximum = worst > best ? worst / best : 1;
   const candidates = [1, 2, 3, 5, 10, 20, 30, 50, 100, 300, 1000, 3000, 10000];
@@ -186,7 +191,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                     const translate = position < 10 ? "translateX(0)" : position > 90 ? "translateX(-100%)" : "translateX(-50%)";
                     return (
                       <span key={tick} className="absolute bottom-0 whitespace-nowrap" style={{ left: `${position}%`, transform: translate }}>
-                        {tick}x
+                        {formatTick(tick)}x
                       </span>
                     );
                   })}
