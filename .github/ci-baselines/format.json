@@ -256,7 +256,6 @@
     "tests/test_mcp_server_deep_coverage.py",
     "tests/test_namespace_transfer.py",
     "tests/test_navigation.py",
-    "tests/test_navigation_benchmark.py",
     "tests/test_navigation_integration.py",
     "tests/test_new_features.py",
     "tests/test_notebook_export.py",

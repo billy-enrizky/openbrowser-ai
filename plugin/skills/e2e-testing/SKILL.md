@@ -10,6 +10,7 @@ allowed-tools:
   - Bash(curl:*)
   - Bash(uv:*)
   - Bash(irm:*)
+  - Bash(sleep:*)
   - Read
   - Write
   - mcp__plugin_openbrowser_openbrowser__create_context
@@ -44,7 +45,7 @@ Simulate real user interactions and verify web application behavior using Python
 
 These tests need a browser because they navigate, click, and inspect rendered state. OpenBrowser no-browser mode starts no Chrome, Blink, or V8 process, but it cannot run JavaScript, take screenshots, or use browser cookies, so it cannot replace the workflow below.
 
-The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
+The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`; place a complete task sequence in one `execute_code` call and reuse its `context_id` for later calls. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
 `openbrowser-ai -c` needs no separate OpenAI, OpenBrowser, or MCP API key.
 
@@ -77,7 +78,7 @@ irm https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.
 ```bash
 openbrowser-ai -c - <<'EOF'
 await navigate("https://staging.example.com")
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 
 assert "example" in state.url.lower(), f"Unexpected URL: {state.url}"
 assert state.title, "Page title is empty"
@@ -109,14 +110,14 @@ EOF
 
 ### 2.3. Step 3 -- Test user interactions (login flow)
 
-For stable role or name locators, resolve and act in one step:
+For visible labels and text, act directly in one step:
 
 ```bash
 openbrowser-ai -c - <<'EOF'
-await fill_element("test@example.com", role="textbox", name="Email")
-await fill_element("test-password", role="textbox", name="Password")
-await click_element(role="button", name="Sign in")
-await wait_for_load()
+await fill_by_label("Email", "test@example.com")
+await fill_by_label("Password", "test-password")
+await click_text("Sign in")
+await wait_for_selector('[data-testid=dashboard], main.dashboard, #dashboard', timeout=5.0)
 logged_in = await evaluate("!!document.querySelector('[data-testid=dashboard], main.dashboard, #dashboard')")
 assert logged_in, "Login did not reach the dashboard"
 EOF
@@ -129,7 +130,7 @@ You can also inspect and use indices directly:
 ```bash
 openbrowser-ai -c - <<'EOF'
 # Get form fields
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 for idx, el in state.dom_state.selector_map.items():
     if el.attributes.get("type") in ("email", "text", "password") or el.tag_name == "button":
         etype = el.attributes.get("type", "")
@@ -143,7 +144,7 @@ await click(index=5)  # Login button
 await wait(2)
 
 # Assert logged in
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 assert "dashboard" in state.url.lower() or "welcome" in state.title.lower(), \
     f"Login may have failed. URL: {state.url}, Title: {state.title}"
 print("Login test passed")
@@ -155,7 +156,7 @@ EOF
 ```bash
 openbrowser-ai -c - <<'EOF'
 # Click settings link
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 for idx, el in state.dom_state.selector_map.items():
     if "settings" in el.get_all_children_text(max_depth=1).lower():
         await click(index=idx)
@@ -170,7 +171,7 @@ assert "/settings" in path, f"Expected /settings path, got {path}"
 # Test back button
 await go_back()
 await wait(1)
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 print(f"After back: {state.url}")
 EOF
 ```
@@ -261,7 +262,7 @@ EOF
 - Pass `timeout=5.0` to `wait_for_selector`, `click_selector`, `click_text`, or `fill_by_label` when a control renders asynchronously.
 - Variables persist between `-c` calls while the daemon is running, so you can accumulate test results across calls.
 - Use `evaluate()` for DOM assertions and visible text. Read `get_browser_state_summary(include_screenshot=False)` once for page metadata and unknown controls, and pass `cached=True` for a repeat read on the same document.
-- Use `send_keys()` for keyboard-only paths. Use `get_tabs()` to inspect open tabs, then pass a `tab_id` to `switch()` or `close()`.
+- Use `send_keys()` for keyboard-only paths. Use `get_tabs()` to inspect open tabs, then pass the returned `target_id` as `switch(tab_id=...)` or `close(tab_id=...)`.
 
 ## 4. Cleanup
 
@@ -279,10 +280,19 @@ openbrowser-ai daemon stop
 
 `daemon stop` only acknowledges the request and returns. Poll `openbrowser-ai daemon status` until it reports `daemon_not_running`, up to about 30 seconds. If the daemon does not exit, run `openbrowser-ai daemon force-stop`, which waits and verifies listener, owner, and browser cleanup.
 
-If the task can fail mid-workflow, guarantee cleanup with a shell trap that stops, polls, and force-stops if needed:
+If the task can fail mid-workflow, run the workflow and cleanup in one shell block. The same shell detects daemon ownership before installing the EXIT trap:
 
 ```bash
+status=$(openbrowser-ai daemon status 2>&1 || true)
+case "$status" in
+  *daemon_not_running*) OPENBROWSER_DAEMON_OWNED=1 ;;
+  *) OPENBROWSER_DAEMON_OWNED=0 ;;
+esac
+
 cleanup() {
+  if [ "${OPENBROWSER_DAEMON_OWNED:-0}" != "1" ]; then
+    return 0
+  fi
   openbrowser-ai daemon stop >/dev/null 2>&1 || true
   i=0
   while [ "$i" -lt 30 ]; do
@@ -296,7 +306,7 @@ cleanup() {
   openbrowser-ai daemon force-stop >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-# ... openbrowser-ai -c calls here ...
+# Place every openbrowser-ai -c call for this run in this same shell block.
 ```
 
 Persist results to disk before stopping the daemon. `daemon reset` clears the Python namespace. Call `done()` only to mark the task complete inside the agent loop. Persist results and stop the daemon for cleanup.

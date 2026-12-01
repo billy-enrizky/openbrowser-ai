@@ -68,7 +68,7 @@ openbrowser-ai --version 2>/dev/null || true
 openbrowser-ai web-search --help 2>/dev/null || true
 command -v uv || true
 command -v pipx || true
-python3 --version || python --version
+python3 --version
 ```
 
 Run `openbrowser-ai web-search --help`. A successful command confirms the native web-search path. When the command fails, upgrade the CLI.
@@ -116,7 +116,7 @@ Install or repair Chromium:
 openbrowser-ai install
 ```
 
-`openbrowser-ai install` uses `uvx playwright install chromium`. If `uvx` is unavailable, install uv first or run `python -m playwright install chromium` with the interpreter that owns the OpenBrowser install. The MCP command also uses `openbrowser-ai --mcp`, so it does not require uvx at runtime.
+`openbrowser-ai install` uses `uvx playwright install chromium`. If `uvx` is unavailable, install uv first or run `python3 -m playwright install chromium` with the interpreter that owns the OpenBrowser install. The MCP command also uses `openbrowser-ai --mcp`, so it does not require uvx at runtime.
 
 ### 3.1. Native web search
 
@@ -137,7 +137,7 @@ Search snippets are discovery previews. Scrape and read the source page before c
 
 ### 3.2. Fast CLI paths
 
-A warm `openbrowser-ai -c` call uses a standard-library thin client against the daemon. It does not import the full CLI or agent stack. A cold call falls back to the full client and starts the daemon. No extra setup is required.
+A warm `openbrowser-ai -c` call uses a standard-library thin client against the daemon. A clean cold start uses the synchronous startup path to start the daemon and execute the code without importing the full async client in the normal case. The full client handles stale files, lock contention, Windows, and early startup failure. Native wheels use the native launcher for exact `-c CODE`. No extra setup is required.
 
 For static pages, `openbrowser-ai scrape --no-browser` uses OpenBrowser no-browser mode. It uses a light console entry that does not import the browser or configuration stack, starts no Chrome, Blink, or V8 process, and never falls back to a browser. Multi-URL batches use bounded concurrency:
 
@@ -279,7 +279,7 @@ openbrowser-ai scrape https://example.com --engine http --format text
 Then verify a real browser. Use the direct API so verification never attaches to or stops a daemon:
 
 ```bash
-python - <<'PY'
+python3 - <<'PY'
 import asyncio
 from openbrowser import BrowserProfile, BrowserSession
 

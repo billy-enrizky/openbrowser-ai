@@ -253,3 +253,32 @@ def test_browser_skills_close_mcp_contexts_in_cleanup() -> None:
         text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
         assert "**MCP route cleanup.**" in text
         assert "close_context" in text
+
+
+def test_skills_use_screenshotless_browser_state_reads() -> None:
+    for path in sorted(_SKILLS_DIR.glob("*/SKILL.md")):
+        text = path.read_text(encoding="utf-8")
+        assert "browser.get_browser_state_summary()" not in text, path.relative_to(ROOT)
+        assert "wait_for_load()" not in text, path.relative_to(ROOT)
+
+
+def test_cli_skill_cleanup_traps_require_an_owned_daemon() -> None:
+    for name in (
+        "accessibility-audit",
+        "e2e-testing",
+        "file-download",
+        "form-filling",
+        "page-analysis",
+        "web-scraping",
+    ):
+        text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+        assert "OPENBROWSER_DAEMON_OWNED" in text
+        assert "run the workflow and cleanup in one shell block" in text
+        assert 'if [ "${OPENBROWSER_DAEMON_OWNED:-0}" != "1" ]; then' in text
+        assert "Bash(sleep:*)" in text
+
+
+def test_deep_research_permissions_cover_its_shell_commands() -> None:
+    text = (_SKILLS_DIR / "deep-research" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Bash(grep:*)" in text
+    assert "Bash(rm:*)" in text
