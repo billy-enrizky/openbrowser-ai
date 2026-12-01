@@ -49,11 +49,20 @@ def main() -> int:
     ]
     values = [statistics.median(sequential), statistics.median(concurrent)]
     colors = ["#0f6270", "#58a69f"]
+    # Best (lowest memory) first so the inverted axis places it at the top.
+    labels, values, colors = (
+        list(items)
+        for items in zip(
+            *sorted(zip(labels, values, colors, strict=True), key=lambda item: item[1]),
+            strict=True,
+        )
+    )
 
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 12})
     fig, ax = plt.subplots(figsize=(12, 5.6), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     bars = ax.barh(labels, values, color=colors, height=0.45, zorder=3)
+    ax.invert_yaxis()
     for bar, value in zip(bars, values, strict=True):
         ax.text(
             value + 1.5,
