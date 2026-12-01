@@ -16,7 +16,7 @@
     "platform": "macOS-26.6-arm64-arm-64bit",
     "machine": "arm64",
     "python": "3.12.12",
-    "openbrowser": "0.1.59.dev47+gbedbbee6b.d20261125",
+    "openbrowser": "0.1.61",
     "chrome_path": null,
     "chrome_version": "",
     "firecrawl": null,
