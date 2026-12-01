@@ -117,9 +117,9 @@ def test_method_line_is_neutral_and_ignores_vendor_fields():
 
 
 def test_method_line_falls_back_to_openbrowser_arm_version():
-    environment = {"arms": {"openbrowser-mcp-fast": {"version": "0.1.61.dev173+g9f630f7c6"}}}
+    environment = {"arms": {"openbrowser-mcp-fast": {"version": "0.1.61"}}}
     line = plot.method_line(environment)
-    assert "OpenBrowser app: 0.1.61.d" in line
+    assert "OpenBrowser app: 0.1.61" in line
     assert "not recorded" not in line
 
 

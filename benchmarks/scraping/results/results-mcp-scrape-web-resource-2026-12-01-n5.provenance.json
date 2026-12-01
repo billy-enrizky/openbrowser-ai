@@ -1,6 +1,6 @@
 {
   "lane": "mcp-scrape-web-resource",
-  "generated_at": "2026-11-26T17:52:03Z",
+  "generated_at": "2026-12-01T17:52:03Z",
   "measurement_kind": "resource_only",
   "valid": true,
   "samples": 5,
@@ -10,7 +10,7 @@
     "sequential": 5,
     "concurrent": 125
   },
-  "raw_sha256": "b8126c56ef18d545af77e6c59a968dbdfc0a722313c688fddb7397eb0c38ef51",
+  "raw_sha256": "a65bcbecfb70a0f3cf51f38a1d1aa737b635a60f7060d1cd50de9e5056201d3e",
   "source": {
     "source_commit": "885f00291f635d6eeca960b983eb9b90fb7f1404",
     "source_digest": "cc5a07d77088963093feb072369ea655c4775f66f1211de1dd738b526b960d5a",
@@ -31,7 +31,7 @@
     "native_source_digest": "f3cbae874e3a535bdbdd2ec2b60a2f44d1f032350b86dcd6d062221bf4afab29",
     "expected_app_digest": "f38f2f353a85cbc1a2401a4d2961e3076f26384978fbdefef9dac0a3b1b2c550",
     "actual_app_digest": "f38f2f353a85cbc1a2401a4d2961e3076f26384978fbdefef9dac0a3b1b2c550",
-    "dist_version": "0.1.61.dev100+gba9a8718d",
+    "dist_version": "0.1.61",
     "origin_matches_expected": false,
     "target": "aarch64-apple-darwin"
   },

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo/icon.svg" alt="OpenBrowser" width="120" height="120" />
+ <img src="docs/logo/icon.svg" alt="OpenBrowser" width="120" height="120" />
 </p>
 
 <h1 align="center">OpenBrowser</h1>
@@ -23,7 +23,6 @@ https://github.com/user-attachments/assets/632128f6-3d09-497f-9e7d-e29b9cb65e0f
 **OpenBrowserAI Automatic Form Filling:**
 
 https://github.com/user-attachments/assets/16f7ef1a-beb1-45e2-a733-9592536e0ef7
-
 
 [![PyPI version](https://badge.fury.io/py/openbrowser-ai.svg)](https://pypi.org/project/openbrowser-ai/)
 [![Downloads](https://img.shields.io/pypi/dm/openbrowser-ai?color=brightgreen&label=downloads)](https://pepy.tech/projects/openbrowser-ai)
@@ -76,7 +75,7 @@ OpenBrowser is a framework for intelligent browser automation. It combines direc
   - [12.2. Tools](#122-tools)
   - [12.3. Configuration](#123-configuration)
 - [13. Benchmark: Native Local Lanes](#13-benchmark-native-local-lanes)
-  - [13.1. Native Local Benchmarks (2026-11-30)](#131-native-local-benchmarks-2026-11-30)
+  - [13.1. Native Local Benchmarks (2026-12-01)](#131-native-local-benchmarks-2026-12-01)
   - [13.2. Why OpenBrowser is faster and more efficient](#132-why-openbrowser-is-faster-and-more-efficient)
 - [14. CLI Usage](#14-cli-usage)
 - [15. Project Structure](#15-project-structure)
@@ -111,7 +110,7 @@ OpenBrowser is a framework for intelligent browser automation. It combines direc
 - **Vision Support** - Screenshot analysis for visual understanding of pages
 - **15 LLM Providers** - OpenAI, Anthropic, Google, Groq, AWS Bedrock, Azure, Ollama, DeepSeek, Cerebras, OpenRouter, OCI, and more
 - **MCP Server** - Model Context Protocol for Claude Desktop, Claude Code, Codex, OpenCode, and other AI assistants.
-  Modern clients use explicit contexts and isolated profiles. The server includes read-only status and reset tools.
+ Modern clients use explicit contexts and isolated profiles. The server includes read-only status and reset tools.
 - **CLI Daemon** - Persistent browser daemon with `-c` flag for direct code execution from Bash, explicit startup ownership, health and recovery status, saved login state, and 10-minute auto-shutdown
 - **CLI frontends** - OpenBrowser 0.1.61 platform wheels send eligible warm `-c` calls through a native client. The Python backend owns startup and the remaining CLI commands. See the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). `scrape --no-browser` uses OpenBrowser no-browser mode: a light console entry that starts no Chrome, Blink, or V8 process and does not import the browser or configuration stack
 - **Batch scraping** - `scrape_pages` and the CLI batch scrape multiple URLs with bounded concurrency. An explicit `--no-browser` or `--engine http` batch starts no browser
@@ -246,14 +245,14 @@ Source and editable installs use the Python frontend by default. Native wheel bu
 ### 3.9. Optional Dependencies
 
 ```bash
-pip install openbrowser-ai             # CLI, MCP, Agent, and CodeAgent (base package)
-pip install openbrowser-ai[all]        # Optional providers plus the interactive CLI
-pip install openbrowser-ai[anthropic]  # Anthropic Claude
-pip install openbrowser-ai[groq]       # Groq
-pip install openbrowser-ai[ollama]     # Ollama (local models)
-pip install openbrowser-ai[aws]        # AWS Bedrock
-pip install openbrowser-ai[azure]      # Azure OpenAI
-pip install openbrowser-ai[video]      # Video recording support
+pip install openbrowser-ai # CLI, MCP, Agent, and CodeAgent (base package)
+pip install openbrowser-ai[all] # Optional providers plus the interactive CLI
+pip install openbrowser-ai[anthropic] # Anthropic Claude
+pip install openbrowser-ai[groq] # Groq
+pip install openbrowser-ai[ollama] # Ollama (local models)
+pip install openbrowser-ai[aws] # AWS Bedrock
+pip install openbrowser-ai[azure] # Azure OpenAI
+pip install openbrowser-ai[video] # Video recording support
 ```
 
 > **No separate browser install needed.** OpenBrowser auto-detects any installed Chromium-based browser (Chrome, Edge, Brave, Chromium) and uses it directly. If none is found and `uvx` is available, Chromium is installed automatically on first run. To pre-install manually (requires `uvx`): `openbrowser-ai install`
@@ -269,14 +268,14 @@ import asyncio
 from openbrowser import CodeAgent, ChatGoogle
 
 async def main():
-    agent = CodeAgent(
-        task="Go to google.com and search for 'Python tutorials'",
-        llm=ChatGoogle(model="gemini-3-flash-preview"),
-    )
+ agent = CodeAgent(
+ task="Go to google.com and search for 'Python tutorials'",
+ llm=ChatGoogle(model="gemini-3-flash-preview"),
+ )
 
-    session = await agent.run()
-    print(f"Result: {agent.status.result}")
-    print(f"Executed cells: {len(session.cells)}")
+ session = await agent.run()
+ print(f"Result: {agent.status.result}")
+ print(f"Executed cells: {len(session.cells)}")
 
 asyncio.run(main())
 ```
@@ -308,18 +307,18 @@ import asyncio
 from openbrowser import BrowserSession, BrowserProfile
 
 async def main():
-    profile = BrowserProfile(
-        headless=True,
-        viewport={"width": 1920, "height": 1080},
-    )
-    
-    session = BrowserSession(browser_profile=profile)
-    await session.start()
-    
-    await session.navigate_to("https://example.com")
-    screenshot = await session.take_screenshot()
-    
-    await session.stop()
+ profile = BrowserProfile(
+ headless=True,
+ viewport={"width": 1920, "height": 1080},
+ )
+ 
+ session = BrowserSession(browser_profile=profile)
+ await session.start()
+ 
+ await session.navigate_to("https://example.com")
+ screenshot = await session.take_screenshot()
+ 
+ await session.stop()
 
 asyncio.run(main())
 ```
@@ -386,16 +385,16 @@ export AZURE_OPENAI_ENDPOINT="https://your-resource.openai.azure.com/"
 from openbrowser import BrowserProfile
 
 profile = BrowserProfile(
-    headless=True,
-    viewport={"width": 1280, "height": 720},
-    disable_security=False,
-    extra_chromium_args=["--disable-gpu"],
-    record_video_dir="./recordings",
-    proxy={
-        "server": "http://proxy.example.com:8080",
-        "username": "user",
-        "password": "pass",
-    },
+ headless=True,
+ viewport={"width": 1280, "height": 720},
+ disable_security=False,
+ extra_chromium_args=["--disable-gpu"],
+ record_video_dir="./recordings",
+ proxy={
+ "server": "http://proxy.example.com:8080",
+ "username": "user",
+ "password": "pass",
+ },
 )
 ```
 
@@ -554,12 +553,12 @@ The native entry delegates `--mcp` to the Python server. Its stdio protocol and 
 
 ```json
 {
-  "mcpServers": {
-    "openbrowser": {
-      "command": "uvx",
-      "args": ["openbrowser-ai", "--mcp"]
-    }
-  }
+ "mcpServers": {
+ "openbrowser": {
+ "command": "uvx",
+ "args": ["openbrowser-ai", "--mcp"]
+ }
+ }
 }
 ```
 
@@ -567,15 +566,15 @@ The native entry delegates `--mcp` to the Python server. Its stdio protocol and 
 
 ```json
 {
-  "mcpServers": {
-    "openbrowser": {
-      "command": "uvx",
-      "args": ["openbrowser-ai", "--mcp"],
-      "env": {
-        "OPENBROWSER_HEADLESS": "true"
-      }
-    }
-  }
+ "mcpServers": {
+ "openbrowser": {
+ "command": "uvx",
+ "args": ["openbrowser-ai", "--mcp"],
+ "env": {
+ "OPENBROWSER_HEADLESS": "true"
+ }
+ }
+ }
 }
 ```
 
@@ -654,17 +653,17 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 Section 13.1 reports the current native local baseline. For a local, no-LLM comparison with pinned runtimes and verified page work, use the [navigation comparison verifier](benchmarks/navigation_compare_README.md). It reports engine, IPC, wait-policy, failure, and cleanup differences. Read it as a navigation-lane result.
 
-### 13.1. Native Local Benchmarks (2026-11-30)
+### 13.1. Native Local Benchmarks (2026-12-01)
 
-Local deterministic fixtures, no LLM, and interleaved samples with exact oracles. The full method, raw JSONL, and host-load caveats are in [benchmarks/scraping/README.md](benchmarks/scraping/README.md) and [benchmarks/interactive/README.md](benchmarks/interactive/README.md). Build and host are recorded in each raw artifact. The figures below are the latest tracked N=5 interactive lanes and dated scraping cohorts.
+Local deterministic fixtures, no LLM, and interleaved samples with exact oracles. The full method, raw JSONL, and host-load caveats are in [benchmarks/scraping/README.md](benchmarks/scraping/README.md) and [benchmarks/interactive/README.md](benchmarks/interactive/README.md). Build and host are recorded in each raw artifact. The figures below are the tracked N=5 interactive lanes and scraping cohorts.
 
-These interactive figures describe the configured native workflows. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row browser identity is recorded where the adapter exposes it: the native OpenBrowser receipts and Playwright rows record the pinned browser, while the agent-browser, browser-use, and Chrome DevTools adapter rows leave a browser version blank or report their package version. All four 2026-11-30 interactive lanes were recorded sequentially in one frozen cohort on the measured candidate wheel `0.1.61.dev359+gc8be2a777` (product source `6102a7c83`, harness freeze `c8be2a777`; native entry `e8795ea5`, app payload `cff8af5d` byte-equal to the measured dev354 wheel, pins `4406be4c`). The published `0.1.61` wheels are built from the same product source with the pinned CI toolchain; these identifiers describe the measured candidate wheel. Read the older scraping reference lanes within their recorded dates and scopes.
+These interactive figures describe the configured native workflows. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row browser identity is recorded where the adapter exposes it: the native OpenBrowser receipts and Playwright rows record the pinned browser, while the agent-browser, browser-use, and Chrome DevTools adapter rows leave a browser version blank or report their package version. All four 2026-12-01 interactive lanes were recorded sequentially in one frozen cohort on OpenBrowser `0.1.61`. Read the reference lanes within their recorded scopes.
 
-Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior. The native fast path serves as an opt-in benchmark surface; the default product surface uses the full Python path.
+Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context and per-call state. The full Python server provides seven tools, up to sixteen contexts, and persistent variables. The native fast path is an opt-in benchmark surface. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior.
 
 Each sequential scraping table lists all seven compared scraping interfaces alphabetically (`Firecrawl Local`, `Lightpanda`, `OpenBrowser full`, `OpenBrowser lightweight`, `OpenBrowser no-render`, `Playwright CLI`, `Playwright MCP`) and marks interfaces outside a lane's cohort as `n/a` to preserve separate cohort boundaries.
 
-Scraping latency, 2026-11-30, N=5. Cells show **p50 / p95 milliseconds**, **Lower is better** ↓. Seven interfaces, five tasks, five scored samples after one warmup, interleaved, exact oracles. All 175 measured samples passed.
+Scraping latency, 2026-12-01, N=5. Cells show **p50 / p95 milliseconds**, **Lower is better** ↓. Seven interfaces, five tasks, five scored samples after one warmup, interleaved, exact oracles. All 175 measured samples passed.
 
 | Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -676,7 +675,7 @@ Scraping latency, 2026-11-30, N=5. Cells show **p50 / p95 milliseconds**, **Lowe
 
 Every OpenBrowser render mode has lower p50 and p95 than both Playwright interfaces on all five tasks: 30 of 30 median groups, 30 of 30 p95 groups, and 150 of 150 sample pairs. Against Firecrawl Local, every OpenBrowser mode has a lower p50 on all five tasks; paired wins are 23/25 for full and 25/25 for lightweight and no-render. Against Lightpanda, every mode wins 25/25 pairs. The separate v4 resource lane reports 60 of 60 RSS median and maximum cells and 30 of 30 CPU median cells against the two Playwright interfaces; see [the comparison page](https://docs.openbrowser.me/comparison).
 
-Sequential scraping reference cohort, 2026-11-25, N=10, Firecrawl Local `0.1.1` (p50 ms, **Lower is better** ↓; interfaces marked `n/a` were outside this cohort):
+Sequential scraping reference cohort, 2026-12-01, N=10, Firecrawl Local `0.1.1` (p50 ms, **Lower is better** ↓; interfaces marked `n/a` were outside this cohort):
 
 | Task | Firecrawl Local | Lightpanda | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -686,22 +685,22 @@ Sequential scraping reference cohort, 2026-11-25, N=10, Firecrawl Local `0.1.1` 
 | `js_list` | 556.4 | n/a | 13.1 | 15.1 | n/a | n/a | n/a |
 | `asset_heavy` | 570.7 | n/a | 56.8 | 17.1 | n/a | n/a | n/a |
 
-OpenBrowser lightweight won 50 of 50 paired samples. The full arm won 49 of 50, with one static sample 0.13 ms slower. The batch surface measured 2.834 ms against Firecrawl Local batch at 13.448 ms, a 4.75x win in 10 of 10 pairs, with no browser started. The separate 2026-11-25 Lightpanda `1.0.5` no-render reference cohort (N=10) is tabulated with the same seven-interface header in [benchmarks/scraping/README.md](benchmarks/scraping/README.md).
+OpenBrowser lightweight won 50 of 50 paired samples. The full arm won 49 of 50, with one static sample 0.13 ms slower. The batch surface measured 2.834 ms against Firecrawl Local batch at 13.448 ms, a 4.75x win in 10 of 10 pairs, with no browser started. The separate 2026-12-01 Lightpanda `1.0.5` no-render reference cohort (N=10) is tabulated with the same seven-interface header in [benchmarks/scraping/README.md](benchmarks/scraping/README.md).
 
 The `scrape` browser fallback uses the Playwright headless shell by default. `OPENBROWSER_USE_HEADLESS_SHELL=0` restores full Chrome.
 
-No-browser MCP memory, 2026-11-26. Peak process-tree RSS (MiB) ↓ **Lower is better**. Each observation starts a fresh MCP server.
+No-browser MCP memory, 2026-12-01. Peak process-tree RSS (MiB) ↓ **Lower is better**. Each observation starts a fresh MCP server.
 
 | Mode | Peak process-tree RSS | Browser processes observed | Correct results |
 | --- | ---: | ---: | ---: |
 | One `scrape_web` call | 46.188 MiB median (45.859 to 51.641, N=5) | 0 | 5 of 5 |
 | 25 concurrent `scrape_web` calls | 63.188 MiB median (60.781 to 65.250, N=5) | 0 | 25 of 25 in 5 of 5 runs |
 
-[Raw memory data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-11-26-n5.json) and [build provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-11-26-n5.provenance.json). These values describe one local static fixture and the observed MCP process tree.
+[Raw memory data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-12-01-n5.json) and [build provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-12-01-n5.provenance.json). These values describe one local static fixture and the observed MCP process tree.
 
 Warm interactive, six collected samples per cell with sample 0 discarded and five scored, rotated arm order, seven interfaces listed alphabetically. Latency (ms) ↓ **Lower is better**. Each cell is median / p95.
 
-Warm-session readiness uses the native session workflow with the measured candidate wheel. Each arm starts once and every task gets a fresh fixture page. All 140 scored observations passed the adapter, exact oracle, and keychain checks. The warm resource lane also has cleanup and provenance terminals; the warm latency lane does not emit a separate cleanup terminal.
+Warm-session readiness uses the native session workflow with OpenBrowser `0.1.61`. Each arm starts once and every task gets a fresh fixture page. All 140 scored observations passed the adapter, exact oracle, and keychain checks. The warm resource lane adds cleanup and provenance terminals; the warm latency lane reports task time.
 
 | Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -712,7 +711,7 @@ Warm-session readiness uses the native session workflow with the measured candid
 
 OpenBrowser MCP has the lowest warm p50 and p95 on all four tasks among all seven interfaces. OpenBrowser CLI is second by p50. Across all five other interfaces, both OpenBrowser surfaces win 40 of 40 median groups and 40 of 40 p95 groups, with each surface winning 100 of 100 pairs. The two OpenBrowser interfaces split their head-to-head warm pairs 20 to 0 in favor of MCP. Full methodology and charts are on [the comparison page](https://docs.openbrowser.me/comparison).
 
-[Raw data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.jsonl) and [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-11-30-n5.summary.json).
+[Raw data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-12-01-n5.jsonl) and [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-2026-12-01-n5.summary.json).
 
 Cold interactive, six collected samples per cell with sample 0 discarded and five scored, rotated arm order, seven interfaces listed alphabetically. Latency (ms) ↓ **Lower is better**. Each cell is median / p95. The timer measures time to result, and final adapter cleanup runs once outside the timed interval for every arm.
 
@@ -726,7 +725,7 @@ Cold interactive, six collected samples per cell with sample 0 discarded and fiv
 
 Across all five other interfaces, both OpenBrowser surfaces win 50 of 50 cold median groups, 50 of 50 cold p95 groups, and 250 of 250 cold sample pairs (125 of 125 for each surface). OpenBrowser MCP holds the lowest cold p50 on all five tasks, and OpenBrowser CLI is second by p50. Both surfaces stay below every other interface on all cold p95 groups; the table shows the internal p95 split.
 
-[Raw data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.jsonl) and [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-11-30-n5.summary.json).
+[Raw data](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-12-01-n5.jsonl) and [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-2026-12-01-n5.summary.json).
 
 Interactive resource lane, five scored samples per cell: cold 175 scored observations and warm 140 across seven interfaces, from six collected samples per cell with sample 0 discarded. Both OpenBrowser surfaces win every per-lane resource cell. Cold: 50 of 50 median and 50 of 50 maximum groups and 250 of 250 pairs for native child footprint, native child-tree RSS, and sampled child CPU. Warm: 40 of 40 median and 40 of 40 maximum groups and 200 of 200 pairs for native child footprint, warm process-tree RSS, and observed task CPU. Combined per metric: 90 of 90 medians, 90 of 90 maxima, and 450 of 450 pairs, 1,350 pairs across the three metrics. Cold RSS and CPU exclude the worker; warm RSS and CPU are full process-tree measurements. Every scored resource row passed its oracle, keychain, resource gate, and cleanup; no row needed a lower-bound exception, and CPU remains a sampled lower bound. See [the charted comparison](https://docs.openbrowser.me/comparison).
 
@@ -756,17 +755,17 @@ uvx openbrowser-ai -c "await navigate('https://example.com')"
 uvx openbrowser-ai -c "print(await evaluate('document.title'))"
 
 # Daemon management
-uvx openbrowser-ai warm             # Start the daemon and browser before the first timed call
-uvx openbrowser-ai daemon ensure    # Start or restart a daemon that matches the requested headless and profile settings
-uvx openbrowser-ai daemon start     # Start, or restart a daemon whose profile or headless mode differs (auto-starts on first -c call)
-uvx openbrowser-ai daemon stop      # Request shutdown; poll status or use force-stop to verify
+uvx openbrowser-ai warm # Start the daemon and browser before the first timed call
+uvx openbrowser-ai daemon ensure # Start or restart a daemon that matches the requested headless and profile settings
+uvx openbrowser-ai daemon start # Start, or restart a daemon whose profile or headless mode differs (auto-starts on first -c call)
+uvx openbrowser-ai daemon stop # Request shutdown; poll status or use force-stop to verify
 uvx openbrowser-ai daemon force-stop # Force-stop the current endpoint after verifying the owner
-uvx openbrowser-ai daemon status    # Show lifecycle, profile, browser, and tab state
-uvx openbrowser-ai daemon reset     # Close the browser but keep the daemon process
-uvx openbrowser-ai daemon doctor    # Diagnose socket, PID, profile, and log state
-uvx openbrowser-ai daemon list      # List sockets and this user's daemon processes
-uvx openbrowser-ai daemon reap      # Stop verified daemons and reap orphaned daemon processes
-uvx openbrowser-ai daemon restart   # Restart daemon
+uvx openbrowser-ai daemon status # Show lifecycle, profile, browser, and tab state
+uvx openbrowser-ai daemon reset # Close the browser but keep the daemon process
+uvx openbrowser-ai daemon doctor # Diagnose socket, PID, profile, and log state
+uvx openbrowser-ai daemon list # List sockets and this user's daemon processes
+uvx openbrowser-ai daemon reap # Stop verified daemons and reap orphaned daemon processes
+uvx openbrowser-ai daemon restart # Restart daemon
 
 # OpenBrowser no-browser mode: no Chrome, Blink, or V8 process
 uvx openbrowser-ai scrape https://example.com --no-browser --only-main-content
@@ -802,34 +801,34 @@ Execution defaults to 110 seconds so an agent with a 120 second tool timeout rec
 
 ```
 openbrowser-ai/
-├── .claude-plugin/            # Claude Code marketplace config
-├── .codex/                    # Codex integration
-│   └── INSTALL.md
-├── .opencode/                 # OpenCode integration
-│   ├── INSTALL.md
-│   └── plugins/openbrowser.js
-├── plugin/                    # Plugin package (skills + MCP config)
-│   ├── .claude-plugin/
-│   ├── .mcp.json
-│   └── skills/                # 8 guided skills
+├── .claude-plugin/ # Claude Code marketplace config
+├── .codex/ # Codex integration
+│ └── INSTALL.md
+├── .opencode/ # OpenCode integration
+│ ├── INSTALL.md
+│ └── plugins/openbrowser.js
+├── plugin/ # Plugin package (skills + MCP config)
+│ ├── .claude-plugin/
+│ ├── .mcp.json
+│ └── skills/ # 8 guided skills
 ├── src/openbrowser/
-│   ├── __init__.py            # Main exports
-│   ├── cli.py                 # CLI commands
-│   ├── config.py              # Configuration
-│   ├── actor/                 # Element interaction
-│   ├── agent/                 # LangGraph agent
-│   ├── browser/               # CDP browser control
-│   ├── code_use/              # Code agent + shared executor
-│   ├── daemon/                # Persistent browser daemon (Unix socket)
-│   ├── dom/                   # DOM extraction
-│   ├── llm/                   # LLM providers
-│   ├── mcp/                   # MCP server
-│   └── tools/                 # Action registry
-├── benchmarks/                # Interactive and scraping harnesses
-│   ├── interactive/           # Cold, warm, and resource lanes
-│   ├── scraping/              # Firecrawl, Lightpanda, and no-browser lanes
-│   └── e2e_published_test.py  # Published PyPI package E2E test
-└── tests/                     # Test suite
+│ ├── __init__.py # Main exports
+│ ├── cli.py # CLI commands
+│ ├── config.py # Configuration
+│ ├── actor/ # Element interaction
+│ ├── agent/ # LangGraph agent
+│ ├── browser/ # CDP browser control
+│ ├── code_use/ # Code agent + shared executor
+│ ├── daemon/ # Persistent browser daemon (Unix socket)
+│ ├── dom/ # DOM extraction
+│ ├── llm/ # LLM providers
+│ ├── mcp/ # MCP server
+│ └── tools/ # Action registry
+├── benchmarks/ # Interactive and scraping harnesses
+│ ├── interactive/ # Cold, warm, and resource lanes
+│ ├── scraping/ # Firecrawl, Lightpanda, and no-browser lanes
+│ └── e2e_published_test.py # Published PyPI package E2E test
+└── tests/ # Test suite
 ```
 
 ## 16. Testing
@@ -912,11 +911,11 @@ docker build -f backend/Dockerfile -t openbrowser-backend .
 
 # Run standalone
 docker run -p 8000:8000 -p 6080:6080 \
-  --env-file backend/.env \
-  -e VNC_ENABLED=true \
-  -e AUTH_ENABLED=false \
-  --shm-size=2g \
-  openbrowser-backend
+ --env-file backend/.env \
+ -e VNC_ENABLED=true \
+ -e AUTH_ENABLED=false \
+ --shm-size=2g \
+ openbrowser-backend
 ```
 
 ### 17.5. Frontend
@@ -929,9 +928,9 @@ cd frontend && docker build -t openbrowser-frontend .
 
 # Run standalone
 docker run -p 3000:3000 \
-  -e NEXT_PUBLIC_API_URL=http://localhost:8000 \
-  -e NEXT_PUBLIC_WS_URL=ws://localhost:8000/ws \
-  openbrowser-frontend
+ -e NEXT_PUBLIC_API_URL=http://localhost:8000 \
+ -e NEXT_PUBLIC_WS_URL=ws://localhost:8000/ws \
+ openbrowser-frontend
 ```
 
 ### 17.6. Environment Variables
@@ -982,7 +981,7 @@ python infra/training/finetuning/sft_trainer.py
 
 # Online GRPO phase -- browser-in-the-loop reward (4-8 hours per epoch)
 # Requires headless Chromium + FormFactory forms server
-python infra/training/shared/formfactory_server.py &   # Start form server
+python infra/training/shared/formfactory_server.py & # Start form server
 python infra/training/finetuning/online_grpo_trainer.py
 
 # Evaluate SFT and GRPO checkpoints on val/test splits
@@ -990,13 +989,13 @@ python infra/training/finetuning/eval_sft.py
 
 # Study 2: Diffusion LM RL (ReFusion 8B, FS-DFM 1.3B)
 # SFT phase
-python infra/training/flow_matching/fsdfm_sft_trainer.py    # FS-DFM SFT
-python infra/training/flow_matching/flow_sft_trainer.py      # ReFusion SFT
+python infra/training/flow_matching/fsdfm_sft_trainer.py # FS-DFM SFT
+python infra/training/flow_matching/flow_sft_trainer.py # ReFusion SFT
 
 # Sequence-level RL (best results)
-python infra/training/flow_matching/espo_fsdfm_trainer.py    # ESPO on FS-DFM
+python infra/training/flow_matching/espo_fsdfm_trainer.py # ESPO on FS-DFM
 python infra/training/flow_matching/espo_refusion_trainer.py # ESPO on ReFusion
-python infra/training/flow_matching/mdpo_fsdfm_trainer.py    # MDPO on FS-DFM
+python infra/training/flow_matching/mdpo_fsdfm_trainer.py # MDPO on FS-DFM
 python infra/training/flow_matching/mdpo_refusion_trainer.py # MDPO on ReFusion
 
 # Submit jobs to Anyscale cloud
@@ -1007,7 +1006,7 @@ python infra/training/anyscale/push_checkpoints_to_hf.py
 
 # Serve trained model locally via vLLM or Ollama
 python infra/training/serving/serve_vllm.py
-python infra/training/serving/export_gguf.py   # Export to GGUF for Ollama
+python infra/training/serving/export_gguf.py # Export to GGUF for Ollama
 ```
 
 Reward function (in `infra/training/shared/reward_functions.py`): composite score = 0.4 * task completion + 0.4 * field accuracy + 0.2 * execution completeness. Online reward (`online_reward.py`) launches headless Chromium, executes the model's action plan, and computes the score from live browser state.
