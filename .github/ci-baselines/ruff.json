@@ -7423,38 +7423,6 @@
       }
     }
   },
-  "tests/test_navigation_benchmark.py": {
-    "B905": {
-      "d6b5f5b9184ad7b0": {
-        "count": 1,
-        "message": "`zip()` without an explicit `strict=` parameter"
-      }
-    },
-    "E501": {
-      "43ee619218584400": {
-        "count": 1,
-        "message": "Line too long (144 > 120)"
-      },
-      "4c340f748fa60c3c": {
-        "count": 1,
-        "message": "Line too long (125 > 120)"
-      },
-      "88efb2b927e9865f": {
-        "count": 1,
-        "message": "Line too long (123 > 120)"
-      },
-      "ef05b552ff38981d": {
-        "count": 1,
-        "message": "Line too long (131 > 120)"
-      }
-    },
-    "I001": {
-      "2ae03c24054492f4": {
-        "count": 1,
-        "message": "Import block is un-sorted or un-formatted"
-      }
-    }
-  },
   "tests/test_navigation_integration.py": {
     "E501": {
       "13dd53ca618d29d3": {

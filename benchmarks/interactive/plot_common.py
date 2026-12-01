@@ -545,7 +545,8 @@ def draw_grouped_bars(
     """Draw one horizontal group per task, best first, and mark every unknown.
 
     Every chart in this suite inverts the y-axis, so the first bar in each task
-    group appears at the top. The legend keeps the canonical alphabetical order.
+    group appears at the top. The caller supplies ranked styles, so the legend follows the
+    same best-first order as the bars.
     """
     positions = list(range(len(tasks)))
     for position in positions[:-1]:

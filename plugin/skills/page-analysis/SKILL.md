@@ -10,6 +10,7 @@ allowed-tools:
   - Bash(curl:*)
   - Bash(uv:*)
   - Bash(irm:*)
+  - Bash(sleep:*)
   - Read
   - Write
   - mcp__plugin_openbrowser_openbrowser__create_context
@@ -45,7 +46,7 @@ Analyze and understand web page content, structure, and interactive elements usi
 
 Some page analysis can start from server-rendered HTML. `openbrowser-ai scrape <url> --no-browser --format text` fetches the page in OpenBrowser no-browser mode and starts no Chrome, Blink, or V8 process, but it cannot run JavaScript, take screenshots, or use browser cookies. The rendered DOM and JavaScript checks below need the browser workflow.
 
-The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
+The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`; place a complete task sequence in one `execute_code` call and reuse its `context_id` for later calls. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
 `openbrowser-ai -c` needs no separate OpenAI, OpenBrowser, or MCP API key.
 
@@ -78,7 +79,7 @@ irm https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.
 ```bash
 openbrowser-ai -c - <<'EOF'
 await navigate("https://example.com")
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 print(f"Title: {state.title}")
 print(f"URL: {state.url}")
 print(f"Interactive elements: {len(state.dom_state.selector_map)}")
@@ -184,7 +185,7 @@ EOF
 
 ```bash
 openbrowser-ai -c - <<'EOF'
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 elements_by_tag = {}
 for idx, el in state.dom_state.selector_map.items():
     tag = el.tag_name
@@ -260,7 +261,7 @@ EOF
 - Code is piped via stdin using heredoc (`-c - <<'EOF'`), so all Python syntax works without shell escaping issues.
 - Start with `evaluate()` for metadata and DOM statistics -- gives a fast structured overview.
 - Read `browser.get_browser_state_summary(include_screenshot=False)` once for interactive element analysis, and pass `cached=True` for a repeat read on the same document.
-- Use `get_tabs()` to list tabs without a DOM scan. Pass a returned `tab_id` to `switch()` or `close()` when you need to inspect another tab.
+- Use `get_tabs()` to list tabs without a DOM scan. Pass the returned `target_id` as `switch(tab_id=...)` or `close(tab_id=...)` when you need to inspect another tab.
 - Use Python regex on extracted text for pattern matching (emails, phones, dates, prices).
 - For long pages, use `await scroll(down=True)` and re-extract to analyze below-fold content.
 - Variables persist between `-c` calls while the daemon is running, so you can build a comprehensive analysis incrementally.
@@ -273,6 +274,16 @@ Run this step after the task, whether it succeeded or failed.
 
 **Do not stop a daemon you did not start.** Check `openbrowser-ai daemon status` before the first browser call. If it already reports a running daemon, reuse it and leave it running at the end. If it reports `daemon_not_running`, this run starts one and must clean it up.
 
+Before the first browser call, record whether this run owns the daemon:
+
+```bash
+status=$(openbrowser-ai daemon status 2>&1 || true)
+case "$status" in
+  *daemon_not_running*) export OPENBROWSER_DAEMON_OWNED=1 ;;
+  *) export OPENBROWSER_DAEMON_OWNED=0 ;;
+esac
+```
+
 For a daemon started by this run:
 
 ```bash
@@ -281,10 +292,13 @@ openbrowser-ai daemon stop
 
 `daemon stop` only acknowledges the request and returns. Poll `openbrowser-ai daemon status` until it reports `daemon_not_running`, up to about 30 seconds. If the daemon does not exit, run `openbrowser-ai daemon force-stop`, which waits and verifies listener, owner, and browser cleanup.
 
-If the task can fail mid-workflow, guarantee cleanup with a shell trap that stops, polls, and force-stops if needed:
+If the task can fail mid-workflow, guarantee cleanup for the daemon this run started:
 
 ```bash
 cleanup() {
+  if [ "${OPENBROWSER_DAEMON_OWNED:-0}" != "1" ]; then
+    return 0
+  fi
   openbrowser-ai daemon stop >/dev/null 2>&1 || true
   i=0
   while [ "$i" -lt 30 ]; do

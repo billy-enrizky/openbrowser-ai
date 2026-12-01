@@ -10,6 +10,7 @@ allowed-tools:
   - Bash(curl:*)
   - Bash(uv:*)
   - Bash(irm:*)
+  - Bash(sleep:*)
   - Read
   - Write
   - mcp__plugin_openbrowser_openbrowser__create_context
@@ -46,7 +47,7 @@ Download files from websites using the browser's authenticated session. Handles 
 
 Authenticated downloads need the browser session. OpenBrowser no-browser mode starts no Chrome, Blink, or V8 process, but it does not send browser cookies and cannot run JavaScript, so use `download_file()` for files that depend on a login.
 
-The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
+The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`; place a complete task sequence in one `execute_code` call and reuse its `context_id` for later calls. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
 `openbrowser-ai -c` needs no separate OpenAI, OpenBrowser, or MCP API key.
 
@@ -81,7 +82,7 @@ openbrowser-ai -c - <<'EOF'
 await navigate("https://example.com/reports")
 
 # Get browser state to find clickable download links
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 for idx, el in state.dom_state.selector_map.items():
     text = el.get_all_children_text(max_depth=1)
     if "download" in text.lower() or "pdf" in text.lower() or "export" in text.lower():
@@ -268,6 +269,16 @@ Run this step after the task, whether it succeeded or failed.
 
 **Do not stop a daemon you did not start.** Check `openbrowser-ai daemon status` before the first browser call. If it already reports a running daemon, reuse it and leave it running at the end. If it reports `daemon_not_running`, this run starts one and must clean it up.
 
+Before the first browser call, record whether this run owns the daemon:
+
+```bash
+status=$(openbrowser-ai daemon status 2>&1 || true)
+case "$status" in
+  *daemon_not_running*) export OPENBROWSER_DAEMON_OWNED=1 ;;
+  *) export OPENBROWSER_DAEMON_OWNED=0 ;;
+esac
+```
+
 For a daemon started by this run:
 
 ```bash
@@ -276,10 +287,13 @@ openbrowser-ai daemon stop
 
 `daemon stop` only acknowledges the request and returns. Poll `openbrowser-ai daemon status` until it reports `daemon_not_running`, up to about 30 seconds. If the daemon does not exit, run `openbrowser-ai daemon force-stop`, which waits and verifies listener, owner, and browser cleanup.
 
-If the task can fail mid-workflow, guarantee cleanup with a shell trap that stops, polls, and force-stops if needed:
+If the task can fail mid-workflow, guarantee cleanup for the daemon this run started:
 
 ```bash
 cleanup() {
+  if [ "${OPENBROWSER_DAEMON_OWNED:-0}" != "1" ]; then
+    return 0
+  fi
   openbrowser-ai daemon stop >/dev/null 2>&1 || true
   i=0
   while [ "$i" -lt 30 ]; do
