@@ -12,7 +12,7 @@ from benchmarks.interactive import plot_common as plot
 
 def test_bar_layout_keeps_seven_arms_inside_one_task_slot():
     layout = plot.bar_layout(7)
-    assert layout.span == pytest.approx(0.82)
+    assert layout.span == pytest.approx(0.88)
     assert layout.height < 0.125
     assert layout.legend_columns == 4
     assert layout.legend_rows == 2
@@ -20,19 +20,19 @@ def test_bar_layout_keeps_seven_arms_inside_one_task_slot():
     ordered = sorted(layout.offsets)
     pitches = [right - left for left, right in itertools.pairwise(ordered)]
     assert all(pitch > layout.height for pitch in pitches)
-    assert all(pitch - layout.height >= 0.04 for pitch in pitches)
+    assert all(pitch - layout.height >= 0.08 for pitch in pitches)
 
 
 def test_bar_layout_scales_for_two_and_five_arms():
     two = plot.bar_layout(2)
-    assert two.height == pytest.approx(0.07975)
-    assert two.span == pytest.approx(0.29)
+    assert two.height == pytest.approx(0.045)
+    assert two.span == pytest.approx(0.30)
     assert two.legend_columns == 2
     assert two.legend_rows == 1
     assert two.label_size == 13.0
 
     five = plot.bar_layout(5)
-    assert five.span == pytest.approx(0.725)
+    assert five.span == pytest.approx(0.75)
     assert five.legend_columns == 4
     assert five.legend_rows == 2
     assert five.label_size == 13.0
