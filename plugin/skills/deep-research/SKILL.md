@@ -2,8 +2,27 @@
 name: deep-research
 description: |
   Use when the user asks for /search, web search, source discovery, research, investigations, evidence gathering, comparisons, literature reviews, briefings, or cited reports.
-  Uses host reasoning and keyless `openbrowser-ai web-search` and `-c` code tools. No separate API key is required. Standalone `-p` is an optional configured-provider route.
-allowed-tools: Bash(openbrowser-ai:*) Bash(curl:*) Bash(uv:*) Bash(uvx:*) Bash(python3:*) Bash(sleep:*) Bash(cat:*) Bash(irm:*) Bash(mkdir:*) Bash(date:*) Read Write
+  Uses host reasoning with keyless local MCP search and code tools (`web_search`, `scrape_web`, `create_context`, `execute_code`) plus the `openbrowser-ai web-search` and `-c` CLI. No separate API key is required. Standalone `-p` is an optional configured-provider route.
+allowed-tools:
+  - Bash(openbrowser-ai:*)
+  - Bash(curl:*)
+  - Bash(uv:*)
+  - Bash(uvx:*)
+  - Bash(python3:*)
+  - Bash(sleep:*)
+  - Bash(cat:*)
+  - Bash(irm:*)
+  - Bash(mkdir:*)
+  - Bash(date:*)
+  - Read
+  - Write
+  - mcp__plugin_openbrowser_openbrowser__create_context
+  - mcp__plugin_openbrowser_openbrowser__execute_code
+  - mcp__plugin_openbrowser_openbrowser__get_status
+  - mcp__plugin_openbrowser_openbrowser__reset_browser
+  - mcp__plugin_openbrowser_openbrowser__close_context
+  - mcp__plugin_openbrowser_openbrowser__web_search
+  - mcp__plugin_openbrowser_openbrowser__scrape_web
 ---
 
 # Deep Research
@@ -76,6 +95,8 @@ irm https://openbrowser.me/install.ps1 | iex
 ```
 
 No separate API key is required. The host assistant does the reasoning. The packaged `openbrowser-ai web-search` and `openbrowser-ai -c` routes execute directly, and local MCP `execute_code` also runs without a separate key. The `-p` prompt mode is a separate optional route that uses the provider configured for the agent. This skill avoids `-p`.
+
+**Best route.** Use MCP `web_search` or `openbrowser-ai web-search --max-results 20 --backend auto` for discovery. Use `scrape_web` or `openbrowser-ai scrape --no-browser` for static source pages, and `map` or `crawl` for documentation sites. For a single browser branch, call `create_context` once, pass its `context_id` to every `execute_code` call, batch the branch into one call, and call `close_context` when the branch ends. For parallel multi-agent research, use the dedicated CLI daemon in this workflow, run `openbrowser-ai warm` once, and give each sub-agent one tab. One daemon and one Chrome process keep memory bounded while each sub-agent keeps its own tab. Use `openbrowser-ai -c` throughout that parallel workflow, and use MCP when a single context fits the branch. Both routes expose the same browser functions and need no separate API key. Read every source page before citing it. Search snippets are discovery previews. Use `get_status` after a failed or stalled call, and `reset_browser` only when no usable page target remains.
 
 Set the headless env var so the daemon starts without a visible browser window. The daemon forces `headless=True` unless `OPENBROWSER_HEADLESS` is explicitly false; a config file alone does not opt into a visible window:
 
@@ -166,16 +187,12 @@ Run this step after Step 0 for `/search`, web search, or source-discovery reques
 
 Set `SEARCH_QUERY` to the user's exact query. Do not install DDGS separately.
 
-Use the canonical `web-search` command when the installed CLI provides it. Fall back to `search` only for releases that predate the canonical name, such as PyPI `0.1.60`. To install the canonical CLI from source, run `uv tool install --force "openbrowser-ai @ git+https://github.com/billy-enrizky/openbrowser-ai.git@main"`. To run it once without changing the installed CLI, use `uvx --from git+https://github.com/billy-enrizky/openbrowser-ai.git@main openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.61` provides the canonical `web-search` command. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 . "<RUN_ENV_FILE>"
 SEARCH_QUERY="<USER_QUERY>"
-if openbrowser-ai web-search --help >/dev/null 2>&1; then
-    OPENBROWSER_WEB_SEARCH=(openbrowser-ai web-search)
-else
-    OPENBROWSER_WEB_SEARCH=(openbrowser-ai search)
-fi
+OPENBROWSER_WEB_SEARCH=(openbrowser-ai web-search)
 SEARCH_RESULTS="$DEEP_RESEARCH_RUN_DIR/web-search-results.json"
 SEARCH_URLS="$DEEP_RESEARCH_RUN_DIR/web-search-urls.txt"
 SCRAPE_JSONL="$DEEP_RESEARCH_RUN_DIR/scraped-pages.jsonl"
@@ -848,6 +865,8 @@ fi
 ## 4. Cleanup
 
 **Mandatory.** Run after every workflow, success or failure.
+
+**MCP route cleanup.** Call `close_context` with the same `context_id` after the last `execute_code` call. When the result is `close_failed` with `retryable: true`, call `close_context` again. Keep the close result in the task record.
 
 If this skill started the daemon (`DEEP_RESEARCH_REUSED=0`), use `daemon force-stop`. It targets the current daemon endpoint (the configured Unix socket on macOS/Linux, the fixed loopback port on Windows) and verifies listener and owner absence before it reports success. Delete the profile and run directory only after that success:
 

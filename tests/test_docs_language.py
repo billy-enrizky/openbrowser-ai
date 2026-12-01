@@ -199,3 +199,57 @@ def test_deep_research_frontmatter_uses_host_reasoning_and_code_tools() -> None:
     assert "code tools" in description
     assert "optional configured-provider" in description
     assert "using the openbrowser-ai agent" not in description
+
+
+_NAMESPACED_MCP_TOOLS = (
+    "create_context",
+    "execute_code",
+    "get_status",
+    "reset_browser",
+    "close_context",
+    "web_search",
+    "scrape_web",
+)
+
+
+def test_openbrowser_skills_allow_namespaced_mcp_tools() -> None:
+    for name in _OPENBROWSER_SKILLS:
+        text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+        for tool in _NAMESPACED_MCP_TOOLS:
+            token = f"mcp__plugin_openbrowser_openbrowser__{tool}"
+            assert token in text, f"{name} must allow {token}"
+
+
+def test_openbrowser_skills_document_the_fast_mcp_and_cli_routes() -> None:
+    for name in _OPENBROWSER_SKILLS:
+        text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+        for token in (
+            "create_context",
+            "execute_code",
+            "close_context",
+            "openbrowser-ai -c",
+            "openbrowser-ai warm",
+        ):
+            assert token in text, f"{name} must document {token}"
+
+
+def test_openbrowser_skills_use_the_current_web_search_command() -> None:
+    for name in _OPENBROWSER_SKILLS:
+        text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+        assert "openbrowser-ai search" not in text
+        assert "0.1.60" not in text
+
+
+def test_browser_skills_close_mcp_contexts_in_cleanup() -> None:
+    for name in (
+        "accessibility-audit",
+        "deep-research",
+        "e2e-testing",
+        "file-download",
+        "form-filling",
+        "page-analysis",
+        "web-scraping",
+    ):
+        text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+        assert "**MCP route cleanup.**" in text
+        assert "close_context" in text

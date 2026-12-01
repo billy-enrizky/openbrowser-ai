@@ -6,7 +6,28 @@ description: |
   Trigger when the user asks to: install OpenBrowser, set up OpenBrowser,
   configure the MCP server, install the CLI, set up browser profiles,
   install the plugin skills, verify a browser, or repair a broken install.
-allowed-tools: Bash(openbrowser-ai:*) Bash(uv:*) Bash(uvx:*) Bash(python3:*) Bash(pip:*) Bash(pipx:*) Bash(npm:*) Bash(npx:*) Bash(claude:*) Bash(curl:*) Bash(irm:*) Read Write Edit
+allowed-tools:
+  - Bash(openbrowser-ai:*)
+  - Bash(uv:*)
+  - Bash(uvx:*)
+  - Bash(python3:*)
+  - Bash(pip:*)
+  - Bash(pipx:*)
+  - Bash(npm:*)
+  - Bash(npx:*)
+  - Bash(claude:*)
+  - Bash(curl:*)
+  - Bash(irm:*)
+  - Read
+  - Write
+  - Edit
+  - mcp__plugin_openbrowser_openbrowser__create_context
+  - mcp__plugin_openbrowser_openbrowser__execute_code
+  - mcp__plugin_openbrowser_openbrowser__get_status
+  - mcp__plugin_openbrowser_openbrowser__reset_browser
+  - mcp__plugin_openbrowser_openbrowser__close_context
+  - mcp__plugin_openbrowser_openbrowser__web_search
+  - mcp__plugin_openbrowser_openbrowser__scrape_web
 ---
 
 # OpenBrowser Setup
@@ -44,16 +65,14 @@ Use this skill once per machine or project. It installs the CLI and browser, con
 
 ```bash
 openbrowser-ai --version 2>/dev/null || true
-openbrowser-ai web-search --help 2>/dev/null || openbrowser-ai search --help 2>/dev/null || true
+openbrowser-ai web-search --help 2>/dev/null || true
 command -v uv || true
 command -v pipx || true
 python3 --version || python --version
 ```
 
-Run `openbrowser-ai web-search --help`. This shows whether the installed CLI has native web search. If the canonical command fails but `openbrowser-ai search --help` succeeds, the installed release predates the canonical name. Use `search` for that install, or install from source to use `web-search`.
-If either command succeeds, skip only the CLI upgrade commands in Step 2.
+Run `openbrowser-ai web-search --help`. A successful command confirms the native web-search path. When the command fails, upgrade the CLI.
 Always run `openbrowser-ai install` to repair Chromium.
-If both commands fail, upgrade the CLI.
 If Python is below 3.12, install a supported Python. Then repeat this step.
 
 ## 3. Step 2 -- Install or upgrade OpenBrowser
@@ -103,7 +122,7 @@ openbrowser-ai install
 
 The base OpenBrowser package includes the DDGS client at `openbrowser.web_search`. Do not install DDGS separately and do not shell out to a `ddgs` CLI. The `web-search` command does not start a browser.
 
-The canonical `web-search` command is on the current source branch. PyPI `0.1.60` exposes the same feature as `openbrowser-ai search`. To install the canonical CLI from source, run `uv tool install --force "openbrowser-ai @ git+https://github.com/billy-enrizky/openbrowser-ai.git@main"`. To run it once without changing the installed CLI, use `uvx --from git+https://github.com/billy-enrizky/openbrowser-ai.git@main openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.61` provides the canonical `web-search` command. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 openbrowser-ai web-search "OpenBrowser MCP docs"
@@ -147,9 +166,11 @@ Local models need no hosted provider key.
 
 MCP and `openbrowser-ai -c` need no separate OpenAI, OpenBrowser, or MCP API key. Do not print the value.
 
+**Best route.** Verify the routes in this order: MCP `web_search` and `scrape_web`, `openbrowser-ai scrape URL --engine http`, `openbrowser-ai warm` with `-c` for interactive CLI work, and `create_context` with `execute_code` for interactive MCP work. Confirm the modern MCP catalog exposes seven tools and uses the lean transport by default. Set `OPENBROWSER_MCP_TRANSPORT=sdk` for a client that requires the SDK transport. Both the CLI and MCP routes need no separate API key. Use `get_status` after a failed or stalled call, and `reset_browser` only when no usable page target remains.
+
 ## 5. Step 4 -- Configure MCP
 
-The installed server command is `openbrowser-ai --mcp`. The zero-install form is `uvx openbrowser-ai --mcp`. The default stdio transport is a lean JSON-RPC loop that answers discovery and `tools/list` before it imports the MCP SDK. Set `OPENBROWSER_MCP_TRANSPORT=sdk` to use the MCP SDK 2.3 escape hatch. Invalid values exit with code 2. Modern `2026-07-28` clients see seven tools: `create_context`, `execute_code`, `get_status`, `reset_browser`, `close_context`, `web_search`, and `scrape_web`. The legacy handshakes `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` see four tools: `execute_code`, `get_status`, `reset_browser`, and `web_search`. Both catalogs include stateless `web_search`. The modern catalog adds stateless `scrape_web`, which fetches one HTTP(S) page in OpenBrowser no-browser mode: it starts no Chrome, Blink, or V8 process and stays on the HTTP path. JavaScript, screenshots, and browser cookies are unavailable on this path. Neither stateless tool needs a `context_id` or starts a browser. Use the handle returned by `create_context` for stateful calls. The current source server also accepts `search_web` as a call alias. The published `0.1.60` package advertises and accepts `search_web`; the current source server uses `web_search`. Update the installed server or run it from source to see `web_search`.
+The installed server command is `openbrowser-ai --mcp`. The zero-install form is `uvx openbrowser-ai --mcp`. The default stdio transport is a lean JSON-RPC loop that answers discovery and `tools/list` before it imports the MCP SDK. Set `OPENBROWSER_MCP_TRANSPORT=sdk` to use the MCP SDK 2.3 escape hatch. Invalid values exit with code 2. Modern `2026-07-28` clients see seven tools: `create_context`, `execute_code`, `get_status`, `reset_browser`, `close_context`, `web_search`, and `scrape_web`. The legacy handshakes `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` see four tools: `execute_code`, `get_status`, `reset_browser`, and `web_search`. Both catalogs include stateless `web_search`. The modern catalog adds stateless `scrape_web`, which fetches one HTTP(S) page in OpenBrowser no-browser mode: it starts no Chrome, Blink, or V8 process and stays on the HTTP path. JavaScript, screenshots, and browser cookies are unavailable on this path. Neither stateless tool needs a `context_id` or starts a browser. Use the handle returned by `create_context` for stateful calls. OpenBrowser `0.1.61` exposes `web_search` in the modern and legacy catalogs. Use `web_search` in new integrations.
 
 Add it to the agent's native MCP configuration.
 

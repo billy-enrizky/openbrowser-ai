@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -120,3 +122,23 @@ def test_numbering_skips_fenced_code_comments(tmp_path):
     text = source.read_text(encoding="utf-8")
     assert "# not a heading" in text
     assert "## 1. Real section" in text
+
+
+def test_link_bearing_headings_slug_from_the_link_text(tmp_path):
+    source = tmp_path / "models.mdx"
+    source.write_text(
+        "---\ntitle: Models\n---\n\n# Models\n\n## 1. Google Gemini [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/gemini.py)\n\nBody.\n",
+        encoding="utf-8",
+    )
+    completed = _run("--write", str(source))
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    text = source.read_text(encoding="utf-8")
+    assert "[1. Google Gemini example](#1-google-gemini-example)" in text
+    assert "](#1-google-gemini-examplehttps" not in text
+
+
+def test_mdx_numbered_headings_use_mintlify_hyphen_slugs():
+    module = runpy.run_path(str(SCRIPT))
+    assert module["slug_mintlify"]("5.7. Discovery: map and crawl") == "5-7-discovery-map-and-crawl"
+    text = (ROOT / "docs" / "comparison.mdx").read_text(encoding="utf-8")
+    assert re.search(r"\(#\d+-\d+-discovery-map-and-crawl\)", text)

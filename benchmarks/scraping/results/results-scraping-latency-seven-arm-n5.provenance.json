@@ -1,7 +1,6 @@
 {
   "schema": "openbrowser-publication-provenance-v1",
   "lane": "scraping-latency",
-  "date": "2026-12-01",
   "product_source_commit": "6102a7c83",
   "harness_freeze_commit": "c8be2a777591adef1220b0e23ff40e293b0d631f",
   "wheel": {
@@ -15,7 +14,7 @@
     "m3": "78e175956ceee961448b3736117e6f0b067580c412adc13f6a08e64b0efd9358"
   },
   "artifact": {
-    "path": "benchmarks/scraping/results/results-scraping-latency-seven-arm-2026-12-01-n5.json",
+    "path": "benchmarks/scraping/results/results-scraping-latency-seven-arm-n5.json",
     "sha256": "7e5002f4890c72e1659f0cba5d7e8ea56da4f19a3ea33d5c46a6c91e78833629"
   },
   "protocol": {
@@ -26,6 +25,6 @@
   "method": "scraping-seven-arm-n5",
   "load_gate_1m": 4.5,
   "release_venv_entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
-  "freeze_equivalence": "benchmarks/interactive/results/results-freeze-equivalence-2026-12-01-n5.json",
+  "freeze_equivalence": "benchmarks/interactive/results/results-freeze-equivalence-n5.json",
   "path_hygiene": "Tool paths in the environment record are symbolic roots; toolchain binaries were not redistributed."
 }
