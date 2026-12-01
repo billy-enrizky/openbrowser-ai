@@ -169,6 +169,13 @@ def test_cli_comparison_route_redirects_to_comparison():
     assert "cli-comparison" not in pages
 
 
+def test_comparison_page_uses_the_interactive_explorer():
+    page = _page("comparison.mdx")
+    assert 'import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"' in page
+    assert '<BenchmarkExplorer defaultLane="cold" />' in page
+    assert '<BenchmarkExplorer defaultLane="scraping" />' in page
+
+
 def test_comparison_page_does_not_claim_a_universal_winner():
     page = _page("comparison.mdx")
     assert "Every result is scoped to the listed tasks and surfaces" in page

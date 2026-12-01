@@ -4,6 +4,8 @@ description: "Benchmark comparison of OpenBrowser against browser automation and
 icon: "scale-balanced"
 ---
 
+import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"
+
 Last updated: December 1, 2026.
 
 Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use CLI `1.0.8`, Chrome DevTools MCP `1.13.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.5`, and Chrome for Testing `159.0.8154.6` (revision 1255).
@@ -43,19 +45,19 @@ Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use
 
 Cold interactive, warm interactive, and resource tables use the seven-interface lanes with OpenBrowser `0.1.61`. These method scopes are separate. Compare cold results with cold results and warm results with warm results. Every lane shares one cohort label.
 
-| Run | Scope | Status |
-| --- | --- | --- |
-| [Cold interactive](#interactive-cold) | Five tasks, seven interfaces, five scored samples, rotated order | Current |
-| [Warm interactive](#interactive-warm) | Four tasks, seven interfaces, five scored samples, rotated order | Current |
-| [Interactive resource lane](#interactive-resources) | Five cold and four warm tasks, seven interfaces, five scored samples, memory and CPU | Current |
-| [Scraping latency](#scraping-latency-current) | Five tasks, seven interfaces, five scored samples, interleaved | Current |
-| [Scraping resource lane](#scraping-resources-current) | Five tasks, seven interfaces, method v4 service trees, memory and CPU | Current |
-| [WebMCP page tools](#webmcp) | Two tasks, four browser surfaces | Capability check |
-| [OpenBrowser no-browser memory](#no-browser-memory) | `scrape_web` RSS for one call and 25 concurrent calls | Reference |
-| [Firecrawl Local sequential scraping](#scraping-latency) | Five tasks, N=10, interleaved | Reference |
-| [Firecrawl Local batch](#firecrawl-batch) | Five-page batch, N=10 | Reference |
-| [Render asset policy](#render-policy) | Requests, bytes, and scrape time by asset policy, N=10 | Reference |
-| [Lightpanda no-render latency](#lightpanda) | Five tasks, N=10, interleaved | Reference |
+| Run | Scope |
+| --- | --- |
+| [Cold interactive](#interactive-cold) | Five tasks, seven interfaces, five scored samples, rotated order |
+| [Warm interactive](#interactive-warm) | Four tasks, seven interfaces, five scored samples, rotated order |
+| [Interactive resource lane](#interactive-resources) | Five cold and four warm tasks, seven interfaces, five scored samples, memory and CPU |
+| [Scraping latency](#scraping-latency-current) | Five tasks, seven interfaces, five scored samples, interleaved |
+| [Scraping resource lane](#scraping-resources-current) | Five tasks, seven interfaces, method v4 service trees, memory and CPU |
+| [WebMCP page tools](#webmcp) | Two tasks, four browser surfaces |
+| [OpenBrowser no-browser memory](#no-browser-memory) | `scrape_web` RSS for one call and 25 concurrent calls |
+| [Firecrawl Local sequential scraping](#scraping-latency) | Five tasks, N=10, interleaved |
+| [Firecrawl Local batch](#firecrawl-batch) | Five-page batch, N=10 |
+| [Render asset policy](#render-policy) | Requests, bytes, and scrape time by asset policy, N=10 |
+| [Lightpanda no-render latency](#lightpanda) | Five tasks, N=10, interleaved |
 
 ## 2. How to read this page
 
@@ -73,7 +75,7 @@ A fixture is a local test page with a deterministic expected result. The native 
 
 For task time and memory, lower is better. Charts and tables that measure them carry a down arrow and the label **Lower is better**. If a chart shows a metric where higher is better, it says **Higher is better** with an up arrow.
 
-Benchmark tables order the interface columns by their median result across the tasks, with the best column on the left. The best value in each task row is bold green. Charts order the bars inside each task group the same way, and each chart legend lists interfaces from best to worst by median result.
+Benchmark tables order the interface columns by their median result across the tasks, with the best column on the left. The best value in each task row is bold green. The interactive explorer orders interfaces by geometric mean, orders each task card best-first, and lets you spotlight one interface across every task.
 
 These interactive figures describe the configured native workflows. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row browser identity is recorded where the adapter exposes it: the native OpenBrowser receipts and Playwright rows record the pinned browser, while the agent-browser, browser-use, and Chrome DevTools adapter rows leave a browser version blank or report their package version. Read the older scraping lanes within their recorded build scopes.
 
@@ -83,19 +85,19 @@ These interactive figures describe the configured native workflows. The harness 
 
 Cold interactive, warm interactive, and resource tables use the seven-interface lanes on OpenBrowser `0.1.61`. These method scopes are separate. Compare cold results with cold results and warm results with warm results. Every lane shares one cohort label. In each table, interface columns are ordered by median result across tasks with the best on the left, and the best value in each task row is bold green.
 
-| Lane | Scope | Status |
-| --- | --- | --- |
-| [Cold interactive](#interactive-cold) | Five tasks, seven interfaces, five scored samples, rotated order | Current |
-| [Warm interactive](#interactive-warm) | Four tasks, seven interfaces, five scored samples, rotated order | Current |
-| [Interactive resource lane](#interactive-resources) | Five cold and four warm tasks, seven interfaces, five scored samples, memory and CPU | Current |
+<BenchmarkExplorer defaultLane="cold" />
+
+| Lane | Scope |
+| --- | --- |
+| [Cold interactive](#interactive-cold) | Five tasks, seven interfaces, five scored samples, rotated order |
+| [Warm interactive](#interactive-warm) | Four tasks, seven interfaces, five scored samples, rotated order |
+| [Interactive resource lane](#interactive-resources) | Five cold and four warm tasks, seven interfaces, five scored samples, memory and CPU |
 
 <a id="interactive-cold"></a>
 
 ### 3.1. Cold interactive
 
 Cold latency is time to result. The timer measures task completion and any in-task restart. Final adapter cleanup runs once after the timed interval for every arm, and the task timer excludes that cleanup.
-
-<img src="/images/native-interactive-cold-p50.png" alt="Cold task p50 latency for agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP across five tasks. Lower is better." />
 
 Task time (ms) **Lower is better**. Each cell is median / p95. N=5, so p95 equals the slowest scored observation.
 
@@ -118,8 +120,6 @@ Raw data: [results-cold-seven-arm-n5.jsonl](https://github.com/billy-enrizky/ope
 ### 3.2. Warm interactive
 
 Warm-session readiness uses the native session workflow with the same OpenBrowser `0.1.61`. Each arm starts once and every task gets a fresh fixture page. Host load was 6.215, 6.139, 5.759 before and 8.247, 7.238, 6.309 after. All 140 scored observations passed the adapter, exact oracle, and keychain checks. The warm resource lane adds cleanup and provenance terminals; the warm latency lane reports task time.
-
-<img src="/images/native-interactive-warm-current-p50.png" alt="Warm-session p50 latency for agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP across four tasks. Lower is better." />
 
 Task time (ms) **Lower is better**. Each cell is median / p95. N=5, so p95 equals the slowest scored observation.
 
@@ -163,14 +163,6 @@ In both lanes OpenBrowser MCP has the lower p50 on every measured task. It keeps
 ### 3.3. Interactive resource lane
 
 Memory and CPU: **Lower is better** ↓.
-
-<img src="/images/native-interactive-resources.png" alt="Two panels of memory in MiB for agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP across five cold tasks. Lower is better." />
-
-<img src="/images/native-interactive-warm-resources.png" alt="Two panels of memory in MiB for the same seven interfaces across four warm tasks. Lower is better." />
-
-<img src="/images/native-interactive-cold-cpu.png" alt="Cold sampled native CPU time in seconds for all seven interfaces across five tasks. Lower is better." />
-
-<img src="/images/native-interactive-warm-cpu.png" alt="Warm sampled native CPU time in seconds for all seven interfaces across four tasks. Lower is better." />
 
 The cold resource lane collects 210 observations, five tasks by seven interfaces by six samples, and scores five samples per cell after discarding sample 0. The warm lane collects 168 and scores 140. Every scored cell in both lanes passed the exact oracle, keychain check, resource gate, and cleanup. The launcher binding and application bytes were unchanged before and after each lane. No row needed a lower-bound exception.
 
@@ -297,11 +289,11 @@ Raw data: [results-mcp-scrape-web-resource-n5.json](https://github.com/billy-enr
 
 ## 5. Configured scraping and local reference lanes
 
-These runs use local fixtures and exact oracles. Each lane records its source, output format, and startup boundary. Each sequential scraping table lists the interfaces measured in that cohort, orders the columns by the best median result, and marks the best value in each task row in green bold.
+These runs use local fixtures and exact oracles. Each lane records its source, output format, and startup boundary. Each sequential scraping table lists the interfaces measured in that cohort, orders the columns by median result across tasks, and marks the best value in each task row in green bold.
 
-<img src="/images/native-scraping-current-p50.png" alt="Configured scraping p50 times for Firecrawl Local, Lightpanda, OpenBrowser full, OpenBrowser lightweight, OpenBrowser no-render, Playwright CLI, and Playwright MCP across five tasks. Lower is better." />
+The explorer below shows all seven configured scraping interfaces: five scored samples after one warmup, interleaved, with exact oracles. The reference lanes remain below with their own method scopes.
 
-The overview chart shows all seven configured scraping interfaces: five scored samples after one warmup, interleaved, with exact oracles. The reference lanes remain below with their own method scopes.
+<BenchmarkExplorer defaultLane="scraping" />
 
 <a id="scraping-latency-current"></a>
 

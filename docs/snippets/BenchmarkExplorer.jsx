@@ -1,0 +1,242 @@
+import { benchmarkData } from "/snippets/benchmark-data.jsx";
+
+const LANES = benchmarkData.lanes;
+
+function formatValue(value, kind) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "n/a";
+  if (kind === "seconds") return value.toFixed(3);
+  if (kind === "mib") return value.toFixed(1);
+  if (value >= 100) return value.toFixed(0);
+  if (value >= 10) return value.toFixed(1);
+  return value.toFixed(2);
+}
+
+function geometricMean(values) {
+  const positive = values.filter((value) => typeof value === "number" && Number.isFinite(value) && value > 0);
+  if (!positive.length) return null;
+  return Math.exp(positive.reduce((total, value) => total + Math.log(value), 0) / positive.length);
+}
+
+function multiplier(value, best) {
+  const ratio = best > 0 ? value / best : 1;
+  return `${ratio < 10 ? ratio.toFixed(1) : ratio.toFixed(0)}x`;
+}
+
+function barPosition(value, best, worst) {
+  if (worst <= best) return 100;
+  const position = Math.log(value / best) / Math.log(worst / best);
+  return 4 + 96 * Math.max(0, Math.min(1, position));
+}
+
+function axisTicks(best, worst) {
+  const maximum = worst > best ? worst / best : 1;
+  const candidates = [1, 3, 10, 30, 100, 300, 1000, 3000, 10000];
+  const ticks = candidates.filter((tick) => tick <= maximum * 1.05);
+  if (ticks.length === 1 && maximum > 1.5) ticks.push(maximum);
+  return ticks;
+}
+
+export function BenchmarkExplorer({ defaultLane = "cold" } = {}) {
+  const [laneId, setLaneId] = useState(defaultLane);
+  const lane = LANES.find((entry) => entry.id === laneId) ?? LANES[0];
+  const [metricId, setMetricId] = useState(lane.metrics[0].id);
+  const metric = lane.metrics.find((entry) => entry.id === metricId) ?? lane.metrics[0];
+  const [pinnedArm, setPinnedArm] = useState(null);
+  const [hoverArm, setHoverArm] = useState(null);
+  const activeArm = hoverArm ?? pinnedArm;
+
+  const rankedArms = useMemo(() => {
+    return lane.arms
+      .map((arm) => ({
+        ...arm,
+        mean: geometricMean(lane.tasks.map((task) => metric.rows[task.id]?.[arm.id])),
+      }))
+      .filter((arm) => arm.mean !== null)
+      .sort((left, right) => left.mean - right.mean);
+  }, [lane, metric]);
+
+  const taskRows = useMemo(() => {
+    return lane.tasks.map((task) => {
+      const rows = lane.arms
+        .map((arm) => ({ arm, value: metric.rows[task.id]?.[arm.id] }))
+        .filter((row) => typeof row.value === "number" && Number.isFinite(row.value))
+        .sort((left, right) => left.value - right.value);
+      return {
+        task,
+        rows,
+        best: rows.length ? rows[0].value : null,
+        worst: rows.length ? rows[rows.length - 1].value : null,
+      };
+    });
+  }, [lane, metric]);
+
+  function chooseLane(nextLane) {
+    setLaneId(nextLane.id);
+    setMetricId(nextLane.metrics[0].id);
+    setPinnedArm(null);
+    setHoverArm(null);
+  }
+
+  function chooseMetric(nextMetric) {
+    setMetricId(nextMetric.id);
+    setPinnedArm(null);
+    setHoverArm(null);
+  }
+
+  function chipHandlers(armId) {
+    return {
+      onClick: () => setPinnedArm(pinnedArm === armId ? null : armId),
+      onMouseEnter: () => setHoverArm(armId),
+      onMouseLeave: () => setHoverArm(null),
+      onFocus: () => setHoverArm(armId),
+      onBlur: () => setHoverArm(null),
+    };
+  }
+
+  return (
+    <div className="not-prose mt-6 mb-8" data-benchmark-explorer data-lane={lane.id} data-metric={metric.id}>
+      <div className="flex flex-wrap items-center gap-3">
+        <div role="tablist" aria-label="Benchmark lane" className="inline-flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800">
+          {LANES.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              role="tab"
+              aria-selected={entry.id === lane.id}
+              onClick={() => chooseLane(entry)}
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                entry.id === lane.id
+                  ? "bg-white text-gray-900 shadow-sm dark:bg-gray-950 dark:text-gray-100"
+                  : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+              }`}
+            >
+              {entry.label}
+            </button>
+          ))}
+        </div>
+        <div role="tablist" aria-label="Benchmark metric" className="inline-flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800">
+          {lane.metrics.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              role="tab"
+              aria-selected={entry.id === metric.id}
+              onClick={() => chooseMetric(entry)}
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                entry.id === metric.id
+                  ? "bg-white text-gray-900 shadow-sm dark:bg-gray-950 dark:text-gray-100"
+                  : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+              }`}
+            >
+              {entry.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <p className="mt-4 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">
+        Interfaces, best to lowest by geometric mean {metric.label.toLowerCase()}. Hover, focus, or click one to spotlight it across tasks.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {rankedArms.map((arm) => (
+          <button
+            key={arm.id}
+            type="button"
+            data-chip={arm.id}
+            aria-pressed={pinnedArm === arm.id}
+            {...chipHandlers(arm.id)}
+            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition-colors ${
+              activeArm === arm.id
+                ? "border-sky-500 bg-sky-50 text-gray-900 dark:bg-sky-950 dark:text-gray-100"
+                : "border-gray-200 text-gray-700 hover:border-gray-300 dark:border-gray-800 dark:text-gray-300"
+            }`}
+          >
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: arm.color }} />
+            <span className="font-medium">{arm.label}</span>
+            <span className="tabular-nums text-gray-500 dark:text-gray-400">
+              {formatValue(arm.mean, metric.kind)} {metric.unit}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-5 space-y-4">
+        {taskRows.map(({ task, rows, best, worst }) => {
+          const ticks = axisTicks(best, worst);
+          return (
+            <section key={task.id} data-task={task.id} className="rounded-xl border border-gray-200 p-4 dark:border-gray-800">
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="text-lg font-semibold text-gray-900 dark:text-gray-100">{task.label}</p>
+                {task.badge ? (
+                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-500 dark:bg-gray-800 dark:text-gray-400">
+                    {task.badge}
+                  </span>
+                ) : null}
+                <span className="ml-auto text-xs text-gray-500 dark:text-gray-400">Lower is better</span>
+              </div>
+              <div className="mt-2 flex items-end gap-3 text-[11px] tabular-nums text-gray-500 dark:text-gray-400" aria-hidden="true">
+                <span className="w-36 shrink-0 sm:w-44" />
+                <span className="relative h-4 min-w-0 flex-1">
+                  {ticks.map((tick) => {
+                    const position = barPosition(tick, 1, worst / best);
+                    const translate = position < 10 ? "translateX(0)" : position > 90 ? "translateX(-100%)" : "translateX(-50%)";
+                    return (
+                      <span key={tick} className="absolute bottom-0 whitespace-nowrap" style={{ left: `${position}%`, transform: translate }}>
+                        {tick}x
+                      </span>
+                    );
+                  })}
+                </span>
+                <span className="w-24 shrink-0" />
+                <span className="w-12 shrink-0" />
+                <span className="w-16 shrink-0" />
+              </div>
+              <div className="mt-1">
+                {rows.map(({ arm, value }) => {
+                  const isBest = value === best;
+                  const dimmed = activeArm !== null && activeArm !== arm.id;
+                  return (
+                    <div
+                      key={arm.id}
+                      data-arm={arm.id}
+                      className={`flex items-center gap-3 py-1 transition-opacity ${dimmed ? "opacity-40" : ""}`}
+                    >
+                      <span className="flex w-36 shrink-0 items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100 sm:w-44">
+                        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: arm.color }} />
+                        <span className="truncate">{arm.label}</span>
+                      </span>
+                      <span className="relative h-5 min-w-0 flex-1 overflow-hidden rounded bg-gray-100 dark:bg-gray-800">
+                        <span
+                          className="block h-full rounded"
+                          style={{ width: `${barPosition(value, best, worst)}%`, backgroundColor: arm.color }}
+                        />
+                      </span>
+                      <span className="w-24 shrink-0 text-right text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100">
+                        {formatValue(value, metric.kind)} {metric.unit}
+                      </span>
+                      <span className="w-12 shrink-0 text-right text-xs tabular-nums text-gray-500 dark:text-gray-400">
+                        {multiplier(value, best)}
+                      </span>
+                      <span className="w-16 shrink-0 text-right">
+                        {isBest ? (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
+                            fastest
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+
+      {lane.note ? <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{lane.note}</p> : null}
+      <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
+        Per-task values are medians of the scored samples. The interface chips summarize the task medians with a geometric mean. Bar length uses a logarithmic scale from the task best, so small and large values stay readable. Every value is exact.
+      </p>
+    </div>
+  );
+}
