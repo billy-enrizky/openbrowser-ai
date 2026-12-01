@@ -13,8 +13,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_INPUT = HERE / "results" / "results-mcp-scrape-web-resource-2026-11-26-n5.json"
-DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-mcp-http-memory-2026-11-26.png"
+DEFAULT_INPUT = HERE / "results" / "results-mcp-scrape-web-resource-2026-12-01-n5.json"
+DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-mcp-http-memory-2026-12-01.png"
 
 
 def main() -> int:

@@ -45,8 +45,8 @@ def test_comparison_page_has_current_sections_only():
     assert _sections(_page("comparison.mdx")) == [
         "1. Benchmark index",
         "2. How to read this page",
-        "3. Current interactive lanes, 2026-11-30",
-        "4. OpenBrowser no-browser memory, 2026-11-26",
+        "3. Current interactive lanes, 2026-12-01",
+        "4. OpenBrowser no-browser memory, 2026-12-01",
         "5. Configured scraping and local reference lanes",
         "6. Why OpenBrowser is faster and more efficient",
         "7. How to choose a surface",
@@ -96,8 +96,8 @@ def test_benchmark_readmes_have_current_sections_only():
     scraping = (ROOT / "benchmarks" / "scraping" / "README.md").read_text()
     assert _sections(interactive) == [
         "1. How to read these numbers",
-        "2. Current results, 2026-11-30, rotated, five scored samples",
-        "3. Interactive resource lane, 2026-11-30",
+        "2. Current results, 2026-12-01, rotated, five scored samples",
+        "3. Interactive resource lane, 2026-12-01",
         "4. Arms",
         "5. Tasks",
         "6. Fair-run procedure",
@@ -111,7 +111,7 @@ def test_benchmark_readmes_have_current_sections_only():
     ]
     assert _sections(scraping) == [
         "1. How to read these numbers",
-        "2. Current results, 2026-11-30, and reference lanes",
+        "2. Current results, 2026-12-01, and reference lanes",
         "3. Arms",
         "4. Tasks",
         "5. Run",
@@ -153,11 +153,11 @@ def test_http_memory_artifact_has_five_complete_observations_per_series():
     import hashlib
     import json
 
-    raw = ROOT / "benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-11-26-n5.json"
+    raw = ROOT / "benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-12-01-n5.json"
     report = json.loads(raw.read_text())
     proof = json.loads(raw.with_suffix(".provenance.json").read_text())
     assert hashlib.sha256(raw.read_bytes()).hexdigest() == proof["raw_sha256"]
-    assert proof["raw_sha256"] == "b8126c56ef18d545af77e6c59a968dbdfc0a722313c688fddb7397eb0c38ef51"
+    assert proof["raw_sha256"] == "a65bcbecfb70a0f3cf51f38a1d1aa737b635a60f7060d1cd50de9e5056201d3e"
     assert report["valid"] is True and report["browser_started"] is False
     assert report["samples"] == report["concurrency_samples"] == 5
     assert report["concurrency"] == 25
@@ -178,7 +178,7 @@ def test_http_memory_values_match_all_public_markdown_copies():
     from decimal import Decimal
     from statistics import median
 
-    path = ROOT / "benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-11-26-n5.json"
+    path = ROOT / "benchmarks/scraping/results/results-mcp-scrape-web-resource-2026-12-01-n5.json"
     report = json.loads(path.read_text())
     for name in ["README.md", "docs/comparison.mdx", "benchmarks/scraping/README.md"]:
         text = (ROOT / name).read_text()

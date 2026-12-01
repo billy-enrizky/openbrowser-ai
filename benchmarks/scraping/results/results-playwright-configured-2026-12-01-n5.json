@@ -19,7 +19,7 @@
     "platform": "macOS-26.6-arm64-arm-64bit",
     "machine": "arm64",
     "python": "3.12.12",
-    "openbrowser": "0.1.61.dev159+g24570cab9",
+    "openbrowser": "0.1.61",
     "chrome_path": "$CHROME_BIN",
     "chrome_version": "Google Chrome for Testing 159.0.8154.6",
     "firecrawl": null,
