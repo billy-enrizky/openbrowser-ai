@@ -31,9 +31,9 @@ Measure OpenBrowser render modes on deterministic local pages. No external netwo
 - Latency is lower is better ↓. Memory is lower is better ↓.
 - Latency is in milliseconds. Memory is process-tree RSS in MiB, divided by 1048576.
 - The `scrape_web` memory lane uses N=5 for both one call and 25 concurrent calls. The Firecrawl Local and Lightpanda latency lanes use N=10 per arm and task.
-- All lanes below are part of the 2026-12-01 benchmark report. Each lane keeps its task scope, artifact links, and host metadata.
+- All lanes use the 2026-12-01 cohort label.
 - No AWS or cloud browser was used.
-- Each lane records host load and background activity in its artifact metadata.
+- The 2026-12-01 scraping latency and resource lanes record host load and background activity. Each earlier reference lane retains its own host metadata.
 - Published Lightpanda and Firecrawl figures provide context and come from other measurement scopes.
 
 ## 2. Current results, 2026-12-01, and reference lanes
@@ -216,8 +216,8 @@ checked before latency counts. A failed run counts as a failure.
 
 ```sh
 uv run --locked python benchmarks/scraping/scrape_compare.py \
- --samples 3 --warmups 1 \
- --output benchmarks/scraping/results-firecrawl-local-n3.json
+  --samples 3 --warmups 1 \
+  --output benchmarks/scraping/results-firecrawl-local-n3.json
 ```
 
 For a longer run, use `--samples 30`. Report p50 and p95 with confidence
@@ -233,8 +233,8 @@ Warmup samples are not included in the JSONL file. The summary JSON remains at
 
 ```sh
 uv run --locked python benchmarks/scraping/batch_compare.py \
- --samples 10 --warmups 1 --concurrency 4 \
- --output /tmp/openbrowser-batch-results.json
+  --samples 10 --warmups 1 --concurrency 4 \
+  --output /tmp/openbrowser-batch-results.json
 ```
 
 The batch harness serves five deterministic pages with 20 rows each. Both
@@ -255,27 +255,27 @@ Recorded paths replace the user home directory with `$HOME`.
 
 ```sh
 cargo install firecrawl-local --version 0.1.1 --locked \
- --root "$HOME/.local/firecrawl-tools"
+  --root "$HOME/.local/firecrawl-tools"
 "$HOME/.local/firecrawl-tools/bin/firecrawl-local" --version
 # firecrawl-local 0.1.1
 
 CHROME="$HOME/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
 
 uv run --locked python benchmarks/scraping/scrape_compare.py \
- --arms openbrowser-full openbrowser-lightweight openbrowser-no-render \
- firecrawl-local firecrawl-local-auto \
- --samples 10 --warmups 2 \
- --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
- --chrome "$CHROME" \
- --output benchmarks/scraping/results-firecrawl-local.json
+  --arms openbrowser-full openbrowser-lightweight openbrowser-no-render \
+    firecrawl-local firecrawl-local-auto \
+  --samples 10 --warmups 2 \
+  --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
+  --chrome "$CHROME" \
+  --output benchmarks/scraping/results-firecrawl-local.json
 
 uv run --locked python benchmarks/scraping/scrape_compare.py \
- --arms openbrowser-full openbrowser-lightweight openbrowser-no-render \
- firecrawl-local firecrawl-local-auto \
- --samples 3 --warmups 1 \
- --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
- --chrome "$CHROME" \
- --output benchmarks/scraping/results-firecrawl-local-n3.json
+  --arms openbrowser-full openbrowser-lightweight openbrowser-no-render \
+    firecrawl-local firecrawl-local-auto \
+  --samples 3 --warmups 1 \
+  --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
+  --chrome "$CHROME" \
+  --output benchmarks/scraping/results-firecrawl-local-n3.json
 ```
 
 The harness starts `firecrawl-local serve` on a free loopback port with
@@ -302,32 +302,32 @@ blocked page.
 ### 7.2. Fairness rules
 
 - One browser binary for both arms. `--chrome` sets
- `BrowserProfile.executable_path` for OpenBrowser and `FIRECRAWL_CHROME_PATH`
- for Firecrawl Local. The recorded run used Google Chrome for Testing
- 159.0.8154.6, the Playwright chromium-1255 build.
+  `BrowserProfile.executable_path` for OpenBrowser and `FIRECRAWL_CHROME_PATH`
+  for Firecrawl Local. The recorded run used Google Chrome for Testing
+  159.0.8154.6, the Playwright chromium-1255 build.
 - Headless only. OpenBrowser launches add `--use-mock-keychain`. Firecrawl
- Local already passes that flag. With those flags, neither launch reads or
- writes the macOS login keychain, and no benchmark step resets or modifies the
- Keychain.
+  Local already passes that flag. With those flags, neither launch reads or
+  writes the macOS login keychain, and no benchmark step resets or modifies the
+  Keychain.
 - Firecrawl Local runs with `FIRECRAWL_CLOUD=off`, `maxAge: 0`, and
- `storeInCache: false`. OpenBrowser arms run with default extensions disabled
- and a fresh in-process fixture.
+  `storeInCache: false`. OpenBrowser arms run with default extensions disabled
+  and a fresh in-process fixture.
 - The fair Firecrawl arm passes `waitFor: 1` for `asset_heavy` only. Without a
- request-level wait, Firecrawl Local's router chose the static fetch for that
- page and returned zero JavaScript-rendered headlines. One millisecond forces
- the local browser and adds no measurable sleep. The `firecrawl-local-auto`
- arm keeps the product default and exists to show that behavior.
+  request-level wait, Firecrawl Local's router chose the static fetch for that
+  page and returned zero JavaScript-rendered headlines. One millisecond forces
+  the local browser and adds no measurable sleep. The `firecrawl-local-auto`
+  arm keeps the product default and exists to show that behavior.
 - Each arm runs its warmups and samples in sequence. The recorded run used 2
- warmups and 10 measured samples per arm and task.
+  warmups and 10 measured samples per arm and task.
 - Firecrawl Local behaves like it launches a browser for each JavaScript
- scrape. Every measured JavaScript run stays near 600 ms after warmup, and the
- `metadata.engine` field reports `local-browser` on every run. OpenBrowser keeps
- one browser per arm. That is a product architecture difference, measured as it
- behaves.
+  scrape. Every measured JavaScript run stays near 600 ms after warmup, and the
+  `metadata.engine` field reports `local-browser` on every run. OpenBrowser keeps
+  one browser per arm. That is a product architecture difference, measured as it
+  behaves.
 - Firecrawl Local skips the `json` format and ignores `actions`. Every Firecrawl
- task therefore returns markdown, while the OpenBrowser arms can return
- structured JSON rows for `js_list`, `pagination`, and `table`. Output bytes are
- the raw bytes each tool returned.
+  task therefore returns markdown, while the OpenBrowser arms can return
+  structured JSON rows for `js_list`, `pagination`, and `table`. Output bytes are
+  the raw bytes each tool returned.
 
 ### 7.3. Correctness oracles
 
@@ -344,28 +344,28 @@ The oracle is exact for every task and runs before latency counts.
 ### 7.4. Limits for this lane
 
 - This is Firecrawl Local 0.1.1. It has no `json` or
- `summary` format, no screenshots without Chrome, no page actions, and
- in-memory crawl jobs. Do not compare these numbers to Cloud latency.
+  `summary` format, no screenshots without Chrome, no page actions, and
+  in-memory crawl jobs. Do not compare these numbers to Cloud latency.
 - `serve` refuses loopback and private targets unless `--allow-private` is set.
- The harness sets it for the fixture only.
+  The harness sets it for the fixture only.
 - Ten samples on a shared host are a smoke-scale result. Sub 10 ms ratios are
- order-of-magnitude values.
+  order-of-magnitude values.
 - Local fixtures do not cover anti-bot behavior, real login providers, or live
- sites.
+  sites.
 - Report the split on each task. Scope every claim to the measured task.
 
 ## 8. Limits
 
 - Local fixtures do not cover anti-bot pages, real login providers, CAPTCHAs,
- or the full diversity of production sites.
+  or the full diversity of production sites.
 - Three samples are a smoke baseline. Use 30 or more before claiming a
- statistically meaningful difference.
+  statistically meaningful difference.
 - The HTTP path strips scripts before extraction. A browser page with a
- trivial script but substantial server text correctly uses the HTTP path.
+  trivial script but substantial server text correctly uses the HTTP path.
 - `no-render` still runs Blink layout internally. It disables screenshots and
- visual-only actions while Blink layout continues. Do not claim Lightpanda-level
- memory or startup.
+  visual-only actions while Blink layout continues. Do not claim Lightpanda-level
+  memory or startup.
 - The 2026-12-01 latency lane does not measure peak RSS or CPU. Use the v4
- resource lane for same-surface memory and CPU and the 2026-12-01 MCP memory
- lane for the no-browser path, and state their process boundaries before
- comparing them.
+  resource lane for same-surface memory and CPU and the 2026-12-01 MCP memory
+  lane for the no-browser path, and state their process boundaries before
+  comparing them.
