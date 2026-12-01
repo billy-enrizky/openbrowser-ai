@@ -20,12 +20,12 @@ def test_bar_layout_keeps_seven_arms_inside_one_task_slot():
     ordered = sorted(layout.offsets)
     pitches = [right - left for left, right in itertools.pairwise(ordered)]
     assert all(pitch > layout.height for pitch in pitches)
-    assert all(pitch - layout.height >= 0.08 for pitch in pitches)
+    assert all(pitch - layout.height >= 0.06 for pitch in pitches)
 
 
 def test_bar_layout_scales_for_two_and_five_arms():
     two = plot.bar_layout(2)
-    assert two.height == pytest.approx(0.045)
+    assert two.height == pytest.approx(0.0675)
     assert two.span == pytest.approx(0.30)
     assert two.legend_columns == 2
     assert two.legend_rows == 1

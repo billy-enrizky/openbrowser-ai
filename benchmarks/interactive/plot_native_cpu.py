@@ -56,7 +56,7 @@ def render(source: Path, output: Path, *, warm: bool) -> None:
     values = resource_values(rows, tasks, styles, field=field)
     runs, eligible, total = resource_counts(rows, tasks, styles, field=field)
     apply_rc()
-    fig, axis = plt.subplots(figsize=(15, 13.2 if warm else 13.8), dpi=180)
+    fig, axis = plt.subplots(figsize=(15, 15.0 if warm else 15.5), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     axis.set_facecolor("#ffffff")
     legend_styles = ranked_styles(styles, (values,))
