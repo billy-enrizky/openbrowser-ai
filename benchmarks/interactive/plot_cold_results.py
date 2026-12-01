@@ -65,7 +65,7 @@ def main() -> int:
     layout = bar_layout(len(styles))
 
     apply_rc()
-    fig, ax = plt.subplots(figsize=(15, 10.8), dpi=180)
+    fig, ax = plt.subplots(figsize=(15, 13.2), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     ax.set_facecolor("#ffffff")
 

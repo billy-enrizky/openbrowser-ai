@@ -42,7 +42,7 @@ Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use
 
 ## 2. Current results and reference lanes
 
-Each scraping table lists the interfaces measured in that cohort, orders the columns by the best median result, and marks the best value in each task row in green bold.
+Each scraping table lists the interfaces measured in that cohort, orders the columns by median result across tasks, and marks the best value in each task row in green bold. Chart legends follow the same order.
 
 Overview chart covering all seven configured scraping interfaces: [native-scraping-current-p50.png](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-scraping-current-p50.png).
 
