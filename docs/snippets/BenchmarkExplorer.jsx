@@ -123,8 +123,9 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
             </button>
           ))}
         </div> : null}
-        <div role="tablist" aria-label="Benchmark metric" className="flex w-full gap-1 overflow-x-auto rounded-xl bg-gray-100 p-1 dark:bg-gray-800 sm:inline-flex sm:w-auto sm:flex-wrap sm:overflow-visible">
-          {lane.metrics.map((entry) => (
+        <div className="relative min-w-0 w-full sm:w-auto">
+          <div role="tablist" aria-label="Benchmark metric" className="flex w-full gap-1 overflow-x-auto rounded-xl bg-gray-100 p-1 dark:bg-gray-800 sm:inline-flex sm:w-auto sm:flex-wrap sm:overflow-visible">
+            {lane.metrics.map((entry) => (
             <button
               key={entry.id}
               type="button"
@@ -138,8 +139,13 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
               }`}
             >
               {entry.label}
-            </button>
-          ))}
+              </button>
+            ))}
+          </div>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-gray-100 to-transparent dark:from-gray-800 sm:hidden"
+          />
         </div>
       </div>
 
@@ -214,7 +220,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                     >
                       <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-gray-900 dark:text-gray-100 sm:w-44 sm:shrink-0 sm:text-sm">
                         <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: arm.color }} />
-                        <span className="truncate">{arm.label}</span>
+                        <span className="min-w-0 break-words leading-tight">{arm.label}</span>
                       </span>
                       <span className="flex items-center justify-end gap-2 text-[13px] font-medium tabular-nums text-gray-900 dark:text-gray-100 sm:hidden">
                         {formatValue(value, metric.kind)} {metric.unit}
