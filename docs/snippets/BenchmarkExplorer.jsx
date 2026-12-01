@@ -6,6 +6,7 @@ function formatValue(value, kind) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "n/a";
   if (kind === "seconds") return value.toFixed(3);
   if (kind === "mib") return value.toFixed(1);
+  if (kind === "count") return Math.round(value).toLocaleString("en-US");
   if (value >= 100) return value.toFixed(0);
   if (value >= 10) return value.toFixed(1);
   return value.toFixed(2);
@@ -30,20 +31,23 @@ function barPosition(value, best, worst) {
 
 function axisTicks(best, worst) {
   const maximum = worst > best ? worst / best : 1;
-  const candidates = [1, 3, 10, 30, 100, 300, 1000, 3000, 10000];
+  const candidates = [1, 2, 3, 5, 10, 20, 30, 50, 100, 300, 1000, 3000, 10000];
   const ticks = candidates.filter((tick) => tick <= maximum * 1.05);
   if (ticks.length === 1 && maximum > 1.5) ticks.push(maximum);
   return ticks;
 }
 
-export function BenchmarkExplorer({ defaultLane = "cold" } = {}) {
+export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
+  const visibleLanes = only ? LANES.filter((entry) => only.split(",").includes(entry.id)) : LANES;
   const [laneId, setLaneId] = useState(defaultLane);
-  const lane = LANES.find((entry) => entry.id === laneId) ?? LANES[0];
+  const lane = visibleLanes.find((entry) => entry.id === laneId) ?? visibleLanes[0] ?? LANES[0];
   const [metricId, setMetricId] = useState(lane.metrics[0].id);
   const metric = lane.metrics.find((entry) => entry.id === metricId) ?? lane.metrics[0];
   const [pinnedArm, setPinnedArm] = useState(null);
   const [hoverArm, setHoverArm] = useState(null);
   const activeArm = hoverArm ?? pinnedArm;
+  const subject = lane.subject ?? "Interfaces";
+  const bestLabel = metric.id === "latency" ? "fastest" : metric.kind === "count" ? "fewest" : "smallest";
 
   const rankedArms = useMemo(() => {
     return lane.arms
@@ -96,8 +100,8 @@ export function BenchmarkExplorer({ defaultLane = "cold" } = {}) {
   return (
     <div className="not-prose mt-6 mb-8" data-benchmark-explorer data-lane={lane.id} data-metric={metric.id}>
       <div className="flex flex-wrap items-center gap-3">
-        <div role="tablist" aria-label="Benchmark lane" className="inline-flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800">
-          {LANES.map((entry) => (
+        {visibleLanes.length > 1 ? <div role="tablist" aria-label="Benchmark lane" className="inline-flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800">
+          {visibleLanes.map((entry) => (
             <button
               key={entry.id}
               type="button"
@@ -113,7 +117,7 @@ export function BenchmarkExplorer({ defaultLane = "cold" } = {}) {
               {entry.label}
             </button>
           ))}
-        </div>
+        </div> : null}
         <div role="tablist" aria-label="Benchmark metric" className="inline-flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800">
           {lane.metrics.map((entry) => (
             <button
@@ -135,7 +139,7 @@ export function BenchmarkExplorer({ defaultLane = "cold" } = {}) {
       </div>
 
       <p className="mt-4 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">
-        Interfaces, best to lowest by geometric mean {metric.label.toLowerCase()}. Hover, focus, or click one to spotlight it across tasks.
+        {subject}, best to lowest by geometric mean {metric.label.toLowerCase()}. Hover, focus, or click one to spotlight it across tasks.
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         {rankedArms.map((arm) => (
@@ -220,7 +224,7 @@ export function BenchmarkExplorer({ defaultLane = "cold" } = {}) {
                       <span className="w-16 shrink-0 text-right">
                         {isBest ? (
                           <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
-                            fastest
+                            {bestLabel}
                           </span>
                         ) : null}
                       </span>
@@ -235,7 +239,7 @@ export function BenchmarkExplorer({ defaultLane = "cold" } = {}) {
 
       {lane.note ? <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{lane.note}</p> : null}
       <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
-        Per-task values are medians of the scored samples. The interface chips summarize the task medians with a geometric mean. Bar length uses a logarithmic scale from the task best, so small and large values stay readable. Every value is exact.
+        Per-task values are medians of the scored samples. The summary chips use a geometric mean across task medians. Bar length uses a logarithmic scale from the task best, so small and large values stay readable. Every value is exact.
       </p>
     </div>
   );

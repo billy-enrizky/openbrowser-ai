@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import runpy
 import shutil
 import subprocess
@@ -140,4 +141,4 @@ def test_mdx_numbered_headings_use_mintlify_hyphen_slugs():
     module = runpy.run_path(str(SCRIPT))
     assert module["slug_mintlify"]("5.7. Discovery: map and crawl") == "5-7-discovery-map-and-crawl"
     text = (ROOT / "docs" / "comparison.mdx").read_text(encoding="utf-8")
-    assert "(#5-7-discovery-map-and-crawl)" in text
+    assert re.search(r"\(#\d+-\d+-discovery-map-and-crawl\)", text)

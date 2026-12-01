@@ -2,10 +2,23 @@
 name: form-filling
 description: |
   Fill out web forms, submit data, and handle login or registration flows.
-  Runs through keyless `openbrowser-ai -c` or local MCP code tools. No separate API key is required.
+  Routes through keyless local MCP `create_context` and `execute_code` tools plus the `openbrowser-ai -c` CLI. No separate API key is required.
   Trigger when the user asks to: fill a form, submit data on a website, log in to a site,
   register an account, complete a checkout, enter information into fields, or automate form submission.
-allowed-tools: Bash(openbrowser-ai:*) Bash(curl:*) Bash(uv:*) Bash(irm:*) Read Write
+allowed-tools:
+  - Bash(openbrowser-ai:*)
+  - Bash(curl:*)
+  - Bash(uv:*)
+  - Bash(irm:*)
+  - Read
+  - Write
+  - mcp__plugin_openbrowser_openbrowser__create_context
+  - mcp__plugin_openbrowser_openbrowser__execute_code
+  - mcp__plugin_openbrowser_openbrowser__get_status
+  - mcp__plugin_openbrowser_openbrowser__reset_browser
+  - mcp__plugin_openbrowser_openbrowser__close_context
+  - mcp__plugin_openbrowser_openbrowser__web_search
+  - mcp__plugin_openbrowser_openbrowser__scrape_web
 ---
 
 # Form Filling
@@ -32,11 +45,13 @@ Automate filling web forms including login, registration, checkout, and multi-st
 
 Form filling needs a browser because it types into fields and submits pages. OpenBrowser no-browser mode starts no Chrome, Blink, or V8 process, but it cannot run JavaScript, take screenshots, or use browser cookies, so it cannot replace the workflow below.
 
-All code runs via `openbrowser-ai -c`. The daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
+The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
 `openbrowser-ai -c` needs no separate OpenAI, OpenBrowser, or MCP API key.
 
 The CLI daemon persists cookies and login state in the Chrome user-data directory at `~/.config/openbrowser/profiles/daemon`, so authenticated sessions can be reused across later runs. No `storage_state.json` file is written unless you configure one explicitly.
+
+**Best route.** Fill and submit the whole form in one MCP `execute_code` call: call `create_context` once, pass its `context_id` to every call, and call `close_context` when the task ends. Use `openbrowser-ai -c` for a one-off CLI form run or when MCP is unavailable, and run `openbrowser-ai warm` once before repeated CLI calls. Both routes expose the same browser functions and need no separate API key. Use `fill_by_label` or `fill_selector` for standard inputs, `click_text` or `click_selector` for buttons and choices, and `wait_for_selector` when a step renders asynchronously. The helpers wait for form submits and page loads. Read `get_browser_state_summary(include_screenshot=False)` once only when labels and selectors are unknown, and pass `cached=True` for a repeat read on the same document. Use `send_keys` for keyboard-only controls. Use `get_status` after a failed or stalled call, and `reset_browser` only when no usable page target remains.
 
 ## 1. Setup
 
@@ -229,7 +244,7 @@ EOF
 ## 3. Tips
 
 - Code is piped via stdin using heredoc (`-c - <<'EOF'`), so all Python syntax works without shell escaping issues.
-- Always discover fields with `browser.get_browser_state_summary()` before typing. Do not guess element indices.
+- Use `fill_by_label` or `fill_selector` first for standard inputs. Read `get_browser_state_summary(include_screenshot=False)` once when labels and selectors are unknown, and use indexed actions only for controls without a usable selector.
 - Use `click_element(role=..., name=...)` for a button with a stable accessible name. Use `send_keys()` to test keyboard-only form flows.
 - For sensitive data (passwords, tokens), confirm with the user before entering values.
 - Use `evaluate()` to bypass custom components that do not respond to standard click/type.
@@ -239,6 +254,8 @@ EOF
 ## 4. Cleanup
 
 Run this step after the task, whether it succeeded or failed.
+
+**MCP route cleanup.** Call `close_context` with the same `context_id` after the last `execute_code` call. When the result is `close_failed` with `retryable: true`, call `close_context` again. Keep the close result in the task record.
 
 **Do not stop a daemon you did not start.** Check `openbrowser-ai daemon status` before the first browser call. If it already reports a running daemon, reuse it and leave it running at the end. If it reports `daemon_not_running`, this run starts one and must clean it up.
 

@@ -507,7 +507,7 @@ def ranked_styles(
         rows: list[tuple[float, str]] = []
         for style in styles:
             samples: list[float] = []
-            for (task, arm), value in values.items():
+            for (_task, arm), value in values.items():
                 if arm != style.name:
                     continue
                 number = positive_number(value)

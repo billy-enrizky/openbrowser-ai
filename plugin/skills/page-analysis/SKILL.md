@@ -2,10 +2,23 @@
 name: page-analysis
 description: |
   Analyze web page content, structure, and layout to understand what a page contains and how it is organized.
-  Runs through keyless `openbrowser-ai -c` or local MCP code tools. No separate API key is required.
+  Routes through keyless local MCP `create_context` and `execute_code` tools plus the `openbrowser-ai -c` CLI. No separate API key is required.
   Trigger when the user asks to: analyze a page, understand page structure, inspect a website,
   summarize page content, examine page layout, review a web page, or describe what is on a page.
-allowed-tools: Bash(openbrowser-ai:*) Bash(curl:*) Bash(uv:*) Bash(irm:*) Read Write
+allowed-tools:
+  - Bash(openbrowser-ai:*)
+  - Bash(curl:*)
+  - Bash(uv:*)
+  - Bash(irm:*)
+  - Read
+  - Write
+  - mcp__plugin_openbrowser_openbrowser__create_context
+  - mcp__plugin_openbrowser_openbrowser__execute_code
+  - mcp__plugin_openbrowser_openbrowser__get_status
+  - mcp__plugin_openbrowser_openbrowser__reset_browser
+  - mcp__plugin_openbrowser_openbrowser__close_context
+  - mcp__plugin_openbrowser_openbrowser__web_search
+  - mcp__plugin_openbrowser_openbrowser__scrape_web
 ---
 
 # Page Analysis
@@ -32,11 +45,13 @@ Analyze and understand web page content, structure, and interactive elements usi
 
 Some page analysis can start from server-rendered HTML. `openbrowser-ai scrape <url> --no-browser --format text` fetches the page in OpenBrowser no-browser mode and starts no Chrome, Blink, or V8 process, but it cannot run JavaScript, take screenshots, or use browser cookies. The rendered DOM and JavaScript checks below need the browser workflow.
 
-All code runs via `openbrowser-ai -c`. The daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
+The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
 `openbrowser-ai -c` needs no separate OpenAI, OpenBrowser, or MCP API key.
 
 The CLI daemon persists cookies and login state in the Chrome user-data directory at `~/.config/openbrowser/profiles/daemon`, so authenticated sessions can be reused across later runs. No `storage_state.json` file is written unless you configure one explicitly.
+
+**Best route.** Start with MCP `scrape_web` or `openbrowser-ai scrape URL --engine http --format text` for server-rendered pages. Use the browser when JavaScript rendering, cookies, or interaction changes the result. For a multi-step browser analysis, call `create_context` once, pass its `context_id` to every `execute_code` call, and call `close_context` when the task ends. Use `openbrowser-ai -c` for a one-off CLI analysis or when MCP is unavailable, and run `openbrowser-ai warm` once before repeated CLI calls. Both routes expose the same browser functions and need no separate API key. Collect metadata, structure, and text in one `evaluate` batch; read `get_browser_state_summary(include_screenshot=False)` once for interactive elements and pass `cached=True` for repeats on the same document. Use lightweight render mode when visual paint is outside the question. Use `get_status` after a failed or stalled call, and `reset_browser` only when no usable page target remains.
 
 ## 1. Setup
 
@@ -244,7 +259,7 @@ EOF
 
 - Code is piped via stdin using heredoc (`-c - <<'EOF'`), so all Python syntax works without shell escaping issues.
 - Start with `evaluate()` for metadata and DOM statistics -- gives a fast structured overview.
-- Use `browser.get_browser_state_summary()` for interactive element analysis.
+- Read `browser.get_browser_state_summary(include_screenshot=False)` once for interactive element analysis, and pass `cached=True` for a repeat read on the same document.
 - Use `get_tabs()` to list tabs without a DOM scan. Pass a returned `tab_id` to `switch()` or `close()` when you need to inspect another tab.
 - Use Python regex on extracted text for pattern matching (emails, phones, dates, prices).
 - For long pages, use `await scroll(down=True)` and re-extract to analyze below-fold content.
@@ -253,6 +268,8 @@ EOF
 ## 4. Cleanup
 
 Run this step after the task, whether it succeeded or failed.
+
+**MCP route cleanup.** Call `close_context` with the same `context_id` after the last `execute_code` call. When the result is `close_failed` with `retryable: true`, call `close_context` again. Keep the close result in the task record.
 
 **Do not stop a daemon you did not start.** Check `openbrowser-ai daemon status` before the first browser call. If it already reports a running daemon, reuse it and leave it running at the end. If it reports `daemon_not_running`, this run starts one and must clean it up.
 

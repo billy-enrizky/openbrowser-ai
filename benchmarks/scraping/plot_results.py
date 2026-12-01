@@ -143,20 +143,25 @@ def main() -> int:
         title="Configured scraping: task time \u2193 Lower is better",
         note=(
             "Seven interfaces, five scored samples after one warmup, interleaved. "
-            "OpenBrowser selects HTTP or browser; Firecrawl Local uses its local service; Lightpanda uses its own engine; Playwright uses Chrome."
+            "OpenBrowser selects HTTP or browser; Firecrawl Local uses its local service; "
+            "Lightpanda uses its own engine; Playwright uses Chrome."
         ),
         output=args.output_dir / "native-scraping-current-p50.png",
     )
 
-    current_styles = scraping_styles(("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render", "playwright-cli", "playwright-mcp"))
+    current_styles = scraping_styles(
+        ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render", "playwright-cli", "playwright-mcp")
+    )
     current_arms = {style.name for style in current_styles}
     _plot(
         groups={key: group for key, group in merge_groups([current]).items() if key[1] in current_arms},
         styles=current_styles,
         title="Scraping, OpenBrowser and Playwright \u2193 Lower is better",
         note=(
-            "Five scored samples after one warmup, Chrome for Testing 159.0.8154.6. Session startup, warmup and cleanup are outside timing. "
-            "OpenBrowser selects HTTP or browser; Playwright uses Chrome. Memory and CPU are measured in the separate resource lane."
+            "Five scored samples after one warmup, Chrome for Testing 159.0.8154.6. "
+            "Session startup, warmup and cleanup are outside timing. "
+            "OpenBrowser selects HTTP or browser; Playwright uses Chrome. "
+            "Memory and CPU are measured in the separate resource lane."
         ),
         output=args.output_dir / "native-scraping-playwright-p50.png",
     )

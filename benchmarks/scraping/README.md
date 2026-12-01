@@ -6,7 +6,7 @@
 - [1. How to read these numbers](#1-how-to-read-these-numbers)
 - [2. Current results and reference lanes](#2-current-results-and-reference-lanes)
   - [2.1. Scraping latency](#21-scraping-latency)
-  - [2.2. Scraping resource lane, method v4](#22-scraping-resource-lane-method-v4)
+  - [2.2. Scraping resource lane](#22-scraping-resource-lane)
   - [2.3. OpenBrowser no-browser MCP scrape_web memory lane](#23-openbrowser-no-browser-mcp-scrape_web-memory-lane)
   - [2.4. Firecrawl Local sequential, N=10](#24-firecrawl-local-sequential-n10)
   - [2.5. Firecrawl Local batch, N=10](#25-firecrawl-local-batch-n10)
@@ -52,13 +52,13 @@ Each cell is **p50 / p95 task time in milliseconds**. **Lower is better** ↓. S
 
 | Task | OpenBrowser no-render | OpenBrowser lightweight | OpenBrowser full | Firecrawl Local | Playwright MCP | Playwright CLI | Lightpanda |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `static_article` | <strong style="color:#15803d">0.992 / 1.536</strong> | 1.004 / 1.049 | 1.056 / 2.013 | 1.730 / 2.466 | 14.178 / 17.075 | 204.808 / 220.902 | 199.722 / 281.292 |
-| `pagination` | <strong style="color:#15803d">4.459 / 7.532</strong> | 4.724 / 5.544 | 4.934 / 5.505 | 6.946 / 12.726 | 239.838 / 247.389 | 419.428 / 421.288 | 1254.034 / 1319.111 |
-| `table` | <strong style="color:#15803d">1.591 / 3.337</strong> | 1.719 / 1.805 | 1.658 / 2.749 | 4.186 / 6.626 | 21.462 / 34.128 | 204.683 / 223.858 | 220.934 / 293.673 |
-| `js_list` | 16.942 / 21.265 | 14.672 / 20.933 | <strong style="color:#15803d">12.427 / 16.246</strong> | 543.114 / 546.002 | 30.045 / 40.548 | 231.760 / 250.204 | 244.235 / 269.785 |
-| `asset_heavy` | <strong style="color:#15803d">15.387 / 24.022</strong> | 17.439 / 25.643 | 20.877 / 25.065 | 604.556 / 634.516 | 34.749 / 43.353 | 218.704 / 233.324 | 224.921 / 300.130 |
+| `static_article` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.992 / 1.536</strong> | 1.004 / 1.049 | 1.056 / 2.013 | 1.730 / 2.466 | 14.178 / 17.075 | 204.808 / 220.902 | 199.722 / 281.292 |
+| `pagination` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">4.459 / 7.532</strong> | 4.724 / 5.544 | 4.934 / 5.505 | 6.946 / 12.726 | 239.838 / 247.389 | 419.428 / 421.288 | 1254.034 / 1319.111 |
+| `table` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">1.591 / 3.337</strong> | 1.719 / 1.805 | 1.658 / 2.749 | 4.186 / 6.626 | 21.462 / 34.128 | 204.683 / 223.858 | 220.934 / 293.673 |
+| `js_list` | 16.942 / 21.265 | 14.672 / 20.933 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">12.427 / 16.246</strong> | 543.114 / 546.002 | 30.045 / 40.548 | 231.760 / 250.204 | 244.235 / 269.785 |
+| `asset_heavy` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">15.387 / 24.022</strong> | 17.439 / 25.643 | 20.877 / 25.065 | 604.556 / 634.516 | 34.749 / 43.353 | 218.704 / 233.324 | 224.921 / 300.130 |
 
-OpenBrowser uses the namespace `scrape_page` helper with automatic HTTP or browser selection. The Playwright arms use the official MCP and CLI scripted interfaces; Firecrawl Local uses its local service; Lightpanda uses its own engine. All browser paths use Chrome for Testing 159.0.8154.6, revision 1255. Session startup, warmup, and cleanup are outside timing. Memory and CPU are measured in the separate v4 resource lane.
+OpenBrowser uses the namespace `scrape_page` helper with automatic HTTP or browser selection. The Playwright arms use the official MCP and CLI scripted interfaces; Firecrawl Local uses its local service; Lightpanda uses its own engine. All browser paths use Chrome for Testing 159.0.8154.6, revision 1255. Session startup, warmup, and cleanup are outside timing. Memory and CPU are measured in the separate resource lane.
 
 HTTP handles the static article, pagination, and table tasks. The browser handles the JavaScript list and asset-heavy tasks. Playwright uses Chrome for every task. Each OpenBrowser mode has lower p50 and p95 on all five tasks against both Playwright interfaces: 30 of 30 median groups, 30 of 30 p95 groups, and 150 of 150 sample pairs. Against Firecrawl Local, every OpenBrowser mode has a lower p50 on all five tasks; paired wins are 23/25 for full and 25/25 for lightweight and no-render. Against Lightpanda, every mode wins 25/25 pairs. The static-page serializers return different text layouts while preserving every required field.
 
@@ -66,29 +66,29 @@ Host load was 4.28/5.68/5.89 at lane start on 18 logical cores. Background appli
 
 [Raw observations](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-n5.jsonl), [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-n5.json), and [source and scope](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-n5.provenance.json).
 
-### 2.2. Scraping resource lane, method v4
+### 2.2. Scraping resource lane
 
-Method v4 measures each interface's own service process tree on OpenBrowser `0.1.61`. OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. Method v3 measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; v3 is retained only for audit.
+This resource lane measures each interface's own service process tree on OpenBrowser `0.1.61`. OpenBrowser render modes run in a dedicated worker process that owns the browser session and Chrome; Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle and is excluded from every arm. The earlier in-process method measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; that method is retained only for audit.
 
 Native RSS, median / maximum MiB, service tree where the arm declares one, lower is better ↓.
 
 | Task | Lightpanda | OpenBrowser full | OpenBrowser no-render | OpenBrowser lightweight | Playwright CLI | Playwright MCP | Firecrawl Local |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `static_article` | 212.2 / 212.2 | 65.7 / 65.8 | 65.7 / 65.8 | 65.7 / 65.7 | 786.4 / 792.3 | 782.1 / 786.6 | <strong style="color:#15803d">13.4 / 13.4</strong> |
-| `pagination` | <strong style="color:#15803d">212.2 / 212.2</strong> | 574.0 / 574.4 | 575.9 / 575.9 | 576.3 / 576.3 | 904.6 / 934.1 | 911.5 / 939.8 | 1667.1 / 1667.1 |
-| `table` | <strong style="color:#15803d">212.2 / 212.2</strong> | 574.6 / 574.9 | 576.6 / 576.9 | 577.0 / 577.4 | 963.4 / 966.8 | 969.2 / 974.7 | 1668.3 / 1668.8 |
-| `js_list` | <strong style="color:#15803d">212.2 / 212.2</strong> | 568.4 / 573.4 | 570.7 / 575.8 | 569.3 / 575.4 | 815.7 / 823.5 | 819.0 / 831.6 | 1404.5 / 1666.6 |
-| `asset_heavy` | <strong style="color:#15803d">212.2 / 212.2</strong> | 594.3 / 604.2 | 593.2 / 601.2 | 595.0 / 602.1 | 976.7 / 979.2 | 983.3 / 986.1 | 2083.3 / 2191.1 |
+| `static_article` | 212.2 / 212.2 | 65.7 / 65.8 | 65.7 / 65.8 | 65.7 / 65.7 | 786.4 / 792.3 | 782.1 / 786.6 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">13.4 / 13.4</strong> |
+| `pagination` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">212.2 / 212.2</strong> | 574.0 / 574.4 | 575.9 / 575.9 | 576.3 / 576.3 | 904.6 / 934.1 | 911.5 / 939.8 | 1667.1 / 1667.1 |
+| `table` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">212.2 / 212.2</strong> | 574.6 / 574.9 | 576.6 / 576.9 | 577.0 / 577.4 | 963.4 / 966.8 | 969.2 / 974.7 | 1668.3 / 1668.8 |
+| `js_list` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">212.2 / 212.2</strong> | 568.4 / 573.4 | 570.7 / 575.8 | 569.3 / 575.4 | 815.7 / 823.5 | 819.0 / 831.6 | 1404.5 / 1666.6 |
+| `asset_heavy` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">212.2 / 212.2</strong> | 594.3 / 604.2 | 593.2 / 601.2 | 595.0 / 602.1 | 976.7 / 979.2 | 983.3 / 986.1 | 2083.3 / 2191.1 |
 
 Native CPU, median milliseconds, service tree where the arm declares one, lower is better ↓.
 
 | Task | Firecrawl Local | OpenBrowser lightweight | OpenBrowser no-render | OpenBrowser full | Lightpanda | Playwright MCP | Playwright CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `static_article` | 0.877 | <strong style="color:#15803d">0.816</strong> | 0.850 | 0.891 | 38.381 | 30.953 | 42.468 |
-| `pagination` | <strong style="color:#15803d">2.679</strong> | 3.296 | 4.162 | 4.970 | 175.828 | 261.993 | 265.509 |
-| `table` | 2.254 | 1.555 | <strong style="color:#15803d">1.239</strong> | 1.712 | 43.928 | 50.400 | 58.342 |
-| `js_list` | 118.689 | 26.976 | 26.378 | <strong style="color:#15803d">25.181</strong> | 42.627 | 50.169 | 67.486 |
-| `asset_heavy` | 163.755 | 30.973 | <strong style="color:#15803d">27.921</strong> | 64.678 | 43.893 | 79.126 | 87.089 |
+| `static_article` | 0.877 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.816</strong> | 0.850 | 0.891 | 38.381 | 30.953 | 42.468 |
+| `pagination` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">2.679</strong> | 3.296 | 4.162 | 4.970 | 175.828 | 261.993 | 265.509 |
+| `table` | 2.254 | 1.555 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">1.239</strong> | 1.712 | 43.928 | 50.400 | 58.342 |
+| `js_list` | 118.689 | 26.976 | 26.378 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">25.181</strong> | 42.627 | 50.169 | 67.486 |
+| `asset_heavy` | 163.755 | 30.973 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">27.921</strong> | 64.678 | 43.893 | 79.126 | 87.089 |
 
 Lightpanda declares no service root, so its RSS is primary-process RSS and its CPU is the live-tree fallback. Firecrawl Local and Lightpanda remain outside the formal cells. Formal cells compare the configured OpenBrowser `scrape_page` surface with the Playwright browser surface across all five tasks. OpenBrowser selects HTTP for `static_article`, `pagination`, and `table` and Chrome for `js_list` and `asset_heavy`; Playwright uses Chrome for all five. The two browser-vs-browser tasks share the pinned Chrome for Testing build; the three HTTP tasks compare an HTTP product path against a browser path. All formal cells win: 60 of 60 RSS median and maximum cells and 30 of 30 CPU median cells. Cleanup status, source binding, engine version, and the worker protocol are recorded in the environment record and provenance sidecar; every group is 5/5 with zero errors.
 
@@ -102,7 +102,7 @@ Lower is better for memory ↓.
 
 | Mode | Peak process-tree RSS | Browser processes observed | Correct results |
 | --- | ---: | ---: | ---: |
-| One `scrape_web` call | 46.188 MiB median (45.859 to 51.641, N=5) | 0 | 5 of 5 |
+| One `scrape_web` call | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">46.188 MiB median (45.859 to 51.641, N=5)</strong> | 0 | 5 of 5 |
 | 25 concurrent `scrape_web` calls | 63.188 MiB median (60.781 to 65.250, N=5) | 0 | 25 of 25 in 5 of 5 runs |
 
 Each of the ten observations started a fresh MCP server. All 130 calls passed the exact content, truncation, length, and HTTP-engine checks. The sampler observes the MCP server and its descendants every 5 ms. Short-lived peaks can occur between samples.
@@ -138,11 +138,11 @@ Lower is better for latency ↓ (p50 ms). The table lists the interfaces measure
 
 | Task | OpenBrowser full | OpenBrowser lightweight | Firecrawl Local |
 | --- | ---: | ---: | ---: |
-| `static_article` | 0.8 | <strong style="color:#15803d">0.7</strong> | 1.2 |
-| `pagination` | <strong style="color:#15803d">2.8</strong> | 2.9 | 4.4 |
-| `table` | <strong style="color:#15803d">1.0</strong> | 1.1 | 2.9 |
-| `js_list` | <strong style="color:#15803d">13.1</strong> | 15.1 | 556.4 |
-| `asset_heavy` | 56.8 | <strong style="color:#15803d">17.1</strong> | 570.7 |
+| `static_article` | 0.8 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.7</strong> | 1.2 |
+| `pagination` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">2.8</strong> | 2.9 | 4.4 |
+| `table` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">1.0</strong> | 1.1 | 2.9 |
+| `js_list` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">13.1</strong> | 15.1 | 556.4 |
+| `asset_heavy` | 56.8 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">17.1</strong> | 570.7 |
 
 Chart: [native-scraping-current-p50.png](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-scraping-current-p50.png). The chart is labeled `Lower is better ↓` for latency.
 
@@ -157,7 +157,7 @@ Lower is better for latency ↓.
 
 | Arm | p50 ms |
 | --- | ---: |
-| OpenBrowser no-browser batch | <strong style="color:#15803d">2.834</strong> |
+| OpenBrowser no-browser batch | <strong style="background-color:#dcfce7;color:#14532d;display:block;padding:0.35rem 0.5rem;margin:-0.35rem -0.5rem">2.834</strong> |
 | Firecrawl Local batch | 13.448 |
 
 OpenBrowser won 10 of 10 pairs and was 4.75 times faster at p50. Raw evidence:
@@ -170,11 +170,11 @@ Lower is better for latency ↓ (p50 ms). The table lists the interfaces measure
 
 | Task | OpenBrowser no-render | Lightpanda |
 | --- | ---: | ---: |
-| `static_article` | <strong style="color:#15803d">1.9</strong> | 236.7 |
-| `pagination` | <strong style="color:#15803d">4.9</strong> | 1160.3 |
-| `table` | <strong style="color:#15803d">3.3</strong> | 228.5 |
-| `js_list` | <strong style="color:#15803d">14.5</strong> | 209.9 |
-| `asset_heavy` | <strong style="color:#15803d">16.1</strong> | 219.5 |
+| `static_article` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">1.9</strong> | 236.7 |
+| `pagination` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">4.9</strong> | 1160.3 |
+| `table` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">3.3</strong> | 228.5 |
+| `js_list` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">14.5</strong> | 209.9 |
+| `asset_heavy` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">16.1</strong> | 219.5 |
 
 All 100 runs passed.
 
@@ -369,7 +369,7 @@ The oracle is exact for every task and runs before latency counts.
 - `no-render` still runs Blink layout internally. It disables screenshots and
   visual-only actions while Blink layout continues. Do not claim Lightpanda-level
   memory or startup.
-- The latency lane does not measure peak RSS or CPU. Use the v4
+- The latency lane does not measure peak RSS or CPU. Use the
   resource lane for same-surface memory and CPU and the MCP memory
   lane for the no-browser path, and state their process boundaries before
   comparing them.

@@ -21,7 +21,7 @@ def _sections(text):
 
 
 def _clean_cell(cell):
-    return re.sub(r'<strong style="color:#[0-9a-fA-F]{6}">(.*?)</strong>', r"\1", cell).strip()
+    return re.sub(r"<[^>]+>", "", cell).strip()
 
 
 def _first_number(cell):
@@ -84,12 +84,11 @@ def test_comparison_page_has_current_sections_only():
         "1. Benchmark index",
         "2. How to read this page",
         "3. Current interactive lanes",
-        "4. OpenBrowser no-browser memory",
-        "5. Configured scraping and local reference lanes",
-        "6. Why OpenBrowser is faster and more efficient",
-        "7. How to choose a surface",
-        "8. What these lanes show",
-        "9. Scope and open measurements",
+        "4. Configured scraping and local reference lanes",
+        "5. Why OpenBrowser is faster and more efficient",
+        "6. How to choose a surface",
+        "7. What these lanes show",
+        "8. Scope and open measurements",
     ]
 
 
@@ -172,15 +171,31 @@ def test_cli_comparison_route_redirects_to_comparison():
 def test_comparison_page_uses_the_interactive_explorer():
     page = _page("comparison.mdx")
     assert 'import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"' in page
-    assert '<BenchmarkExplorer defaultLane="cold" />' in page
-    assert '<BenchmarkExplorer defaultLane="scraping" />' in page
+    assert 'defaultLane="cold"' in page
+    assert 'defaultLane="scraping"' in page
 
 
 def test_comparison_page_does_not_claim_a_universal_winner():
     page = _page("comparison.mdx")
     assert "Every result is scoped to the listed tasks and surfaces" in page
-    assert "navigation_compare" not in page
-    assert "navigation_results" not in page
+
+
+def test_stale_benchmark_sources_are_removed():
+    stale = (
+        "benchmarks/e2e_4way_cli_benchmark.py",
+        "benchmarks/e2e_codeagent_test.py",
+        "benchmarks/e2e_llm_benchmark.py",
+        "benchmarks/e2e_llm_stats.py",
+        "benchmarks/e2e_published_test.py",
+        "benchmarks/stats_cdp.json",
+        "benchmarks/stats_openbrowser.json",
+        "benchmarks/stats_playwright.json",
+        "benchmarks/test_e2e_benchmark_verify.py",
+    )
+    for name in stale:
+        assert not (ROOT / name).exists(), name
+    for name in ("README.md", "plugin/README.md"):
+        assert "e2e_published_test.py" not in (ROOT / name).read_text()
 
 
 def test_current_docs_do_not_cite_removed_benchmark_scripts():
@@ -218,14 +233,14 @@ def test_http_memory_artifact_has_five_complete_observations_per_series():
     assert proof["binding"]["expected_app_digest"] == proof["binding"]["actual_app_digest"]
 
 
-def test_http_memory_values_match_all_public_markdown_copies():
+def test_http_memory_values_match_all_public_copies():
     import json
     from decimal import Decimal
     from statistics import median
 
     path = ROOT / "benchmarks/scraping/results/results-mcp-scrape-web-resource-n5.json"
     report = json.loads(path.read_text())
-    for name in ["README.md", "docs/comparison.mdx", "benchmarks/scraping/README.md"]:
+    for name in ["README.md", "benchmarks/scraping/README.md"]:
         text = (ROOT / name).read_text()
         for series in ["sequential", "concurrent"]:
             values = [Decimal(str(row["peak_rss_mib"])) for row in report[series]]
@@ -235,7 +250,7 @@ def test_http_memory_values_match_all_public_markdown_copies():
 
 
 def test_benchmark_matrix_tables_drop_n_a_columns_and_order_by_median():
-    names = ("README.md", "docs/comparison.mdx", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
+    names = ("README.md", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
     for name in names:
         text = (ROOT / name).read_text()
         tables = list(_matrix_tables(text))
@@ -251,7 +266,7 @@ def test_benchmark_matrix_tables_drop_n_a_columns_and_order_by_median():
 
 
 def test_benchmark_matrix_tables_mark_the_best_value_per_row_in_green():
-    names = ("README.md", "docs/comparison.mdx", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
+    names = ("README.md", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
     for name in names:
         text = (ROOT / name).read_text()
         for header, rows in _matrix_tables(text):
@@ -262,18 +277,14 @@ def test_benchmark_matrix_tables_mark_the_best_value_per_row_in_green():
                     if (value := _first_number(row[column])) is not None
                 ]
                 best_column = min(values)[1]
-                assert '<strong style="color:#15803d">' in row[best_column], (name, header, row)
+                assert 'class="bench-best"' in row[best_column], (name, header, row)
+                assert "background-color:#dcfce7" in row[best_column], (name, header, row)
 
 
-def test_comparison_batch_table_lists_openbrowser_first():
-    text = _page("comparison.mdx")
-    table = r"\| Arm \| Samples \| p50 ms \| Pairs won \|\n\| --- \| ---: \| ---: \| ---: \|\n(\|.*?\n)+"
-    match = re.search(table, text)
-    assert match is not None
-    rows = [
-        line
-        for line in match.group(0).splitlines()
-        if line.startswith("| OpenBrowser") or line.startswith("| Firecrawl")
-    ]
-    assert rows[0].startswith("| OpenBrowser no-browser batch")
-    assert '<strong style="color:#15803d">2.834</strong>' in rows[0]
+def test_comparison_reference_lanes_use_interactive_explorers():
+    page = _page("comparison.mdx")
+    assert 'defaultLane="cold" only="cold,warm"' in page
+    for lane in ("scraping", "firecrawl", "firecrawl-batch", "render-policy", "lightpanda"):
+        assert f'defaultLane="{lane}" only="{lane}"' in page
+    assert "| Task |" not in page
+    assert "| Arm |" not in page

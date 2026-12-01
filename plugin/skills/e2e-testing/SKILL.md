@@ -2,10 +2,23 @@
 name: e2e-testing
 description: |
   Test web applications end-to-end by simulating user interactions and verifying expected outcomes.
-  Runs through keyless `openbrowser-ai -c` or local MCP code tools. No separate API key is required.
+  Routes through keyless local MCP `create_context` and `execute_code` tools plus the `openbrowser-ai -c` CLI. No separate API key is required.
   Trigger when the user asks to: test a web app, verify a user flow, run end-to-end tests,
   QA a feature, check that a page works correctly, validate user journeys, or test a deployment.
-allowed-tools: Bash(openbrowser-ai:*) Bash(curl:*) Bash(uv:*) Bash(irm:*) Read Write
+allowed-tools:
+  - Bash(openbrowser-ai:*)
+  - Bash(curl:*)
+  - Bash(uv:*)
+  - Bash(irm:*)
+  - Read
+  - Write
+  - mcp__plugin_openbrowser_openbrowser__create_context
+  - mcp__plugin_openbrowser_openbrowser__execute_code
+  - mcp__plugin_openbrowser_openbrowser__get_status
+  - mcp__plugin_openbrowser_openbrowser__reset_browser
+  - mcp__plugin_openbrowser_openbrowser__close_context
+  - mcp__plugin_openbrowser_openbrowser__web_search
+  - mcp__plugin_openbrowser_openbrowser__scrape_web
 ---
 
 # End-to-End Testing
@@ -31,11 +44,13 @@ Simulate real user interactions and verify web application behavior using Python
 
 These tests need a browser because they navigate, click, and inspect rendered state. OpenBrowser no-browser mode starts no Chrome, Blink, or V8 process, but it cannot run JavaScript, take screenshots, or use browser cookies, so it cannot replace the workflow below.
 
-All code runs via `openbrowser-ai -c`. The daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
+The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
 `openbrowser-ai -c` needs no separate OpenAI, OpenBrowser, or MCP API key.
 
 The CLI daemon persists cookies and login state in the Chrome user-data directory at `~/.config/openbrowser/profiles/daemon`, so authenticated sessions can be reused across later runs. No `storage_state.json` file is written unless you configure one explicitly.
+
+**Best route.** Keep one MCP context per test flow and batch each flow into one `execute_code` call: call `create_context` once, pass its `context_id` to every call, and call `close_context` when the flow ends. Use `openbrowser-ai -c` for a one-off CLI test or when MCP is unavailable, and run `openbrowser-ai warm` once before repeated CLI calls. Both routes expose the same browser functions and need no separate API key. Use `fill_by_label`, `fill_selector`, `click_text`, `click_selector`, `wait_for_selector`, and `click_selector_and_wait_for_new_tab`; the helpers wait for form submits and page loads. Use `evaluate` for assertions. Use lightweight render mode for functional flows and full render mode for screenshot or visual assertions. Use `get_status` after a failed or stalled call, and `reset_browser` only when no usable page target remains.
 
 ## 1. Setup
 
@@ -241,16 +256,18 @@ EOF
 
 - Code is piped via stdin using heredoc (`-c - <<'EOF'`), so all Python syntax works without shell escaping issues.
 - Use Python `assert` statements for test assertions -- they produce clear error messages on failure.
-- Always verify page state after each interaction before proceeding.
+- Use the helpers built-in waits, then assert the rendered result in the same `execute_code` call.
 - Test both happy paths and error paths for thorough coverage.
-- Use `await wait(N)` after interactions that trigger page loads or animations.
+- Pass `timeout=5.0` to `wait_for_selector`, `click_selector`, `click_text`, or `fill_by_label` when a control renders asynchronously.
 - Variables persist between `-c` calls while the daemon is running, so you can accumulate test results across calls.
-- Use `evaluate()` for DOM state assertions and `browser.get_browser_state_summary()` for page metadata.
+- Use `evaluate()` for DOM assertions and visible text. Read `get_browser_state_summary(include_screenshot=False)` once for page metadata and unknown controls, and pass `cached=True` for a repeat read on the same document.
 - Use `send_keys()` for keyboard-only paths. Use `get_tabs()` to inspect open tabs, then pass a `tab_id` to `switch()` or `close()`.
 
 ## 4. Cleanup
 
 Run this step after the task, whether it succeeded or failed.
+
+**MCP route cleanup.** Call `close_context` with the same `context_id` after the last `execute_code` call. When the result is `close_failed` with `retryable: true`, call `close_context` again. Keep the close result in the task record.
 
 **Do not stop a daemon you did not start.** Check `openbrowser-ai daemon status` before the first browser call. If it already reports a running daemon, reuse it and leave it running at the end. If it reports `daemon_not_running`, this run starts one and must clean it up.
 
