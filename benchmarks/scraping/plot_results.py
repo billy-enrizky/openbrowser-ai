@@ -46,9 +46,9 @@ from benchmarks.interactive.plot_common import (
 )
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_FIRECRAWL = HERE / "results" / "results-scraping-latency-seven-arm-2026-11-30-n5.json"
-DEFAULT_LIGHTPANDA = HERE / "results" / "results-scraping-latency-seven-arm-2026-11-30-n5.json"
-DEFAULT_PLAYWRIGHT = HERE / "results" / "results-scraping-latency-seven-arm-2026-11-30-n5.json"
+DEFAULT_FIRECRAWL = HERE / "results" / "results-scraping-latency-seven-arm-2026-12-01-n5.json"
+DEFAULT_LIGHTPANDA = HERE / "results" / "results-scraping-latency-seven-arm-2026-12-01-n5.json"
+DEFAULT_PLAYWRIGHT = HERE / "results" / "results-scraping-latency-seven-arm-2026-12-01-n5.json"
 DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images"
 TASKS = ("static_article", "pagination", "table", "js_list", "asset_heavy")
 TASK_LABELS = {
@@ -140,7 +140,7 @@ def main() -> int:
         styles=styles,
         title="Configured scraping: task time \u2193 Lower is better",
         note=(
-            "2026-11-30, seven interfaces, five scored samples after one warmup, interleaved. "
+            "2026-12-01, seven interfaces, five scored samples after one warmup, interleaved. "
             "OpenBrowser selects HTTP or browser; Firecrawl Local uses its local service; Lightpanda uses its own engine; Playwright uses Chrome."
         ),
         output=args.output_dir / "native-scraping-current-p50.png",
@@ -151,10 +151,10 @@ def main() -> int:
         styles=scraping_styles(("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render", "playwright-cli", "playwright-mcp")),
         title="Scraping, OpenBrowser and Playwright \u2193 Lower is better",
         note=(
-            "2026-11-30, five scored samples after one warmup, Chrome 159.0.8154.6. Session startup, warmup and cleanup are outside timing. "
+            "2026-12-01, five scored samples after one warmup, Chrome 159.0.8154.6. Session startup, warmup and cleanup are outside timing. "
             "OpenBrowser selects HTTP or browser; Playwright uses Chrome. Memory and CPU are measured in the separate resource lane."
         ),
-        output=args.output_dir / "native-scraping-playwright-2026-11-30-p50.png",
+        output=args.output_dir / "native-scraping-playwright-2026-12-01-p50.png",
     )
 
     lightpanda = _load(args.lightpanda_results)

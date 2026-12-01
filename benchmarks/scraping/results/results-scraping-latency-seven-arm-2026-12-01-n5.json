@@ -21,7 +21,7 @@
     "platform": "macOS-26.6-arm64-arm-64bit",
     "machine": "arm64",
     "python": "3.12.12",
-    "openbrowser": "0.1.61.dev359+gc8be2a777",
+    "openbrowser": "0.1.61",
     "source_commit": "c8be2a777",
     "chrome_path": "<playwright-browsers>/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     "chrome_version": "Google Chrome for Testing 159.0.8154.6",

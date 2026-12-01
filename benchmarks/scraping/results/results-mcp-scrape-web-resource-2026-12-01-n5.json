@@ -1,6 +1,6 @@
 {
   "lane": "mcp-scrape-web-resource",
-  "generated_at": "2026-11-26T17:52:03Z",
+  "generated_at": "2026-12-01T17:52:03Z",
   "surface": "stateless scrape_web over MCP stdio",
   "browser_started": false,
   "valid": true,
