@@ -104,8 +104,8 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
 
   return (
     <div className="not-prose mt-6 mb-8" data-benchmark-explorer data-lane={lane.id} data-metric={metric.id}>
-      <div className="flex flex-wrap items-center gap-3">
-        {visibleLanes.length > 1 ? <div role="tablist" aria-label="Benchmark lane" className="inline-flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800">
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+        {visibleLanes.length > 1 ? <div role="tablist" aria-label="Benchmark lane" className="flex w-full gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800 sm:inline-flex sm:w-auto sm:flex-wrap">
           {visibleLanes.map((entry) => (
             <button
               key={entry.id}
@@ -113,7 +113,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
               role="tab"
               aria-selected={entry.id === lane.id}
               onClick={() => chooseLane(entry)}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+              className={`min-w-0 flex-1 whitespace-nowrap rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors sm:flex-none sm:px-3 sm:py-1.5 sm:text-sm ${
                 entry.id === lane.id
                   ? "bg-white text-gray-900 shadow-sm dark:bg-gray-950 dark:text-gray-100"
                   : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
@@ -123,7 +123,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
             </button>
           ))}
         </div> : null}
-        <div role="tablist" aria-label="Benchmark metric" className="inline-flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800">
+        <div role="tablist" aria-label="Benchmark metric" className="flex w-full gap-1 overflow-x-auto rounded-xl bg-gray-100 p-1 dark:bg-gray-800 sm:inline-flex sm:w-auto sm:flex-wrap sm:overflow-visible">
           {lane.metrics.map((entry) => (
             <button
               key={entry.id}
@@ -131,7 +131,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
               role="tab"
               aria-selected={entry.id === metric.id}
               onClick={() => chooseMetric(entry)}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-[13px] font-medium transition-colors sm:px-3 sm:py-1.5 sm:text-sm ${
                 entry.id === metric.id
                   ? "bg-white text-gray-900 shadow-sm dark:bg-gray-950 dark:text-gray-100"
                   : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
@@ -143,10 +143,10 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
         </div>
       </div>
 
-      <p className="mt-4 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">
-        {subject}, best to lowest by geometric mean {metric.label.toLowerCase()}. Hover, focus, or click one to spotlight it across tasks.
+      <p className="mt-4 text-xs font-medium text-gray-500 dark:text-gray-400 sm:uppercase sm:tracking-wide">
+        {subject}, ranked by geometric mean {metric.label.toLowerCase()}. Select one to spotlight it across tasks.
       </p>
-      <div className="mt-2 flex flex-wrap gap-2">
+      <div className="-mx-1 mt-2 flex gap-2 overflow-x-auto px-1 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
         {rankedArms.map((arm) => (
           <button
             key={arm.id}
@@ -154,7 +154,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
             data-chip={arm.id}
             aria-pressed={pinnedArm === arm.id}
             {...chipHandlers(arm.id)}
-            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition-colors ${
               activeArm === arm.id
                 ? "border-sky-500 bg-sky-50 text-gray-900 dark:bg-sky-950 dark:text-gray-100"
                 : "border-gray-200 text-gray-700 hover:border-gray-300 dark:border-gray-800 dark:text-gray-300"
@@ -169,21 +169,21 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
         ))}
       </div>
 
-      <div className="mt-5 space-y-4">
+      <div className="mt-5 space-y-3 sm:space-y-4">
         {taskRows.map(({ task, rows, best, worst }) => {
           const ticks = axisTicks(best, worst);
           return (
-            <section key={task.id} data-task={task.id} className="rounded-xl border border-gray-200 p-4 dark:border-gray-800">
-              <div className="flex flex-wrap items-center gap-3">
-                <p className="text-lg font-semibold text-gray-900 dark:text-gray-100">{task.label}</p>
+            <section key={task.id} data-task={task.id} className="min-w-0 rounded-xl border border-gray-200 p-3 dark:border-gray-800 sm:p-4">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                <p className="text-base font-semibold text-gray-900 dark:text-gray-100 sm:text-lg">{task.label}</p>
                 {task.badge ? (
                   <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-500 dark:bg-gray-800 dark:text-gray-400">
                     {task.badge}
                   </span>
                 ) : null}
-                <span className="ml-auto text-xs text-gray-500 dark:text-gray-400">Lower is better</span>
+                <span className="ml-auto text-[11px] text-gray-500 dark:text-gray-400 sm:text-xs">Lower is better</span>
               </div>
-              <div className="mt-2 flex items-end gap-3 text-[11px] tabular-nums text-gray-500 dark:text-gray-400" aria-hidden="true">
+              <div className="mt-2 hidden items-end gap-3 text-[11px] tabular-nums text-gray-500 dark:text-gray-400 sm:flex" aria-hidden="true">
                 <span className="w-36 shrink-0 sm:w-44" />
                 <span className="relative h-4 min-w-0 flex-1">
                   {ticks.map((tick) => {
@@ -208,25 +208,35 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                     <div
                       key={arm.id}
                       data-arm={arm.id}
-                      className={`flex items-center gap-3 py-1 transition-opacity ${dimmed ? "opacity-40" : ""}`}
+                      className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-md py-1.5 transition-opacity sm:flex sm:gap-3 sm:py-1 ${
+                        dimmed ? "opacity-40" : ""
+                      }`}
                     >
-                      <span className="flex w-36 shrink-0 items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100 sm:w-44">
+                      <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-gray-900 dark:text-gray-100 sm:w-44 sm:shrink-0 sm:text-sm">
                         <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: arm.color }} />
                         <span className="truncate">{arm.label}</span>
                       </span>
-                      <span className="relative h-5 min-w-0 flex-1 overflow-hidden rounded bg-gray-100 dark:bg-gray-800">
+                      <span className="flex items-center justify-end gap-2 text-[13px] font-medium tabular-nums text-gray-900 dark:text-gray-100 sm:hidden">
+                        {formatValue(value, metric.kind)} {metric.unit}
+                        {isBest ? (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
+                            {bestLabel}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="relative col-span-2 h-2 min-w-0 overflow-hidden rounded bg-gray-100 dark:bg-gray-800 sm:col-span-1 sm:h-5 sm:flex-1">
                         <span
                           className="block h-full rounded"
                           style={{ width: `${barPosition(value, best, worst)}%`, backgroundColor: arm.color }}
                         />
                       </span>
-                      <span className="w-24 shrink-0 text-right text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100">
+                      <span className="hidden w-24 shrink-0 text-right text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100 sm:block">
                         {formatValue(value, metric.kind)} {metric.unit}
                       </span>
-                      <span className="w-12 shrink-0 text-right text-xs tabular-nums text-gray-500 dark:text-gray-400">
+                      <span className="hidden w-12 shrink-0 text-right text-xs tabular-nums text-gray-500 dark:text-gray-400 sm:block">
                         {multiplier(value, best)}
                       </span>
-                      <span className="w-16 shrink-0 text-right">
+                      <span className="hidden w-16 shrink-0 text-right sm:block">
                         {isBest ? (
                           <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
                             {bestLabel}
