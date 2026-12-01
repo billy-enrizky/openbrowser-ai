@@ -57,6 +57,14 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert "geometric mean" in component
     assert "geometricMean" in component
     assert "axisTicks" in component
+    # Phone layout: each arm stacks into label/value, full-width bar, then multiplier and best badge.
+    assert "grid grid-cols-2" in component
+    assert "sm:flex sm:items-center sm:gap-3 sm:py-1" in component
+    assert "hidden items-end" in component
+    assert "flex w-full gap-1" in component
+    assert "bg-gradient-to-l" in component
+    assert "order-2 whitespace-nowrap" in component
+    assert "order-5 justify-self-end" in component
     assert 'from "react"' not in component
     page = (ROOT / "docs" / "comparison.mdx").read_text(encoding="utf-8")
     assert 'import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"' in page
