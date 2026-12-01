@@ -1,7 +1,0 @@
-/* The assistant is still available from the topbar. On phones, its floating
-   composer covers the benchmark plots, so keep the content clear. */
-@media (max-width: 767px) {
-  [data-assistant-bar] {
-    display: none;
-  }
-}

@@ -1,21 +1,11 @@
 {
   "$schema": "https://mintlify.com/docs.json",
   "theme": "aspen",
-  "appearance": {
-    "default": "light",
-    "strict": true
-  },
-  "background": {
-    "color": {
-      "light": "#f8f6f0",
-      "dark": "#09090b"
-    }
-  },
   "name": "OpenBrowser",
   "colors": {
-    "primary": "#087f8c",
-    "light": "#e7f5f3",
-    "dark": "#075e6b"
+    "primary": "#0ea5e9",
+    "light": "#e0f2fe",
+    "dark": "#0284c7"
   },
   "favicon": "/favicon.svg",
   "openGraph": {

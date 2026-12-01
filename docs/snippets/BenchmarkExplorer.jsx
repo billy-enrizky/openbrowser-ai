@@ -50,7 +50,6 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
   const metric = lane.metrics.find((entry) => entry.id === metricId) ?? lane.metrics[0];
   const [pinnedArm, setPinnedArm] = useState(null);
   const [hoverArm, setHoverArm] = useState(null);
-  const [taskId, setTaskId] = useState(lane.tasks[0].id);
   const activeArm = hoverArm ?? pinnedArm;
   const subject = lane.subject ?? "Interfaces";
   const bestLabel =
@@ -90,7 +89,6 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
   function chooseLane(nextLane) {
     setLaneId(nextLane.id);
     setMetricId(nextLane.metrics[0].id);
-    setTaskId(nextLane.tasks[0].id);
     setPinnedArm(null);
     setHoverArm(null);
   }
@@ -151,7 +149,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
       </div>
 
       <p className="mt-4 text-[11px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400 sm:text-xs">
-        Ranked by geometric mean. Hover, focus, or tap one to spotlight it across tasks.
+        {subject}, best to lowest by geometric mean {metric.label.toLowerCase()}. Hover, focus, or click one to spotlight it across tasks.
       </p>
       <div className="mt-2 flex flex-wrap gap-1.5 sm:gap-2">
         {rankedArms.map((arm) => (
@@ -176,42 +174,11 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
         ))}
       </div>
 
-      <div className="mt-5 sm:hidden">
-        <div role="tablist" aria-label="Benchmark task" className="flex flex-wrap gap-1.5">
-          {lane.tasks.map((task) => (
-            <button
-              key={task.id}
-              type="button"
-              role="tab"
-              aria-selected={task.id === taskId}
-              onClick={() => setTaskId(task.id)}
-              className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 ${
-                task.id === taskId
-                  ? "border-transparent bg-gray-900 text-white"
-                  : "border-gray-200 bg-white text-gray-600"
-              }`}
-            >
-              {task.label}
-            </button>
-          ))}
-        </div>
-        <p className="mt-2 text-[11px] text-gray-500 dark:text-gray-400">
-          Tap a task to switch the plot. Wide screens show all tasks at once.
-        </p>
-      </div>
-
-      <div className="mt-4 space-y-4">
+      <div className="mt-5 space-y-4">
         {taskRows.map(({ task, rows, best, worst }) => {
           const ticks = axisTicks(best, worst);
-          const hiddenOnPhone = task.id !== taskId;
           return (
-            <section
-              key={task.id}
-              data-task={task.id}
-              className={`rounded-xl border border-gray-200 bg-white p-3 dark:border-gray-800 dark:bg-gray-950 sm:p-4 ${
-                hiddenOnPhone ? "hidden sm:block" : ""
-              }`}
-            >
+            <section key={task.id} data-task={task.id} className="rounded-xl border border-gray-200 p-3 dark:border-gray-800 sm:p-4">
               <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                 <p className="text-base font-semibold text-gray-900 dark:text-gray-100 sm:text-lg">{task.label}</p>
                 {task.badge ? (
@@ -238,7 +205,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                 <span className="w-12 shrink-0" />
                 <span className="w-16 shrink-0" />
               </div>
-              <div className="mt-2 sm:mt-1">
+              <div className="mt-1">
                 {rows.map(({ arm, value }) => {
                   const isBest = value === best;
                   const dimmed = activeArm !== null && activeArm !== arm.id;
@@ -246,9 +213,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                     <div
                       key={arm.id}
                       data-arm={arm.id}
-                      className={`grid grid-cols-2 items-center gap-x-3 gap-y-2 py-2.5 transition-opacity sm:flex sm:items-center sm:gap-3 sm:py-1 ${
-                        dimmed ? "opacity-40" : ""
-                      }`}
+                      className={`grid grid-cols-2 items-center gap-x-3 gap-y-1.5 py-2 transition-opacity sm:flex sm:items-center sm:gap-3 sm:py-1 ${dimmed ? "opacity-40" : ""}`}
                     >
                       <span className="order-1 flex min-w-0 items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100 sm:order-1 sm:w-60 sm:shrink-0">
                         <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: arm.color }} />
@@ -259,8 +224,8 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                       </span>
                       <span className="relative order-3 col-span-2 h-4 min-w-0 overflow-hidden rounded bg-gray-100 dark:bg-gray-800 sm:order-2 sm:h-5 sm:flex-1">
                         <span
-                          className="block h-full w-full origin-left rounded ring-1 ring-black/10 transition-transform duration-300 ease-out dark:ring-white/10"
-                          style={{ transform: `scaleX(${barPosition(value, best, worst) / 100})`, backgroundColor: arm.color }}
+                          className="block h-full rounded ring-1 ring-black/10 dark:ring-white/10"
+                          style={{ width: `${barPosition(value, best, worst)}%`, backgroundColor: arm.color }}
                         />
                       </span>
                       <span className="order-4 text-left text-[11px] tabular-nums text-gray-500 dark:text-gray-400 sm:order-4 sm:w-12 sm:shrink-0 sm:text-right sm:text-xs">

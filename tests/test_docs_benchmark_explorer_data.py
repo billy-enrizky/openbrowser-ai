@@ -71,16 +71,3 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert 'import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"' in page
     assert 'defaultLane="cold"' in page
     assert 'defaultLane="scraping"' in page
-
-
-def test_comparison_page_is_light_only_and_phone_explorer_shows_one_task():
-    config = json.loads((ROOT / "docs" / "docs.json").read_text())
-    assert config["appearance"] == {"default": "light", "strict": True}
-    component = (ROOT / "docs" / "snippets" / "BenchmarkExplorer.jsx").read_text(encoding="utf-8")
-    assert "Benchmark task" in component
-    assert "hidden sm:block" in component
-    assert "task.id === taskId" in component
-    assert "Tap a task to switch the plot" in component
-    css = (ROOT / "docs" / "style.css").read_text(encoding="utf-8")
-    assert "[data-assistant-bar]" in css
-    assert "max-width: 767px" in css
