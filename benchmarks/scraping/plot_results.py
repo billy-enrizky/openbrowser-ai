@@ -78,7 +78,7 @@ def _plot(
     runs, eligible, total, ok_samples, total_samples = group_counts(groups, TASKS, styles)
 
     apply_rc()
-    fig, ax = plt.subplots(figsize=(15, 16.0), dpi=180)
+    fig, ax = plt.subplots(figsize=(15, 21.0), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     ax.set_facecolor("#ffffff")
 
@@ -94,13 +94,13 @@ def _plot(
         log=True,
     )
     positions = list(range(len(TASKS)))
-    ax.set_yticks(positions, [TASK_LABELS[task] for task in TASKS], fontsize=17)
+    ax.set_yticks(positions, [TASK_LABELS[task] for task in TASKS], fontsize=18)
     ax.invert_yaxis()
     ax.xaxis.set_major_formatter(FuncFormatter(lambda value, _: format_ms(value)))
-    ax.set_xlabel("Task time, p50 (ms, logarithmic scale) \u2193 Lower is better", fontsize=15.5)
+    ax.set_xlabel("Task time, p50 (ms, logarithmic scale) \u2193 Lower is better", fontsize=16.5)
     style_axes(ax)
 
-    fig.suptitle(title, x=0.06, y=0.99, ha="left", va="top", fontsize=28, fontweight="bold")
+    fig.suptitle(title, x=0.06, y=0.99, ha="left", va="top", fontsize=30, fontweight="bold")
     sample_note = f"{ok_samples}/{total_samples} samples correct. {note}"
     fig.text(
         0.06,
@@ -108,12 +108,12 @@ def _plot(
         caption(runs, eligible_cells=eligible, total_cells=total, note=sample_note),
         ha="left",
         va="top",
-        fontsize=14.5,
+        fontsize=15.5,
         color="#6b7280",
         wrap=True,
     )
-    figure_legend(fig, legend_styles, layout, y=0.83)
-    fig.subplots_adjust(left=0.175, right=0.98, top=top_margin(layout, base=0.75), bottom=0.10)
+    figure_legend(fig, legend_styles, layout, y=0.86)
+    fig.subplots_adjust(left=0.175, right=0.98, top=top_margin(layout, base=0.80), bottom=0.085)
     save_figure(fig, output)
     plt.close(fig)
     print(output)

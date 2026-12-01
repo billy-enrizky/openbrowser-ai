@@ -100,7 +100,7 @@ def _plot_lane(
 ) -> None:
     layout = bar_layout(len(styles))
     apply_rc()
-    fig, axes = plt.subplots(1, 2, figsize=(18, 17.0), dpi=180)
+    fig, axes = plt.subplots(1, 2, figsize=(18, 22.0), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     eligible_parts: list[str] = []
     runs: list[int] = []
@@ -122,22 +122,22 @@ def _plot_lane(
         runs.extend(cell_runs)
         eligible_parts.append(f"{label} cells: {eligible}/{total}")
         positions = list(range(len(tasks)))
-        axis.set_yticks(positions, [INTERACTIVE_TASK_LABELS[task] for task in tasks], fontsize=18)
+        axis.set_yticks(positions, [INTERACTIVE_TASK_LABELS[task] for task in tasks], fontsize=19)
         axis.invert_yaxis()
-        axis.set_title(label, fontsize=20, pad=16)
-        axis.set_xlabel("Peak memory (MiB) \u2193 Lower is better", fontsize=16)
+        axis.set_title(label, fontsize=22, pad=18)
+        axis.set_xlabel("Peak memory (MiB) \u2193 Lower is better", fontsize=17)
         style_axes(axis)
 
-    fig.suptitle(title, fontsize=30, x=0.055, ha="left", y=0.99, fontweight="bold")
+    fig.suptitle(title, fontsize=32, x=0.055, ha="left", y=0.99, fontweight="bold")
     caption_text = (
         f"{sample_label(runs)} per measured cell. "
         + ". ".join(eligible_parts)
         + ".\nn/a means no eligible observation. "
         + note
     )
-    fig.text(0.06, 0.945, caption_text, fontsize=15, color="#6b7280", ha="left", va="top", wrap=True)
-    figure_legend(fig, ranked_styles(styles, value_maps), layout, y=0.815)
-    fig.subplots_adjust(left=0.10, right=0.985, top=0.705, bottom=0.095, wspace=0.30)
+    fig.text(0.06, 0.945, caption_text, fontsize=16, color="#6b7280", ha="left", va="top", wrap=True)
+    figure_legend(fig, ranked_styles(styles, value_maps), layout, y=0.85)
+    fig.subplots_adjust(left=0.10, right=0.985, top=0.79, bottom=0.075, wspace=0.30)
     save_figure(fig, output)
     plt.close(fig)
     print(output)

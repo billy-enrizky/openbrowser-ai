@@ -100,7 +100,7 @@ def bar_layout(
     offsets = tuple((index - (arm_count - 1) / 2) * pitch for index in range(arm_count))
     columns = min(max_legend_columns, arm_count)
     rows = math.ceil(arm_count / columns)
-    label_size = 13.0 if arm_count <= 5 else 12.0
+    label_size = 14.0 if arm_count <= 5 else 13.0
     return BarLayout(height, offsets, pitch * arm_count, columns, rows, label_size)
 
 
@@ -451,16 +451,16 @@ def apply_rc() -> None:
     plt.rcParams.update(
         {
             "font.family": "DejaVu Sans",
-            "font.size": 14,
+            "font.size": 15,
             "axes.edgecolor": GRID,
             "axes.labelcolor": MUTED,
-            "axes.labelsize": 14.5,
-            "axes.titlesize": 18,
+            "axes.labelsize": 15.5,
+            "axes.titlesize": 19,
             "text.color": TEXT,
             "xtick.color": MUTED,
-            "xtick.labelsize": 14,
+            "xtick.labelsize": 15,
             "ytick.color": TEXT,
-            "ytick.labelsize": 15,
+            "ytick.labelsize": 16,
         }
     )
 
@@ -634,8 +634,8 @@ def figure_legend(fig, styles: Sequence[ArmStyle], layout: BarLayout, *, y: floa
         bbox_to_anchor=(0.5, y),
         ncol=layout.legend_columns,
         frameon=False,
-        fontsize=14.5,
-        handlelength=1.5,
+        fontsize=15.5,
+        handlelength=1.6,
         handleheight=1.25,
         columnspacing=2.0,
     )
