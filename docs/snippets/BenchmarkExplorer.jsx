@@ -52,7 +52,14 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
   const [hoverArm, setHoverArm] = useState(null);
   const activeArm = hoverArm ?? pinnedArm;
   const subject = lane.subject ?? "Interfaces";
-  const bestLabel = metric.id === "latency" ? "fastest" : metric.kind === "count" ? "fewest" : "smallest";
+  const bestLabel =
+    metric.id === "cpu"
+      ? "lowest"
+      : metric.unit === "ms" || metric.unit === "s"
+        ? "fastest"
+        : metric.unit === "requests"
+          ? "fewest"
+          : "smallest";
 
   const rankedArms = useMemo(() => {
     return lane.arms
@@ -105,15 +112,14 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
   return (
     <div className="not-prose mt-6 mb-8 min-w-0" data-benchmark-explorer data-lane={lane.id} data-metric={metric.id}>
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
-        {visibleLanes.length > 1 ? <div role="tablist" aria-label="Benchmark lane" className="flex w-full gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800 sm:inline-flex sm:w-auto">
+        {visibleLanes.length > 1 ? <div role="group" aria-label="Benchmark lane" className="flex w-full gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800 sm:inline-flex sm:w-auto">
           {visibleLanes.map((entry) => (
             <button
               key={entry.id}
               type="button"
-              role="tab"
-              aria-selected={entry.id === lane.id}
+              aria-pressed={entry.id === lane.id}
               onClick={() => chooseLane(entry)}
-              className={`min-w-0 flex-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors sm:flex-none sm:px-3 sm:text-sm ${
+              className={`min-w-0 flex-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 sm:flex-none sm:px-3 sm:text-sm ${
                 entry.id === lane.id
                   ? "bg-white text-gray-900 shadow-sm dark:bg-gray-950 dark:text-gray-100"
                   : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
@@ -123,29 +129,22 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
             </button>
           ))}
         </div> : null}
-        <div className="relative min-w-0 w-full sm:w-auto">
-          <div role="tablist" aria-label="Benchmark metric" className="flex w-full max-w-full gap-1 overflow-x-auto rounded-xl bg-gray-100 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden dark:bg-gray-800 sm:inline-flex sm:w-auto sm:overflow-visible">
-            {lane.metrics.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                role="tab"
-                aria-selected={entry.id === metric.id}
-                onClick={() => chooseMetric(entry)}
-                className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors sm:px-3 sm:text-sm ${
-                  entry.id === metric.id
-                    ? "bg-white text-gray-900 shadow-sm dark:bg-gray-950 dark:text-gray-100"
-                    : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
-                }`}
-              >
-                {entry.label}
-              </button>
-            ))}
-          </div>
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-gray-100 to-transparent dark:from-gray-800 sm:hidden"
-          />
+        <div role="group" aria-label="Benchmark metric" className="flex w-full flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800 sm:inline-flex sm:w-auto">
+          {lane.metrics.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              aria-pressed={entry.id === metric.id}
+              onClick={() => chooseMetric(entry)}
+              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 sm:px-3 sm:py-1.5 sm:text-sm ${
+                entry.id === metric.id
+                  ? "bg-white text-gray-900 shadow-sm dark:bg-gray-950 dark:text-gray-100"
+                  : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+              }`}
+            >
+              {entry.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -160,7 +159,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
             data-chip={arm.id}
             aria-pressed={pinnedArm === arm.id}
             {...chipHandlers(arm.id)}
-            className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors sm:gap-2 sm:px-3 sm:py-1.5 sm:text-sm ${
+            className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 sm:gap-2 sm:px-3 sm:py-1.5 sm:text-sm ${
               activeArm === arm.id
                 ? "border-sky-500 bg-sky-50 text-gray-900 dark:bg-sky-950 dark:text-gray-100"
                 : "border-gray-200 text-gray-700 hover:border-gray-300 dark:border-gray-800 dark:text-gray-300"
@@ -183,14 +182,14 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
               <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                 <p className="text-base font-semibold text-gray-900 dark:text-gray-100 sm:text-lg">{task.label}</p>
                 {task.badge ? (
-                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-gray-800 dark:text-gray-400 sm:text-[11px]">
+                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300 sm:text-[11px]">
                     {task.badge}
                   </span>
                 ) : null}
                 <span className="ml-auto text-[11px] text-gray-500 dark:text-gray-400 sm:text-xs">Lower is better</span>
               </div>
               <div className="mt-2 hidden items-end gap-3 text-[11px] tabular-nums text-gray-500 dark:text-gray-400 sm:flex" aria-hidden="true">
-                <span className="w-36 shrink-0 sm:w-44" />
+                <span className="w-36 shrink-0 sm:w-60" />
                 <span className="relative h-4 min-w-0 flex-1">
                   {ticks.map((tick) => {
                     const position = barPosition(tick, 1, worst / best);
@@ -216,16 +215,16 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                       data-arm={arm.id}
                       className={`grid grid-cols-2 items-center gap-x-3 gap-y-1.5 py-2 transition-opacity sm:flex sm:items-center sm:gap-3 sm:py-1 ${dimmed ? "opacity-40" : ""}`}
                     >
-                      <span className="order-1 flex min-w-0 items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100 sm:order-1 sm:w-44 sm:shrink-0">
+                      <span className="order-1 flex min-w-0 items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100 sm:order-1 sm:w-60 sm:shrink-0">
                         <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: arm.color }} />
-                        <span className="min-w-0 leading-snug sm:truncate">{arm.label}</span>
+                        <span className="min-w-0 whitespace-normal break-words leading-snug">{arm.label}</span>
                       </span>
                       <span className="order-2 whitespace-nowrap text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100 sm:order-3 sm:w-24 sm:shrink-0 sm:text-right">
                         {formatValue(value, metric.kind)} {metric.unit}
                       </span>
                       <span className="relative order-3 col-span-2 h-4 min-w-0 overflow-hidden rounded bg-gray-100 dark:bg-gray-800 sm:order-2 sm:h-5 sm:flex-1">
                         <span
-                          className="block h-full rounded"
+                          className="block h-full rounded ring-1 ring-black/10 dark:ring-white/10"
                           style={{ width: `${barPosition(value, best, worst)}%`, backgroundColor: arm.color }}
                         />
                       </span>
