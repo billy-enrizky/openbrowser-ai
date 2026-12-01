@@ -62,7 +62,8 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert "sm:flex sm:items-center sm:gap-3 sm:py-1" in component
     assert "hidden items-end" in component
     assert "flex w-full gap-1" in component
-    assert "bg-gradient-to-l" in component
+    assert 'role="group" aria-label="Benchmark metric"' in component
+    assert "aria-pressed" in component
     assert "order-2 whitespace-nowrap" in component
     assert "order-5 justify-self-end" in component
     assert 'from "react"' not in component
