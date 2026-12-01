@@ -111,7 +111,7 @@ Raw data: [results-cold-seven-arm-2026-12-01-n5.jsonl](https://github.com/billy-
 
 ### 3.2. Warm interactive
 
-Warm-session readiness uses the native session workflow with the same OpenBrowser `0.1.61`. Each arm starts once and every task gets a fresh fixture page. Host load was 6.215, 6.139, 5.759 before and 8.247, 7.238, 6.309 after. All 140 scored observations passed the adapter, exact oracle, and keychain checks. The warm resource lane also has cleanup and provenance terminals; the warm latency lane does not emit a separate cleanup terminal.
+Warm-session readiness uses the native session workflow with the same OpenBrowser `0.1.61`. Each arm starts once and every task gets a fresh fixture page. Host load was 6.215, 6.139, 5.759 before and 8.247, 7.238, 6.309 after. All 140 scored observations passed the adapter, exact oracle, and keychain checks. The warm resource lane adds cleanup and provenance terminals; the warm latency lane reports task time.
 
 <img src="/images/native-interactive-warm-current-p50.png" alt="Warm-session p50 latency for agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP across four tasks. Lower is better." />
 
