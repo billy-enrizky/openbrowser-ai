@@ -38,6 +38,7 @@ from benchmarks.interactive.plot_common import (
     format_ms,
     interactive_styles,
     method_line,
+    ranked_styles,
     save_figure,
     style_axes,
     summary_counts,
@@ -48,7 +49,7 @@ from benchmarks.interactive.plot_common import (
 HERE = Path(__file__).resolve().parent
 
 
-DEFAULT_INPUT = HERE / "results" / "results-warm-seven-arm-2026-12-01-n5.summary.json"
+DEFAULT_INPUT = HERE / "results" / "results-warm-seven-arm-n5.summary.json"
 DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-interactive-warm-current-p50.png"
 TASKS = ("wizard", "modal", "download", "tabs")
 
@@ -73,10 +74,11 @@ def main() -> int:
     layout = bar_layout(len(styles))
 
     apply_rc()
-    fig, ax = plt.subplots(figsize=(15, 10), dpi=180)
+    fig, ax = plt.subplots(figsize=(15, 20.0), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     ax.set_facecolor("#ffffff")
 
+    legend_styles = ranked_styles(styles, (values,))
     draw_grouped_bars(
         ax,
         tasks=TASKS,
@@ -86,18 +88,18 @@ def main() -> int:
         formatter=format_ms,
     )
     positions = list(range(len(TASKS)))
-    ax.set_yticks(positions, [INTERACTIVE_TASK_LABELS[task] for task in TASKS], fontsize=14)
+    ax.set_yticks(positions, [INTERACTIVE_TASK_LABELS[task] for task in TASKS], fontsize=18)
     ax.invert_yaxis()
-    ax.set_xlabel("Task time, p50 (ms) \u2193 Lower is better", fontsize=13)
+    ax.set_xlabel("Task time, p50 (ms) \u2193 Lower is better", fontsize=16.5)
     style_axes(ax)
 
     fig.suptitle(
-        "Interactive browsing, warm session: task time \u2193 Lower is better",
+        "Warm session: task time \u2193 Lower is better",
         x=0.06,
         y=0.99,
         ha="left",
         va="top",
-        fontsize=23,
+        fontsize=30,
         fontweight="bold",
     )
     note = (
@@ -112,12 +114,12 @@ def main() -> int:
         header_text,
         ha="left",
         va="top",
-        fontsize=11,
+        fontsize=15.5,
         color="#6b7280",
         wrap=True,
     )
-    figure_legend(fig, styles, layout, y=0.865)
-    fig.subplots_adjust(left=0.16, right=0.97, top=top_margin(layout, base=0.805), bottom=0.13)
+    figure_legend(fig, legend_styles, layout, y=0.86)
+    fig.subplots_adjust(left=0.17, right=0.98, top=top_margin(layout, base=0.80), bottom=0.085)
     save_figure(fig, args.output)
     plt.close(fig)
     print(args.output)

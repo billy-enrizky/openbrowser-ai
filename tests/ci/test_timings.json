@@ -2,7 +2,7 @@
   "_meta": {
     "recorded_at": "2026-11-20T21:51:45.412116+00:00",
     "method": "exponential moving average, alpha=0.7",
-    "files_recorded": 157
+    "files_recorded": 156
   },
   "files": {
     "tests/ci/test_audit_runs.py": {
@@ -447,10 +447,6 @@
     },
     "tests/test_navigation.py": {
       "seconds": 17.948,
-      "samples": 3
-    },
-    "tests/test_navigation_benchmark.py": {
-      "seconds": 0.4173,
       "samples": 3
     },
     "tests/test_new_features.py": {

@@ -10,20 +10,20 @@ mode: "wide"
 
 - [1. Overview](#1-overview)
 - [2. Quick Start](#2-quick-start)
-  - [2.1. Start MCP Server](#21-start-mcp-server)
+  - [2.1. Start MCP Server](#2-1-start-mcp-server)
 - [3. Claude Desktop Integration](#3-claude-desktop-integration)
-  - [3.1. macOS](#31-macos)
-  - [3.2. Windows](#32-windows)
-  - [3.3. Claude Code](#33-claude-code)
-  - [3.4. Environment Variables](#34-environment-variables)
+  - [3.1. macOS](#3-1-macos)
+  - [3.2. Windows](#3-2-windows)
+  - [3.3. Claude Code](#3-3-claude-code)
+  - [3.4. Environment Variables](#3-4-environment-variables)
 - [4. Tools](#4-tools)
-  - [4.1. Available Functions](#41-available-functions)
+  - [4.1. Available Functions](#4-1-available-functions)
 - [5. Example Usage](#5-example-usage)
 - [6. Programmatic Usage](#6-programmatic-usage)
 - [7. CLI Execute Mode](#7-cli-execute-mode)
 - [8. Troubleshooting](#8-troubleshooting)
-  - [8.1. Common Issues](#81-common-issues)
-  - [8.2. Debug Mode](#82-debug-mode)
+  - [8.1. Common Issues](#8-1-common-issues)
+  - [8.2. Debug Mode](#8-2-debug-mode)
 - [9. Security Considerations](#9-security-considerations)
 - [10. Next Steps](#10-next-steps)
 
@@ -132,7 +132,7 @@ Optional configuration:
 Modern `2026-07-28` clients see seven tools. The legacy handshakes `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` see four tools. Both catalogs include stateless `web_search`.
 
 <Note>
-The canonical `web_search` MCP tool name is on the current source branch. The current source server also accepts `search_web` as a call alias. The published `0.1.60` package advertises and accepts `search_web`. Update the installed server or run it from source to see `web_search`.
+OpenBrowser `0.1.61` exposes `web_search` in the modern and legacy MCP catalogs. Upgrade an older install to `0.1.61` or later, and use `web_search` in new integrations.
 </Note>
 
 | Tool | Use |

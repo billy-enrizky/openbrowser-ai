@@ -39,6 +39,7 @@ from benchmarks.interactive.plot_common import (
     has_metric_rows,
     interactive_styles,
     provenance_text,
+    ranked_styles,
     resource_counts,
     resource_values,
     sample_label,
@@ -49,10 +50,10 @@ from benchmarks.interactive.plot_common import (
 )
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_INPUT = HERE / "results" / "results-cold-resources-seven-arm-2026-12-01-n5.summary.json"
+DEFAULT_INPUT = HERE / "results" / "results-cold-resources-seven-arm-n5.summary.json"
 DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-interactive-resources.png"
 DEFAULT_WARM_OUTPUT = HERE.parents[1] / "docs" / "images" / "native-interactive-warm-resources.png"
-DEFAULT_WARM_INPUT = HERE / "results" / "results-warm-resources-seven-arm-2026-12-01-n5.jsonl"
+DEFAULT_WARM_INPUT = HERE / "results" / "results-warm-resources-seven-arm-n5.jsonl"
 TASKS = ("wizard", "modal", "download", "tabs", "auth")
 WARM_TASKS = ("wizard", "modal", "download", "tabs")
 METRICS = (
@@ -99,14 +100,16 @@ def _plot_lane(
 ) -> None:
     layout = bar_layout(len(styles))
     apply_rc()
-    fig, axes = plt.subplots(1, 2, figsize=(16, 7.6), dpi=180)
+    fig, axes = plt.subplots(1, 2, figsize=(18, 22.0), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     eligible_parts: list[str] = []
     runs: list[int] = []
+    value_maps: list[dict] = []
     for axis, (field, label) in zip(axes, METRICS, strict=True):
         axis.set_facecolor("#ffffff")
         values = resource_values(summary_rows, tasks, styles, field=field)
         values_mib = {key: value / MIB if value is not None else None for key, value in values.items()}
+        value_maps.append(values_mib)
         draw_grouped_bars(
             axis,
             tasks=tasks,
@@ -119,22 +122,22 @@ def _plot_lane(
         runs.extend(cell_runs)
         eligible_parts.append(f"{label} cells: {eligible}/{total}")
         positions = list(range(len(tasks)))
-        axis.set_yticks(positions, [INTERACTIVE_TASK_LABELS[task] for task in tasks], fontsize=12)
+        axis.set_yticks(positions, [INTERACTIVE_TASK_LABELS[task] for task in tasks], fontsize=19)
         axis.invert_yaxis()
-        axis.set_title(label, fontsize=14, pad=12)
-        axis.set_xlabel("Peak memory (MiB) \u2193 Lower is better", fontsize=11)
+        axis.set_title(label, fontsize=22, pad=18)
+        axis.set_xlabel("Peak memory (MiB) \u2193 Lower is better", fontsize=17)
         style_axes(axis)
 
-    fig.suptitle(title, fontsize=20, x=0.06, ha="left", y=0.99, fontweight="bold")
+    fig.suptitle(title, fontsize=32, x=0.055, ha="left", y=0.99, fontweight="bold")
     caption_text = (
         f"{sample_label(runs)} per measured cell. "
         + ". ".join(eligible_parts)
         + ".\nn/a means no eligible observation. "
         + note
     )
-    fig.text(0.06, 0.94, caption_text, fontsize=9.8, color="#6b7280", ha="left", va="top", wrap=True)
-    figure_legend(fig, styles, layout, y=0.88)
-    fig.subplots_adjust(left=0.08, right=0.98, top=0.77, bottom=0.13, wspace=0.28)
+    fig.text(0.06, 0.945, caption_text, fontsize=16, color="#6b7280", ha="left", va="top", wrap=True)
+    figure_legend(fig, ranked_styles(styles, value_maps), layout, y=0.85)
+    fig.subplots_adjust(left=0.10, right=0.985, top=0.79, bottom=0.075, wspace=0.30)
     save_figure(fig, output)
     plt.close(fig)
     print(output)

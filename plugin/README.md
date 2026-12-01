@@ -169,7 +169,11 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 4. Benchmark: Native Local Lanes
 
-The 2026-12-01 interactive lanes compare seven interfaces in alphabetical order: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. All 630 scored observations passed their task oracles and keychain checks, with six collected samples per cell, sample 0 discarded, and five scored. The resource lanes add terminal cleanup and provenance checks; the latency lanes report task time and correctness. All four lanes were recorded sequentially in one frozen cohort on OpenBrowser `0.1.61` using pinned Chrome for Testing `159.0.8154.6` (revision 1255).
+Last updated: December 1, 2026.
+
+Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use CLI `1.0.8`, Chrome DevTools MCP `1.13.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.5`, and Chrome for Testing `159.0.8154.6` (revision 1255).
+
+The interactive lanes compare seven interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. All 630 scored observations passed their task oracles and keychain checks, with six collected samples per cell, sample 0 discarded, and five scored. The resource lanes add terminal cleanup and provenance checks; the latency lanes report task time and correctness. All four lanes were recorded sequentially in one frozen cohort on OpenBrowser `0.1.61` using pinned Chrome for Testing `159.0.8154.6` (revision 1255).
 
 Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior. The native fast path serves as an opt-in benchmark surface; the default product surface uses the full Python path.
 
@@ -177,13 +181,13 @@ The table reports each interface's median range across the five cold tasks and f
 
 | Interface | Cold median time (ms) | Warm median time (ms) | Cold median RSS (MiB) | Warm median RSS (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| agent-browser CLI | 1389.0 to 2410.2 | 445.5 to 1198.9 | 1272.9 to 1293.8 | 848.2 to 861.1 |
-| browser-use CLI | 826.5 to 2503.5 | 294.6 to 764.4 | 1037.6 to 1277.9 | 962.7 to 1090.5 |
-| Chrome DevTools MCP | 1482.8 to 4226.9 | 785.5 to 3507.1 | 812.9 to 855.9 | 663.8 to 690.1 |
-| OpenBrowser CLI | 462.0 to 836.0 | 78.8 to 366.2 | 498.9 to 512.2 | 480.7 to 488.6 |
-| OpenBrowser MCP | 439.3 to 828.1 | 57.7 to 327.4 | 484.3 to 513.2 | 482.7 to 489.7 |
-| Playwright CLI | 1525.2 to 2989.6 | 402.0 to 669.7 | 878.0 to 920.4 | 792.1 to 826.5 |
+| OpenBrowser MCP | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">439.3 to 828.1</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">57.7 to 327.4</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">484.3 to 513.2</strong> | 482.7 to 489.7 |
+| OpenBrowser CLI | 462.0 to 836.0 | 78.8 to 366.2 | 498.9 to 512.2 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">480.7 to 488.6</strong> |
 | Playwright MCP | 680.4 to 1081.6 | 164.3 to 387.9 | 771.5 to 806.5 | 692.3 to 710.3 |
+| browser-use CLI | 826.5 to 2503.5 | 294.6 to 764.4 | 1037.6 to 1277.9 | 962.7 to 1090.5 |
+| agent-browser CLI | 1389.0 to 2410.2 | 445.5 to 1198.9 | 1272.9 to 1293.8 | 848.2 to 861.1 |
+| Chrome DevTools MCP | 1482.8 to 4226.9 | 785.5 to 3507.1 | 812.9 to 855.9 | 663.8 to 690.1 |
+| Playwright CLI | 1525.2 to 2989.6 | 402.0 to 669.7 | 878.0 to 920.4 | 792.1 to 826.5 |
 
 Cold RSS is native child-tree RSS with the worker excluded; warm RSS is process-tree RSS including the worker.
 
@@ -192,14 +196,14 @@ With five scored samples the harness p95 equals the maximum sample. Across all 1
 OpenBrowser reuses its daemon and MCP context between warm tasks. Code execution batches browser actions and returns text or structured values.
 Other frameworks also reuse sessions and batch actions. The measurements describe the configured interfaces.
 
-Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-arm-2026-12-01-n5.scoreboard.md) for the measured values.
+Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-arm-n5.scoreboard.md) for the measured values.
 [Benchmark Comparison](https://docs.openbrowser.me/comparison) includes the full interactive and scraping benchmark lanes.
 
 ## 5. Native web search
 
 Use `openbrowser-ai web-search "your query"` to search with the package-native DDGS client without starting a browser. The command runs the package DDGS client in process. Use `--json` for a JSON array or `--urls-only` for one URL per line. Search snippets are discovery previews. Scrape and read source pages before you cite them.
 
-OpenBrowser 0.1.61 provides `openbrowser-ai web-search`. To install the source branch, run `uv tool install --force "openbrowser-ai @ git+https://github.com/billy-enrizky/openbrowser-ai.git@main"`. A git URL install uses the Python CLI. To run the source build once without changing the installed CLI, use `uvx --from git+https://github.com/billy-enrizky/openbrowser-ai.git@main openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.61` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json
@@ -276,7 +280,7 @@ Set these in your `.mcp.json`:
 
 ## 8. Skills
 
-The plugin includes 8 built-in skills that provide guided workflows for common browser automation tasks. All skills use the CLI-first approach via `openbrowser-ai -c` for direct code execution. Each skill is triggered automatically when the user's request matches its description.
+The plugin includes 8 built-in skills that provide guided workflows for common browser automation tasks. Each skill chooses the fastest route that preserves correctness. Static search and scraping use MCP `web_search` and `scrape_web`, or CLI `web-search` and `scrape --engine http`. Multi-step browser work uses one MCP `create_context` plus one batched `execute_code`, or `openbrowser-ai warm` plus `-c` when MCP is unavailable. Each skill is triggered automatically when the user's request matches its description.
 
 | Skill | Directory | Description |
 |-------|-----------|-------------|
@@ -289,14 +293,9 @@ The plugin includes 8 built-in skills that provide guided workflows for common b
 | `accessibility-audit` | `skills/accessibility-audit/` | Audit pages for WCAG compliance, heading structure, labels, alt text, ARIA, and landmarks |
 | `file-download` | `skills/file-download/` | Download files (PDFs, CSVs, images) using the browser's authenticated session and read content |
 
-Each skill file (`SKILL.md`) contains YAML frontmatter with trigger conditions and a step-by-step workflow. All skills use `openbrowser-ai -c` via the Bash tool for CLI-first browser automation.
+Each skill file (`SKILL.md`) contains YAML frontmatter with trigger conditions, namespaced MCP tool permissions, and a step-by-step workflow. The skills use CSS selector and visible text helpers before indexed browser-state reads, and they batch related actions into one code call.
 
 ## 9. Testing and Benchmarks
-
-```bash
-# E2E test the MCP server against the published PyPI package
-uv run python benchmarks/e2e_published_test.py
-```
 
 Run the current native harnesses from the package repository:
 
