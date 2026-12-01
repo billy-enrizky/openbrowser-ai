@@ -924,7 +924,7 @@ def test_published_paired_statistics_match_unrounded_samples():
 
 
 def test_paired_statistics_reject_difference_of_medians_as_median_paired_saving():
-    path = SCRIPT.parent / 'navigation_results_2026-11-15.json'
+    path = SCRIPT.parent / 'navigation_results.json'
     data = json.loads(path.read_text())
     comparison = data['paired_comparison']['fast']
     comparison['median_paired_saving_ns'] = comparison['difference_of_medians_ns']
@@ -933,7 +933,7 @@ def test_paired_statistics_reject_difference_of_medians_as_median_paired_saving(
 
 
 def test_paired_statistics_reject_legacy_schema_version():
-    path = SCRIPT.parent / 'navigation_results_2026-11-15.json'
+    path = SCRIPT.parent / 'navigation_results.json'
     data = json.loads(path.read_text())
     data['schema_version'] = 1
     with pytest.raises(AssertionError):

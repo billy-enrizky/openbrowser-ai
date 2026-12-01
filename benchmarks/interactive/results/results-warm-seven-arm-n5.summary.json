@@ -1,7 +1,7 @@
 {
   "environment": {
-    "date": "2026-12-01",
-    "source": "c8be2a777"
+    "source": "c8be2a777",
+    "application_version": "0.1.61"
   },
   "rows": [
     {
