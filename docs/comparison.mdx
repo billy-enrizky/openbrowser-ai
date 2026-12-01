@@ -10,6 +10,8 @@ Last updated: December 1, 2026.
 
 Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use CLI `1.0.8`, Chrome DevTools MCP `1.13.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.5`, and Chrome for Testing `159.0.8154.6` (revision 1255).
 
+<div className="hidden lg:block">
+
 {/* toc:start */}
 ## Contents
 
@@ -38,6 +40,8 @@ Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use
 - [8. Scope and open measurements](#8-scope-and-open-measurements)
 
 {/* toc:end */}
+
+</div>
 
 ## 1. Benchmark index
 
@@ -264,12 +268,18 @@ Limits: both use the OpenBrowser no-browser path. A JavaScript shell page is rep
 
 The measured paths use four areas of work. Each area maps to a lane on this page.
 
+<div className="overflow-x-auto">
+
+<p className="mb-2 text-xs text-gray-500 dark:text-gray-400 sm:hidden">Scroll horizontally to read every column.</p>
+
 | Area | Mechanisms in the measured paths | Measured lane |
 | --- | --- | --- |
 | Request grouping and lean runtime | Group several browser actions into one Python request, use a stdlib loopback CDP WebSocket client, defer heavy watchdog, event, settings, and namespace imports until needed, and handle warm `-c` and daemon stop commands in the native CLI client | Warm and cold interactive lanes |
 | Lean MCP entry | Serve `tools/list` from a generated catalog, keep stateful application setup lazy, and use a direct path for stateless tools | Cold and warm MCP lanes |
 | Strict HTTP | Fetch and parse static pages in a Python process, with a pooled batch client and bounded concurrency for CLI and namespace batches | Firecrawl Local batch |
 | Targeted browser work | Use selector and CDP helpers for known targets, avoid redundant navigation and focus probes, wake download waits on completion events, and block selected asset types in lightweight and no-render policies | Warm and cold interactive lanes and render asset lane |
+
+</div>
 
 OpenBrowser 0.1.61 also provides a native CLI frontend on compatible platform wheels. The [CLI frontend reference](/customize/integrations/native-cli) explains the command boundary and explicit Python option. Each result artifact identifies its measured application build.
 
@@ -286,6 +296,10 @@ Other frameworks also reuse sessions and batch work. These lanes measure the con
 
 ## 6. How to choose a surface
 
+<div className="overflow-x-auto">
+
+<p className="mb-2 text-xs text-gray-500 dark:text-gray-400 sm:hidden">Scroll horizontally to read every column.</p>
+
 | Need | Use | Why |
 | --- | --- | --- |
 | One static page, no browser | `openbrowser-ai scrape URL --no-browser` or MCP `scrape_web` | No Blink or V8. JavaScript does not run. |
@@ -296,6 +310,8 @@ Other frameworks also reuse sessions and batch work. These lanes measure the con
 | Long interactive session | MCP `create_context` plus `execute_code` | Lowest measured warm p50 on every task. |
 | One-off interactive command | `openbrowser-ai -c` | No server to manage. |
 | Visual work | `--render-mode full` | Screenshots and real paint. |
+
+</div>
 
 ## 7. What these lanes show
 
