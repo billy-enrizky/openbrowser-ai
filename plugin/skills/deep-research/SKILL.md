@@ -14,6 +14,8 @@ allowed-tools:
   - Bash(irm:*)
   - Bash(mkdir:*)
   - Bash(date:*)
+  - Bash(grep:*)
+  - Bash(rm:*)
   - Read
   - Write
   - mcp__plugin_openbrowser_openbrowser__create_context
@@ -175,7 +177,7 @@ Snapshot existing tabs so cleanup leaves them untouched:
 
 ```bash
 openbrowser-ai -c - <<'EOF'
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 _preexisting_tab_ids = {t.target_id for t in state.tabs} if state.tabs else set()
 print(f"Pre-existing tabs: {len(_preexisting_tab_ids)}")
 EOF
@@ -385,7 +387,7 @@ OpenBrowser web search seeds:
 Hard constraints:
 
 - You own ONE tab. The tab is the one you open at the start of this task.
-- NEVER pass new_tab=True to navigate(). Reuse your one tab for every page.
+- The first navigation opens your one owned tab with new_tab=True. Never pass new_tab=True again. Reuse your one tab for every later page.
 - Do not switch to other tabs.
 - Do not call openbrowser-ai daemon stop. The orchestrator owns daemon lifecycle.
 - Visit at least 3 result URLs from at least 3 different domains.
@@ -829,7 +831,7 @@ Two cases:
 ```bash
 if [ "$DEEP_RESEARCH_REUSED" = "1" ]; then
 openbrowser-ai -c - <<'EOF'
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 to_close = [t.target_id for t in state.tabs if t.target_id not in _preexisting_tab_ids]
 print(f"Closing {len(to_close)} research tabs, preserving {len(_preexisting_tab_ids)} pre-existing")
 for tid in to_close:

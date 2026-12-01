@@ -191,11 +191,19 @@ def test_stale_benchmark_sources_are_removed():
         "benchmarks/stats_openbrowser.json",
         "benchmarks/stats_playwright.json",
         "benchmarks/test_e2e_benchmark_verify.py",
+        "benchmarks/navigation_compare.py",
+        "benchmarks/navigation_compare_README.md",
+        "benchmarks/navigation_pins.example.json",
+        "benchmarks/navigation_results.json",
+        "benchmarks/navigation_results_policy_v2.json",
+        "tests/test_navigation_benchmark.py",
     )
     for name in stale:
         assert not (ROOT / name).exists(), name
     for name in ("README.md", "plugin/README.md"):
         assert "e2e_published_test.py" not in (ROOT / name).read_text()
+    for name in (".github/ci-baselines/format.json", ".github/ci-baselines/ruff.json"):
+        assert "tests/test_navigation_benchmark.py" not in (ROOT / name).read_text()
 
 
 def test_current_docs_do_not_cite_removed_benchmark_scripts():
@@ -279,6 +287,15 @@ def test_benchmark_matrix_tables_mark_the_best_value_per_row_in_green():
                 best_column = min(values)[1]
                 assert 'class="bench-best"' in row[best_column], (name, header, row)
                 assert "background-color:#dcfce7" in row[best_column], (name, header, row)
+                assert "font-weight:700" in row[best_column], (name, header, row)
+
+
+def test_firecrawl_batch_best_cell_uses_the_full_green_style():
+    text = (ROOT / "benchmarks/scraping/README.md").read_text()
+    row = next(line for line in text.splitlines() if line.startswith("| OpenBrowser no-browser batch |"))
+    assert 'class="bench-best"' in row
+    assert "background-color:#dcfce7" in row
+    assert "font-weight:700" in row
 
 
 def test_comparison_reference_lanes_use_interactive_explorers():
