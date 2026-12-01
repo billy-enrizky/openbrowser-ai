@@ -10,52 +10,6 @@ Last updated: December 1, 2026.
 
 Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use CLI `1.0.8`, Chrome DevTools MCP `1.13.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.5`, and Chrome for Testing `159.0.8154.6` (revision 1255).
 
-<div className="not-prose my-6 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-  <div className="grid sm:grid-cols-[1.05fr_0.95fr]">
-    <div className="border-b border-gray-100 p-5 sm:border-b-0 sm:border-r sm:p-6">
-      <p className="font-mono text-[10px] font-medium uppercase tracking-[0.18em] text-gray-500">
-        Latest scraping result
-      </p>
-      <div className="mt-3 flex items-end gap-2">
-        <span className="text-5xl font-semibold leading-none tracking-[-0.04em] tabular-nums text-gray-950 sm:text-6xl">281</span>
-        <span className="pb-1 text-2xl font-semibold leading-none text-sky-700">×</span>
-      </div>
-      <p className="mt-3 text-base font-semibold text-gray-900">faster on the paginated scrape</p>
-      <p className="mt-1 text-sm leading-relaxed text-gray-600">
-        OpenBrowser no-render 4.5 ms vs Lightpanda 1,254 ms. Five local samples per arm and exact task checks.
-      </p>
-      <a className="mt-4 inline-flex text-sm font-medium text-sky-700 underline decoration-sky-300 underline-offset-4" href="#scraping-latency-current">
-        See the scraping lane
-      </a>
-    </div>
-    <div className="p-5 sm:p-6">
-      <div className="space-y-4">
-        <div>
-          <div className="flex items-baseline justify-between gap-3 text-xs">
-            <span className="font-medium text-gray-900">OpenBrowser no-render</span>
-            <span className="tabular-nums text-gray-600">4.5 ms</span>
-          </div>
-          <div className="mt-2 h-2 overflow-hidden rounded-full bg-gray-100">
-            <div className="h-full w-[6%] rounded-full bg-sky-700" />
-          </div>
-        </div>
-        <div>
-          <div className="flex items-baseline justify-between gap-3 text-xs">
-            <span className="font-medium text-gray-900">Lightpanda</span>
-            <span className="tabular-nums text-gray-600">1,254 ms</span>
-          </div>
-          <div className="mt-2 h-2 overflow-hidden rounded-full bg-gray-100">
-            <div className="h-full w-full rounded-full bg-gray-300" />
-          </div>
-        </div>
-      </div>
-      <p className="mt-5 border-t border-gray-100 pt-4 text-xs leading-relaxed text-gray-500">
-        Lower is better. The direct HTTP path returns the checked result without starting a browser. The full explorer below includes every interface and every measured task.
-      </p>
-    </div>
-  </div>
-</div>
-
 <div className="xl:hidden">
 
 {/* toc:start */}
