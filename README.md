@@ -660,7 +660,7 @@ Last updated: December 1, 2026.
 
 Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use CLI `1.0.8`, Chrome DevTools MCP `1.13.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.5`, and Chrome for Testing `159.0.8154.6` (revision 1255).
 
-In every benchmark table, interface columns are ordered by median result across tasks with the best on the left, and the best value in each task row is bold green.
+In every benchmark table, interface columns are ordered by median result across tasks with the best on the left, and the best value in each task row is bold green. Charts order their bars and legends from best to worst by median result.
 
 Local deterministic fixtures, no LLM, and interleaved samples with exact oracles. The full method, raw JSONL, and host-load caveats are in [benchmarks/scraping/README.md](benchmarks/scraping/README.md) and [benchmarks/interactive/README.md](benchmarks/interactive/README.md). Build and host are recorded in each raw artifact. The figures below use the latest tracked N=5 interactive and scraping lanes.
 

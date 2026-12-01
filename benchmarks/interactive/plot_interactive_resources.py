@@ -100,7 +100,7 @@ def _plot_lane(
 ) -> None:
     layout = bar_layout(len(styles))
     apply_rc()
-    fig, axes = plt.subplots(1, 2, figsize=(18, 10.6), dpi=180)
+    fig, axes = plt.subplots(1, 2, figsize=(18, 13.4), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     eligible_parts: list[str] = []
     runs: list[int] = []

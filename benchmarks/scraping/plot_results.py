@@ -78,7 +78,7 @@ def _plot(
     runs, eligible, total, ok_samples, total_samples = group_counts(groups, TASKS, styles)
 
     apply_rc()
-    fig, ax = plt.subplots(figsize=(15, 9.8), dpi=180)
+    fig, ax = plt.subplots(figsize=(15, 12.2), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     ax.set_facecolor("#ffffff")
 
