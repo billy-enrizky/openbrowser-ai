@@ -35,7 +35,7 @@ Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use
 - Latency is lower is better ↓. Memory is lower is better ↓.
 - Latency is in milliseconds. Memory is process-tree RSS in MiB, divided by 1048576.
 - The `scrape_web` memory lane uses N=5 for both one call and 25 concurrent calls. The Firecrawl Local and Lightpanda latency lanes use N=10 per arm and task.
-- All lanes share one cohort label.
+- The seven-interface scraping latency and resource lanes share one cohort label. The single-product memory lane and each reference lane keep their own method scope.
 - No AWS or cloud browser was used.
 - The scraping latency and resource lanes record host load and background activity. Each reference lane retains its own host metadata.
 - Published Lightpanda and Firecrawl figures provide context and come from other measurement scopes.
@@ -95,6 +95,8 @@ Lightpanda declares no service root, so its RSS is primary-process RSS and its C
 Raw data: [results-scraping-resources-seven-arm-n5-v4.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-n5-v4.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-n5-v4.provenance.json).
 
 ### 2.3. OpenBrowser no-browser MCP scrape_web memory lane
+
+**Single-product reference.** This lane measures OpenBrowser without a second interface, so it stays outside the seven-interface comparison page.
 
 The `scrape_web` MCP tool runs without Chromium, Blink, or V8. It performs an HTTP fetch and parses the response. It does not run JavaScript, take screenshots, or use browser cookies.
 
@@ -157,7 +159,7 @@ Lower is better for latency ↓.
 
 | Arm | p50 ms |
 | --- | ---: |
-| OpenBrowser no-browser batch | <strong style="background-color:#dcfce7;color:#14532d;display:block;padding:0.35rem 0.5rem;margin:-0.35rem -0.5rem">2.834</strong> |
+| OpenBrowser no-browser batch | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">2.834</strong> |
 | Firecrawl Local batch | 13.448 |
 
 OpenBrowser won 10 of 10 pairs and was 4.75 times faster at p50. Raw evidence:

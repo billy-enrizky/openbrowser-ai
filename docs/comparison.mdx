@@ -41,7 +41,7 @@ Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use
 
 ## 1. Benchmark index
 
-Cold interactive, warm interactive, and resource explorers use the seven-interface lanes with OpenBrowser `0.1.61`. These method scopes are separate. Compare cold results with cold results and warm results with warm results. Every lane shares one cohort label.
+Cold interactive, warm interactive, and resource explorers use the seven-interface lanes with OpenBrowser `0.1.61`. These method scopes are separate. Compare cold results with cold results and warm results with warm results. The cold latency, warm latency, cold resource, and warm resource lanes share one cohort label. Each scraping reference lane keeps its own method scope.
 
 | Run | Scope |
 | --- | --- |
@@ -55,6 +55,8 @@ Cold interactive, warm interactive, and resource explorers use the seven-interfa
 | [Firecrawl Local batch](#firecrawl-batch) | Five-page batch, N=10 |
 | [Render asset policy](#render-policy) | Requests, bytes, and scrape time by asset policy, N=10 |
 | [Lightpanda no-render latency](#lightpanda) | Five tasks, N=10, interleaved |
+
+The single-product `scrape_web` memory reference stays in the scraping method notes. It has no second-interface comparator, so it stays outside this comparison page.
 
 ## 2. How to read this page
 
@@ -80,7 +82,7 @@ These interactive figures describe the configured native workflows. The harness 
 
 ## 3. Current interactive lanes
 
-Cold interactive, warm interactive, and resource explorers use the seven-interface lanes on OpenBrowser `0.1.61`. These method scopes are separate. Compare cold results with cold results and warm results with warm results. Every lane shares one cohort label. The explorer orders each task card best-first and summarizes each interface with a geometric mean across tasks.
+Cold interactive, warm interactive, and resource explorers use the seven-interface lanes on OpenBrowser `0.1.61`. These method scopes are separate. Compare cold results with cold results and warm results with warm results. The cold latency, warm latency, cold resource, and warm resource lanes share one cohort label. The explorer orders each task card best-first and summarizes each interface with a geometric mean across tasks.
 
 <BenchmarkExplorer defaultLane="cold" only="cold,warm" />
 

@@ -10,6 +10,7 @@ allowed-tools:
   - Bash(curl:*)
   - Bash(uv:*)
   - Bash(irm:*)
+  - Bash(sleep:*)
   - Read
   - Write
   - mcp__plugin_openbrowser_openbrowser__create_context
@@ -45,7 +46,7 @@ Automate filling web forms including login, registration, checkout, and multi-st
 
 Form filling needs a browser because it types into fields and submits pages. OpenBrowser no-browser mode starts no Chrome, Blink, or V8 process, but it cannot run JavaScript, take screenshots, or use browser cookies, so it cannot replace the workflow below.
 
-The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
+The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`; place a complete task sequence in one `execute_code` call and reuse its `context_id` for later calls. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
 `openbrowser-ai -c` needs no separate OpenAI, OpenBrowser, or MCP API key.
 
@@ -78,7 +79,7 @@ irm https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.
 ```bash
 openbrowser-ai -c - <<'EOF'
 await navigate("https://example.com/login")
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 print(f"Page: {state.title} ({state.url})")
 print(f"Interactive elements: {len(state.dom_state.selector_map)}")
 EOF
@@ -89,7 +90,7 @@ EOF
 ```bash
 openbrowser-ai -c - <<'EOF'
 # List all interactive elements with their indices
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 for index, element in state.dom_state.selector_map.items():
     tag = element.tag_name
     text = element.get_all_children_text(max_depth=2)[:60]
@@ -102,16 +103,16 @@ EOF
 
 ### 2.3. Step 3 -- Fill text inputs
 
-If the field has a stable accessibility name or id, avoid hard-coded indices:
+Visible labels give a direct stable locator for standard fields:
 
 ```bash
 openbrowser-ai -c - <<'EOF'
-await fill_element("user@example.com", role="textbox", name="Email")
-await fill_element("secure-password", role="textbox", name="Password")
+await fill_by_label("Email", "user@example.com")
+await fill_by_label("Password", "secure-password")
 EOF
 ```
 
-`find_element(role=..., name=..., element_id=..., tag=..., timeout=...)` returns the index when a later indexed action needs it. The helper reads a screenshotless browser state and waits for the element when a timeout is set.
+Use `fill_selector("#field-id", ...)` when an id is known. `find_element(role=..., name=..., element_id=..., tag=..., timeout=...)` returns the index when a later indexed action needs it. The helper reads a screenshotless browser state and waits for the element when a timeout is set.
 
 You can also use indices from Step 2:
 
@@ -185,7 +186,7 @@ await click(index=20)  # Click submit button
 await wait(2)
 
 # Verify submission
-state = await browser.get_browser_state_summary()
+state = await browser.get_browser_state_summary(include_screenshot=False)
 print(f"After submit: {state.url}")
 EOF
 ```
@@ -224,7 +225,7 @@ EOF
 openbrowser-ai -c - <<'EOF'
 for step in range(1, 5):
     # Discover fields for current step
-    state = await browser.get_browser_state_summary()
+    state = await browser.get_browser_state_summary(include_screenshot=False)
     print(f"Step {step}: {len(state.dom_state.selector_map)} elements")
 
     # Fill fields (indices vary per step)
@@ -259,6 +260,16 @@ Run this step after the task, whether it succeeded or failed.
 
 **Do not stop a daemon you did not start.** Check `openbrowser-ai daemon status` before the first browser call. If it already reports a running daemon, reuse it and leave it running at the end. If it reports `daemon_not_running`, this run starts one and must clean it up.
 
+Before the first browser call, record whether this run owns the daemon:
+
+```bash
+status=$(openbrowser-ai daemon status 2>&1 || true)
+case "$status" in
+  *daemon_not_running*) export OPENBROWSER_DAEMON_OWNED=1 ;;
+  *) export OPENBROWSER_DAEMON_OWNED=0 ;;
+esac
+```
+
 For a daemon started by this run:
 
 ```bash
@@ -267,10 +278,13 @@ openbrowser-ai daemon stop
 
 `daemon stop` only acknowledges the request and returns. Poll `openbrowser-ai daemon status` until it reports `daemon_not_running`, up to about 30 seconds. If the daemon does not exit, run `openbrowser-ai daemon force-stop`, which waits and verifies listener, owner, and browser cleanup.
 
-If the task can fail mid-workflow, guarantee cleanup with a shell trap that stops, polls, and force-stops if needed:
+If the task can fail mid-workflow, guarantee cleanup for the daemon this run started:
 
 ```bash
 cleanup() {
+  if [ "${OPENBROWSER_DAEMON_OWNED:-0}" != "1" ]; then
+    return 0
+  fi
   openbrowser-ai daemon stop >/dev/null 2>&1 || true
   i=0
   while [ "$i" -lt 30 ]; do

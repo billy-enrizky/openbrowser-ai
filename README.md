@@ -696,7 +696,7 @@ OpenBrowser lightweight won 50 of 50 paired samples. The full arm won 49 of 50, 
 
 The `scrape` browser fallback uses the Playwright headless shell by default. `OPENBROWSER_USE_HEADLESS_SHELL=0` restores full Chrome.
 
-No-browser MCP memory. Peak process-tree RSS (MiB) ↓ **Lower is better**. Each observation starts a fresh MCP server.
+No-browser MCP memory reference. This single-product reference has no second-interface comparator. Peak process-tree RSS (MiB) ↓ **Lower is better**. Each observation starts a fresh MCP server.
 
 | Mode | Peak process-tree RSS | Browser processes observed | Correct results |
 | --- | ---: | ---: | ---: |
