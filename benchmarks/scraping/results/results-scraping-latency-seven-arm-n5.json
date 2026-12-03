@@ -7,32 +7,32 @@
     "openbrowser-no-render",
     "firecrawl-local",
     "lightpanda",
-    "playwright-mcp",
-    "playwright-cli"
+    "playwright-cli",
+    "playwright-mcp"
   ],
   "tasks": [
     "static_article",
-    "js_list",
     "pagination",
     "table",
+    "js_list",
     "asset_heavy"
   ],
   "environment": {
     "platform": "macOS-26.6-arm64-arm-64bit",
     "machine": "arm64",
     "python": "3.12.12",
-    "openbrowser": "0.1.61",
-    "source_commit": "c8be2a777",
-    "chrome_path": "<playwright-browsers>/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "openbrowser": "0.1.62",
+    "source_commit": "6a31377fb8cf0082c64e23f816bd0be3c3049606",
+    "chrome_path": "/Users/billy/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     "chrome_version": "Google Chrome for Testing 159.0.8154.6",
     "firecrawl": {
       "version": "0.1.1",
-      "url": "http://127.0.0.1:50502",
-      "binary": "<tools>/firecrawl-local",
+      "url": "http://127.0.0.1:64589",
+      "binary": "/Users/billy/.local/firecrawl-tools/bin/firecrawl-local",
       "managed_process": true,
       "cloud": "off",
       "serve_flags": "--allow-private --browser auto",
-      "chrome_path": "<playwright-browsers>/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+      "chrome_path": "/Users/billy/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
       "wait_ms_by_arm": {
         "firecrawl-local": {
           "asset_heavy": 1
@@ -40,8 +40,8 @@
       }
     },
     "lightpanda": {
-      "version": "1.0.5",
-      "binary": "<tools>/lightpanda",
+      "version": "1.0.6",
+      "binary": "/Users/billy/.cache/openbrowser-lightpanda-bench/lightpanda",
       "wait_policy": {
         "static": "wait-until load, wait-ms 100",
         "js": "wait-script, default wait budget",
@@ -49,21 +49,21 @@
       }
     },
     "load_average": [
-      4.28271484375,
-      5.67626953125,
-      5.892578125
+      2.51806640625,
+      2.85009765625,
+      3.1015625
     ],
     "load_average_start": [
-      4.28271484375,
-      5.67626953125,
-      5.892578125
+      2.51806640625,
+      2.85009765625,
+      3.1015625
     ],
     "cleanup_completed": true,
     "cleanup_errors": [],
     "load_average_end": [
-      4.75537109375,
-      5.62158203125,
-      5.861328125
+      3.05126953125,
+      2.9306640625,
+      3.11962890625
     ]
   },
   "groups": [
@@ -75,9 +75,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 604.556,
-        "p95_ms": 634.516,
-        "mean_ms": 604.309
+        "p50_ms": 565.302,
+        "p95_ms": 573.915,
+        "mean_ms": 566.462
       },
       "mean_output_bytes": 1226.0,
       "mean_requests": 24.0,
@@ -95,9 +95,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 224.921,
-        "p95_ms": 300.13,
-        "mean_ms": 241.509
+        "p50_ms": 173.116,
+        "p95_ms": 178.894,
+        "mean_ms": 167.756
       },
       "mean_output_bytes": 1228.0,
       "mean_requests": 1.0,
@@ -115,13 +115,13 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 20.877,
-        "p95_ms": 25.065,
-        "mean_ms": 21.378
+        "p50_ms": 19.839,
+        "p95_ms": 22.515,
+        "mean_ms": 19.84
       },
       "mean_output_bytes": 242.0,
-      "mean_requests": 24.6,
-      "mean_response_bytes": 4035.2,
+      "mean_requests": 24.8,
+      "mean_response_bytes": 4049.6,
       "engines": [
         "browser"
       ],
@@ -135,13 +135,13 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 17.439,
-        "p95_ms": 25.643,
-        "mean_ms": 19.013
+        "p50_ms": 14.043,
+        "p95_ms": 18.398,
+        "mean_ms": 15.368
       },
       "mean_output_bytes": 242.0,
-      "mean_requests": 4.2,
-      "mean_response_bytes": 2506.4,
+      "mean_requests": 4.0,
+      "mean_response_bytes": 2492.0,
       "engines": [
         "browser"
       ],
@@ -155,13 +155,13 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 15.387,
-        "p95_ms": 24.022,
-        "mean_ms": 18.171
+        "p50_ms": 14.297,
+        "p95_ms": 29.949,
+        "mean_ms": 17.82
       },
       "mean_output_bytes": 242.0,
-      "mean_requests": 2.0,
-      "mean_response_bytes": 2330.0,
+      "mean_requests": 2.2,
+      "mean_response_bytes": 2344.4,
       "engines": [
         "browser"
       ],
@@ -175,9 +175,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 218.704,
-        "p95_ms": 233.324,
-        "mean_ms": 223.044
+        "p50_ms": 235.237,
+        "p95_ms": 284.105,
+        "mean_ms": 241.151
       },
       "mean_output_bytes": 242.0,
       "mean_requests": 24.0,
@@ -195,9 +195,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 34.749,
-        "p95_ms": 43.353,
-        "mean_ms": 34.238
+        "p50_ms": 28.708,
+        "p95_ms": 30.409,
+        "mean_ms": 28.8
       },
       "mean_output_bytes": 242.0,
       "mean_requests": 24.0,
@@ -215,9 +215,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 543.114,
-        "p95_ms": 546.002,
-        "mean_ms": 543.801
+        "p50_ms": 548.324,
+        "p95_ms": 549.825,
+        "mean_ms": 546.944
       },
       "mean_output_bytes": 438.0,
       "mean_requests": 3.0,
@@ -235,9 +235,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 244.235,
-        "p95_ms": 269.785,
-        "mean_ms": 240.642
+        "p50_ms": 162.079,
+        "p95_ms": 168.121,
+        "mean_ms": 161.747
       },
       "mean_output_bytes": 410.0,
       "mean_requests": 2.0,
@@ -255,9 +255,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 12.427,
-        "p95_ms": 16.246,
-        "mean_ms": 13.22
+        "p50_ms": 12.818,
+        "p95_ms": 14.239,
+        "mean_ms": 12.841
       },
       "mean_output_bytes": 330.0,
       "mean_requests": 3.0,
@@ -275,9 +275,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 14.672,
-        "p95_ms": 20.933,
-        "mean_ms": 15.265
+        "p50_ms": 13.179,
+        "p95_ms": 14.545,
+        "mean_ms": 13.305
       },
       "mean_output_bytes": 330.0,
       "mean_requests": 3.0,
@@ -295,9 +295,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 16.942,
-        "p95_ms": 21.265,
-        "mean_ms": 17.054
+        "p50_ms": 13.236,
+        "p95_ms": 17.085,
+        "mean_ms": 14.442
       },
       "mean_output_bytes": 330.0,
       "mean_requests": 3.0,
@@ -315,9 +315,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 231.76,
-        "p95_ms": 250.204,
-        "mean_ms": 232.898
+        "p50_ms": 223.824,
+        "p95_ms": 247.064,
+        "mean_ms": 225.522
       },
       "mean_output_bytes": 330.0,
       "mean_requests": 2.0,
@@ -335,9 +335,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 30.045,
-        "p95_ms": 40.548,
-        "mean_ms": 31.106
+        "p50_ms": 23.869,
+        "p95_ms": 24.735,
+        "mean_ms": 23.583
       },
       "mean_output_bytes": 330.0,
       "mean_requests": 2.0,
@@ -355,9 +355,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 6.946,
-        "p95_ms": 12.726,
-        "mean_ms": 8.509
+        "p50_ms": 6.319,
+        "p95_ms": 11.732,
+        "mean_ms": 7.726
       },
       "mean_output_bytes": 2064.0,
       "mean_requests": 5.0,
@@ -375,9 +375,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 1254.034,
-        "p95_ms": 1319.111,
-        "mean_ms": 1259.528
+        "p50_ms": 861.361,
+        "p95_ms": 1033.889,
+        "mean_ms": 885.217
       },
       "mean_output_bytes": 6927.0,
       "mean_requests": 5.0,
@@ -395,9 +395,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 4.934,
-        "p95_ms": 5.505,
-        "mean_ms": 4.937
+        "p50_ms": 4.619,
+        "p95_ms": 4.883,
+        "mean_ms": 4.22
       },
       "mean_output_bytes": 1650.0,
       "mean_requests": 5.0,
@@ -415,9 +415,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 4.724,
-        "p95_ms": 5.544,
-        "mean_ms": 4.706
+        "p50_ms": 3.868,
+        "p95_ms": 5.11,
+        "mean_ms": 4.243
       },
       "mean_output_bytes": 1650.0,
       "mean_requests": 5.0,
@@ -435,9 +435,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 4.459,
-        "p95_ms": 7.532,
-        "mean_ms": 5.276
+        "p50_ms": 4.188,
+        "p95_ms": 6.733,
+        "mean_ms": 4.487
       },
       "mean_output_bytes": 1650.0,
       "mean_requests": 5.0,
@@ -455,9 +455,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 419.428,
-        "p95_ms": 421.288,
-        "mean_ms": 418.127
+        "p50_ms": 443.469,
+        "p95_ms": 451.524,
+        "mean_ms": 433.82
       },
       "mean_output_bytes": 1650.0,
       "mean_requests": 5.0,
@@ -475,9 +475,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 239.838,
-        "p95_ms": 247.389,
-        "mean_ms": 238.948
+        "p50_ms": 228.124,
+        "p95_ms": 229.787,
+        "mean_ms": 223.386
       },
       "mean_output_bytes": 1650.0,
       "mean_requests": 5.0,
@@ -495,9 +495,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 1.73,
-        "p95_ms": 2.466,
-        "mean_ms": 1.921
+        "p50_ms": 1.745,
+        "p95_ms": 2.661,
+        "mean_ms": 1.964
       },
       "mean_output_bytes": 1137.0,
       "mean_requests": 1.0,
@@ -515,9 +515,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 199.722,
-        "p95_ms": 281.292,
-        "mean_ms": 229.15
+        "p50_ms": 159.585,
+        "p95_ms": 177.049,
+        "mean_ms": 158.938
       },
       "mean_output_bytes": 1213.0,
       "mean_requests": 1.0,
@@ -535,9 +535,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 1.056,
-        "p95_ms": 2.013,
-        "mean_ms": 1.182
+        "p50_ms": 1.183,
+        "p95_ms": 1.725,
+        "mean_ms": 1.234
       },
       "mean_output_bytes": 1168.0,
       "mean_requests": 1.0,
@@ -555,9 +555,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 1.004,
-        "p95_ms": 1.049,
-        "mean_ms": 0.961
+        "p50_ms": 1.14,
+        "p95_ms": 1.259,
+        "mean_ms": 1.104
       },
       "mean_output_bytes": 1168.0,
       "mean_requests": 1.0,
@@ -575,9 +575,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 0.992,
-        "p95_ms": 1.536,
-        "mean_ms": 1.092
+        "p50_ms": 1.101,
+        "p95_ms": 1.528,
+        "mean_ms": 1.137
       },
       "mean_output_bytes": 1168.0,
       "mean_requests": 1.0,
@@ -595,9 +595,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 204.808,
-        "p95_ms": 220.902,
-        "mean_ms": 207.8
+        "p50_ms": 201.492,
+        "p95_ms": 213.593,
+        "mean_ms": 200.76
       },
       "mean_output_bytes": 995.0,
       "mean_requests": 1.0,
@@ -615,9 +615,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 14.178,
-        "p95_ms": 17.075,
-        "mean_ms": 14.178
+        "p50_ms": 11.189,
+        "p95_ms": 12.708,
+        "mean_ms": 11.201
       },
       "mean_output_bytes": 995.0,
       "mean_requests": 1.0,
@@ -635,9 +635,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 4.186,
-        "p95_ms": 6.626,
-        "mean_ms": 4.697
+        "p50_ms": 3.962,
+        "p95_ms": 5.33,
+        "mean_ms": 4.165
       },
       "mean_output_bytes": 6736.0,
       "mean_requests": 1.0,
@@ -655,9 +655,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 220.934,
-        "p95_ms": 293.673,
-        "mean_ms": 240.312
+        "p50_ms": 161.944,
+        "p95_ms": 171.212,
+        "mean_ms": 163.379
       },
       "mean_output_bytes": 13067.0,
       "mean_requests": 1.0,
@@ -675,9 +675,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 1.658,
-        "p95_ms": 2.749,
-        "mean_ms": 1.834
+        "p50_ms": 1.567,
+        "p95_ms": 2.173,
+        "mean_ms": 1.676
       },
       "mean_output_bytes": 8430.0,
       "mean_requests": 1.0,
@@ -695,9 +695,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 1.719,
-        "p95_ms": 1.805,
-        "mean_ms": 1.622
+        "p50_ms": 1.556,
+        "p95_ms": 1.691,
+        "mean_ms": 1.562
       },
       "mean_output_bytes": 8430.0,
       "mean_requests": 1.0,
@@ -715,9 +715,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 1.591,
-        "p95_ms": 3.337,
-        "mean_ms": 2.022
+        "p50_ms": 1.526,
+        "p95_ms": 2.387,
+        "mean_ms": 1.735
       },
       "mean_output_bytes": 8430.0,
       "mean_requests": 1.0,
@@ -735,9 +735,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 204.683,
-        "p95_ms": 223.858,
-        "mean_ms": 206.063
+        "p50_ms": 232.992,
+        "p95_ms": 235.473,
+        "mean_ms": 224.678
       },
       "mean_output_bytes": 8430.0,
       "mean_requests": 1.0,
@@ -755,9 +755,9 @@
       "ok": true,
       "latency": {
         "count": 5,
-        "p50_ms": 21.462,
-        "p95_ms": 34.128,
-        "mean_ms": 26.061
+        "p50_ms": 19.874,
+        "p95_ms": 20.296,
+        "mean_ms": 19.059
       },
       "mean_output_bytes": 8430.0,
       "mean_requests": 1.0,

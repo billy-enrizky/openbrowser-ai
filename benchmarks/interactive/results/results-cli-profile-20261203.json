@@ -1,0 +1,67 @@
+{
+  "schema": "openbrowser-out-of-lane-profile-v1",
+  "recorded_at": "2026-12-03T10:15:00-05:00",
+  "host": "macOS-26.6-arm64",
+  "openbrowser_version": "0.1.62",
+  "wheel_sha256": "78009b38609c5426d58c2652ee8aa2ef7da8810f473d92bd89aeced4d70b3aa4",
+  "observations": [
+    {
+      "command": "openbrowser-ai --version",
+      "wall_seconds": 0.09,
+      "user_cpu_seconds": 0.03,
+      "peak_rss_bytes": 23953408,
+      "browser_processes_observed": false
+    },
+    {
+      "command": "openbrowser-ai web-search 'OpenBrowser MCP docs' --json --max-results 3",
+      "wall_seconds": 3.7,
+      "user_cpu_seconds": 0.18,
+      "peak_rss_bytes": 52641792,
+      "browser_processes_observed": false
+    },
+    {
+      "command": "openbrowser-ai scrape http://127.0.0.1:8765/index.html --no-browser --format text",
+      "wall_seconds": 0.22,
+      "user_cpu_seconds": 0.11,
+      "peak_rss_bytes": 55787520,
+      "browser_processes_observed": false
+    }
+  ],
+  "deep_research_memory": {
+    "method": "process-tree RSS of one dedicated daemon root (daemon plus recursive children) sampled with psutil, one sample per state; descriptive",
+    "source_cohort": "2026-12-03-current-frameworks-final2",
+    "states": [
+      {
+        "state": "warm_daemon_chrome_base",
+        "rss_mib": 526.438,
+        "rss_bytes": 552009728,
+        "process_count": 7
+      },
+      {
+        "state": "one_extra_tab",
+        "rss_mib": 539.453,
+        "rss_bytes": 565657600,
+        "process_count": 7
+      },
+      {
+        "state": "two_extra_tabs",
+        "rss_mib": 631.531,
+        "rss_bytes": 662208512,
+        "process_count": 8
+      },
+      {
+        "state": "three_extra_tabs",
+        "rss_mib": 718.594,
+        "rss_bytes": 753500160,
+        "process_count": 9
+      },
+      {
+        "state": "four_extra_tabs",
+        "rss_mib": 805.75,
+        "rss_bytes": 844890112,
+        "process_count": 10
+      }
+    ],
+    "note": "The no-browser deep-research path stays on the light web-search and scrape processes. A browser fallback starts this dedicated daemon and Chrome, and each concurrent fallback tab adds renderer memory."
+  }
+}
