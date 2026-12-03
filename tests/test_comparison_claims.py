@@ -92,7 +92,7 @@ def test_comparison_page_has_current_sections_only():
         "5. What the measured paths do",
         "6. How to choose a surface",
         "7. What these lanes show",
-        "8. Scope and open measurements",
+        "8. Alternatives, open measurements, and risks",
     ]
 
 
