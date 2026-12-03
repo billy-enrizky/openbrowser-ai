@@ -1,559 +1,817 @@
 [
   {
-    "task": "wizard",
-    "arm": "openbrowser-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 582631424.0,
-        "max": 584024064.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46546944.0,
-        "max": 47120384.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 537083904.0,
-        "max": 538312704.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 134258080.0,
-        "max": 135732688.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 0.8360212459999999,
-        "max": 0.9064667949999999
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 0.674225034,
-        "max": 0.721975627
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "wizard",
-    "arm": "openbrowser-mcp-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 584663040.0,
-        "max": 586334208.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46776320.0,
-        "max": 47398912.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 537935872.0,
-        "max": 540508160.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 136027744.0,
-        "max": 136617400.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 0.8761574870000001,
-        "max": 1.071258886
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 0.700783279,
-        "max": 0.864024598
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "wizard",
-    "arm": "chrome-devtools-mcp",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 930234368.0,
-        "max": 933232640.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33357824.0,
-        "max": 33832960.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 897122304.0,
-        "max": 899727360.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 515084856.0,
-        "max": 523703800.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 2.1082725829999998,
-        "max": 2.5556393
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.986236707,
-        "max": 2.405725884
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "wizard",
+    "task": "auth",
     "arm": "agent-browser",
-    "runs": 5,
-    "successes": 5,
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1385512960.0,
-        "max": 1391607808.0
+        "count": 6,
+        "median": 1383268352.0,
+        "max": 1398915072
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33259520.0,
-        "max": 33325056.0
+        "count": 6,
+        "median": 33325056.0,
+        "max": 33374208
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1353269248.0,
-        "max": 1359691776.0
+        "count": 6,
+        "median": 1351221248.0,
+        "max": 1366818816
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 576454808.0,
-        "max": 581698024.0
+        "count": 6,
+        "median": 571130104.0,
+        "max": 574505064
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.881570247,
-        "max": 2.197232194
+        "count": 6,
+        "median": 2.7019908745,
+        "max": 2.76354384
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.757072371,
-        "max": 2.039790906
+        "count": 6,
+        "median": 2.5756298964999997,
+        "max": 2.621027008
       }
     },
     "errors": []
   },
   {
-    "task": "wizard",
+    "task": "auth",
     "arm": "browser-use",
-    "runs": 5,
-    "successes": 5,
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1362247680.0,
-        "max": 1381367808.0
+        "count": 6,
+        "median": 1367359488.0,
+        "max": 1377468416
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 37044224.0,
-        "max": 37339136.0
+        "count": 6,
+        "median": 37421056.0,
+        "max": 38043648
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1331937280.0,
-        "max": 1344356352.0
+        "count": 6,
+        "median": 1330388992.0,
+        "max": 1340637184
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 640892840.0,
-        "max": 677576304.0
+        "count": 6,
+        "median": 633781932.0,
+        "max": 649576096
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.9348358129999998,
-        "max": 2.237527872
+        "count": 6,
+        "median": 2.7081752430000003,
+        "max": 2.751897645
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.798587317,
-        "max": 2.065585416
+        "count": 6,
+        "median": 2.5182113470000003,
+        "max": 2.577134565
       }
     },
     "errors": []
   },
   {
-    "task": "wizard",
-    "arm": "playwright-mcp",
-    "runs": 5,
-    "successes": 5,
+    "task": "auth",
+    "arm": "chrome-devtools-mcp",
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 877789184.0,
-        "max": 882753536.0
+        "count": 6,
+        "median": 899973120.0,
+        "max": 903299072
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33243136.0,
-        "max": 33439744.0
+        "count": 6,
+        "median": 33472512.0,
+        "max": 33521664
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 845725696.0,
-        "max": 849772544.0
+        "count": 6,
+        "median": 866598912.0,
+        "max": 869957632
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 484803600.0,
-        "max": 493175800.0
+        "count": 6,
+        "median": 495979744.0,
+        "max": 499748832
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.3508602619999999,
-        "max": 1.490341162
+        "count": 6,
+        "median": 2.5903530779999997,
+        "max": 2.622818489
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.248152558,
-        "max": 1.366708746
+        "count": 6,
+        "median": 2.4699502439999996,
+        "max": 2.500059737
       }
     },
     "errors": []
   },
   {
-    "task": "wizard",
+    "task": "auth",
+    "arm": "openbrowser-fast",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 561307648.0,
+        "max": 582041600
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 46555136.0,
+        "max": 46678016
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 515588096.0,
+        "max": 536395776
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 128884008.0,
+        "max": 139795920
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.124520303,
+        "max": 1.157658661
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 0.956775095,
+        "max": 0.998819201
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 569753600.0,
+        "max": 577601536
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 46661632.0,
+        "max": 46776320
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 523902976.0,
+        "max": 531759104
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 131341656.0,
+        "max": 137911640
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.126584846,
+        "max": 1.156290947
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 0.961218474,
+        "max": 0.983956909
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "auth",
     "arm": "playwright-cli",
-    "runs": 5,
-    "successes": 5,
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 996999168.0,
-        "max": 1003470848.0
+        "count": 6,
+        "median": 983752704.0,
+        "max": 998768640
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 32931840.0,
-        "max": 33243136.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 965115904.0,
-        "max": 971407360.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 583395440.0,
-        "max": 590571704.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 2.194104419,
-        "max": 2.452821846
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 2.0698192509999997,
-        "max": 2.329741554
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "modal",
-    "arm": "openbrowser-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 582893568.0,
-        "max": 585039872.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46596096.0,
-        "max": 47104000.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 537001984.0,
-        "max": 538656768.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 132701648.0,
-        "max": 134258080.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 0.807773756,
-        "max": 0.8968822270000001
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 0.634894668,
-        "max": 0.707822147
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "modal",
-    "arm": "openbrowser-mcp-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 584187904.0,
-        "max": 584974336.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46759936.0,
-        "max": 47235072.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 538116096.0,
-        "max": 538968064.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 134290800.0,
-        "max": 134880792.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 0.832573124,
-        "max": 0.9943575379999999
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 0.663814916,
-        "max": 0.790010154
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "modal",
-    "arm": "chrome-devtools-mcp",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 911196160.0,
-        "max": 941178880.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33112064.0,
-        "max": 33570816.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 877723648.0,
-        "max": 908083200.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 518002336.0,
-        "max": 526358200.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 2.039748566,
-        "max": 2.117309451
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.9079755219999999,
-        "max": 1.998416159
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "modal",
-    "arm": "agent-browser",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1388789760.0,
-        "max": 1397227520.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 32964608.0,
-        "max": 33325056.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1356595200.0,
-        "max": 1365016576.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 564396472.0,
-        "max": 567509696.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.897316325,
-        "max": 1.962249803
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.754610373,
-        "max": 1.8498732629999999
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "modal",
-    "arm": "browser-use",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1376976896.0,
-        "max": 1404190720.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 36962304.0,
-        "max": 37371904.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1339965440.0,
-        "max": 1367113728.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 643383688.0,
-        "max": 648658784.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.85126814,
-        "max": 2.066042197
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.697207396,
-        "max": 1.919707949
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "modal",
-    "arm": "playwright-mcp",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 865107968.0,
-        "max": 865894400.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
+        "count": 6,
         "median": 33292288.0,
-        "max": 33456128.0
+        "max": 33816576
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 832176128.0,
-        "max": 832978944.0
+        "count": 6,
+        "median": 951664640.0,
+        "max": 966705152
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 468517784.0,
-        "max": 472351592.0
+        "count": 6,
+        "median": 558900232.0,
+        "max": 565502840
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.2415115700000001,
-        "max": 1.302188331
+        "count": 6,
+        "median": 3.570494377,
+        "max": 3.629048771
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.132130169,
-        "max": 1.201989279
+        "count": 6,
+        "median": 3.433423585,
+        "max": 3.478626563
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 863952896.0,
+        "max": 873250816
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33292288.0,
+        "max": 33341440
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 831807488.0,
+        "max": 841056256
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 472998628.0,
+        "max": 477594280
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.729379198,
+        "max": 1.762997708
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.618057844,
+        "max": 1.653216084
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "agent-browser",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 1362952192.0,
+        "max": 1374699520
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33185792.0,
+        "max": 33243136
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 1330978816.0,
+        "max": 1342734336
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 559637112.0,
+        "max": 562299584
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.471860913,
+        "max": 1.50942308
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.352943015,
+        "max": 1.392614496
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "browser-use",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 1147199488.0,
+        "max": 1152090112
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 37363712.0,
+        "max": 37437440
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 1110368256.0,
+        "max": 1115045888
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 515585860.0,
+        "max": 523795192
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.4190441985,
+        "max": 1.456057829
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.272645495,
+        "max": 1.301403917
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "chrome-devtools-mcp",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 892133376.0,
+        "max": 892256256
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33292288.0,
+        "max": 33505280
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 858816512.0,
+        "max": 858947584
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 492015572.0,
+        "max": 492507272
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.4677356380000002,
+        "max": 1.506073409
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.3571010559999999,
+        "max": 1.3837702410000001
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "openbrowser-fast",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 567746560.0,
+        "max": 571195392
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 46546944.0,
+        "max": 46628864
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 522027008.0,
+        "max": 525385728
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 129645960.0,
+        "max": 129686992
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 0.7149581795000001,
+        "max": 0.7231738219999999
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 0.5537482890000001,
+        "max": 0.569843695
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 567377920.0,
+        "max": 571768832
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 46538752.0,
+        "max": 46661632
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 521601024.0,
+        "max": 525762560
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 129801560.0,
+        "max": 130211112
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 0.741992139,
+        "max": 0.752294402
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 0.5781730780000001,
+        "max": 0.590192782
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "playwright-cli",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 937754624.0,
+        "max": 956989440
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33292288.0,
+        "max": 33357824
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 904536064.0,
+        "max": 923664384
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 537240236.0,
+        "max": 544612928
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.7740586835,
+        "max": 1.840354909
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.6522393544999998,
+        "max": 1.702132365
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 842678272.0,
+        "max": 844627968
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33284096.0,
+        "max": 33374208
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 810541056.0,
+        "max": 812417024
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 460464460.0,
+        "max": 461947272
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.0891621945,
+        "max": 1.117351515
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 0.9796455705,
+        "max": 1.013152475
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "modal",
+    "arm": "agent-browser",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 1386708992.0,
+        "max": 1394769920
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33333248.0,
+        "max": 33423360
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 1354547200.0,
+        "max": 1361854464
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 570131028.0,
+        "max": 574440248
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.5657460310000002,
+        "max": 1.584893517
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.4372136245,
+        "max": 1.459286776
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "modal",
+    "arm": "browser-use",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 1374879744.0,
+        "max": 1379680256
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 37421056.0,
+        "max": 37584896
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 1337794560.0,
+        "max": 1342783488
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 643563084.0,
+        "max": 649297520
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.667967495,
+        "max": 1.691317355
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.5167284555,
+        "max": 1.547845647
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "modal",
+    "arm": "chrome-devtools-mcp",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 979279872.0,
+        "max": 980877312
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33456128.0,
+        "max": 33734656
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 945913856.0,
+        "max": 947372032
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 517870688.0,
+        "max": 518771592
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.6199300955,
+        "max": 1.688589797
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.5104618235,
+        "max": 1.559640009
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "modal",
+    "arm": "openbrowser-fast",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 582508544.0,
+        "max": 582647808
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 46620672.0,
+        "max": 46710784
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 536682496.0,
+        "max": 536887296
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 138100140.0,
+        "max": 138517968
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 0.7315017884999999,
+        "max": 0.757775871
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 0.5602813280000001,
+        "max": 0.5921512
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "modal",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 581419008.0,
+        "max": 582221824
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 46718976.0,
+        "max": 46792704
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 535535616.0,
+        "max": 536215552
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 137919892.0,
+        "max": 138223032
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 0.743051637,
+        "max": 0.779806322
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 0.5750881160000001,
+        "max": 0.600381324
       }
     },
     "errors": []
@@ -561,472 +819,85 @@
   {
     "task": "modal",
     "arm": "playwright-cli",
-    "runs": 5,
-    "successes": 5,
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 982122496.0,
-        "max": 985399296.0
+        "count": 6,
+        "median": 978526208.0,
+        "max": 979189760
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33210368.0,
-        "max": 33374208.0
+        "count": 6,
+        "median": 33325056.0,
+        "max": 33390592
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 949911552.0,
-        "max": 953368576.0
+        "count": 6,
+        "median": 946470912.0,
+        "max": 947011584
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 555852664.0,
-        "max": 558588888.0
+        "count": 6,
+        "median": 559235972.0,
+        "max": 560653176
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 2.136782429,
-        "max": 2.2943901870000003
+        "count": 6,
+        "median": 1.828369709,
+        "max": 1.879374035
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 2.008159839,
-        "max": 2.161543563
+        "count": 6,
+        "median": 1.702845331,
+        "max": 1.728834079
       }
     },
     "errors": []
   },
   {
-    "task": "download",
-    "arm": "openbrowser-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 569606144.0,
-        "max": 569966592.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46579712.0,
-        "max": 46694400.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 523091968.0,
-        "max": 523468800.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 125115760.0,
-        "max": 125394408.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 0.796330913,
-        "max": 0.881624706
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 0.62590332,
-        "max": 0.698190874
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "download",
-    "arm": "openbrowser-mcp-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 569180160.0,
-        "max": 574914560.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46678016.0,
-        "max": 46858240.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 523255808.0,
-        "max": 528711680.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 125148648.0,
-        "max": 125689320.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 0.875863861,
-        "max": 0.943039954
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 0.692305613,
-        "max": 0.776348618
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "download",
-    "arm": "chrome-devtools-mcp",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 896319488.0,
-        "max": 907837440.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33079296.0,
-        "max": 33603584.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 863240192.0,
-        "max": 874610688.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 503713544.0,
-        "max": 513150680.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.720178204,
-        "max": 1.8288995430000001
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.602261288,
-        "max": 1.704773463
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "download",
-    "arm": "agent-browser",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1366474752.0,
-        "max": 1377681408.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 32948224.0,
-        "max": 33030144.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1334689792.0,
-        "max": 1347731456.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 559120944.0,
-        "max": 565969888.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.746414667,
-        "max": 1.870995691
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.632769608,
-        "max": 1.767287191
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "download",
-    "arm": "browser-use",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1148321792.0,
-        "max": 1151057920.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 37224448.0,
-        "max": 37421056.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1111375872.0,
-        "max": 1114161152.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 511391928.0,
-        "max": 553433296.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.555473618,
-        "max": 1.651502585
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.420847915,
-        "max": 1.503581961
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "download",
+    "task": "modal",
     "arm": "playwright-mcp",
-    "runs": 5,
-    "successes": 5,
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 841105408.0,
-        "max": 844316672.0
+        "count": 6,
+        "median": 861110272.0,
+        "max": 863698944
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33210368.0,
-        "max": 33308672.0
+        "count": 6,
+        "median": 33406976.0,
+        "max": 33505280
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 808927232.0,
-        "max": 812351488.0
+        "count": 6,
+        "median": 828096512.0,
+        "max": 830357504
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 457753016.0,
-        "max": 466878712.0
+        "count": 6,
+        "median": 470893248.0,
+        "max": 473940600
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.218595378,
-        "max": 1.23707568
+        "count": 6,
+        "median": 1.0815549115,
+        "max": 1.109598002
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.092727944,
-        "max": 1.1263468920000002
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "download",
-    "arm": "playwright-cli",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 952631296.0,
-        "max": 958578688.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33128448.0,
-        "max": 33226752.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 920616960.0,
-        "max": 925417472.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 539991848.0,
-        "max": 542106392.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.963005575,
-        "max": 2.1404962149999998
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.823723035,
-        "max": 2.018277091
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "tabs",
-    "arm": "openbrowser-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 581009408.0,
-        "max": 583041024.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46612480.0,
-        "max": 46710784.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 534708224.0,
-        "max": 536444928.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 128818376.0,
-        "max": 128949328.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 0.7946936590000001,
-        "max": 0.917815202
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 0.6306563230000001,
-        "max": 0.734175414
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "tabs",
-    "arm": "openbrowser-mcp-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 578535424.0,
-        "max": 584318976.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46596096.0,
-        "max": 47382528.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 531841024.0,
-        "max": 538296320.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 128736744.0,
-        "max": 131161528.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 0.846086119,
-        "max": 0.927274704
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 0.663999747,
-        "max": 0.75463362
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "tabs",
-    "arm": "chrome-devtools-mcp",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 930660352.0,
-        "max": 932118528.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 32915456.0,
-        "max": 33570816.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 897433600.0,
-        "max": 899219456.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 523488936.0,
-        "max": 536170104.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.8481359210000001,
-        "max": 2.057373614
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.723426045,
-        "max": 1.940420406
+        "count": 6,
+        "median": 0.9741192335,
+        "max": 0.992184378
       }
     },
     "errors": []
@@ -1034,42 +905,42 @@
   {
     "task": "tabs",
     "arm": "agent-browser",
-    "runs": 5,
-    "successes": 5,
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1383186432.0,
-        "max": 1393344512.0
+        "count": 6,
+        "median": 1379377152.0,
+        "max": 1387937792
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33079296.0,
-        "max": 33292288.0
+        "count": 6,
+        "median": 33316864.0,
+        "max": 33390592
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1351368704.0,
-        "max": 1361461248.0
+        "count": 6,
+        "median": 1347403776.0,
+        "max": 1355988992
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 570163616.0,
-        "max": 583582184.0
+        "count": 6,
+        "median": 581476564.0,
+        "max": 584368952
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.880238471,
-        "max": 2.10571589
+        "count": 6,
+        "median": 1.5936179265,
+        "max": 1.668307608
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.758327679,
-        "max": 1.984985306
+        "count": 6,
+        "median": 1.4649689065,
+        "max": 1.539995444
       }
     },
     "errors": []
@@ -1077,429 +948,558 @@
   {
     "task": "tabs",
     "arm": "browser-use",
-    "runs": 5,
-    "successes": 5,
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1125040128.0,
-        "max": 1139605504.0
+        "count": 6,
+        "median": 1131216896.0,
+        "max": 1135804416
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 37339136.0,
-        "max": 37388288.0
+        "count": 6,
+        "median": 37298176.0,
+        "max": 37453824
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1088028672.0,
-        "max": 1102643200.0
+        "count": 6,
+        "median": 1094303744.0,
+        "max": 1099022336
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 531609784.0,
-        "max": 544438408.0
+        "count": 6,
+        "median": 542938984.0,
+        "max": 551188592
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.538854071,
-        "max": 1.72616034
+        "count": 6,
+        "median": 1.3922242335,
+        "max": 1.426101729
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.396620991,
-        "max": 1.579965876
+        "count": 6,
+        "median": 1.2506108375,
+        "max": 1.280528393
       }
     },
     "errors": []
   },
   {
     "task": "tabs",
-    "arm": "playwright-mcp",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 855818240.0,
-        "max": 862683136.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33161216.0,
-        "max": 33488896.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 823738368.0,
-        "max": 830259200.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 474891040.0,
-        "max": 482345496.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.284901487,
-        "max": 1.602888075
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.185208403,
-        "max": 1.4665297830000001
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "tabs",
-    "arm": "playwright-cli",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 972570624.0,
-        "max": 977747968.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 32997376.0,
-        "max": 33062912.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 940621824.0,
-        "max": 945487872.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 566010600.0,
-        "max": 569385728.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 2.169141807,
-        "max": 2.2686363640000002
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 2.030157179,
-        "max": 2.1509905320000002
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "auth",
-    "arm": "openbrowser-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 579059712.0,
-        "max": 584253440.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46628864.0,
-        "max": 47202304.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 533168128.0,
-        "max": 538427392.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 129621432.0,
-        "max": 133880984.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.329520697,
-        "max": 1.620346366
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.171722325,
-        "max": 1.405081118
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "auth",
-    "arm": "openbrowser-mcp-fast",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 552517632.0,
-        "max": 579207168.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 46710784.0,
-        "max": 46972928.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 507789312.0,
-        "max": 533266432.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 123395512.0,
-        "max": 129949016.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 1.359565454,
-        "max": 1.487110137
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.17192287,
-        "max": 1.262748729
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "auth",
     "arm": "chrome-devtools-mcp",
-    "runs": 5,
-    "successes": 5,
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 881885184.0,
-        "max": 887341056.0
+        "count": 6,
+        "median": 908320768.0,
+        "max": 912801792
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 32063488.0,
-        "max": 32227328.0
+        "count": 6,
+        "median": 33333248.0,
+        "max": 33357824
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 852393984.0,
-        "max": 858816512.0
+        "count": 6,
+        "median": 874995712.0,
+        "max": 879493120
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 507661776.0,
-        "max": 521771760.0
+        "count": 6,
+        "median": 508293244.0,
+        "max": 514101240
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 3.243659695,
-        "max": 3.407336903
+        "count": 6,
+        "median": 1.6171733255,
+        "max": 1.671417557
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 3.0615266549999998,
-        "max": 3.225651487
+        "count": 6,
+        "median": 1.5048326995,
+        "max": 1.541497097
       }
     },
     "errors": []
   },
   {
-    "task": "auth",
-    "arm": "agent-browser",
-    "runs": 5,
-    "successes": 5,
+    "task": "tabs",
+    "arm": "openbrowser-fast",
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1380941824.0,
-        "max": 1392869376.0
+        "count": 6,
+        "median": 571342848.0,
+        "max": 581271552
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 32096256.0,
-        "max": 33112064.0
+        "count": 6,
+        "median": 46571520.0,
+        "max": 47005696
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1349107712.0,
-        "max": 1360953344.0
+        "count": 6,
+        "median": 525533184.0,
+        "max": 534544384
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 565199600.0,
-        "max": 573882784.0
+        "count": 6,
+        "median": 131431660.0,
+        "max": 133487816
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 3.253061036,
-        "max": 3.524101053
+        "count": 6,
+        "median": 0.7275196405,
+        "max": 0.7847902950000001
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 3.1216319120000002,
-        "max": 3.3959479249999998
+        "count": 6,
+        "median": 0.5641472285,
+        "max": 0.609781503
       }
     },
     "errors": []
   },
   {
-    "task": "auth",
-    "arm": "browser-use",
-    "runs": 5,
-    "successes": 5,
+    "task": "tabs",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 1369423872.0,
-        "max": 1377320960.0
+        "count": 6,
+        "median": 566493184.0,
+        "max": 585089024
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 37617664.0,
-        "max": 37650432.0
+        "count": 6,
+        "median": 46620672.0,
+        "max": 46678016
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 1332494336.0,
-        "max": 1340342272.0
+        "count": 6,
+        "median": 520716288.0,
+        "max": 538427392
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 644480648.0,
-        "max": 653377280.0
+        "count": 6,
+        "median": 129867168.0,
+        "max": 135486880
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 3.046856197,
-        "max": 3.293967966
+        "count": 6,
+        "median": 0.7823479305000001,
+        "max": 0.836700283
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 2.863871573,
-        "max": 3.089094678
+        "count": 6,
+        "median": 0.6003970700000001,
+        "max": 0.6428937389999999
       }
     },
     "errors": []
   },
   {
-    "task": "auth",
-    "arm": "playwright-mcp",
-    "runs": 5,
-    "successes": 5,
-    "failures": 0,
-    "all_correct": true,
-    "resource_eligible": 5,
-    "provenance_verified": true,
-    "metrics": {
-      "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 871628800.0,
-        "max": 873791488.0
-      },
-      "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 33161216.0,
-        "max": 33308672.0
-      },
-      "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 839581696.0,
-        "max": 841908224.0
-      },
-      "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 468124280.0,
-        "max": 471680088.0
-      },
-      "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 2.073362426,
-        "max": 2.157054044
-      },
-      "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 1.945433773,
-        "max": 2.036938416
-      }
-    },
-    "errors": []
-  },
-  {
-    "task": "auth",
+    "task": "tabs",
     "arm": "playwright-cli",
-    "runs": 5,
-    "successes": 5,
+    "runs": 6,
+    "successes": 6,
     "failures": 0,
     "all_correct": true,
-    "resource_eligible": 5,
+    "resource_eligible": 6,
     "provenance_verified": true,
     "metrics": {
       "peak_tree_rss_bytes": {
-        "count": 5,
-        "median": 983531520.0,
-        "max": 1004060672.0
+        "count": 6,
+        "median": 972726272.0,
+        "max": 976044032
       },
       "peak_worker_rss_bytes": {
-        "count": 5,
-        "median": 32161792.0,
-        "max": 33062912.0
+        "count": 6,
+        "median": 33234944.0,
+        "max": 33325056
       },
       "peak_child_tree_rss_bytes": {
-        "count": 5,
-        "median": 951582720.0,
-        "max": 972079104.0
+        "count": 6,
+        "median": 940736512.0,
+        "max": 944029696
       },
       "peak_child_footprint_bytes": {
-        "count": 5,
-        "median": 564241032.0,
-        "max": 572498568.0
+        "count": 6,
+        "median": 562742232.0,
+        "max": 564110056
       },
       "observed_tree_cpu_seconds": {
-        "count": 5,
-        "median": 4.007136566,
-        "max": 4.478314849
+        "count": 6,
+        "median": 1.8946572265,
+        "max": 2.041380946
       },
       "observed_child_cpu_seconds": {
-        "count": 5,
-        "median": 3.878577694,
-        "max": 4.324586637
+        "count": 6,
+        "median": 1.770823471,
+        "max": 1.909746734
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "tabs",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 849387520.0,
+        "max": 850657280
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33325056.0,
+        "max": 33374208
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 817332224.0,
+        "max": 818511872
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 471745180.0,
+        "max": 475431568
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.143165675,
+        "max": 1.184095958
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.0267758085,
+        "max": 1.068521374
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "wizard",
+    "arm": "agent-browser",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 1381212160.0,
+        "max": 1396080640
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33366016.0,
+        "max": 33406976
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 1349197824.0,
+        "max": 1363918848
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 581657148.0,
+        "max": 589366120
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.662368917,
+        "max": 1.766063275
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.527026213,
+        "max": 1.622500607
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "wizard",
+    "arm": "browser-use",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 1378746368.0,
+        "max": 1379614720
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 37281792.0,
+        "max": 37404672
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 1341874176.0,
+        "max": 1342636032
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 646626988.0,
+        "max": 650296824
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.7784928085,
+        "max": 1.8205793259999998
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.6302959394999998,
+        "max": 1.658600246
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "wizard",
+    "arm": "chrome-devtools-mcp",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 912834560.0,
+        "max": 914079744
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33308672.0,
+        "max": 33406976
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 879484928.0,
+        "max": 880803840
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 511348668.0,
+        "max": 514625600
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.7711862455,
+        "max": 1.879095915
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.6600909755000002,
+        "max": 1.734470747
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "wizard",
+    "arm": "openbrowser-fast",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 571179008.0,
+        "max": 580354048
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 46563328.0,
+        "max": 46645248
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 525492224.0,
+        "max": 533856256
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 132177276.0,
+        "max": 138370176
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 0.7409456535000001,
+        "max": 0.771637074
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 0.5782413615,
+        "max": 0.61481807
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "wizard",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 554598400.0,
+        "max": 583794688
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 46653440.0,
+        "max": 46727168
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 508805120.0,
+        "max": 537853952
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 127163712.0,
+        "max": 140910080
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 0.7571621635,
+        "max": 0.794618198
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 0.5870558275,
+        "max": 0.624095822
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "wizard",
+    "arm": "playwright-cli",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 997818368.0,
+        "max": 1005010944
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33316864.0,
+        "max": 33341440
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 965713920.0,
+        "max": 971669504
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 581797736.0,
+        "max": 589899864
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 2.0120574519999996,
+        "max": 2.029242091
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.88249485,
+        "max": 1.905242139
+      }
+    },
+    "errors": []
+  },
+  {
+    "task": "wizard",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "all_correct": true,
+    "resource_eligible": 6,
+    "provenance_verified": true,
+    "metrics": {
+      "peak_tree_rss_bytes": {
+        "count": 6,
+        "median": 875528192.0,
+        "max": 880771072
+      },
+      "peak_worker_rss_bytes": {
+        "count": 6,
+        "median": 33431552.0,
+        "max": 33488896
+      },
+      "peak_child_tree_rss_bytes": {
+        "count": 6,
+        "median": 843259904.0,
+        "max": 847347712
+      },
+      "peak_child_footprint_bytes": {
+        "count": 6,
+        "median": 492291328.0,
+        "max": 498058568
+      },
+      "observed_tree_cpu_seconds": {
+        "count": 6,
+        "median": 1.2605927355,
+        "max": 1.326144077
+      },
+      "observed_child_cpu_seconds": {
+        "count": 6,
+        "median": 1.1442604635,
+        "max": 1.211803829
       }
     },
     "errors": []
