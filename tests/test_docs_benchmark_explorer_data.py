@@ -39,14 +39,24 @@ def test_generated_docs_data_matches_its_sources():
                 assert len(task_rows) == expected_arms[lane["id"]]
 
 
-def test_docs_latency_medians_match_the_cold_summary():
+def test_docs_latency_medians_match_the_scored_cold_samples():
     generated = module()
     data = generated["build_dataset"]()
     cold = next(lane for lane in data["lanes"] if lane["id"] == "cold")
     latency = next(metric for metric in cold["metrics"] if metric["id"] == "latency")
-    rows = json.loads(generated["COLD_LATENCY"].read_text())
+    p95 = next(metric for metric in cold["metrics"] if metric["id"] == "p95")
+    rows = [json.loads(line) for line in generated["COLD_LATENCY"].read_text().splitlines() if line.strip()]
+    grouped: dict[tuple[str, str], list[float]] = {}
     for row in rows:
-        assert latency["rows"][row["task"]][row["arm"]] == row["p50_ms"]
+        if row.get("sample", 0) < 1 or row.get("ok") is not True:
+            continue
+        if row.get("adapter_ok") is not True or row.get("oracle_ok") is not True:
+            continue
+        grouped.setdefault((row["task"], row["arm"]), []).append(float(row["latency_ms"]))
+    for (task, arm), values in grouped.items():
+        ordered = sorted(values)
+        assert latency["rows"][task][arm] == ordered[round(0.50 * (len(ordered) - 1))]
+        assert p95["rows"][task][arm] == ordered[round(0.95 * (len(ordered) - 1))]
 
 
 def test_explorer_component_is_wired_into_the_comparison_page():

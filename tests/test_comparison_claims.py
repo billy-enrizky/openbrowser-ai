@@ -62,8 +62,12 @@ def _local_links(text):
     for match in pattern.finditer(text):
         target = next((group for group in match.groups() if group), "")
         target = target.split("#")[0]
-        if target.startswith("https://github.com/billy-enrizky/openbrowser-ai/blob/main/"):
-            yield ROOT / target.split("/blob/main/", 1)[1]
+        match = re.match(
+            r"https://github\.com/billy-enrizky/openbrowser-ai/blob/(?:main|[0-9a-f]{40})/(.+)",
+            target,
+        )
+        if match:
+            yield ROOT / match.group(1)
             continue
         if not target or target.startswith(("http://", "https://", "mailto:")):
             continue
@@ -85,7 +89,7 @@ def test_comparison_page_has_current_sections_only():
         "2. How to read this page",
         "3. Current interactive lanes",
         "4. Configured scraping and local reference lanes",
-        "5. Why OpenBrowser is faster and more efficient",
+        "5. What the measured paths do",
         "6. How to choose a surface",
         "7. What these lanes show",
         "8. Scope and open measurements",
@@ -305,3 +309,17 @@ def test_comparison_reference_lanes_use_interactive_explorers():
         assert f'defaultLane="{lane}" only="{lane}"' in page
     assert "| Task |" not in page
     assert "| Arm |" not in page
+
+
+def test_github_main_links_are_tracked() -> None:
+    import subprocess
+
+    for path in _local_links(_page("comparison.mdx")):
+        result = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", str(path.relative_to(ROOT))],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0, path
