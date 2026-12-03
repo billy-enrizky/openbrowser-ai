@@ -848,7 +848,7 @@ export const benchmarkData = {
         },
         {
           "id": "latency",
-          "label": "Task time",
+          "label": "Scrape call time",
           "unit": "ms",
           "kind": "ms",
           "rows": {
