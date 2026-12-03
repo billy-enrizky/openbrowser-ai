@@ -42,61 +42,6 @@ function axisTicks(best, worst) {
   return ticks;
 }
 
-/**
- * The axis labels thin to the labels that fit the measured plot width. A log axis packs 20x and 50x
- * close together, and the card's plot is narrow between the label column and the value column on a
- * tablet. The first and last ticks always stay; intermediate ticks are kept only when they are at
- * least 42 px from the previous label. The axis is hidden below md, where the task cards stack.
- */
-function TaskAxis({ ticks, best, worst }) {
-  const ref = useRef(null);
-  const [width, setWidth] = useState(0);
-
-  useEffect(() => {
-    const element = ref.current;
-    if (!element) return undefined;
-    const measure = () => setWidth(element.getBoundingClientRect().width);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  const shown = useMemo(() => {
-    if (width < 90) return [];
-    const minimum = 42;
-    const position = (tick) => (barPosition(tick, 1, worst / best) / 100) * width;
-    const last = ticks[ticks.length - 1];
-    const kept = [];
-    for (const tick of ticks) {
-      if (!kept.length) {
-        kept.push(tick);
-        continue;
-      }
-      if (position(tick) - position(kept[kept.length - 1]) >= minimum) kept.push(tick);
-    }
-    if (kept[kept.length - 1] !== last) {
-      if (kept.length > 1 && position(last) - position(kept[kept.length - 1]) < minimum) kept.pop();
-      kept.push(last);
-    }
-    return kept;
-  }, [ticks, width, best, worst]);
-
-  return (
-    <span ref={ref} className="relative h-4 min-w-0 flex-1">
-      {shown.map((tick) => {
-        const position = barPosition(tick, 1, worst / best);
-        const translate = position < 10 ? "translateX(0)" : position > 90 ? "translateX(-100%)" : "translateX(-50%)";
-        return (
-          <span key={tick} className="absolute bottom-0 whitespace-nowrap" style={{ left: `${position}%`, transform: translate }}>
-            {formatTick(tick)}x
-          </span>
-        );
-      })}
-    </span>
-  );
-}
-
 export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
   const visibleLanes = only ? LANES.filter((entry) => only.split(",").includes(entry.id)) : LANES;
   const [laneId, setLaneId] = useState(defaultLane);
@@ -243,14 +188,26 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                 ) : null}
                 <span className="ml-auto text-[11px] text-gray-500 dark:text-gray-400 sm:text-xs">Lower is better</span>
               </div>
-              <div className="mt-2 hidden items-end gap-3 text-[11px] tabular-nums text-gray-500 dark:text-gray-400 md:flex" aria-hidden="true">
-                <span className="w-36 shrink-0 sm:w-60" />
-                <TaskAxis ticks={ticks} best={best} worst={worst} />
-                <span className="w-24 shrink-0" />
-                <span className="w-12 shrink-0" />
-                <span className="w-16 shrink-0" />
-              </div>
-              <div className="mt-1">
+              <div className="mt-2 overflow-x-auto">
+                <div className="md:min-w-[900px]">
+                  <div className="hidden items-end gap-3 text-[11px] tabular-nums text-gray-500 dark:text-gray-400 md:flex" aria-hidden="true">
+                    <span className="w-36 shrink-0 sm:w-60" />
+                    <span className="relative h-4 min-w-0 flex-1">
+                      {ticks.map((tick) => {
+                        const position = barPosition(tick, 1, worst / best);
+                        const translate = position < 10 ? "translateX(0)" : position > 90 ? "translateX(-100%)" : "translateX(-50%)";
+                        return (
+                          <span key={tick} className="absolute bottom-0 whitespace-nowrap" style={{ left: `${position}%`, transform: translate }}>
+                            {formatTick(tick)}x
+                          </span>
+                        );
+                      })}
+                    </span>
+                    <span className="w-24 shrink-0" />
+                    <span className="w-12 shrink-0" />
+                    <span className="w-16 shrink-0" />
+                  </div>
+                  <div className="mt-1">
                 {rows.map(({ arm, value }) => {
                   const isBest = value === best;
                   const dimmed = activeArm !== null && activeArm !== arm.id;
@@ -286,6 +243,8 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                     </div>
                   );
                 })}
+                  </div>
+                </div>
               </div>
             </section>
           );
