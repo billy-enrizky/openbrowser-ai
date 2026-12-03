@@ -96,15 +96,50 @@ def test_auto_engine_uses_the_fast_entry(monkeypatch, capsys):
 def test_auto_engine_falls_back_when_the_page_needs_a_browser(monkeypatch):
     import openbrowser.cli_entry as entry
 
-    monkeypatch.setattr(entry, "run_http_scrape_sync", lambda *args, **kwargs: None)
+    called = False
+
+    def fail(*args, **kwargs):
+        nonlocal called
+        called = True
+        return None
+
+    monkeypatch.setattr(entry, "run_http_scrape_sync", fail)
 
     assert entry._execute_scrape_fast_path(["scrape", "https://a.example", "--engine", "auto"]) is False
+    assert called is True
 
 
 def test_browser_engine_falls_back_to_click():
     import openbrowser.cli_entry as entry
 
     assert entry._execute_scrape_fast_path(["scrape", "https://a.example", "--engine", "browser"]) is False
+
+
+def test_inline_include_tag_reaches_the_runner(monkeypatch):
+    import openbrowser.cli_entry as entry
+
+    seen: dict = {}
+
+    def fake_run(urls, **kwargs):
+        seen.update(kwargs)
+        return {"url": urls[0], "content": "x", "format": "markdown", "engine_used": "http"}
+
+    monkeypatch.setattr(entry, "run_http_scrape_sync", fake_run)
+    assert entry._execute_scrape_fast_path(
+        ["scrape", "https://a.example", "--engine", "http", "--include-tag=article"]
+    )
+    assert seen["include_tags"] == ["article"]
+
+
+def test_invalid_wait_until_falls_back_to_click():
+    import openbrowser.cli_entry as entry
+
+    assert (
+        entry._execute_scrape_fast_path(
+            ["scrape", "https://a.example", "--no-browser", "--wait-until", "garbage"]
+        )
+        is False
+    )
 
 
 def test_no_browser_flag_forces_http_without_click(monkeypatch, capsys):
