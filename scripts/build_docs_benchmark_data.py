@@ -299,7 +299,7 @@ def build_dataset() -> dict:
             "label": "Firecrawl sequential",
             "subject": "Interfaces",
             "note": (
-                "N=10 per arm and task, one warmup, interleaved. "
+                "N 10 per arm and task, one warmup, interleaved. "
                 "Firecrawl returns markdown pages; OpenBrowser returns structured rows."
             ),
             "tasks": [
@@ -357,18 +357,18 @@ def build_dataset() -> dict:
         },
         {
             "id": "render-policy",
-            "label": "Render asset policy",
+            "label": "Render asset policy illustration",
             "subject": "Render modes",
             "note": (
-                "Retained N=10 audit, one warmup, alternating arm order, OpenBrowser 0.1.59.dev20 "
-                "and Chrome 157.0.8103.78; start/end load 7.22/11.30. Not rerun on 0.1.62."
+                "Legacy illustrative values with no retained samples, build receipt, or host-load record. "
+                "Do not use as a measurement claim."
             ),
             "tasks": [{"id": "policy", "label": "Render asset policy", "badge": "Browser / Policy"}],
             "arms": [
                 {"id": "full", "label": "Full", "color": "#0f6270"},
                 {"id": "lightweight", "label": "Lightweight", "color": "#6db3ab"},
                 {"id": "no-render", "label": "No-render", "color": "#2f7f8a"},
-                {"id": "no-render-no-assets", "label": "No-render, explicit no-op", "color": "#8871b4"},
+                {"id": "no-render-no-assets", "label": "CSS-plus-image control", "color": "#8871b4"},
             ],
             "metrics": [
                 {
@@ -410,7 +410,10 @@ def build_dataset() -> dict:
             "id": "lightpanda",
             "label": "Lightpanda no-render",
             "subject": "Interfaces",
-            "note": "N=10 per arm and task, one warmup, interleaved. Lightpanda starts one process per sample.",
+            "note": (
+                "N 10 per arm and task, one warmup, interleaved. Lightpanda starts a fresh process per fetch; "
+                "pagination includes five process startups."
+            ),
             "tasks": [
                 {
                     "id": task,

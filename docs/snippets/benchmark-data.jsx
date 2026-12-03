@@ -630,7 +630,7 @@ export const benchmarkData = {
       "id": "firecrawl",
       "label": "Firecrawl sequential",
       "subject": "Interfaces",
-      "note": "N=10 per arm and task, one warmup, interleaved. Firecrawl returns markdown pages; OpenBrowser returns structured rows.",
+      "note": "N 10 per arm and task, one warmup, interleaved. Firecrawl returns markdown pages; OpenBrowser returns structured rows.",
       "tasks": [
         {
           "id": "static_article",
@@ -785,9 +785,9 @@ export const benchmarkData = {
     },
     {
       "id": "render-policy",
-      "label": "Render asset policy",
+      "label": "Render asset policy illustration",
       "subject": "Render modes",
-      "note": "Retained N=10 audit, one warmup, alternating arm order, OpenBrowser 0.1.59.dev20 and Chrome 157.0.8103.78; start/end load 7.22/11.30. Not rerun on 0.1.62.",
+      "note": "Legacy illustrative values with no retained samples, build receipt, or host-load record. Do not use as a measurement claim.",
       "tasks": [
         {
           "id": "policy",
@@ -813,7 +813,7 @@ export const benchmarkData = {
         },
         {
           "id": "no-render-no-assets",
-          "label": "No-render, explicit no-op",
+          "label": "CSS-plus-image control",
           "color": "#8871b4"
         }
       ],
@@ -866,7 +866,7 @@ export const benchmarkData = {
       "id": "lightpanda",
       "label": "Lightpanda no-render",
       "subject": "Interfaces",
-      "note": "N=10 per arm and task, one warmup, interleaved. Lightpanda starts one process per sample.",
+      "note": "N 10 per arm and task, one warmup, interleaved. Lightpanda starts a fresh process per fetch; pagination includes five process startups.",
       "tasks": [
         {
           "id": "static_article",

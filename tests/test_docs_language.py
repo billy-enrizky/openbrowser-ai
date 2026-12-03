@@ -197,7 +197,7 @@ def test_deep_research_frontmatter_uses_host_reasoning_and_code_tools() -> None:
     description = _skill_frontmatter_description("deep-research")
     assert "host reasoning" in description
     assert "web_search" in description
-    assert "scrape_web" in description
+    assert "safe_scrape.py" in description
     assert "optional configured-provider" in description
     assert "using the openbrowser-ai agent" not in description
 
@@ -216,7 +216,7 @@ _NAMESPACED_MCP_TOOLS = (
 def test_openbrowser_skills_allow_namespaced_mcp_tools() -> None:
     for name in _OPENBROWSER_SKILLS:
         text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
-        tools = ("web_search", "scrape_web") if name == "deep-research" else _NAMESPACED_MCP_TOOLS
+        tools = ("web_search",) if name == "deep-research" else _NAMESPACED_MCP_TOOLS
         for tool in tools:
             token = f"mcp__plugin_openbrowser_openbrowser__{tool}"
             assert token in text, f"{name} must allow {token}"
@@ -226,7 +226,7 @@ def test_openbrowser_skills_document_the_fast_mcp_and_cli_routes() -> None:
     for name in _OPENBROWSER_SKILLS:
         text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
         tokens = (
-            ("web_search", "scrape_web", "openbrowser-ai -c", "openbrowser-ai warm")
+            ("web_search", "safe_scrape.py", "openbrowser-ai -c", "openbrowser-ai warm")
             if name == "deep-research"
             else ("create_context", "execute_code", "close_context", "openbrowser-ai -c", "openbrowser-ai warm")
         )
