@@ -10,12 +10,34 @@ class CliMode(StrEnum):
 
     MCP = "mcp"
     EXECUTE_CODE = "execute_code"
+    VERSION = "version"
+    WEB_SEARCH = "web_search"
+    SCRAPE = "scrape"
     CONFIG = "config"
     DAEMON = "daemon"
     WARM = "warm"
     INSTALL = "install"
     INIT = "init"
     TEMPLATE = "template"
+
+
+def _is_explicit_http_scrape(args: list[str]) -> bool:
+    """Return True when a scrape command asks for the HTTP-only path."""
+    if any(arg == "--no-browser" for arg in args):
+        return True
+    explicit_http = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            break
+        if arg == "--engine" and index + 1 < len(args):
+            explicit_http = args[index + 1] == "http"
+            index += 1
+        elif arg.startswith("--engine="):
+            explicit_http = arg.split("=", 1)[1] == "http"
+        index += 1
+    return explicit_http
 
 
 def select_cli_mode(args: list[str]) -> CliMode | None:
@@ -29,6 +51,8 @@ def select_cli_mode(args: list[str]) -> CliMode | None:
         return CliMode.MCP
     if has_flag("-c"):
         return CliMode.EXECUTE_CODE
+    if has_flag("--version"):
+        return CliMode.VERSION
     if any(arg in ("-p", "--prompt") or arg.startswith("--prompt=") for arg in args):
         # Prompt mode owns its value. "openbrowser-ai -p init" and
         # "openbrowser-ai -p --mcp" are prompts, not modes.
@@ -39,6 +63,10 @@ def select_cli_mode(args: list[str]) -> CliMode | None:
         return CliMode.DAEMON
     if args and args[0] == "warm":
         return CliMode.WARM
+    if args and args[0] in ("web-search", "search"):
+        return CliMode.WEB_SEARCH
+    if args and args[0] == "scrape" and _is_explicit_http_scrape(args[1:]):
+        return CliMode.SCRAPE
     if args and args[0] == "install":
         return CliMode.INSTALL
     if args and args[0] == "init":
