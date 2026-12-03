@@ -186,7 +186,7 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
             try:
                 from dotenv import load_dotenv
 
-                load_dotenv()
+                load_dotenv(dotenv_path=".env")
             except ImportError:
                 pass
         if thin_client.execute_code_sync is thin_client._DEFAULT_EXECUTE_CODE_SYNC:
@@ -217,6 +217,8 @@ def _parse_http_scrape_args(args: list[str]) -> dict | None:
     The fast path only accepts flags it understands. Any unknown or malformed
     option returns None so the full Click command owns validation and help.
     """
+    from pathlib import Path
+
     values: dict[str, object] = {}
     tag_values: dict[str, list[str]] = {"--include-tag": [], "--exclude-tag": []}
     urls: list[str] = []
@@ -235,7 +237,10 @@ def _parse_http_scrape_args(args: list[str]) -> dict | None:
             if separator:
                 if name not in _SCRAPE_VALUE_OPTIONS:
                     return None
-                values[name] = inline_value
+                if name in tag_values:
+                    tag_values[name].append(inline_value)
+                else:
+                    values[name] = inline_value
                 index += 1
                 continue
             if arg in _SCRAPE_FLAG_OPTIONS:
@@ -258,14 +263,22 @@ def _parse_http_scrape_args(args: list[str]) -> dict | None:
     engine = values.get("--engine")
     if engine not in (None, "http", "auto"):
         return None
+    wait_until = values.get("--wait-until")
+    if wait_until is not None and wait_until not in _SCRAPE_WAIT_UNTIL:
+        return None
+    render_mode = values.get("--render-mode")
+    if render_mode is not None and render_mode not in _SCRAPE_RENDER_MODES:
+        return None
     if values.get("--no-browser"):
         engine = "http"
     urls_file = values.get("--urls-file")
+    if "--urls-file" in values and (not str(urls_file).strip() or not Path(str(urls_file)).is_file()):
+        return None
     if urls_file:
         try:
-            urls.extend(read_scrape_urls_file(urls_file))  # type: ignore[arg-type]
-        except ValueError as error:
-            raise SystemExit(f"Scrape failed: {error}") from error
+            urls.extend(read_scrape_urls_file(Path(str(urls_file))))
+        except ValueError:
+            return None
     urls = [url.strip() for url in urls if url.strip()]
     if not urls:
         return None
@@ -273,14 +286,16 @@ def _parse_http_scrape_args(args: list[str]) -> dict | None:
         # Batch scraping over HTTP only exists for the explicit engine. Fall
         # back to the Click command, which owns the browser batch path.
         return None
-    output_format = str(values.get("--format") or "markdown")
+    output_format = "markdown"
+    if "--format" in values:
+        output_format = str(values["--format"])
     if output_format not in _FORMATS:
         return None
     batch_output_format = values.get("--output-format")
     if batch_output_format is not None and batch_output_format not in _OUTPUT_FORMATS:
         return None
     try:
-        concurrency = int(str(values.get("--concurrency") or 4))
+        concurrency = int(str(values["--concurrency"])) if "--concurrency" in values else 4
         timeout_ms = int(str(values["--timeout-ms"])) if "--timeout-ms" in values else None
         max_chars = int(str(values["--max-chars"])) if "--max-chars" in values else None
     except (TypeError, ValueError):
@@ -314,6 +329,7 @@ def _execute_scrape_fast_path(argv: list[str]) -> bool:
     parsed = _parse_http_scrape_args(argv[1:])
     if parsed is None:
         return False
+    _load_dotenv_if_present()
     try:
         payload = run_http_scrape_sync(
             parsed["urls"],
@@ -348,6 +364,189 @@ def _execute_scrape_fast_path(argv: list[str]) -> bool:
     return True
 
 
+_WEB_SEARCH_VALUE_OPTIONS = {
+    "--output",
+    "--max-results",
+    "--backend",
+    "--region",
+    "--safe-search",
+    "--timelimit",
+}
+_WEB_SEARCH_FLAG_OPTIONS = {"--json", "--urls-only"}
+_SCRAPE_WAIT_UNTIL = {"load", "domcontentloaded", "networkidle", "commit"}
+_SCRAPE_RENDER_MODES = {"full", "lightweight", "no-render"}
+
+
+def _load_dotenv_if_present() -> None:
+    """Load a local .env without importing the package configuration stack."""
+    try:
+        from dotenv import find_dotenv, load_dotenv
+
+        path = find_dotenv(usecwd=True)
+        if path:
+            load_dotenv(dotenv_path=path, override=False)
+    except ImportError:
+        pass
+
+
+def _emit_text(text: str, *, err: bool = False) -> None:
+    """Write UTF-8 text to stdout or stderr without a console encoding failure."""
+    stream = sys.stderr if err else sys.stdout
+    buffer = getattr(stream, "buffer", None)
+    if buffer is not None:
+        buffer.write(text.encode("utf-8", "replace") + b"\n")
+        buffer.flush()
+    else:
+        print(text, file=stream)
+
+
+def _parse_web_search_args(args: list[str]) -> dict | None:
+    """Parse the JSON and URL-list web-search forms, or return None for Click."""
+    values: dict[str, object] = {}
+    query: str | None = None
+    positional_only = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            positional_only = True
+            index += 1
+            continue
+        if not positional_only and arg.startswith("-"):
+            name, separator, inline_value = arg.partition("=")
+            if separator:
+                if name not in _WEB_SEARCH_VALUE_OPTIONS:
+                    return None
+                values[name] = inline_value
+                index += 1
+                continue
+            if arg in _WEB_SEARCH_FLAG_OPTIONS:
+                values[arg] = True
+                index += 1
+                continue
+            if arg in _WEB_SEARCH_VALUE_OPTIONS:
+                if index + 1 >= len(args):
+                    return None
+                values[arg] = args[index + 1]
+                index += 2
+                continue
+            return None
+        if query is not None:
+            return None
+        query = arg
+        index += 1
+
+    if query is None:
+        return None
+    as_json = bool(values.get("--json"))
+    urls_only = bool(values.get("--urls-only"))
+    if not as_json and not urls_only:
+        # The compact table is owned by the Click command.
+        return None
+    if as_json and urls_only:
+        raise ValueError("--json and --urls-only cannot be used together.")
+    max_results = 5
+    if "--max-results" in values:
+        raw_max = str(values["--max-results"]).strip()
+        if not raw_max:
+            raise ValueError("--max-results must be an integer.")
+        try:
+            max_results = int(raw_max)
+        except ValueError as error:
+            raise ValueError("--max-results must be an integer.") from error
+    if max_results < 1:
+        raise ValueError("--max-results must be a positive integer.")
+    for name in ("--backend", "--region", "--safe-search"):
+        if name in values and not str(values[name]).strip():
+            raise ValueError(f"{name} must not be empty.")
+    safe_search = str(values.get("--safe-search", "moderate"))
+    if safe_search not in {"on", "moderate", "off"}:
+        raise ValueError("--safe-search must be one of on, moderate, or off.")
+    output = str(values["--output"]) if "--output" in values else None
+    if output is not None and not output.strip():
+        output = None
+    if output is not None:
+        from pathlib import Path
+
+        if Path(output).is_dir():
+            raise ValueError("--output must be a file path.")
+    return {
+        "query": query,
+        "max_results": max_results,
+        "backend": str(values.get("--backend", "auto")),
+        "region": str(values.get("--region", "us-en")),
+        "safe_search": safe_search,
+        "timelimit": str(values["--timelimit"]) if "--timelimit" in values else None,
+        "as_json": as_json,
+        "urls_only": urls_only,
+        "output": output,
+    }
+
+
+def _execute_web_search_fast_path(argv: list[str]) -> bool:
+    """Run JSON or URL-list web search without importing the Click tree."""
+    if len(argv) < 2 or argv[1] not in {"web-search", "search"}:
+        return False
+    try:
+        parsed = _parse_web_search_args(argv[2:])
+    except ValueError as error:
+        _emit_text(f"Error: {error}", err=True)
+        raise SystemExit(2) from error
+    if parsed is None:
+        return False
+
+    import json
+    import logging
+    from pathlib import Path
+
+    handler = logging.StreamHandler(sys.stderr)
+    root = logging.getLogger()
+    root.handlers = [handler]
+    root.setLevel(logging.CRITICAL)
+    for name in list(logging.root.manager.loggerDict):
+        named = logging.getLogger(name)
+        named.handlers = [handler]
+        named.setLevel(logging.CRITICAL)
+        named.propagate = False
+
+    _load_dotenv_if_present()
+
+    from openbrowser.web_search import WebSearchError, web_search
+
+    try:
+        results = web_search(
+            parsed["query"],
+            max_results=parsed["max_results"],
+            backend=parsed["backend"],
+            region=parsed["region"],
+            safe_search=parsed["safe_search"],
+            timelimit=parsed["timelimit"],
+        )
+    except WebSearchError as error:
+        _emit_text(f"Error: {error}", err=True)
+        raise SystemExit(1) from error
+    except (TypeError, ValueError) as error:
+        _emit_text(f"Error: {error}", err=True)
+        raise SystemExit(2) from error
+
+    if parsed["as_json"]:
+        rendered = json.dumps([result.as_dict() for result in results], indent=2, ensure_ascii=False)
+    else:
+        rendered = "\n".join(result.url for result in results)
+    output = parsed["output"]
+    if output:
+        path = Path(output)
+        try:
+            path.write_text(rendered + ("" if not rendered or rendered.endswith("\n") else "\n"), encoding="utf-8")
+        except OSError as error:
+            _emit_text(f"Error: Could not write OpenBrowser web search output to {path}: {error}", err=True)
+            raise SystemExit(1) from error
+        _emit_text(f"Wrote OpenBrowser web search output to {path}", err=True)
+    elif rendered:
+        _emit_text(rendered)
+    return True
+
+
 def cli() -> None:
     if sys.argv:
         program = sys.argv[0]
@@ -356,6 +555,8 @@ def cli() -> None:
             prefix, suffix = program.rsplit("openbrowser-ai-py", 1)
             sys.argv[0] = prefix + "openbrowser-ai" + suffix
     if _version_fast_path(sys.argv):
+        return
+    if _execute_web_search_fast_path(sys.argv):
         return
     if _mcp_fast_path(sys.argv):
         return

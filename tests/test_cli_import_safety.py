@@ -38,6 +38,12 @@ def _run_python(source: str, *, timeout: int = 30) -> subprocess.CompletedProces
         (['daemon', 'status'], CliMode.DAEMON),
         (['daemon', 'warm'], CliMode.DAEMON),
         (['warm'], CliMode.WARM),
+        (['web-search', 'query'], CliMode.WEB_SEARCH),
+        (['search', 'query'], CliMode.WEB_SEARCH),
+        (['scrape', 'https://a.example', '--no-browser'], CliMode.SCRAPE),
+        (['scrape', 'https://a.example', '--engine', 'http'], CliMode.SCRAPE),
+        (['scrape', 'https://a.example', '--no-browser', '--engine', 'auto'], CliMode.SCRAPE),
+        (['scrape', 'https://a.example'], None),
         (['install'], CliMode.INSTALL),
         (['init'], CliMode.INIT),
         (['--template', 'default'], CliMode.TEMPLATE),
@@ -46,7 +52,7 @@ def _run_python(source: str, *, timeout: int = 30) -> subprocess.CompletedProces
         (['-p', 'task', '--mcp'], CliMode.MCP),
         (['--prompt=init'], None),
         (['--prompt', '--template'], None),
-        (['--version'], None),
+        (['--version'], CliMode.VERSION),
         ([], None),
     ],
 )
@@ -201,3 +207,46 @@ def test_prompt_value_mcp_keeps_prompt_mode(monkeypatch):
     prompt.assert_awaited_once()
     assert prompt.await_args is not None
     assert prompt.await_args.args[0] == '--mcp'
+
+
+def test_version_fast_path_skips_logging_config():
+    result = _run_python(
+        "import sys, types\n"
+        "fake = types.ModuleType('openbrowser.logging_config')\n"
+        "def fail(*args, **kwargs): raise RuntimeError('logging config imported')\n"
+        "fake.setup_logging = fail\n"
+        "sys.modules['openbrowser.logging_config'] = fake\n"
+        "sys.argv = ['openbrowser-ai', '--version']\n"
+        "import openbrowser.cli_entry as entry\n"
+        "entry.cli()\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert re.search(r'\d+\.\d+', result.stdout), result.stdout
+
+
+def test_web_search_fast_path_skips_logging_and_browser_stack():
+    result = _run_python(
+        "import sys, types\n"
+        "logging_config = types.ModuleType('openbrowser.logging_config')\n"
+        "def fail_logging(*args, **kwargs): raise RuntimeError('logging config imported')\n"
+        "logging_config.setup_logging = fail_logging\n"
+        "sys.modules['openbrowser.logging_config'] = logging_config\n"
+        "browser = types.ModuleType('openbrowser.browser')\n"
+        "class Boom:\n"
+        "    def __init__(self, *args, **kwargs): raise RuntimeError('browser stack imported')\n"
+        "browser.BrowserSession = Boom\n"
+        "browser.BrowserProfile = Boom\n"
+        "sys.modules['openbrowser.browser'] = browser\n"
+        "search = types.ModuleType('openbrowser.web_search')\n"
+        "class WebSearchError(RuntimeError): pass\n"
+        "class Result:\n"
+        "    def as_dict(self): return {'title': 'x', 'url': 'https://x.example/', 'snippet': ''}\n"
+        "search.WebSearchError = WebSearchError\n"
+        "search.web_search = lambda *args, **kwargs: [Result()]\n"
+        "sys.modules['openbrowser.web_search'] = search\n"
+        "sys.argv = ['openbrowser-ai', 'web-search', 'query', '--json']\n"
+        "import openbrowser.cli_entry as entry\n"
+        "entry.cli()\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'https://x.example/' in result.stdout
