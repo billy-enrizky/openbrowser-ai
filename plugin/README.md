@@ -108,14 +108,14 @@ The default stdio transport is the lean JSON-RPC loop. Set `OPENBROWSER_MCP_TRAN
 
 On macOS and Linux, the platform wheel installs a native `openbrowser-ai` launcher and the Python `openbrowser-ai-py` CLI. The pure wheel installs both commands as Python scripts. See [Native CLI frontend](https://docs.openbrowser.me/customize/integrations/native-cli) for the public reference.
 
-The native launcher handles the exact command `openbrowser-ai -c CODE`. It sends one JSON request to the daemon. Every other command form uses the Python CLI. Examples include:
+The native launcher handles the exact command `openbrowser-ai -c CODE`, `-c CODE --reset-before`, and `daemon stop`, `daemon force-stop`, and `daemon reset`. It sends one JSON request to the daemon. Other command forms use the Python CLI. Examples include:
 
 - `--mcp`
 - `--version` and `--help`
 - `scrape`, `web-search`, and prompt runs
-- daemon commands
+- daemon start, ensure, status, list, doctor, and warm
 - `-c -`
-- an option before or after `-c`
+- an option before `-c`
 
 Keep `openbrowser-ai-py` beside `openbrowser-ai`. The native launcher uses it for every delegated command. If the Python CLI is missing, delegated commands fail with a reinstall message.
 
@@ -169,32 +169,33 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 4. Benchmark: Native Local Lanes
 
-Last updated: December 1, 2026.
+Last updated: December 3, 2026.
 
-Versions compared: OpenBrowser `0.1.61`, agent-browser CLI `0.43.0`, browser-use CLI `1.0.8`, Chrome DevTools MCP `1.13.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.5`, and Chrome for Testing `159.0.8154.6` (revision 1255).
+Versions compared: OpenBrowser `0.1.62`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.6`, and Chrome for Testing `159.0.8154.6` (revision 1255).
 
-The interactive lanes compare seven interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. All 630 scored observations passed their task oracles and keychain checks, with six collected samples per cell, sample 0 discarded, and five scored. The resource lanes add terminal cleanup and provenance checks; the latency lanes report task time and correctness. All four lanes were recorded sequentially in one frozen cohort on OpenBrowser `0.1.61` using pinned Chrome for Testing `159.0.8154.6` (revision 1255).
+The interactive lanes compare seven interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. All 630 scored observations passed their task oracles and keychain checks, with six collected samples per cell, sample 0 discarded, and five scored. The resource lanes add terminal cleanup and provenance checks; the latency lanes report task time and correctness. All four lanes were recorded sequentially in one frozen cohort on OpenBrowser `0.1.62` using pinned Chrome for Testing `159.0.8154.6` (revision 1255).
 
-Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior. The native fast path serves as an opt-in benchmark surface; the default product surface uses the full Python path.
+Native fast-path surface: the measured interactive OpenBrowser CLI and MCP rows use the native fast path enabled by the harness launch spec. The scraping OpenBrowser rows use the `scrape_page` paths described in the scraping benchmark README. It implements the four measured MCP tools (`create_context`, `execute_code`, `reset_browser`, `close_context`) with one context, does not persist `-c` variables across calls, and does not honor `reset_browser` `clear_variables`. The full Python server (seven tools, up to sixteen contexts, variable persistence) remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior. The native fast path serves as an opt-in benchmark surface; the default product surface uses the full Python path.
 
 The table reports each interface's median range across the five cold tasks and four warm tasks. Lower time and memory values are better ↓.
 
 | Interface | Cold median time (ms) | Warm median time (ms) | Cold median RSS (MiB) | Warm median RSS (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| OpenBrowser MCP | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">439.3 to 828.1</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">57.7 to 327.4</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">484.3 to 513.2</strong> | 482.7 to 489.7 |
-| OpenBrowser CLI | 462.0 to 836.0 | 78.8 to 366.2 | 498.9 to 512.2 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">480.7 to 488.6</strong> |
-| Playwright MCP | 680.4 to 1081.6 | 164.3 to 387.9 | 771.5 to 806.5 | 692.3 to 710.3 |
-| browser-use CLI | 826.5 to 2503.5 | 294.6 to 764.4 | 1037.6 to 1277.9 | 962.7 to 1090.5 |
-| agent-browser CLI | 1389.0 to 2410.2 | 445.5 to 1198.9 | 1272.9 to 1293.8 | 848.2 to 861.1 |
-| Chrome DevTools MCP | 1482.8 to 4226.9 | 785.5 to 3507.1 | 812.9 to 855.9 | 663.8 to 690.1 |
-| Playwright CLI | 1525.2 to 2989.6 | 402.0 to 669.7 | 878.0 to 920.4 | 792.1 to 826.5 |
+| OpenBrowser MCP | 470.2 to 823.9 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">55.6 to 329.3</strong> | 483.7 to 510.7 | 554.6 to 560.8 |
+| OpenBrowser CLI | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">430.9 to 849.6</strong> | 98.4 to 361.4 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">483.6 to 511.9</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">554.4 to 559.5</strong> |
+| Playwright MCP | 665.4 to 1009.6 | 147.7 to 393.9 | 773.1 to 803.0 | 850.8 to 860.1 |
+| browser-use CLI | 746.0 to 2418.3 | 184.9 to 840.4 | 1043.2 to 1280.0 | 1405.3 to 1508.3 |
+| agent-browser CLI | 1326.0 to 2307.2 | 390.4 to 1208.4 | 1271.3 to 1295.1 | 1255.2 to 1257.4 |
+| Playwright CLI | 1349.1 to 2811.3 | 336.5 to 618.2 | 865.8 to 922.1 | 924.8 to 968.3 |
+| Chrome DevTools MCP | 1424.1 to 4196.0 | 792.1 to 3522.1 | 819.0 to 901.8 | 982.2 to 984.7 |
 
 Cold RSS is native child-tree RSS with the worker excluded; warm RSS is process-tree RSS including the worker.
 
-With five scored samples the harness p95 equals the maximum sample. Across all 1,800 sample pairs against the five other interfaces, both OpenBrowser interfaces win 360/360 median comparisons (90/90 time, 90/90 footprint, 90/90 memory, 90/90 CPU), 360/360 p95/maximum comparisons (90/90 time, 90/90 footprint, 90/90 memory, 90/90 CPU), 450/450 latency pairs (250 cold and 200 warm), 900/900 footprint and memory pairs, and 450/450 CPU pairs. No row needed a lower-bound exception; CPU remains a sampled lower bound. Cold memory is native child-tree RSS; warm memory is process-tree RSS including the worker.
+With five scored samples the harness p95 equals the maximum sample. Across all 1,800 sample pairs against the five other interfaces, both OpenBrowser interfaces win 360/360 median comparisons (90/90 time, 90/90 footprint, 90/90 memory, 90/90 CPU), 360/360 p95/maximum comparisons (90/90 time, 90/90 footprint, 90/90 memory, 90/90 CPU), 450/450 latency pairs (250 cold and 200 warm), 900/900 footprint and memory pairs, and 450/450 CPU pairs. Cold head-to-head time pairs split 15 to 10 in favor of MCP; warm splits 20 to 0 in favor of MCP. No row needed a lower-bound exception; CPU remains a sampled lower bound. Cold memory is native child-tree RSS; warm memory is process-tree RSS including the worker.
 
-OpenBrowser reuses its daemon and MCP context between warm tasks. Code execution batches browser actions and returns text or structured values.
-Other frameworks also reuse sessions and batch actions. The measurements describe the configured interfaces.
+Out-of-lane profiling on the benchmark macOS host records one sample per command: `openbrowser-ai --version` at 23,953,408 peak RSS bytes (22.84 MiB) and 0.03 s user CPU; `web-search --json` at 52,641,792 bytes (50.20 MiB), 0.18 s user CPU, and 3.70 s wall; and `scrape --no-browser` at 55,787,520 bytes (53.20 MiB), 0.11 s user CPU, and 0.22 s wall, with no browser process. The raw commands and measurements are in [results-cli-profile-20261203.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-cli-profile-20261203.json). The retained single-product `scrape_web` memory lane used OpenBrowser `0.1.61`; it was not rerun on the current build. The deep-research workflow starts no Chrome on its no-browser path; the first browser fallback starts the dedicated daemon and Chrome lazily. The same artifact records a descriptive fallback sample: 526.438 MiB for the warm dedicated daemon and Chrome, and 805.750 MiB with four additional tabs held open, one sample per state. These profile observations are separate from the timed benchmark lanes in this document.
+
+OpenBrowser reuses its daemon and MCP context between warm tasks. Code execution batches browser actions and returns text or structured values. These lanes do not ablate session reuse or request granularity, so they describe the configured interfaces. Every interactive claim refers to the measured native fast-path arms; the default full Python surface is outside these lanes.
 
 Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-arm-n5.scoreboard.md) for the measured values.
 [Benchmark Comparison](https://docs.openbrowser.me/comparison) includes the full interactive and scraping benchmark lanes.
@@ -203,7 +204,7 @@ Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-a
 
 Use `openbrowser-ai web-search "your query"` to search with the package-native DDGS client without starting a browser. The command runs the package DDGS client in process. Use `--json` for a JSON array or `--urls-only` for one URL per line. Search snippets are discovery previews. Scrape and read source pages before you cite them.
 
-OpenBrowser `0.1.61` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.62` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json
@@ -226,7 +227,7 @@ openbrowser-ai -c "print(await evaluate('document.title'))"
 openbrowser-ai daemon start|ensure|stop|force-stop|status|reset|restart|list|reap|doctor
 ```
 
-Variables persist across `-c` calls while the daemon is running. The daemon starts automatically on first use and shuts down after 10 minutes of inactivity. On a native wheel, an exact `openbrowser-ai -c CODE` call uses the native launcher to send one JSON request to the daemon. On a pure Python install, the Python thin client sends the same request. Both paths keep variables in the daemon. A cold call starts the daemon and browser.
+Variables persist across `-c` calls while the daemon is running when `OPENBROWSER_NATIVE_SPEC` is unset. The measured fast path executes one cell per request and does not persist variables. The daemon starts automatically on first use and shuts down after 10 minutes of inactivity. On a native wheel, an exact `openbrowser-ai -c CODE` call uses the native launcher to send one JSON request to the daemon. On a pure Python install, the Python thin client sends the same request. Both paths keep variables in the daemon. A cold call starts the daemon and browser.
 
 ### 6.1. Large responses and Python CLI
 

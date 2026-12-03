@@ -196,7 +196,8 @@ def test_skill_frontmatter_frontloads_keyless_routing() -> None:
 def test_deep_research_frontmatter_uses_host_reasoning_and_code_tools() -> None:
     description = _skill_frontmatter_description("deep-research")
     assert "host reasoning" in description
-    assert "code tools" in description
+    assert "web_search" in description
+    assert "scrape_web" in description
     assert "optional configured-provider" in description
     assert "using the openbrowser-ai agent" not in description
 
@@ -215,7 +216,8 @@ _NAMESPACED_MCP_TOOLS = (
 def test_openbrowser_skills_allow_namespaced_mcp_tools() -> None:
     for name in _OPENBROWSER_SKILLS:
         text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
-        for tool in _NAMESPACED_MCP_TOOLS:
+        tools = ("web_search", "scrape_web") if name == "deep-research" else _NAMESPACED_MCP_TOOLS
+        for tool in tools:
             token = f"mcp__plugin_openbrowser_openbrowser__{tool}"
             assert token in text, f"{name} must allow {token}"
 
@@ -223,13 +225,12 @@ def test_openbrowser_skills_allow_namespaced_mcp_tools() -> None:
 def test_openbrowser_skills_document_the_fast_mcp_and_cli_routes() -> None:
     for name in _OPENBROWSER_SKILLS:
         text = (_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
-        for token in (
-            "create_context",
-            "execute_code",
-            "close_context",
-            "openbrowser-ai -c",
-            "openbrowser-ai warm",
-        ):
+        tokens = (
+            ("web_search", "scrape_web", "openbrowser-ai -c", "openbrowser-ai warm")
+            if name == "deep-research"
+            else ("create_context", "execute_code", "close_context", "openbrowser-ai -c", "openbrowser-ai warm")
+        )
+        for token in tokens:
             assert token in text, f"{name} must document {token}"
 
 
@@ -243,7 +244,6 @@ def test_openbrowser_skills_use_the_current_web_search_command() -> None:
 def test_browser_skills_close_mcp_contexts_in_cleanup() -> None:
     for name in (
         "accessibility-audit",
-        "deep-research",
         "e2e-testing",
         "file-download",
         "form-filling",
@@ -280,5 +280,6 @@ def test_cli_skill_cleanup_traps_require_an_owned_daemon() -> None:
 
 def test_deep_research_permissions_cover_its_shell_commands() -> None:
     text = (_SKILLS_DIR / "deep-research" / "SKILL.md").read_text(encoding="utf-8")
-    assert "Bash(grep:*)" in text
+    assert "Bash(source:*)" in text
+    assert "Bash(ls:*)" in text
     assert "Bash(rm:*)" in text

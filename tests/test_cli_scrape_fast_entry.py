@@ -125,9 +125,7 @@ def test_inline_include_tag_reaches_the_runner(monkeypatch):
         return {"url": urls[0], "content": "x", "format": "markdown", "engine_used": "http"}
 
     monkeypatch.setattr(entry, "run_http_scrape_sync", fake_run)
-    assert entry._execute_scrape_fast_path(
-        ["scrape", "https://a.example", "--engine", "http", "--include-tag=article"]
-    )
+    assert entry._execute_scrape_fast_path(["scrape", "https://a.example", "--engine", "http", "--include-tag=article"])
     assert seen["include_tags"] == ["article"]
 
 
@@ -135,9 +133,7 @@ def test_invalid_wait_until_falls_back_to_click():
     import openbrowser.cli_entry as entry
 
     assert (
-        entry._execute_scrape_fast_path(
-            ["scrape", "https://a.example", "--no-browser", "--wait-until", "garbage"]
-        )
+        entry._execute_scrape_fast_path(["scrape", "https://a.example", "--no-browser", "--wait-until", "garbage"])
         is False
     )
 
