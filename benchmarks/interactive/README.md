@@ -66,14 +66,14 @@ Latency (ms) ↓ **Lower is better**. Each cell is median / p95. N=5, so p95 equ
 | `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">474.988 / 481.010</strong> | 479.386 / 491.082 | 665.436 / 686.255 | 745.973 / 759.570 | 1326.001 / 1451.626 | 1349.055 / 1444.088 | 2140.018 / 2148.233 |
 | `auth` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">823.918 / 836.386</strong> | 849.647 / 853.626 | 1009.648 / 1030.064 | 2418.271 / 2454.228 | 2307.186 / 2499.032 | 2811.297 / 2911.711 | 3475.894 / 3556.613 |
 
-Across all five other interfaces, both OpenBrowser surfaces win 50 of 50 cold median groups, 50 of 50 cold p95 groups, and 250 of 250 cold pairs (125 of 125 for each surface). OpenBrowser MCP holds the lowest cold p50 and p95 on four of the five tasks. OpenBrowser CLI holds them on `wizard` at `430.933 / 471.262 ms` against MCP `470.221 / 481.341 ms`; the two surfaces are first and second on every task. The head-to-head pairs split 15 to 10 in favor of MCP. Full breakdown is in [the comparison page](https://docs.openbrowser.me/comparison) and [results-seven-arm-n5.scoreboard.md](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-seven-arm-n5.scoreboard.md).
+Across all five other interfaces, both OpenBrowser surfaces win 50 of 50 cold median groups, 50 of 50 cold p95 groups, and 250 of 250 cold pairs (125 of 125 for each surface). OpenBrowser MCP holds the lowest cold p50 and p95 on four of the five tasks. OpenBrowser CLI holds them on `wizard` at `430.933 / 471.262 ms` against MCP `470.221 / 481.341 ms`; the two surfaces are first and second on every task. The head-to-head pairs split 15 to 10 in favor of MCP. Full breakdown is in [the comparison page](https://docs.openbrowser.me/comparison) and [results-seven-arm-n5.scoreboard.md](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-seven-arm-n5.scoreboard.md).
 
 Raw evidence:
 
-- [results-cold-seven-arm-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.jsonl)
-- [results-cold-seven-arm-n5.meta.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.meta.json)
-- [results-cold-seven-arm-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.summary.json)
-- [results-cold-seven-arm-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.provenance.json)
+- [results-cold-seven-arm-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-cold-seven-arm-n5.jsonl)
+- [results-cold-seven-arm-n5.meta.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-cold-seven-arm-n5.meta.json)
+- [results-cold-seven-arm-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-cold-seven-arm-n5.summary.json)
+- [results-cold-seven-arm-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-cold-seven-arm-n5.provenance.json)
 
 ### 2.2. Warm interactive
 
@@ -92,9 +92,9 @@ OpenBrowser MCP has the lowest warm p50 and p95 on all four tasks among all seve
 
 Raw data and method provenance:
 
-- [results-warm-seven-arm-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5.jsonl)
-- [results-warm-seven-arm-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5.summary.json)
-- [results-warm-seven-arm-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5.provenance.json)
+- [results-warm-seven-arm-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-warm-seven-arm-n5.jsonl)
+- [results-warm-seven-arm-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-warm-seven-arm-n5.summary.json)
+- [results-warm-seven-arm-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-warm-seven-arm-n5.provenance.json)
 
 ### 2.3. Timer and cleanup boundary
 
@@ -167,7 +167,7 @@ Warm observed task CPU delta (seconds) ↓ **Lower is better**. This is a sample
 
 Both OpenBrowser surfaces win every interactive cold and warm resource cell. Cold: 50 of 50 median and 50 of 50 maximum groups and 250 of 250 pairs for native child footprint, native child-tree RSS, and sampled child CPU. Warm: 40 of 40 median and 40 of 40 maximum groups and 200 of 200 pairs for native child footprint, warm process-tree RSS, and observed task CPU. Combined per metric: 90 of 90 medians, 90 of 90 maxima, and 450 of 450 pairs, 1,350 pairs across the three metrics. Cold RSS and CPU exclude the worker; warm RSS and CPU are full process-tree measurements. No row needed a lower-bound exception; CPU remains a sampled lower bound.
 
-CPU charts: [cold](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-cold-cpu.png) and [warm](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-interactive-warm-cpu.png). Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-n5.jsonl), [cold resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-resources-seven-arm-n5.summary.json), [warm resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-n5.jsonl), [warm resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-resources-seven-arm-n5.summary.json).
+CPU charts: [cold](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/docs/images/native-interactive-cold-cpu.png) and [warm](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/docs/images/native-interactive-warm-cpu.png). Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-cold-resources-seven-arm-n5.jsonl), [cold resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-cold-resources-seven-arm-n5.summary.json), [warm resources JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-warm-resources-seven-arm-n5.jsonl), [warm resource summary](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/results/results-warm-resources-seven-arm-n5.summary.json).
 
 ### 3.1. WebMCP capability lane
 
@@ -183,15 +183,15 @@ The harness registers seven interfaces. Native frontend selection and the explic
 
 | Arm | Native scripted surface | Browser |
 | --- | --- | --- |
-| `agent-browser` | CLI commands, one process per command | System Chrome |
-| `browser-use` | Piped Python in one CLI process | Dedicated system Chrome |
-| `chrome-devtools-mcp` | MCP stdio, `pageId` routing | System Chrome |
+| `agent-browser` | CLI commands, one process per command | Pinned Chrome for Testing `159.0.8154.6`; adapter does not report a version |
+| `browser-use` | Piped Python in one CLI process | Pinned Chrome for Testing `159.0.8154.6`; adapter does not report a version |
+| `chrome-devtools-mcp` | MCP stdio, `pageId` routing | Pinned Chrome for Testing `159.0.8154.6`; adapter does not report a version |
 | `openbrowser-fast` | One `openbrowser-ai -c` Python cell with CSS helpers for fixture ids | Automatic local engine with `channel=chrome` |
-| `openbrowser-mcp-fast` | MCP stdio `2026-07-28`: `create_context`, `execute_code`, `close_context`, with CSS helpers for fixture ids | Automatic local engine with `channel=chrome` |
-| `playwright-cli` | Pinned Playwright CLI `run-code` | System Chrome |
-| `playwright-mcp` | Pinned Playwright MCP native code tool | System Chrome |
+| `openbrowser-mcp-fast` | MCP stdio `2026-07-28`: `create_context`, `execute_code`, `reset_browser`, `close_context`, with CSS helpers for fixture ids | Automatic local engine with `channel=chrome` |
+| `playwright-cli` | Pinned Playwright CLI `run-code` | Chrome for Testing `159.0.8154.6` |
+| `playwright-mcp` | Pinned Playwright MCP native code tool | Chrome for Testing `159.0.8154.6` |
 
-The version block at the top of this file lists the packages used. Each result artifact records the exact package and browser versions observed for that run. Cold runs use a fresh profile per run. Warm runs start each arm once and keep the browser open. All current lanes use a 1280x800 viewport and local fixtures only. Every Chrome launch includes `--use-mock-keychain`, and the harness checks the actual browser command line.
+The version block at the top of this file lists the packages used. Each result artifact records the exact package versions observed for that run and the browser version where the adapter exposes it. Cold runs use a fresh profile per run. Warm runs start each arm once and keep the browser open. All current lanes use a 1280x800 viewport and local fixtures only. Every Chrome launch includes `--use-mock-keychain`, and the harness checks the actual browser command line.
 
 ## 5. Tasks
 
@@ -325,7 +325,7 @@ install to remove network and npx startup jitter from the measurement.
 
 The Playwright adapters use these pinned local binaries. Override their paths
 with `PLAYWRIGHT_MCP_BIN` and `PLAYWRIGHT_CLI_BIN` when needed. Both adapters
-use the same system Chrome, 1280x800 viewport, and mock-keychain flag.
+use the same pinned Chrome for Testing executable, 1280x800 viewport, and mock-keychain flag.
 The shared configuration sets `timeouts.settle` to zero. Each task waits for
 its exact readiness condition.
 
@@ -340,8 +340,9 @@ before any observation so fresh resource workers reuse the same metadata.
 
 ```sh
 BENCH_PYTHON="$HOME/.cache/openbrowser-interactive-bench/openbrowser-env/bin/python"
-export OPENBROWSER_BIN="$HOME/.cache/openbrowser-interactive-bench/openbrowser-env/bin/openbrowser-ai"
-export CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+# The harness runs from BENCH_PYTHON; the measured binary is the verified native wheel.
+export OPENBROWSER_BIN="$HOME/.cache/openbrowser-interactive-bench/native-venv/bin/openbrowser-ai"
+export CHROME_BIN="$HOME/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
 export PLAYWRIGHT_BENCH_BROWSER_VERSION="$("$CHROME_BIN" --version)"
 ```
 
@@ -351,25 +352,25 @@ Run the four lanes in sequence across all seven interfaces. Cold lanes include a
 uv run --no-project --python "$BENCH_PYTHON" python -m benchmarks.interactive.run_benchmark \
   --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast \
     openbrowser-mcp-fast playwright-cli playwright-mcp \
-  --tasks wizard modal download tabs auth --samples 5 --rotate-arms \
+  --tasks wizard modal download tabs auth --samples 6 --rotate-arms \
   --workdir /tmp/ob-cold --output /tmp/ob-cold-latency.jsonl
 
 uv run --no-project --python "$BENCH_PYTHON" python -m benchmarks.interactive.warm_benchmark \
   --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast \
     openbrowser-mcp-fast playwright-cli playwright-mcp \
-  --tasks wizard modal download tabs --samples 5 --rotate-arms \
+  --tasks wizard modal download tabs --samples 6 --rotate-arms \
   --workdir /tmp/ob-warm --output /tmp/ob-warm-latency.jsonl
 
 uv run --no-project --python "$BENCH_PYTHON" python -m benchmarks.interactive.resource_compare \
   --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast \
     openbrowser-mcp-fast playwright-cli playwright-mcp \
-  --tasks wizard modal download tabs auth --samples 5 \
+  --tasks wizard modal download tabs auth --samples 6 \
   --workdir /tmp/ob-resource --output /tmp/ob-cold-resource.jsonl
 
 uv run --no-project --python "$BENCH_PYTHON" python -m benchmarks.interactive.warm_resource_compare \
   --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast \
     openbrowser-mcp-fast playwright-cli playwright-mcp \
-  --tasks wizard modal download tabs --samples 5 \
+  --tasks wizard modal download tabs --samples 6 \
   --run-workdir /tmp/ob-wr --output /tmp/ob-warm-resource.jsonl
 ```
 

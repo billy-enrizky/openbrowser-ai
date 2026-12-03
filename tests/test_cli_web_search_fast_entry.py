@@ -161,9 +161,7 @@ def test_output_directory_fails_before_the_provider(monkeypatch, tmp_path):
 
     monkeypatch.setattr("openbrowser.web_search.web_search", fail)
     with pytest.raises(SystemExit) as error:
-        entry._execute_web_search_fast_path(
-            ["openbrowser-ai", "web-search", "q", "--json", "--output", str(tmp_path)]
-        )
+        entry._execute_web_search_fast_path(["openbrowser-ai", "web-search", "q", "--json", "--output", str(tmp_path)])
     assert error.value.code == 2
     assert called is False
 
@@ -173,9 +171,7 @@ def test_empty_output_prints_like_click(monkeypatch, capsys):
 
     _fake_search(monkeypatch)
     monkeypatch.setattr(entry.runpy, "run_module", lambda *a, **k: pytest.fail("fell back to Click"))
-    assert entry._execute_web_search_fast_path(
-        ["openbrowser-ai", "web-search", "query", "--json", "--output", ""]
-    )
+    assert entry._execute_web_search_fast_path(["openbrowser-ai", "web-search", "query", "--json", "--output", ""])
     assert json.loads(capsys.readouterr().out) == [item.as_dict() for item in _results()]
 
 
