@@ -395,7 +395,7 @@ def build_dataset() -> dict:
                 },
                 {
                     "id": "latency",
-                    "label": "Task time",
+                    "label": "Scrape call time",
                     "unit": "ms",
                     **_metric(
                         policy_values,
