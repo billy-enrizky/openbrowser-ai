@@ -58,7 +58,7 @@ Each cell is **p50 / p95 task time in milliseconds**. **Lower is better** ↓. S
 | `js_list` | 13.179 / 14.545 | 13.236 / 17.085 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">12.818 / 14.239</strong> | 548.324 / 549.825 | 23.869 / 24.735 | 162.079 / 168.121 | 223.824 / 247.064 |
 | `asset_heavy` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">14.043 / 18.398</strong> | 14.297 / 29.949 | 19.839 / 22.515 | 565.302 / 573.915 | 28.708 / 30.409 | 173.116 / 178.894 | 235.237 / 284.105 |
 
-OpenBrowser uses the namespace `scrape_page` helper with automatic HTTP or browser selection. The Playwright arms use Playwright's MCP and CLI scripted interfaces; Firecrawl Local uses its local service; Lightpanda uses its own engine. All Chromium-based paths use Chrome for Testing 159.0.8154.6, revision 1255; Lightpanda uses its own engine. Persistent-session arms start before timing; Lightpanda starts one process per sample inside the timed interval. Warmup and cleanup are outside timing. Memory and CPU are measured in the separate resource lane.
+OpenBrowser uses the namespace `scrape_page` helper with automatic HTTP or browser selection. The Playwright arms use Playwright's MCP and CLI scripted interfaces; Firecrawl Local uses its local service; Lightpanda uses its own engine. All Chromium-based paths use Chrome for Testing 159.0.8154.6, revision 1255; Lightpanda uses its own engine. Persistent-session arms start before timing; Lightpanda starts a fresh process per fetch inside the timed interval, so pagination includes five process startups. Warmup and cleanup are outside timing. Memory and CPU are measured in the separate resource lane.
 
 HTTP handles the static article, pagination, and table tasks. The browser handles the JavaScript list and asset-heavy tasks. Playwright uses Chrome for every task. All 60 pre-registered cross-interface cells passed the median, p95, and at-least-four-of-five pair rule. OpenBrowser won 298 of 300 matched time pairs across all 12 mode-and-interface comparisons. Two pairs were slower: the full mode on `static_article` sample 1 (`1.725 ms` against Firecrawl Local `1.555 ms`) and no-render on `asset_heavy` sample 4 (`29.949 ms` against Playwright MCP `27.583 ms`). Against Firecrawl Local, full won 24 of 25 pairs; lightweight and no-render each won 25 of 25. Every OpenBrowser mode won 25 of 25 pairs against Lightpanda and Playwright CLI. Against Playwright MCP, full and lightweight each won 25 of 25 pairs; no-render won 24 of 25. The static-page serializers return different text layouts while preserving every required field.
 
@@ -113,10 +113,10 @@ Each of the ten observations started a fresh MCP server. All 130 calls passed th
 
 Raw evidence:
 
-- [results-mcp-scrape-web-resource-n5.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-n5.json)
-- [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-mcp-scrape-web-resource-n5.provenance.json)
+- [results-mcp-scrape-web-resource-n5.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/scraping/results/results-mcp-scrape-web-resource-n5.json)
+- [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/scraping/results/results-mcp-scrape-web-resource-n5.provenance.json)
 
-Chart: [native-mcp-http-memory.png](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/native-mcp-http-memory.png). The chart has been regenerated from the same artifact with these medians and is labeled `Lower is better ↓` for memory. It shows only OpenBrowser process-tree RSS and does not overlay Lightpanda or Firecrawl.
+Chart: [native-mcp-http-memory.png](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/docs/images/native-mcp-http-memory.png). The chart has been regenerated from the same artifact with these medians and is labeled `Lower is better ↓` for memory. It shows only OpenBrowser process-tree RSS and does not overlay Lightpanda or Firecrawl.
 
 Published context from other measurement scopes:
 
@@ -152,8 +152,8 @@ This retained lane has no dedicated chart; the current seven-arm overview chart 
 
 Raw evidence:
 
-- [results-firecrawl-final6-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-n10-interleaved.json)
-- [results-firecrawl-final6-n10-interleaved.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-n10-interleaved.jsonl)
+- [results-firecrawl-final6-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/scraping/results/results-firecrawl-final6-n10-interleaved.json)
+- [results-firecrawl-final6-n10-interleaved.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/scraping/results/results-firecrawl-final6-n10-interleaved.jsonl)
 
 ### 2.5. Firecrawl Local batch, N=10
 
@@ -166,7 +166,7 @@ Lower is better for latency ↓.
 
 OpenBrowser won 10 of 10 pairs and was 4.75 times faster at p50. Raw evidence:
 
-- [results-batch-firecrawl-final-n10.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-batch-firecrawl-final-n10.json)
+- [results-batch-firecrawl-final-n10.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/scraping/results/results-batch-firecrawl-final-n10.json)
 
 ### 2.6. Earlier Lightpanda 1.0.5 no-render reference, N=10
 
@@ -184,12 +184,12 @@ All 100 runs passed.
 
 Overview chart (seven scraping interfaces): [native-scraping-current-p50.png](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/docs/images/native-scraping-current-p50.png).
 
-Caveat: Lightpanda starts one process per sample, so its startup dominates static tasks. Use the ordering across arms. Read the Lightpanda absolute value within its per-sample startup scope. OpenBrowser no-render keeps Blink and V8 and blocks CSS, images, fonts, and media. Lightpanda uses its own engine.
+Caveat: Lightpanda starts a fresh process per fetch, so its startup dominates static tasks and pagination includes five process startups. OpenBrowser used HTTP for `static_article`, `pagination`, and `table`, and browser no-render for `js_list` and `asset_heavy`; the three HTTP tasks compare an HTTP path with a browser engine. Use the ordering across arms. Read the Lightpanda absolute value within those engine and per-fetch startup boundaries. On the two browser tasks, OpenBrowser no-render keeps Blink and V8 and blocks CSS, images, fonts, media, and text tracks. Lightpanda uses its own engine.
 
 Raw evidence:
 
-- [results-lightpanda-final6-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-lightpanda-final6-n10-interleaved.json)
-- [results-lightpanda-final6-n10-interleaved.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-lightpanda-final6-n10-interleaved.jsonl)
+- [results-lightpanda-final6-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/scraping/results/results-lightpanda-final6-n10-interleaved.json)
+- [results-lightpanda-final6-n10-interleaved.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/scraping/results/results-lightpanda-final6-n10-interleaved.jsonl)
 
 ## 3. Arms
 
