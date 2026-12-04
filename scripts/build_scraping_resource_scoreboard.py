@@ -42,9 +42,23 @@ def _first_value(group: dict[str, Any], names: tuple[str, ...]) -> float | None:
     return None
 
 
-def build_scoreboard(payload: dict[str, Any], *, source_name: str) -> dict[str, Any]:
+def build_scoreboard(
+    payload: dict[str, Any],
+    *,
+    source_name: str,
+    strict_lightpanda: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     groups = {(group["task"], group["arm"]): group for group in payload["groups"]}
     validation_errors: list[str] = []
+    strict_groups: dict[str, dict[str, Any]] = {}
+    if strict_lightpanda is not None:
+        for group in strict_lightpanda.get("groups", []):
+            strict_groups[str(group["task"])] = group
+            if not group.get("ok") or group.get("successes") != group.get("runs"):
+                validation_errors.append(f"strict Lightpanda oracle or run failure: {group['task']}")
+        for task in TASKS:
+            if task not in strict_groups:
+                validation_errors.append(f"missing strict Lightpanda group: {task}")
     for task in TASKS:
         for arm in (*OPENBROWSER_ARMS, *OTHER_ARMS):
             group = groups.get((task, arm))
@@ -64,7 +78,15 @@ def build_scoreboard(payload: dict[str, Any], *, source_name: str) -> dict[str, 
                     if openbrowser_group is None or other_group is None:
                         continue
                     openbrowser_value = _first_value(openbrowser_group, fields)
-                    other_value = _first_value(other_group, fields)
+                    if other == "lightpanda" and strict_lightpanda is not None and task in strict_groups:
+                        strict_field = {
+                            "rss_median": "rss_median",
+                            "rss_max": "rss_max",
+                            "cpu_median": "cpu_median",
+                        }[metric]
+                        other_value = _first_value(strict_groups[task], (strict_field,))
+                    else:
+                        other_value = _first_value(other_group, fields)
                     key = f"{metric}:{task}:{openbrowser}:vs:{other}"
                     if openbrowser_value is None or other_value is None:
                         unknowns.append(key)
@@ -92,6 +114,14 @@ def build_scoreboard(payload: dict[str, Any], *, source_name: str) -> dict[str, 
         "input": source_name,
         "cells": cells,
         "losses": losses,
+        **(
+            {
+                "strict_lightpanda": True,
+                "strict_lightpanda_method": strict_lightpanda.get("environment", {}).get("method", ""),
+            }
+            if strict_lightpanda is not None
+            else {}
+        ),
     }
 
 
@@ -107,9 +137,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--strict-lightpanda", type=Path, default=None)
     args = parser.parse_args()
     payload = json.loads(args.input.read_text(encoding="utf-8"))
-    scoreboard = build_scoreboard(payload, source_name=_portable_source(args.input))
+    strict = (
+        json.loads(args.strict_lightpanda.read_text(encoding="utf-8")) if args.strict_lightpanda is not None else None
+    )
+    source_name = _portable_source(args.input)
+    if args.strict_lightpanda is not None:
+        source_name = f"{source_name} + {_portable_source(args.strict_lightpanda)}"
+    scoreboard = build_scoreboard(payload, source_name=source_name, strict_lightpanda=strict)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(scoreboard, indent=2) + "\n", encoding="utf-8")
     print(

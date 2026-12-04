@@ -1,23 +1,23 @@
 {
-  "backend_version": "0.1.63.dev15+ga324aab20",
+  "backend_version": "0.1.63.dev19+g4d75f8d45.d20261204",
   "binding": {
-    "actual_app_digest": "e0db3bbedd861785dac7e734a1753617cf3b46fb0abe410cd8d7d21abca8be71",
-    "backend_entry_sha": "cbee447b610ffb33538bd137cd3c2090b27288381b4dab1c7a371d5c6b5d823a",
-    "dist_version": "0.1.63.dev15+ga324aab20",
-    "entry_sha256": "413ac70d04bbd509fb41c34e11e88e90def2a7488e587f8737eb10e6db3aa99e",
-    "expected_app_digest": "e0db3bbedd861785dac7e734a1753617cf3b46fb0abe410cd8d7d21abca8be71",
-    "native_manifest_sha": "19758290b2a4f472f4e3de06b2fe68bfff641a4246eb876a41d5317e6627aa93",
-    "native_source_digest": "c9e2ac4f66f70f9953d84ae2d2a9571ebae598f908955d5390a6f48e98803388",
+    "actual_app_digest": "13fec272655eb2b5dfb06be01610280a3b7902eaf2ddec49e6cf58e11d6c5fe6",
+    "backend_entry_sha": "7692439da26b9ee504ead44451bbd6d96c8d8fff1ac50965802a70bbf5143b42",
+    "dist_version": "0.1.63.dev19+g4d75f8d45.d20261204",
+    "entry_sha256": "1738abc1e3b81c5592cf88e6e709fbec93c746cdac1f545409d354860b853c61",
+    "expected_app_digest": "13fec272655eb2b5dfb06be01610280a3b7902eaf2ddec49e6cf58e11d6c5fe6",
+    "native_manifest_sha": "b0ce4a0769a9ba2d6502d0733d58b7df815aea0257f1aed11b45caadc4fb609a",
+    "native_source_digest": "16f7b3ce76a3567e4a932980050dd2a5ad2b1a046a82c554f86b6a14631fb76e",
     "origin_matches_expected": false,
     "reason": "byte_identical_package",
     "target": "aarch64-apple-darwin",
     "verified": true
   },
   "binding_before_after_equal": true,
-  "entry_version": "0.1.63.dev15+ga324aab20",
-  "package_version": "0.1.63.dev15+ga324aab20",
+  "entry_version": "0.1.63.dev19+g4d75f8d45.d20261204",
+  "package_version": "0.1.63.dev19+g4d75f8d45.d20261204",
   "reason": "verified",
   "verified": true,
-  "wheel": "openbrowser_ai-0.1.63.dev15+ga324aab20-py3-none-macosx_11_0_arm64.whl",
-  "wheel_sha256": "51e9be380b9e4e39edf0d065f5f4b0e748f87c935c72cef1c20c1aef9aa183ad"
+  "wheel": "openbrowser_ai-0.1.63.dev19+g4d75f8d45.d20261204-py3-none-macosx_11_0_arm64.whl",
+  "wheel_sha256": "03316aa34f7441a3f3edf6465dd25f73925a820cb68c5b250376b32d7cc6f2a7"
 }
