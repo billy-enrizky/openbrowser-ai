@@ -9,6 +9,7 @@ mode: "wide"
 ## Contents
 
 - [1. Connect via CDP URL](#1-connect-via-cdp-url)
+  - [1.1. Check a hosted WebSocket before running an agent](#1-1-check-a-hosted-websocket-before-running-an-agent)
 - [2. Start Chrome with Remote Debugging](#2-start-chrome-with-remote-debugging)
 - [3. Third-Party Cloud Browsers](#3-third-party-cloud-browsers)
 - [4. Proxy Connection](#4-proxy-connection)
@@ -35,7 +36,7 @@ agent = Agent(
 )
 ```
 
-### Check a hosted WebSocket before running an agent
+### 1.1. Check a hosted WebSocket before running an agent
 
 Pass the provider's browser-level `ws://` or `wss://` URL directly as
 `cdp_url`. OpenBrowser uses `/json/version` to discover the WebSocket when
