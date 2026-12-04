@@ -16,7 +16,7 @@ mode: "wide"
 {/* toc:end */}
 
 <Warning>
-`on_step_start` and `on_step_end` are accepted by `Agent.run()` for compatibility, but they are not invoked in the default LangGraph execution path. Do not build required logic on them until the graph step node calls them.
+`on_step_start` and `on_step_end` are accepted by `Agent.run()` for compatibility. The default LangGraph execution path does not invoke them. Do not build required logic on them until the graph step node calls them.
 </Warning>
 
 ## 1. Supported callbacks
@@ -71,4 +71,4 @@ For lifecycle state, read `agent.status`. See [Agent Basics](/customize/agent/ba
 
 ## 4. Why the old example changed
 
-The previous page showed `await agent.run(on_step_start=..., on_step_end=...)`. Those arguments are still accepted, but the default graph does not call them. The callbacks above are the supported path today.
+The previous page showed `await agent.run(on_step_start=..., on_step_end=...)`. Those arguments are still accepted. The default graph does not call them. The callbacks above are the supported path today.
