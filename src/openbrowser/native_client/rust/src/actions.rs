@@ -2713,7 +2713,7 @@ mod tests {
             .validate()
             .unwrap_err()
             .contains("requires server_version"));
-        spec.server_version = Some("0.1.61".to_string());
+        spec.server_version = Some("0.1.64".to_string());
         let profile = format!("/tmp/profiles/mcp-{}", spec.owner_id.as_deref().unwrap());
         spec.profile_dir = profile.clone();
         spec.argv = vec![
@@ -2741,7 +2741,7 @@ mod tests {
         spec.schema = SPEC_SCHEMA_V2.to_string();
         spec.surface = Some("mcp".to_string());
         spec.owner_id = Some("owner1234".to_string());
-        spec.server_version = Some("0.1.61".to_string());
+        spec.server_version = Some("0.1.64".to_string());
         assert!(spec
             .validate()
             .unwrap_err()

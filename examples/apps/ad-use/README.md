@@ -16,7 +16,7 @@
 Automatically generate Instagram image ads and TikTok video ads from any landing page using browser agents, Google's Nano Banana 🍌, and Veo3.
 
 > [!WARNING]
-> This demo requires openbrowser v0.1.57+.
+> This demo requires openbrowser v0.1.64+.
 
 https://github.com/user-attachments/assets/7fab54a9-b36b-4fba-ab98-a438f2b86b7e
 

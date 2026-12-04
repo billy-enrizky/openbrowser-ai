@@ -24,10 +24,6 @@ def test_generated_docs_data_matches_its_sources():
         "cold": 7,
         "warm": 7,
         "scraping": 7,
-        "firecrawl": 3,
-        "firecrawl-batch": 2,
-        "render-policy": 4,
-        "lightpanda": 2,
     }
     assert set(lanes) == set(expected_arms)
     for lane in lanes.values():
