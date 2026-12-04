@@ -736,9 +736,15 @@ async def _run(args: argparse.Namespace) -> int:
             "note": "Resource lane. The sampler adds overhead; use scrape_compare for clean latency.",
         },
         "groups": groups,
+        "records": records,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, indent=2) + "\n")
+    if args.raw_jsonl is not None:
+        args.raw_jsonl.parent.mkdir(parents=True, exist_ok=True)
+        with args.raw_jsonl.open("w", encoding="utf-8") as handle:
+            for record in records:
+                handle.write(json.dumps(record) + "\n")
     print(
         f"{'task':<16} {'arm':<24} {'ok':>5} {'rss max':>9} {'primary':>9} {'cpu p50':>8} {'primary':>8} {'lat p50':>8}"
     )
@@ -784,6 +790,7 @@ def main() -> int:
         help="Reproduce method v3 (in-process OpenBrowser arms; CPU includes the sampler).",
     )
     parser.add_argument("--output", type=Path, default=Path("benchmarks/scraping/results-resources.json"))
+    parser.add_argument("--raw-jsonl", type=Path, default=None)
     args = parser.parse_args()
     return asyncio.run(_run(args))
 
