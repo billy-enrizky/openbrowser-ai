@@ -1,0 +1,61 @@
+{
+  "schema": "openbrowser-publication-provenance-v1",
+  "cohort": "2026-12-03-lightweight-dom-wheel",
+  "product_source_commit": "4d75f8d454afbf6381d32b80cc890ce776cb2b8c",
+  "harness_freeze_commit": "9c092aa9a",
+  "wheel": {
+    "filename": "openbrowser_ai-0.1.63.dev19+g4d75f8d45.d20261204-py3-none-macosx_11_0_arm64.whl",
+    "sha256": "03316aa34f7441a3f3edf6465dd25f73925a820cb68c5b250376b32d7cc6f2a7",
+    "entry_sha256": "1738abc1e3b81c5592cf88e6e709fbec93c746cdac1f545409d354860b853c61",
+    "app_payload_sha256": "13fec272655eb2b5dfb06be01610280a3b7902eaf2ddec49e6cf58e11d6c5fe6",
+    "native_source_digest": "16f7b3ce76a3567e4a932980050dd2a5ad2b1a046a82c554f86b6a14631fb76e",
+    "native_manifest_sha256": "b0ce4a0769a9ba2d6502d0733d58b7df815aea0257f1aed11b45caadc4fb609a"
+  },
+  "packages": {
+    "openbrowser-ai": "0.1.63.dev19+g4d75f8d45.d20261204",
+    "quickjs": "0.15.0",
+    "firecrawl-local": "0.1.1",
+    "lightpanda": "1.0.6",
+    "playwright-cli": "0.1.25",
+    "playwright-mcp": "0.0.86",
+    "chrome-for-testing": "159.0.8154.6 (revision 1255)",
+    "openbrowser-headless-shell": "159.0.8154.6 (revision 1255)"
+  },
+  "framework_binaries": {
+    "firecrawl_local": {
+      "path": "/Users/billy/.local/firecrawl-tools/bin/firecrawl-local",
+      "sha256": "f9646bc057a366b4a6c064f0340c39b5544f17dad4a88bf7e7e606ddea9912f4"
+    },
+    "lightpanda": {
+      "path": "/Users/billy/.cache/openbrowser-lightpanda-bench/lightpanda",
+      "sha256": "1a27a8692bc0e3821fbcbd5108608ef5233d2d64097ff0cf7837d1be9fe3f03b"
+    },
+    "chrome_for_testing": {
+      "path": "/Users/billy/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+      "sha256": "cc8feb37062c287a2670c2dcb5d4de081a5fbeeb4a1a152e0ad2399b5bc6416f"
+    },
+    "openbrowser_headless_shell": {
+      "path": "/Users/billy/Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+      "sha256": "605805a90bbf1ed37d35929c086a829a7b4e67d4324032e813853de61d0b7170"
+    }
+  },
+  "protocol": {
+    "collected_samples": 5,
+    "scored_samples": 5,
+    "warmups": 1
+  },
+  "lane": "scraping-resources-and-latency",
+  "artifacts": {
+    "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.json": "b18d36ad554dc948bb6408b7dab9cf3ae01c2f4087261b86378e3d3574c03448",
+    "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.jsonl": "729acc7471f8b7ed9f1d35faecc5da8796c96826ae6e45b348ca1867d2f2793e",
+    "benchmarks/scraping/results/results-scraping-resources-all-arms-native-scoreboard.json": "f9cb93c567bdaab89a600ebc7586199e5b3eb5c733ce8a4ed30a6aa87977e4f8",
+    "benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-n5.json": "87aed77bf8ba304cde25584ebfa6ed151b23dee71f0c991460ddefa37f9c33a3",
+    "benchmarks/scraping/results/results-scraping-resources-all-arms-strict-scoreboard.json": "147b67d28dce865ab6f9d087a1f3777599cd1d36c0df3534f8299858fe98b66e",
+    "benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.json": "3ca3bafc7e5387627985f1fd1329652e5659aa8c4795f503d90bf171ccbfbe07",
+    "benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.jsonl": "75340795bf464843bbb43e1344faca89fa1ade2a7a1984be3755587a40d5fa28"
+  },
+  "browser_environment": {
+    "CHROME_BIN": "/Users/billy/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "PLAYWRIGHT_BENCH_BROWSER_VERSION": "Google Chrome for Testing 159.0.8154.6"
+  }
+}

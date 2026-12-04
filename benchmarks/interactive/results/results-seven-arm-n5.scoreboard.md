@@ -1,4 +1,4 @@
-# Seven-interface scoreboard
+# Seven-interface scoreboard, 2026-12-03
 
 <!-- toc:start -->
 ## Contents
@@ -20,11 +20,11 @@
 
 ## 1. Scope
 
-Cold: 210 collected rows and 175 scored latency and resource observations. Warm: 168 collected and 140 scored. Each lane collects six samples per task and arm and scores samples 1 through 5 after discarding sample 0. Arms rotate between samples. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row browser identity is recorded where the adapter exposes it; the native OpenBrowser receipts and Playwright rows record the pinned browser, while three adapter rows leave the browser version empty.
+Cold: 210 collected latency and resource observations. Warm: 168 collected latency and resource observations. Each lane collects six samples per task and arm and scores samples 1 through 5 after discarding sample 0. Arms rotate between samples. Chrome for Testing `159.0.8154.6`, revision 1255, is pinned on one machine for all seven interfaces, listed best-first above.
 
-The four lanes ran in one frozen cohort on OpenBrowser `0.1.61`. Every scored row passed its exact oracle and keychain check. Resource rows additionally passed the resource gate, and their lane terminals record cleanup, provenance, and source binding; the latency lanes report task time and correctness. No row needed a lower-bound exception; CPU remains a sampled lower bound.
+The four lanes ran in one frozen cohort on the rebuilt OpenBrowser `0.1.62` native wheel. Product source is `6a31377fb`, native entry `e8795ea5`, app payload `c1dc53c8`, and wheel SHA-256 `78009b38`. Pins are `4406be4c`. Every scored row passed its exact oracle, keychain check, engine check, resource gate, and cleanup; no lower-bound row was needed.
 
-Time, memory, and CPU: lower is better. Native task time excludes external metadata validation and teardown. Cold RSS is sampled peak native child-tree RSS with the worker outside the score; warm RSS is sampled peak process-tree RSS including the worker. Summed RSS can count shared pages more than once. CPU is a sampled lower bound; cold uses sampled native child CPU and warm uses the observed task process-tree CPU delta. With five scored samples the harness p95 equals the maximum.
+Time, memory, and CPU: lower is better. Native task time excludes external metadata validation and teardown. RSS is sampled peak native child-tree RSS, with the benchmark worker, controller, and fixture server outside the score. Summed RSS can count shared pages more than once. CPU is a sampled lower bound. With five scored samples the harness p95 equals the maximum.
 
 | Lane | Median time wins | p95 time wins | Median footprint wins | Median RSS wins | Median CPU wins |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -32,7 +32,7 @@ Time, memory, and CPU: lower is better. Native task time excludes external metad
 | Warm (4 tasks x 2 OpenBrowser x 5 other) | 40 / 40 | 40 / 40 | 40 / 40 | 40 / 40 | 40 / 40 |
 | **Combined** | **90 / 90** | **90 / 90** | **90 / 90** | **90 / 90** | **90 / 90** |
 
-Both OpenBrowser surfaces also win all 90 of 90 maximum footprint, 90 of 90 maximum RSS, and 90 of 90 maximum CPU groups. Pairs: 250/250 cold latency, 200/200 warm latency, 1,350/1,350 resource pairs (450 footprint, 450 RSS, 450 CPU). Head-to-head time: cold OpenBrowser MCP lower in 16 of 25 pairs; warm MCP lower in 20 of 20.
+Both OpenBrowser surfaces also win all 90 of 90 maximum footprint, 90 of 90 maximum RSS, and 90 of 90 maximum CPU groups. Pairs: 250/250 cold latency, 200/200 warm latency, and 1,350/1,350 resource pairs (450 footprint, 450 RSS, 450 CPU). Head-to-head time: cold OpenBrowser MCP lower in 15 of 25 pairs; warm MCP lower in 20 of 20.
 
 ## 2. Time
 
@@ -42,20 +42,20 @@ Median / p95 milliseconds.
 
 | Task | OpenBrowser MCP | OpenBrowser CLI | Playwright MCP | browser-use CLI | agent-browser CLI | Playwright CLI | Chrome DevTools MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">439.276 / 482.759</strong> | 461.963 / 476.475 | 921.227 / 939.570 | 1145.772 / 1198.810 | 1495.280 / 1535.425 | 1735.569 / 1764.328 | 4226.875 / 4433.813 |
-| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">595.613 / 680.585</strong> | 621.172 / 651.356 | 856.606 / 881.472 | 1471.825 / 1719.897 | 2092.845 / 2233.295 | 1733.238 / 2003.497 | 3490.874 / 3560.948 |
-| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">731.270 / 746.666</strong> | 746.411 / 763.082 | 948.236 / 972.632 | 1151.141 / 1177.669 | 1464.773 / 1517.536 | 1796.297 / 1849.098 | 1482.750 / 1645.263 |
-| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">465.194 / 480.092</strong> | 470.649 / 480.801 | 680.444 / 717.295 | 826.491 / 837.197 | 1389.007 / 1437.923 | 1525.242 / 1567.904 | 2289.491 / 2463.733 |
-| `auth` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">828.071 / 880.687</strong> | 835.972 / 859.337 | 1081.646 / 1148.792 | 2503.483 / 2578.157 | 2410.234 / 2518.528 | 2989.625 / 3244.951 | 3584.669 / 3768.579 |
+| `wizard` | 470.221 / 481.341 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">430.933 / 471.262</strong> | 906.020 / 913.547 | 1070.037 / 1079.602 | 1492.485 / 1551.871 | 1631.969 / 1689.844 | 4196.024 / 4217.713 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">608.584 / 618.832</strong> | 610.620 / 631.154 | 849.592 / 872.881 | 1522.506 / 1665.103 | 2164.942 / 2287.374 | 1554.636 / 1592.004 | 3429.168 / 3451.009 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">723.681 / 759.413</strong> | 767.754 / 771.737 | 939.413 / 971.133 | 1123.127 / 1144.614 | 1368.528 / 1681.888 | 1628.137 / 1633.702 | 1424.057 / 1443.706 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">474.988 / 481.010</strong> | 479.386 / 491.082 | 665.436 / 686.255 | 745.973 / 759.570 | 1326.001 / 1451.626 | 1349.055 / 1444.088 | 2140.018 / 2148.233 |
+| `auth` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">823.918 / 836.386</strong> | 849.647 / 853.626 | 1009.648 / 1030.064 | 2418.271 / 2454.228 | 2307.186 / 2499.032 | 2811.297 / 2911.711 | 3475.894 / 3556.613 |
 
 ### 2.2. Warm
 
 | Task | OpenBrowser MCP | OpenBrowser CLI | Playwright MCP | agent-browser CLI | Playwright CLI | browser-use CLI | Chrome DevTools MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">57.726 / 72.305</strong> | 78.783 / 107.425 | 387.865 / 420.288 | 546.009 / 557.283 | 621.142 / 653.565 | 599.297 / 645.297 | 3507.105 / 3516.671 |
-| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">195.709 / 195.944</strong> | 219.650 / 230.390 | 318.381 / 340.876 | 1198.918 / 1225.681 | 564.663 / 583.007 | 764.426 / 1311.409 | 2753.674 / 2765.004 |
-| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">327.400 / 332.928</strong> | 366.225 / 371.716 | 384.386 / 413.936 | 445.496 / 568.550 | 669.702 / 756.731 | 630.930 / 693.105 | 785.505 / 795.712 |
-| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">75.821 / 103.978</strong> | 114.419 / 133.880 | 164.300 / 191.659 | 461.262 / 518.612 | 402.005 / 446.572 | 294.632 / 375.579 | 1501.151 / 1507.204 |
+| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">60.356 / 64.742</strong> | 98.370 / 103.082 | 369.738 / 377.308 | 490.627 / 515.939 | 571.605 / 588.652 | 554.041 / 563.336 | 3522.062 / 3536.722 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">195.689 / 200.518</strong> | 238.221 / 245.275 | 312.544 / 323.380 | 1208.406 / 1229.963 | 519.051 / 523.551 | 840.395 / 1258.113 | 2807.536 / 2810.547 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">329.295 / 338.842</strong> | 361.397 / 375.815 | 393.899 / 402.658 | 438.666 / 448.147 | 618.208 / 627.110 | 675.341 / 688.213 | 792.112 / 808.083 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">55.590 / 71.063</strong> | 106.796 / 121.761 | 147.657 / 148.143 | 390.401 / 403.213 | 336.508 / 337.108 | 184.919 / 194.774 | 1505.757 / 1527.929 |
 
 ## 3. Memory and CPU
 
@@ -63,58 +63,58 @@ Median / p95 milliseconds.
 
 | Task | OpenBrowser MCP | OpenBrowser CLI | Playwright MCP | Chrome DevTools MCP | Playwright CLI | agent-browser CLI | browser-use CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 129.7 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">128.0</strong> | 462.3 | 491.2 | 556.4 | 549.8 | 611.2 |
-| `modal` | 128.1 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">126.6</strong> | 446.8 | 494.0 | 530.1 | 538.3 | 613.6 |
-| `download` | 119.4 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">119.3</strong> | 436.5 | 480.4 | 515.0 | 533.2 | 487.7 |
-| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">122.8</strong> | 122.9 | 452.9 | 499.2 | 539.8 | 543.8 | 507.0 |
-| `auth` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">117.7</strong> | 123.6 | 446.4 | 484.1 | 538.1 | 539.0 | 614.6 |
+| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">120.8</strong> | 126.9 | 466.6 | 487.6 | 556.8 | 555.0 | 617.2 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">131.5</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">131.5</strong> | 449.1 | 493.6 | 533.3 | 544.7 | 614.0 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">123.7</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">123.7</strong> | 439.3 | 469.2 | 512.5 | 533.5 | 489.5 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">123.9</strong> | 126.4 | 450.3 | 484.8 | 536.8 | 554.4 | 517.5 |
+| `auth` | 124.6 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">120.9</strong> | 451.7 | 470.7 | 533.3 | 543.2 | 601.1 |
 
 ### 3.2. Cold native child-tree RSS (MiB)
 
 | Task | OpenBrowser MCP | OpenBrowser CLI | Playwright MCP | Chrome DevTools MCP | Playwright CLI | browser-use CLI | agent-browser CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 513.0 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">512.2</strong> | 806.5 | 855.6 | 920.4 | 1270.2 | 1290.6 |
-| `modal` | 513.2 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">512.1</strong> | 793.6 | 837.1 | 905.9 | 1277.9 | 1293.8 |
-| `download` | 499.0 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">498.9</strong> | 771.5 | 823.2 | 878.0 | 1059.9 | 1272.9 |
-| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">507.2</strong> | 509.9 | 785.6 | 855.9 | 897.0 | 1037.6 | 1288.8 |
-| `auth` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">484.3</strong> | 508.5 | 800.7 | 812.9 | 907.5 | 1270.8 | 1286.6 |
+| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">483.7</strong> | 501.9 | 803.0 | 838.7 | 922.1 | 1280.0 | 1285.1 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">510.7</strong> | 511.9 | 789.7 | 901.8 | 902.6 | 1275.8 | 1295.1 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">497.2</strong> | 497.8 | 773.1 | 819.0 | 865.8 | 1058.8 | 1271.3 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">498.1</strong> | 508.0 | 779.5 | 834.5 | 897.4 | 1043.2 | 1284.5 |
+| `auth` | 498.8 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">483.6</strong> | 793.6 | 824.1 | 908.3 | 1267.2 | 1283.8 |
 
 ### 3.3. Cold sampled native child CPU (seconds)
 
-| Task | OpenBrowser CLI | OpenBrowser MCP | Playwright MCP | browser-use CLI | agent-browser CLI | Chrome DevTools MCP | Playwright CLI |
+| Task | OpenBrowser CLI | OpenBrowser MCP | Playwright MCP | agent-browser CLI | Chrome DevTools MCP | browser-use CLI | Playwright CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.674</strong> | 0.701 | 1.248 | 1.799 | 1.757 | 1.986 | 2.070 |
-| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.635</strong> | 0.664 | 1.132 | 1.697 | 1.755 | 1.908 | 2.008 |
-| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.626</strong> | 0.692 | 1.093 | 1.421 | 1.633 | 1.602 | 1.824 |
-| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.631</strong> | 0.664 | 1.185 | 1.397 | 1.758 | 1.723 | 2.030 |
-| `auth` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">1.172</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">1.172</strong> | 1.945 | 2.864 | 3.122 | 3.062 | 3.879 |
+| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.576</strong> | 0.585 | 1.143 | 1.541 | 1.665 | 1.625 | 1.870 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.565</strong> | 0.579 | 0.973 | 1.428 | 1.488 | 1.517 | 1.701 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.555</strong> | 0.576 | 0.980 | 1.353 | 1.349 | 1.256 | 1.652 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.570</strong> | 0.589 | 1.028 | 1.476 | 1.488 | 1.247 | 1.769 |
+| `auth` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.941</strong> | 0.960 | 1.617 | 2.579 | 2.462 | 2.536 | 3.447 |
 
 ### 3.4. Warm native child footprint (MiB)
 
 | Task | OpenBrowser CLI | OpenBrowser MCP | Playwright MCP | agent-browser CLI | Chrome DevTools MCP | Playwright CLI | browser-use CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">133.2</strong> | 134.2 | 461.2 | 474.2 | 480.6 | 546.6 | 557.8 |
-| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">127.2</strong> | 128.0 | 446.0 | 461.9 | 482.2 | 536.1 | 547.8 |
-| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">126.6</strong> | 128.5 | 447.0 | 454.0 | 471.5 | 525.6 | 523.7 |
-| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">129.5</strong> | 129.9 | 462.8 | 474.8 | 488.8 | 531.5 | 555.4 |
+| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">137.3</strong> | 137.5 | 475.6 | 505.1 | 509.9 | 546.3 | 582.4 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">131.4</strong> | 131.9 | 457.3 | 498.1 | 503.4 | 539.2 | 563.1 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">130.0</strong> | 131.1 | 454.7 | 493.6 | 499.9 | 452.2 | 564.0 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">131.9</strong> | 132.6 | 468.5 | 518.0 | 509.4 | 534.6 | 577.3 |
 
 ### 3.5. Warm process-tree RSS (MiB)
 
-| Task | OpenBrowser CLI | OpenBrowser MCP | Chrome DevTools MCP | Playwright MCP | Playwright CLI | agent-browser CLI | browser-use CLI |
+| Task | OpenBrowser CLI | OpenBrowser MCP | Playwright MCP | Playwright CLI | Chrome DevTools MCP | agent-browser CLI | browser-use CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">488.6</strong> | 489.7 | 681.3 | 710.3 | 826.5 | 861.1 | 1090.5 |
-| `modal` | 488.2 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">486.5</strong> | 690.1 | 701.5 | 809.1 | 856.1 | 1016.6 |
-| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">480.7</strong> | 482.7 | 663.8 | 696.2 | 792.1 | 851.7 | 962.7 |
-| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">483.6</strong> | 485.7 | 663.9 | 692.3 | 807.5 | 848.2 | 1000.4 |
+| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">559.5</strong> | 560.8 | 860.1 | 963.0 | 982.2 | 1256.0 | 1508.3 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">554.7</strong> | 555.1 | 850.8 | 968.3 | 983.3 | 1257.4 | 1419.7 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">554.4</strong> | 554.6 | 851.2 | 924.8 | 984.3 | 1255.5 | 1408.8 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">556.0</strong> | 556.4 | 856.6 | 960.8 | 984.7 | 1255.2 | 1405.3 |
 
 ### 3.6. Warm observed task CPU (seconds)
 
-| Task | OpenBrowser CLI | OpenBrowser MCP | Playwright MCP | agent-browser CLI | Chrome DevTools MCP | browser-use CLI | Playwright CLI |
+| Task | OpenBrowser MCP | OpenBrowser CLI | Playwright MCP | agent-browser CLI | Chrome DevTools MCP | browser-use CLI | Playwright CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 0.097 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.089</strong> | 0.272 | 0.249 | 0.435 | 0.381 | 0.482 |
-| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.052</strong> | 0.053 | 0.127 | 0.127 | 0.191 | 0.284 | 0.297 |
-| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.047</strong> | 0.048 | 0.111 | 0.086 | 0.132 | 0.223 | 0.276 |
-| `tabs` | 0.086 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.085</strong> | 0.182 | 0.186 | 0.230 | 0.346 | 0.362 |
+| `wizard` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.079</strong> | 0.088 | 0.239 | 0.217 | 0.344 | 0.320 | 0.416 |
+| `modal` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.045</strong> | 0.047 | 0.106 | 0.105 | 0.157 | 0.234 | 0.269 |
+| `download` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.040</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.040</strong> | 0.073 | 0.064 | 0.081 | 0.191 | 0.161 |
+| `tabs` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">0.073</strong> | 0.078 | 0.165 | 0.169 | 0.195 | 0.281 | 0.312 |
 
 ## 4. Raw artifacts
 
