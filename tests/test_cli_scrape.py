@@ -301,6 +301,16 @@ def test_scrape_batch_requires_a_url():
     namespace["scrape_page"].assert_not_awaited()
 
 
+def test_scrape_wait_for_rejects_the_http_engine():
+    outcome, session, _, namespace = _invoke(
+        ["https://example.com", "--engine", "http", "--wait-for", "#ready"]
+    )
+    assert outcome.exit_code == 2
+    assert "--wait-for requires --engine auto or --engine browser." in outcome.output
+    session.start.assert_not_awaited()
+    namespace["scrape_page"].assert_not_awaited()
+
+
 def test_scrape_single_url_behavior_is_unchanged():
     outcome, session, _, namespace = _invoke(["https://example.com"])
     assert outcome.exit_code == 0
