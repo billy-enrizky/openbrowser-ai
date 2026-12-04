@@ -128,7 +128,7 @@ def test_native_worker_args_keep_one_shell_process_tree():
     assert "--max-connections-per-host=1" in args
 
 
-async def test_native_prepare_declares_browser_only_for_javascript_tasks():
+async def test_native_prepare_lets_auto_lane_choose_the_lightweight_dom():
     arm = OpenBrowserWorkerArm("openbrowser-full", "full", native_binary="native")
     seen = []
 
@@ -141,5 +141,18 @@ async def test_native_prepare_declares_browser_only_for_javascript_tasks():
     await arm.prepare("js_list")
     assert seen == [
         {"op": "prepare", "task": "static_article", "needs_browser": False},
-        {"op": "prepare", "task": "js_list", "needs_browser": True},
+        {"op": "prepare", "task": "js_list", "needs_browser": False},
     ]
+
+
+async def test_native_prepare_keeps_explicit_browser_engine_warm():
+    arm = OpenBrowserWorkerArm("openbrowser-full", "full", engine="browser", native_binary="native")
+    seen = []
+
+    async def fake_request(payload):
+        seen.append(payload)
+        return {"ok": True}
+
+    arm._request = fake_request  # type: ignore[method-assign]
+    await arm.prepare("js_list")
+    assert seen == [{"op": "prepare", "task": "js_list", "needs_browser": True}]
