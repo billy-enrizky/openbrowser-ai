@@ -2,7 +2,7 @@
   "schema": "openbrowser-publication-provenance-v1",
   "cohort": "2026-12-03-lightweight-dom-wheel",
   "product_source_commit": "4d75f8d454afbf6381d32b80cc890ce776cb2b8c",
-  "harness_freeze_commit": "bf39710927e2aee42c5c03d94bc89e555b022ca7",
+  "harness_freeze_commit": "9c092aa9a",
   "wheel": {
     "filename": "openbrowser_ai-0.1.63.dev19+g4d75f8d45.d20261204-py3-none-macosx_11_0_arm64.whl",
     "sha256": "03316aa34f7441a3f3edf6465dd25f73925a820cb68c5b250376b32d7cc6f2a7",
