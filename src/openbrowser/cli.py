@@ -1463,6 +1463,8 @@ def scrape(
 		if engine == 'browser':
 			raise click.UsageError('--no-browser cannot be combined with --engine browser.')
 		engine = 'http'
+	if wait_for is not None and engine == 'http':
+		raise click.UsageError('--wait-for requires --engine auto or --engine browser.')
 	batch_mode = len(url_list) > 1 or urls_file is not None
 
 	if engine == 'http':
@@ -1546,7 +1548,7 @@ def scrape(
 			browser_config[name] = value
 
 	async def _run_single_scrape(url: str) -> dict:
-		if engine in {'auto', 'http'}:
+		if engine in {'auto', 'http'} and wait_for is None:
 			http_result = await scrape_http(
 				url,
 				format=output_format,

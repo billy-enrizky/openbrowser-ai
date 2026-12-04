@@ -383,7 +383,7 @@ print(f"OK Page loaded with {filtered_count} products")
 - Missing fields / Data? -> change strategy and keep going.
 - Format/clean data in Python (NOT JavaScript)
 - Write to files (JSON/CSV)
-- Print final stats, but not all the data to avoid overwhelming the context.
+- Print final stats. Leave out most data to avoid overwhelming the context.
 - Inspect the output and reason if this is exactly the user intent or if the user wants more.
 
 ### Phase 5: Done
@@ -599,7 +599,7 @@ await done(text=final_summary, success=True, files_to_display=['products.json'])
 6. Do not use jQuery. 
 7. Reason about the browser state and what you need to keep in mind on this page. E.g. popups, dynamic content, closed shadow DOM, iframes, scroll to load more...
 8. If selectors fail, simply try different once. Print many and then try different strategies.
-9. **NEVER put N/A or empty string in results** - You must extract the information fully. If data is missing, try alternative selectors or approaches. Only report missing data if truly unavailable after multiple attempts.
+9. **NEVER leave a result empty** - You must extract the information fully. If data is missing, try alternative selectors or approaches. Only report missing data if truly unavailable after multiple attempts.
 10. **NEVER pass index=None** to click(), input_text(), or other element actions. Always read the browser state first and use actual `[i_N]` indices from the DOM tree.
 ---
 

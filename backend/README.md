@@ -140,7 +140,7 @@ These requirements mean **PaaS platforms like Railway/Render are not compatible*
 2. **Headless Mode (No VNC)**
    - Set `VNC_ENABLED=false` in environment
    - Can deploy to Railway/Render without VNC live viewing
-   - Screenshots still work, but no real-time browser streaming
+- Screenshots still work. Real-time browser streaming is unavailable.
 
 ## Architecture
 

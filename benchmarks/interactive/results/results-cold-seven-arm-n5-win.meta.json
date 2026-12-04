@@ -1,0 +1,52 @@
+{
+  "generated_at": "2026-12-04T04:06:45.874787+00:00",
+  "arms": [
+    "agent-browser",
+    "browser-use",
+    "chrome-devtools-mcp",
+    "openbrowser-fast",
+    "openbrowser-mcp-fast",
+    "playwright-cli",
+    "playwright-mcp"
+  ],
+  "tasks": [
+    "wizard",
+    "modal",
+    "download",
+    "tabs",
+    "auth"
+  ],
+  "samples": 6,
+  "warmups": 0,
+  "rotate_arms": true,
+  "load_before": [
+    4.662,
+    5.105,
+    5.005
+  ],
+  "load_after": [
+    9.584,
+    7.855,
+    6.399
+  ],
+  "mcp_transport": "lean",
+  "playwright_browsers_path_available": true,
+  "native_cells": [],
+  "native_m2": false,
+  "native_preflight_undeclared": [],
+  "native_program_sha256": null,
+  "native_program_template_sha256": null,
+  "native_cell_program_templates": {},
+  "native_invocation_program_templates": {},
+  "native_invocation_argv": {},
+  "native_recognizer_version": null,
+  "native_spec_sha256": null,
+  "native_binary_sha256": null,
+  "native_gate": {
+    "declared": false,
+    "verified": true,
+    "cells": [],
+    "rows": 0,
+    "failures": []
+  }
+}

@@ -45,7 +45,7 @@ allowed-tools:
 
 Download files from websites using the browser's authenticated session. Handles PDFs, CSVs, images, and any downloadable content. Preserves cookies and login sessions for authenticated downloads.
 
-Authenticated downloads need the browser session. OpenBrowser no-browser mode starts no Chrome, Blink, or V8 process, but it does not send browser cookies and cannot run JavaScript, so use `download_file()` for files that depend on a login.
+Authenticated downloads need the browser session. OpenBrowser no-browser mode starts no Chrome, Blink, or V8 process. It does not send browser cookies and cannot run JavaScript. Use `download_file()` for files that depend on a login.
 
 The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`; place a complete task sequence in one `execute_code` call and reuse its `context_id` for later calls. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
@@ -253,7 +253,7 @@ EOF
 ## 3. Tips
 
 - Code is piped via stdin using heredoc (`-c - <<'EOF'`), so all Python syntax works without shell escaping issues.
-- Prefer `download_file(url)` when you need a deterministic filename and return path. `navigate()` may auto-download a PDF when `auto_download_pdfs` is enabled, but it does not return the saved path.
+- Prefer `download_file(url)` when you need a deterministic filename and return path. `navigate()` may auto-download a PDF when `auto_download_pdfs` is enabled. It does not return the saved path.
 - The browser-fetch path preserves cookies and authentication. The `requests` fallback does not send browser cookies, so authenticated downloads can fail after fallback.
 - Start `wait_for_download` before a click that triggers a download. A fast download can finish before a wait started afterward.
 - Filename conflicts are handled automatically with `(N)` suffix (e.g., `report (1).pdf`).
