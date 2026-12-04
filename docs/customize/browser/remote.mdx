@@ -35,6 +35,40 @@ agent = Agent(
 )
 ```
 
+### Check a hosted WebSocket before running an agent
+
+Pass the provider's browser-level `ws://` or `wss://` URL directly as
+`cdp_url`. OpenBrowser uses `/json/version` to discover the WebSocket when
+you pass an HTTP URL. Keep the entire WebSocket URL in an environment variable
+because its query string may contain a credential.
+
+Open a test tab in the hosted browser first. This check lists existing tabs
+without an LLM API key.
+
+```python
+import asyncio
+import os
+
+from openbrowser import Browser
+
+
+async def main():
+    browser = Browser(cdp_url=os.environ["REMOTE_CHROME_CDP_URL"])
+    await browser.start()
+    try:
+        for page in await browser.get_pages():
+            print(await page.get_title())
+    finally:
+        await browser.stop()
+
+
+asyncio.run(main())
+```
+
+After the check, the hosting service still controls the browser's lifecycle.
+Run it again to check whether the same tab is still available, and close or
+pause the hosted browser through your provider when finished.
+
 ## 2. Start Chrome with Remote Debugging
 
 To enable CDP on a local or remote Chrome instance:
@@ -57,6 +91,7 @@ You can use any cloud browser service that provides a CDP URL:
 - **Browserless** - `cdp_url="wss://chrome.browserless.io?token=YOUR_TOKEN"`
 - **BrowserStack** - Connect via their CDP endpoint
 - **LambdaTest** - Connect via their CDP endpoint
+- **Cloudbrowser** - See the [CDP connection guide](https://cloudbrowser.tv/docs/connections) for the browser-level WebSocket URL and how to reconnect after pausing and resuming the browser.
 - **Any Docker-based Chrome** - Run headless Chrome in a container
 
 ## 4. Proxy Connection
