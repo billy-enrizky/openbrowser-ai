@@ -16,7 +16,7 @@
 AI-powered message scheduler using browser agents and Gemini. Schedule personalized messages in natural language and let AI compose them intelligently.
 
 > [!WARNING]
-> This demo requires openbrowser v0.1.57+.
+> This demo requires openbrowser v0.1.64+.
 
 ## 1. Features
 

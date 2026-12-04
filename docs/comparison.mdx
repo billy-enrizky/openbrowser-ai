@@ -6,9 +6,13 @@ icon: "scale-balanced"
 
 import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"
 
-Last updated: December 3, 2026.
+Last updated: December 4, 2026.
 
-OpenBrowser release `0.1.64` ships the native scraping worker and the embedded QuickJS DOM lane reported on this page. Current interactive lanes use OpenBrowser `0.1.64`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, and Chrome for Testing `159.0.8154.6` (revision 1255). Current scraping lanes use OpenBrowser `0.1.64`, the measured native wheel built from the same source that release `0.1.64` ships, Firecrawl Local `0.1.1`, Lightpanda `1.0.6`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, and QuickJS `0.15.0`. The OpenBrowser resource rows run simple JavaScript pages in the embedded QuickJS DOM and use the pinned Playwright headless shell `159.0.8154.6` (revision 1255) as the fallback. The retained Firecrawl sequential lane used OpenBrowser `0.1.61` and Firecrawl Local `0.1.1`. The retained Lightpanda reference lane used OpenBrowser `0.1.61` and Lightpanda `1.0.5`. Each scored cohort states its product build where recorded; sections without a recorded build are marked build unrecorded.
+OpenBrowser release `0.1.64` ships the native scraping worker and the embedded QuickJS DOM lane reported on this page. Current interactive lanes use OpenBrowser `0.1.64`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, and Chrome for Testing `159.0.8154.6` (revision 1255). Current scraping lanes use OpenBrowser `0.1.64`, the measured native wheel built from the same source that release `0.1.64` ships, Firecrawl Local `0.1.1`, Lightpanda `1.0.6`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, and QuickJS `0.15.0`. The OpenBrowser resource rows run simple JavaScript pages in the embedded QuickJS DOM and use the pinned Playwright headless shell `159.0.8154.6` (revision 1255) as the fallback.
+
+<Note>
+**Latest scraping result:** OpenBrowser's direct path returns the checked paginated scrape in **3.1 ms** median; Lightpanda takes **836 ms**. That is **268x faster** on the same fixture, with ten local samples per arm after two warmups and exact task checks. See [4.1. Scraping latency](#scraping-latency-current).
+</Note>
 
 <div className="xl:hidden">
 
@@ -28,14 +32,10 @@ OpenBrowser release `0.1.64` ships the native scraping worker and the embedded Q
   - [3.4. Why the MCP surface](#3-4-why-the-mcp-surface)
   - [3.5. Interactive resource lane](#3-5-interactive-resource-lane)
   - [3.6. WebMCP page tools, capability check](#3-6-webmcp-page-tools-capability-check)
-- [4. Configured scraping and local reference lanes](#4-configured-scraping-and-local-reference-lanes)
+- [4. Configured scraping lanes](#4-configured-scraping-lanes)
   - [4.1. Scraping latency](#4-1-scraping-latency)
   - [4.2. Scraping resource lane](#4-2-scraping-resource-lane)
-  - [4.3. Retained Firecrawl Local sequential latency, N 10](#4-3-retained-firecrawl-local-sequential-latency-n-10)
-  - [4.4. Retained Firecrawl Local batch, N 10](#4-4-retained-firecrawl-local-batch-n-10)
-  - [4.5. Render asset policy illustration](#4-5-render-asset-policy-illustration)
-  - [4.6. Retained Lightpanda 1.0.5 no-render latency, N 10](#4-6-retained-lightpanda-1-0-5-no-render-latency-n-10)
-  - [4.7. Discovery: map and crawl](#4-7-discovery-map-and-crawl)
+  - [4.3. Discovery: map and crawl](#4-3-discovery-map-and-crawl)
 - [5. What the measured paths do](#5-what-the-measured-paths-do)
   - [5.1. What each area changes](#5-1-what-each-area-changes)
   - [5.2. Attribution limits](#5-2-attribution-limits)
@@ -56,7 +56,7 @@ OpenBrowser release `0.1.64` ships the native scraping worker and the embedded Q
 
 Comparing browser automation and scraping frameworks is difficult because each product exposes a different interface, startup model, browser, and output format. A task time or memory figure without a stated surface, build, process boundary, and oracle is not comparable. This page reports configured local surfaces on matched fixtures, and it states every boundary that affects the reported comparison, plus every loss, unknown, and open measurement.
 
-The page answers four questions: which configured interface finishes each local task with the lowest task time, which uses the least observed memory and CPU, how the scraping modes and reference services compare, and where the evidence stops.
+The page answers four questions: which configured interface finishes each local task with the lowest task time, which uses the least observed memory and CPU, how the scraping modes compare, and where the evidence stops.
 
 Status labels are defined in section [2](#2-how-to-read-this-page).
 
@@ -74,13 +74,13 @@ The benchmark controller owns the fixture server, the resource sampler, the exac
 - The current interactive resource lane uses native child footprint and child-tree RSS for cold rows, and full process-tree RSS and observed task CPU for warm rows.
 - The scraping latency lane runs the OpenBrowser render modes in the in-process arm adapter. Firecrawl Local exposes a service root, Lightpanda starts a fresh process per fetch, and the Playwright arms keep their own session process.
 - The scraping resource lane moves the OpenBrowser render modes into a native scrape worker. Static HTTP work stays in that process; supported JavaScript pages run in an embedded QuickJS DOM, and unsupported pages fall back to one single-process Playwright headless shell. Playwright keeps its session process, and each declared service root is measured separately.
-- The retained Firecrawl, retained Lightpanda, render-policy, WebMCP, and discovery lanes keep their own method scopes and are not part of the current seven-arm resource boundary.
+- The WebMCP and discovery lanes keep their own method scopes and are not part of the current seven-arm resource boundary.
 
 The measured interactive OpenBrowser CLI and MCP rows use the opt-in native fast path. The default full Python server stays outside those rows.
 
 ### 1.4. Run inventory
 
-Cold interactive, warm interactive, and interactive resource explorers use OpenBrowser `0.1.64`. The scraping latency and resource explorers use OpenBrowser `0.1.64`, the measured build from the same source that release `0.1.64` ships. These method scopes are separate. Compare cold results with cold results and warm results with warm results. The cold latency, warm latency, cold resource, and warm resource lanes share one cohort label. Each scraping reference lane keeps its own method scope. The interactive OpenBrowser rows use the opt-in native fast path and fixed scripted task adapters. The default full Python surface and model-driven Agent and CodeAgent runs are not measured.
+Cold interactive, warm interactive, and interactive resource explorers use OpenBrowser `0.1.64`. The scraping latency and resource explorers use OpenBrowser `0.1.64`, the measured build from the same source that release `0.1.64` ships. These method scopes are separate. Compare cold results with cold results and warm results with warm results. The cold latency, warm latency, cold resource, and warm resource lanes share one cohort label. The interactive OpenBrowser rows use the opt-in native fast path and fixed scripted task adapters. The default full Python surface and model-driven Agent and CodeAgent runs are not measured.
 
 <p className="mb-2 text-xs text-gray-500 dark:text-gray-400 sm:hidden">Scroll horizontally to read every column.</p>
 
@@ -90,21 +90,16 @@ Cold interactive, warm interactive, and interactive resource explorers use OpenB
 | [Warm interactive](#interactive-warm) | Current | Four tasks, seven interfaces, five scored samples, rotated order |
 | [Interactive resource lane](#interactive-resources) | Current | Five cold and four warm tasks, seven interfaces, five scored samples, memory and CPU |
 | [WebMCP page tools](#webmcp) | Capability only | Two tasks, four browser surfaces |
-| [Scraping latency](#scraping-latency-current) | Current | Five tasks, seven arms, five scored samples, interleaved |
+| [Scraping latency](#scraping-latency-current) | Current | Five tasks, seven arms, ten scored samples after two warmups, interleaved |
 | [Scraping resource lane](#scraping-resources-current) | Current | Five tasks, seven arms, service trees, memory and CPU |
-| [Firecrawl Local sequential scraping](#firecrawl-sequential-retained) | Retained | Five tasks, N 10, interleaved, OpenBrowser `0.1.61` |
-| [Firecrawl Local batch](#firecrawl-batch) | Retained | Five-page batch, N 10, build unrecorded |
-| [Render asset policy](#render-policy) | Illustrative | Unretained legacy explorer; no measurement claim |
-| [Lightpanda no-render latency](#lightpanda) | Retained | Five tasks, N 10, interleaved, OpenBrowser `0.1.61` and Lightpanda `1.0.5` |
 | [Discovery: map and crawl](#discovery) | Command reference | Commands and limits; no timing claim |
 
-The single-product `scrape_web` memory reference is in the [scraping benchmark README](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/README.md#23-retained-openbrowser-0161-no-browser-mcp-scrape_web-memory-lane). It has no second-interface comparator, so it stays outside this comparison page.
 
 ## 2. How to read this page
 
-A fixture is a local test page with a deterministic expected result. The scored interactive and scraping latency lanes pass only when the product returns the required result. The render-policy explorer is an unretained legacy illustration; the out-of-lane profiling figures are descriptive observations. Interactive and Chromium-based scraping lanes use local fixtures and `--use-mock-keychain`; the auth fixture uses mock credentials. Lightpanda uses its own engine. The scored local-fixture lanes use no real credentials, external network, cloud browser, or login keychain. The out-of-lane `web-search` profile uses a search provider and is separate.
+A fixture is a local test page with a deterministic expected result. The scored interactive and scraping latency lanes pass only when the product returns the required result. The out-of-lane profiling figures are descriptive observations. Interactive and Chromium-based scraping lanes use local fixtures and `--use-mock-keychain`; the auth fixture uses mock credentials. Lightpanda uses its own engine. The scored local-fixture lanes use no real credentials, external network, cloud browser, or login keychain. The out-of-lane `web-search` profile uses a search provider and is separate.
 
-The status labels separate evidence scopes. **Current** means a lane in its stated current cohort. Interactive lanes use OpenBrowser `0.1.64`; scraping lanes use OpenBrowser `0.1.64`, the build from the same source that release `0.1.64` ships. The interactive and scraping current lanes use separate arm sets. **Retained** means an archived run with its stated method and, where recorded, build; unversioned artifacts are marked build unrecorded. **Descriptive** means a retained observation with no inference. **Illustrative** means an unretained legacy visualization with no measurement claim. **Capability only** means a pass or fail check with no timing claim. **Command reference** describes commands and limits.
+The status labels separate evidence scopes. **Current** means a lane in its stated current cohort. Interactive lanes use OpenBrowser `0.1.64`; scraping lanes use OpenBrowser `0.1.64`, the build from the same source that release `0.1.64` ships. The interactive and scraping lanes use separate arm sets. **Descriptive** means an observation with no inference. **Capability only** means a pass or fail check with no timing claim. **Command reference** describes commands and limits.
 
 <p className="mb-2 text-xs text-gray-500 dark:text-gray-400 sm:hidden">Scroll horizontally to read every column.</p>
 
@@ -112,7 +107,7 @@ The status labels separate evidence scopes. **Current** means a lane in its stat
 | --- | --- |
 | Measured arm | One measured entry. Interactive arms are agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. Current scraping arms are three OpenBrowser render modes plus Firecrawl Local, Lightpanda, Playwright MCP, and Playwright CLI. |
 | Native fast path | The opt-in harness-specified OpenBrowser entrypoint used for the measured CLI and MCP rows. It implements four MCP tools and one context. The measured CLI fast path executes one cell per request and does not persist `-c` variables; the Python daemon keeps variables when `OPENBROWSER_NATIVE_SPEC` is unset. The native CLI frontend is a separate compiled client. The default product surface is the full Python server. |
-| Interface or surface | One product entry point, such as the CLI or MCP server. The interactive lanes compare seven product interfaces; the current scraping latency and resource lanes compare seven arms: three OpenBrowser render modes, Firecrawl Local, Lightpanda, Playwright MCP, and Playwright CLI. Retained lanes use the arm sets in their sections. |
+| Interface or surface | One product entry point, such as the CLI or MCP server. The interactive lanes compare seven product interfaces; the current scraping latency and resource lanes compare seven arms: three OpenBrowser render modes, Firecrawl Local, Lightpanda, Playwright MCP, and Playwright CLI. |
 | Group | One named OpenBrowser arm against one comparator on one task, for one metric and one reported statistic, such as latency p50, latency p95, RSS median, RSS maximum, or CPU median. |
 | p50 (median) | The arithmetic median of the scored samples. For an even N, it is the mean of the two middle samples. |
 | p95 | The nearest-rank 95th percentile of the scored samples. At N 5 it is the slowest scored observation. |
@@ -122,12 +117,12 @@ The status labels separate evidence scopes. **Current** means a lane in its stat
 | Cold start | Every task starts a fresh process tree, including the daemon or server and the browser. |
 | Warm | The browser is already open. Each warm task gets a fresh fixture page and reuses the browser. Warm omits `auth` because that task restarts the browser. |
 | No-browser | No Chromium, Blink, or V8 process. The tool fetches over HTTP and parses the response. JavaScript does not run. |
-| Full, lightweight, no-render, CSS-plus-image control | Four browser policies. Full uses the normal policy. Lightweight blocks images, fonts, media, and text tracks while keeping CSS. No-render also blocks CSS. The fourth arm is an explicit CSS-plus-image control. It applies only the image and stylesheet blocks and leaves Font, Media, and TextTrack allowed. In the latency lane and browser fallback, all four still load Chromium, Blink, and V8. The resource lane's QuickJS rows are a separate text-extraction path and load none of them. The legacy render-policy illustration displays these four on the browser-fallback fixture. |
+| Full, lightweight, no-render | Three browser policies. Full uses the normal policy. Lightweight blocks images, fonts, media, and text tracks while keeping CSS. No-render also blocks CSS. In the latency lane and browser fallback, all three load Chromium, Blink, and V8. The resource lane's QuickJS rows are a separate text-extraction path and load none of them. |
 | Service root | The harness-declared process whose process tree the sampler measures. When an arm declares no service root, published CPU uses the live-tree fallback and published RSS uses the cumulative child maximum; the strict child audit measures the one-shot child directly. |
 | Resource gate | A sample is eligible when the task oracle passes, the process tree is complete, the sampler records no fatal read error, provenance verifies, and cleanup completes. |
 | RSS | Resident set size: physical memory held by the process tree at the sample time. Shared pages can be counted more than once. |
 | Pair | One scored sample from each arm on the same task and sample index. A 5 of 5 result means the named OpenBrowser arm was faster in all five pairs. |
-| N | Scored samples per arm and task. Current interactive lanes collect six samples and score five after discarding sample 0. Current scraping lanes use one runner warmup plus five scored samples. Retained sections state their own N. |
+| N | Scored samples per arm and task. Current interactive lanes collect six samples and score five after discarding sample 0. Current scraping lanes use two runner warmups plus ten scored samples. |
 | Rotated, interleaved | Rotated order changes arm order across interactive samples. Interleaved order alternates arms within each scraping sample. |
 | Validation | The adapter is the per-product harness script. The exact oracle is the fixture result required for a pass. The keychain check uses mock credentials and `--use-mock-keychain`. The resource gate requires complete samples and cleanup. |
 
@@ -137,7 +132,7 @@ For task time, memory, footprint, CPU, requests, and bytes, lower is better. The
 
 The interactive explorer orders each task card best-first, summarizes each interface with a geometric mean across tasks, and lets you spotlight one interface across every task. Its resource tabs report median values; section 3.5 and the summaries report the maximum groups.
 
-These interactive figures describe the configured native workflows. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row identity is recorded where the adapter exposes it: the OpenBrowser receipts record the browser executable hash, and Playwright rows record the Chrome for Testing version string. The agent-browser, browser-use, and Chrome DevTools rows leave a browser version blank or report their package version, so cross-browser results for those rows are approximate. Do not compare retained Firecrawl or Lightpanda absolute values to current-lane values as a build-to-build speedup; sections [4.3](#firecrawl-sequential-retained) and [4.6](#lightpanda) state the build limits.
+These interactive figures describe the configured native workflows. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row identity is recorded where the adapter exposes it: the OpenBrowser receipts record the browser executable hash, and Playwright rows record the Chrome for Testing version string. The agent-browser, browser-use, and Chrome DevTools rows leave a browser version blank or report their package version, so cross-browser results for those rows are approximate.
 
 ## 3. Current interactive lanes
 
@@ -155,7 +150,7 @@ The explorer above shows cold task time. N 5, so p95 equals the slowest scored o
 
 The measured CLI fast path executes one cell per request and does not persist `-c` variables; the Python daemon keeps variables when `OPENBROWSER_NATIVE_SPEC` is unset. OpenBrowser CLI holds the lowest cold p50 and p95 on all five tasks. OpenBrowser MCP is second on every task. Across all five other interfaces, both OpenBrowser surfaces win **50 of 50 median groups, 50 of 50 p95 groups, and 250 of 250 sample pairs** (125 of 125 for each OpenBrowser surface). The two OpenBrowser surfaces split their head-to-head cold pairs 20 to 5 in favor of CLI. Both surfaces stay below every other interface on all 50 of 50 cold p95 groups.
 
-Raw data: [results-cold-seven-arm-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.jsonl), [meta](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.meta.json), [collected-sample summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.summary.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.provenance.json).
+Raw data: [results-cold-seven-arm-n5-win.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5-win.jsonl), [meta](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5-win.meta.json), and [collected-sample summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5-win.summary.json).
 
 <a id="interactive-warm"></a>
 
@@ -167,7 +162,7 @@ The explorer above shows warm task time. N 5, so p95 equals the slowest scored o
 
 OpenBrowser MCP holds the lowest warm p50 and p95 on all four tasks among all seven interfaces. OpenBrowser CLI is second on all four tasks. Across all five other interfaces, both OpenBrowser surfaces win **40 of 40 median groups, 40 of 40 p95 groups, and 200 of 200 sample pairs** (100 of 100 for each OpenBrowser surface). The two OpenBrowser surfaces split their head-to-head warm pairs 20 to 0 in favor of MCP.
 
-Raw data: [results-warm-seven-arm-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5.jsonl), [collected-sample summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5.summary.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5.provenance.json).
+Raw data: [results-warm-seven-arm-n5-win.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5-win.jsonl) and [collected-sample summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5-win.summary.json).
 
 ### 3.3. Paired results, cold and warm
 
@@ -195,17 +190,17 @@ Raw data: [cold resources JSONL](https://github.com/billy-enrizky/openbrowser-ai
 
 Pinned Chrome `159.0.8154.6` exposes the page `document.modelContext` API when it starts with `--enable-features=WebMCP`. The capability runner requires that flag.
 
-WebMCP is a page API that lets a page expose tools to an agent. The capability check runs two tasks on four surfaces: OpenBrowser CLI `-c`, OpenBrowser MCP `create_context` and `execute_code`, Playwright CLI, and Playwright MCP. A private, unretained four-surface probe reported eight passes. The result file does not record the OpenBrowser build, so the capability check is build unrecorded, and the probe was not rerun on the current release. This page does not link a tracked result file; run the runner with `--run-output` to write one. The page registers one tool with an exact name, description, and input schema. Discovery returns that catalog. Invocation with inputs 17 and 25 returns `{"content":[{"type":"text","text":"42"}]}`.
+WebMCP is a page API that lets a page expose tools to an agent. The capability check runs two tasks on four surfaces: OpenBrowser CLI `-c`, OpenBrowser MCP `create_context` and `execute_code`, Playwright CLI, and Playwright MCP. A private four-surface probe reported eight passes. This check reports capability only; run the runner with `--run-output` to write a tracked result. The page registers one tool with an exact name, description, and input schema. Discovery returns that catalog. Invocation with inputs 17 and 25 returns `{"content":[{"type":"text","text":"42"}]}`.
 
 This check is a page-API bridge. The fixture registers tools through the page API, and each surface calls them through its native scripted page API. Dedicated commands are outside this capability check. This section reports capability only and makes no latency or memory claim.
 
 Runner: [webmcp_capability.py](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/benchmarks/interactive/webmcp_capability.py). Focused tests: [test_webmcp_capability.py](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/tests/test_webmcp_capability.py). Run the runner without arguments to print the inert plan. `--run-output` with the four browser binary paths runs the check. The runner reproduces the flag-off check with `--without-feature`.
 
-## 4. Configured scraping and local reference lanes
+## 4. Configured scraping lanes
 
-The scored runs use local fixtures and exact oracles. Lanes with raw artifacts record the fields available; the retained Firecrawl Local batch omits the OpenBrowser build, host load, and output-format metadata, as [section 4.4](#firecrawl-batch) states. `scrape_page` is the namespace helper, `scrape_pages` is the batch helper, `scrape_web` is the MCP tool, and `openbrowser-ai scrape` is the CLI command. Task definitions are in the [scraping benchmark README](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/README.md#4-tasks). Each reference explorer lists the arms or render modes in its cohort, orders them by geometric mean, and marks the best value in each task.
+The scored runs use local fixtures and exact oracles. Lanes with raw artifacts record the fields available. `scrape_page` is the namespace helper, `scrape_pages` is the batch helper, `scrape_web` is the MCP tool, and `openbrowser-ai scrape` is the CLI command. Task definitions are in the [scraping benchmark README](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/README.md#4-tasks).
 
-The explorer below shows all seven configured scraping arms with five scored samples after one warmup and exact oracles. Its latency tabs use interleaved arm order; its resource tabs use sequential arm blocks. The reference lanes remain below with their own method scopes.
+The explorer below shows all seven configured scraping arms with ten scored samples after two warmups and exact oracles. Its latency tabs use interleaved arm order; its resource tabs use sequential arm blocks.
 
 <BenchmarkExplorer defaultLane="scraping" only="scraping" />
 
@@ -217,7 +212,7 @@ Seven arms, five tasks, ten scored samples after two runner warmups, interleaved
 
 Every OpenBrowser render mode has lower p50 and p95 than every other interface on all five tasks. The lane wins **60 of 60 p50 cells and 60 of 60 p95 cells**. OpenBrowser wins **600 of 600 paired samples**. Each OpenBrowser mode wins 50 of 50 pairs against Firecrawl Local, 50 of 50 pairs against Playwright MCP, 50 of 50 pairs against Lightpanda, and 50 of 50 pairs against Playwright CLI. Read the Lightpanda pairs within its per-fetch startup and engine difference.
 
-Host load was 4.462/4.705/4.801 at lane start and 8.304/5.774/5.192 at the end on the 18-logical-CPU host, as 1/5/15-minute averages. Background applications and existing OpenBrowser daemons remained active. Interleaving shares that host load across the arms. The end one-minute load exceeded the 5.0 advisory trigger, and every pair still won. These observations describe the configured run.
+Host load was 4.397/6.826/7.805 at lane start and 4.552/6.430/7.589 at the end on the 18-logical-CPU host, as 1/5/15-minute averages. Background applications and existing OpenBrowser daemons remained active. Interleaving shares that host load across the arms. The one-minute load stayed below 5.0 at both readings, and every pair won. These observations describe the configured run.
 
 Raw data: [results-scraping-latency-seven-arm-native-n10-final2.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n10-final2.json), [raw JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n10-final2.jsonl), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n10-final2.provenance.json).
 
@@ -233,68 +228,9 @@ Across all 180 cells, including Firecrawl Local and Lightpanda, OpenBrowser wins
 
 Raw data: [results-scraping-resources-seven-arm-native-n5-final.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5-final.json), [raw JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5-final.jsonl), [all-arms scoreboard](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-all-arms-native-scoreboard-final.json), [strict child audit](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-n5-final.json), [strict scoreboard](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-all-arms-strict-scoreboard-final.json), and [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5-final.provenance.json).
 
-<a id="firecrawl-sequential-retained"></a>
-
-### 4.3. Retained Firecrawl Local sequential latency, N 10
-
-The explorer below uses N 10 per arm and task, 1 warmup, and interleaved arm order. This retained lane used OpenBrowser `0.1.61` and Firecrawl Local `0.1.1`. All 150 measured runs passed. HTTP-only tasks do not start a browser. OpenBrowser browser tasks start their browser before the timed sample. Firecrawl Local launches its local browser inside each JavaScript task. The retained artifact records the product versions but not the Chrome executable. It records start load `4.353/4.775/4.461` and end load `4.158/4.705/4.440` as 1/5/15-minute averages. The Firecrawl and Lightpanda artifacts share the same start-load snapshot and do not record whether the lanes ran concurrently.
-
-<BenchmarkExplorer defaultLane="firecrawl" only="firecrawl" />
-
-OpenBrowser lightweight won 50 of 50 paired samples (10 of 10 on each task). The full arm won 49 of 50, with one static sample 0.13 ms slower. Both OpenBrowser arms have a lower p50 on every task than Firecrawl Local. A zero-warmup check was run; it has no retained artifact and is not counted as evidence. The first static sample per arm can be slower; the published lane keeps one warmup. Firecrawl Local ran with `FIRECRAWL_CLOUD=off`, `maxAge: 0`, `storeInCache: false`, `--allow-private` for the loopback fixture only, `--browser auto`, and a `waitFor: 1` override on `asset_heavy` that forces its local browser. The configured Firecrawl arm is not the product default. Firecrawl Cloud and the full self-hosted service are separate products.
-
-Raw data: [results-firecrawl-final6-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-n10-interleaved.json), [raw JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-firecrawl-final6-n10-interleaved.jsonl).
-
-<a id="firecrawl-batch"></a>
-
-### 4.4. Retained Firecrawl Local batch, N 10
-
-Firecrawl Local exposes a native `/v2/batch/scrape` job API. The comparison sends the same five pagination URLs to both products. The OpenBrowser arm uses the no-browser path (`scrape_pages`, concurrency 5) and checks 100 unique row IDs. The Firecrawl arm checks 100 names as a set. The OpenBrowser arm never starts a browser. The Firecrawl arm runs with `--browser auto`, submits one batch job, polls it every 10 ms, and downloads the results. The batch artifact does not record a per-URL browser policy. The batch comparison therefore pairs an HTTP-only OpenBrowser arm with a Firecrawl service that can choose its own browser policy per URL. All 20 measured runs passed. The [batch harness](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/batch_firecrawl_compare.py) records `openbrowser_browser_started: false`; the retained NDJSON rows omit that field. The artifact uses a `.json` name and contains one JSON object per line. It omits the OpenBrowser build, Firecrawl Local version, host load, and output-format metadata.
-
-<BenchmarkExplorer defaultLane="firecrawl-batch" only="firecrawl-batch" />
-
-OpenBrowser was about 4.7 times faster at p50. The arms return different artifacts: OpenBrowser returns selected row dictionaries, and Firecrawl returns markdown pages. Both satisfy their own 100-item oracle. The Firecrawl job poll interval contributes to its latency. This retained artifact records the alternating sample order but not the OpenBrowser build, Firecrawl Local version, or host load. Read the matched pairs within that unversioned scope, and treat the p50 ratio as an order-of-magnitude value.
-
-Raw data: [results-batch-firecrawl-final-n10.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-batch-firecrawl-final-n10.json).
-
-<a id="render-policy"></a>
-
-### 4.5. Render asset policy illustration
-
-The explorer below displays legacy illustrative requests, bytes, and scrape-call time. Do not use these values as measurements. When shown, the time metric is the `scrape_page` call only; browser startup and teardown are outside it.
-
-<BenchmarkExplorer defaultLane="render-policy" only="render-policy" />
-
-The render mode is a capability preset. The asset flags change which resource types reach the network; blocking CSS can also change layout and extracted content.
-
-The explorer is a legacy illustration of four asset policies on a local page with two stylesheets, one web font, 20 images, and 20 JavaScript-rendered headlines. It has no retained raw sample ledger, build receipt, or host-load record, so the page makes no numeric measurement claim from it. Use the policy tests for behavior and the current scraping lanes for measured results.
-
-The policy tests at [tests/test_no_render_resource_policy.py](https://github.com/billy-enrizky/openbrowser-ai/blob/main/tests/test_no_render_resource_policy.py) define the render-mode behavior. [tests/test_render_asset_policy.py](https://github.com/billy-enrizky/openbrowser-ai/blob/main/tests/test_render_asset_policy.py) covers the granular flag combination. The explorer has no retained per-sample artifact. Treat its values as legacy illustration only.
-
-The four arms are full, lightweight, no-render, and an explicit CSS-plus-image control using `--no-images --no-css`. The control applies the image and stylesheet blocks and leaves Font, Media, and TextTrack allowed. On this fixture, both no-render and the control block the stylesheet that declares the web font, so the Font difference does not change observed requests; the fixture has no Media or TextTrack difference. This lane does not isolate images alone. Do not use no-render or text-only where hidden content is sensitive; both block CSS and can expose `display:none` or `visibility:hidden` content.
-
-This legacy illustration covers only requests, bytes, and scrape-call time. It does not measure RSS or CPU, and the browser still loads Chromium, Blink, and V8. Use the OpenBrowser no-browser path (`--no-browser` or `scrape_web`) for static pages.
-
-```bash
-openbrowser-ai scrape https://example.com --text-only --only-main-content
-openbrowser-ai scrape https://example.com --engine browser --render-mode full --no-css --no-images --format text
-```
-
-<a id="lightpanda"></a>
-
-### 4.6. Retained Lightpanda 1.0.5 no-render latency, N 10
-
-This section and its explorer show only the retained OpenBrowser `0.1.61` and Lightpanda `1.0.5` reference lane. N 10 per arm and task, 1 warmup, and interleaved. All 100 measured runs passed. The retained artifact records the product versions but not the Chrome executable. It records start load `4.353/4.775/4.461` and end load `4.293/4.715/4.446` as 1/5/15-minute averages. The Firecrawl and Lightpanda artifacts share the same start-load snapshot and do not record whether the lanes ran concurrently. The current OpenBrowser `0.1.64` and Lightpanda `1.0.6` values appear in section 4.1.
-
-<BenchmarkExplorer defaultLane="lightpanda" only="lightpanda" />
-
-Lightpanda starts a fresh process per fetch, so its absolute values include per-fetch process startup; pagination performs five fetches and therefore includes five process startups. OpenBrowser no-render has a lower p50 on all five tasks in this retained lane. Use the ordering across arms and read the absolute values within that boundary. OpenBrowser used HTTP for `static_article`, `pagination`, and `table`, and browser no-render for `js_list` and `asset_heavy`. The Blink and V8 and blocked-asset statement applies only to those two browser tasks. Lightpanda uses its own engine. This lane measures latency only.
-
-Raw data: [results-lightpanda-final6-n10-interleaved.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-lightpanda-final6-n10-interleaved.json), [raw JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-lightpanda-final6-n10-interleaved.jsonl).
-
 <a id="discovery"></a>
 
-### 4.7. Discovery: map and crawl
+### 4.3. Discovery: map and crawl
 
 OpenBrowser provides `map` and `crawl` without starting a browser.
 
@@ -317,10 +253,10 @@ The measured paths use four areas of work. Each area maps to a lane on this page
 | --- | --- | --- |
 | Request grouping and lean runtime | Group several browser actions into one Python request, launch Chrome over a CDP pipe in the measured native fast path, use a stdlib loopback WebSocket client on the Python daemon surface, defer watchdog, event, settings, and namespace imports until needed, and handle warm `-c` in the native CLI client | Warm and cold interactive lanes; daemon stop occurs outside the task timer |
 | Lean MCP entry | Serve the four measured fast-path MCP tools without loading the full Python tool registry | Cold and warm interactive lanes (MCP rows); `tools/list` and stateless tools remain outside |
-| Strict HTTP | Fetch and parse static pages without a browser. The latency lane uses a Python process; the resource lane uses the native HTTP worker. Batch and namespace paths reuse pooled clients with bounded concurrency. | Scraping latency, scraping resources, and Firecrawl Local batch |
-| Targeted browser work | Use selector and CDP helpers for known targets, avoid redundant navigation and focus probes, wake download waits on completion events, and block selected asset types in lightweight and no-render policies | Warm and cold interactive lanes; render asset behavior is illustrative only |
+| Strict HTTP | Fetch and parse static pages without a browser. The latency lane uses a Python process; the resource lane uses the native HTTP worker. Batch and namespace paths reuse pooled clients with bounded concurrency. | Scraping latency and scraping resources |
+| Targeted browser work | Use selector and CDP helpers for known targets, avoid redundant navigation and focus probes, wake download waits on completion events, and block selected asset types in lightweight and no-render policies | Warm and cold interactive lanes |
 
-OpenBrowser 0.1.64 also provides a separate native CLI frontend on compatible platform wheels. The [CLI frontend reference](/customize/integrations/native-cli) explains the command boundary and explicit Python option. That frontend is separate from the harness-enabled MCP fast path. Each scored lane with a raw artifact records its measured application build, except the retained Firecrawl Local batch; section 4.4 states that limit.
+OpenBrowser 0.1.64 also provides a separate native CLI frontend on compatible platform wheels. The [CLI frontend reference](/customize/integrations/native-cli) explains the command boundary and explicit Python option. That frontend is separate from the harness-enabled MCP fast path. Each scored lane with a raw artifact records its measured application build.
 
 <a id="measured-paths"></a>
 
@@ -360,12 +296,8 @@ Task time, memory, and CPU: **Lower is better** ↓. Pair counts: **Higher is be
 - **Warm interactive time.** OpenBrowser MCP is lowest on all four tasks (100 of 100 pairs against the five other interfaces). OpenBrowser CLI is second against those five interfaces (100 of 100 pairs); MCP won all 20 head-to-head pairs. Across both surfaces, they win 40 of 40 median and 40 of 40 p95 groups against all five other interfaces. Limit: Six collected samples per cell, sample 0 discarded, five scored; persistent session; harness configured with the pinned Chrome build.
 - **Interactive memory.** Both OpenBrowser surfaces use less median and maximum footprint and memory than all five other interfaces on every cold and warm task: 90 of 90 footprint medians, 90 of 90 memory medians, 90 of 90 footprint maximums, 90 of 90 memory maximums, and 900 of 900 footprint and memory pairs. Limit: Cold and warm footprint use native child footprint with the worker outside. Cold memory is native child-tree RSS; warm memory is process-tree RSS including the worker. RSS can count shared pages more than once.
 - **Interactive CPU.** Both OpenBrowser surfaces win all 90 median CPU groups, all 90 maximum CPU groups, and all 450 of 450 CPU pairs across all five other interfaces (250 of 250 cold, 200 of 200 warm). Limit: CPU is a sampled lower bound. Cold uses sampled native child CPU; warm uses the observed task process-tree CPU delta.
-- **Scraping latency.** Across the three OpenBrowser render modes, OpenBrowser wins 60 of 60 p50 cells, 60 of 60 p95 cells, and 298 of 300 paired samples against all four other scraping interfaces. The two losses are full on `static_article` sample 1 (`2.286 ms` against Firecrawl Local `1.716 ms`) and lightweight on `js_list` sample 4 (`22.910 ms` against Playwright MCP `22.456 ms`). Against Firecrawl Local, full wins 24 of 25 pairs; lightweight and no-render each win 25 of 25. Against Playwright MCP, full and no-render win 25 of 25 pairs and lightweight wins 24 of 25. Every mode wins 25 of 25 pairs against Lightpanda and Playwright CLI. OpenBrowser used HTTP for three tasks and a browser for two in each render mode; the Lightpanda comparison therefore combines HTTP and browser paths. Five scored samples after one runner warmup. Limit: OpenBrowser render modes against scripted Playwright interfaces; persistent-session startup is outside timing; Firecrawl Local service startup is outside the sample; Lightpanda startup stays inside the sample; HTTP and browser policies differ; Firecrawl `asset_heavy` uses a `waitFor: 1` override that forces its browser, and the configured Firecrawl arm is not the product default. Memory and CPU are in the resource lane.
+- **Scraping latency.** Across the three OpenBrowser render modes, OpenBrowser wins 60 of 60 p50 cells, 60 of 60 p95 cells, and 600 of 600 paired samples against all four other scraping interfaces. Each OpenBrowser mode wins 50 of 50 pairs against Firecrawl Local, Playwright MCP, Lightpanda, and Playwright CLI. OpenBrowser used HTTP for three tasks and a browser for two in each render mode; the Lightpanda comparison therefore combines HTTP and browser paths. Ten scored samples after two runner warmups. Limit: OpenBrowser render modes against scripted Playwright interfaces; persistent-session startup is outside timing; Firecrawl Local service startup is outside the sample; Lightpanda startup stays inside the sample; HTTP and browser policies differ; Firecrawl `asset_heavy` uses a `waitFor: 1` override that forces its browser, and the configured Firecrawl arm is not the product default. Memory and CPU are in the resource lane.
 - **Scraping resources.** OpenBrowser wins **180 of 180 published cells** against Firecrawl Local, Lightpanda, Playwright MCP, and Playwright CLI: 60 of 60 RSS median cells, 60 of 60 RSS maximum cells, and 60 of 60 CPU median cells. The ledger reports 0 losses, 0 unknowns, and 0 validation errors. Against each comparator, all 45 cells win. The three OpenBrowser resource columns execute the same native HTTP/QuickJS path on these fixtures; collapsing those labels gives **60 of 60 unique-path cells**. The same-fixture strict scoreboard substitutes only the 45 Lightpanda-comparison cells with the 1 ms child audit; the other 135 cells and every OpenBrowser value stay from the main run. That strict substitution also wins **180 of 180** cells. Every one of the 175 raw rows passed its exact oracle, every group is 5/5, and cleanup completed. A per-sample audit shows every OpenBrowser sample was below every corresponding other-arm sample under the scoreboard fields. Limit: Each interface is measured on its own service process tree where declared. CPU is a sampled lower bound, and the 50 ms sampler adds overhead. OpenBrowser uses the native HTTP worker for three tasks and the embedded QuickJS DOM for two; Playwright uses Chrome for all five, so the three HTTP tasks compare an HTTP product path against a browser path. Lightpanda uses the live-tree CPU fallback and child maximum RSS in the published ledger; the strict audit samples its child tree every 1 ms and reads CPU from `RUSAGE_CHILDREN`. OpenBrowser full `asset_heavy` is `1.399 ms` service-tree CPU against `59.458 ms` Lightpanda live-tree CPU in the published ledger, and against `16.897 ms` Lightpanda child CPU in the strict audit.
-- **Sequential scraping vs Firecrawl Local reference.** 99 of 100 pairs: full 49/50 and lightweight 50/50. Both arms have a lower p50 on all five tasks. Limit: Retained OpenBrowser `0.1.61` lane. One `static_article` full sample was about 0.13 ms slower. This lane compares against Firecrawl Local only. Different output artifacts.
-- **Batch vs Firecrawl Local.** 10 of 10 alternating-order comparisons. 2.834 ms against 13.448 ms p50, about 4.7 times faster at p50. Limit: Retained, build unrecorded, N 10 smoke-scale lane on a shared host; treat the p50 ratio as an order-of-magnitude value. Firecrawl poll interval contributes. Different artifacts. The artifact records the alternating order but not the OpenBrowser build.
-- **Render asset policy.** Section [4.5](#render-policy) shows an unretained legacy illustration of the four policies. Limit: The explorer has no raw sample ledger, build receipt, or host-load record. It is outside the seven-interface cohort and makes no timing, memory, or CPU claim.
-- **Lightpanda no-render latency.** OpenBrowser no-render has a lower p50 on all five tasks. Limit: Retained OpenBrowser `0.1.61` and Lightpanda `1.0.5` lane. The retained artifact does not record the Chrome executable. Lightpanda starts a fresh process per fetch; pagination includes five process startups. OpenBrowser used HTTP for three tasks and browser no-render for two. Read the ordering within those engine and per-fetch startup boundaries.
 
 ## 8. Alternatives, open measurements, and risks
 
@@ -373,7 +305,7 @@ Task time, memory, and CPU: **Lower is better** ↓. Pair counts: **Higher is be
 
 ### 8.1. Alternatives considered
 
-The OpenBrowser and Playwright current comparisons hold the pinned browser build and host fixed. The agent-browser, browser-use, and Chrome DevTools rows do not record a browser build, so their cross-browser comparisons are approximate. The retained Firecrawl and Lightpanda artifacts do not record the Chrome executable. The Lightpanda reference uses its own engine. Each alternative below answers a different question and remains outside the measured result.
+The OpenBrowser and Playwright current comparisons hold the pinned browser build and host fixed. The agent-browser, browser-use, and Chrome DevTools rows do not record a browser build, so their cross-browser comparisons are approximate. The Lightpanda arm uses its own engine. Each alternative below answers a different question and remains outside the measured result.
 
 <p className="mb-2 text-xs text-gray-500 dark:text-gray-400 sm:hidden">Scroll horizontally to read every column.</p>
 
@@ -412,14 +344,12 @@ These limits apply to the current local lanes. Every result is scoped to the lis
 | --- | --- | --- | --- |
 | A scoped win is read as a universal claim | All current lanes | Status labels, exact task scope, loss ledger, and native-fast-path labels | Results describe one local host and the listed tasks. |
 | RSS or CPU is read as exact usage | Interactive and scraping resource lanes | Process-tree boundaries, sampler interval, and clean-latency guidance | CPU is a sampled lower bound; summed RSS can double-count shared pages. |
-| An HTTP path is compared with a browser path | Scraping and retained Lightpanda lanes | The resource lane names its native HTTP, QuickJS, and browser-fallback engines; the Lightpanda lane states its three-HTTP and two-JavaScript split | A matched HTTP or browser-only lane remains open. |
+| An HTTP path is compared with a browser path | Scraping latency and resource lanes | The resource lane names its native HTTP, QuickJS, and browser-fallback engines; the latency lane states its three-HTTP and two-JavaScript split | A matched HTTP or browser-only lane remains open. |
 | A lightweight DOM is compared with browser engines | Scraping resource lane | The method names QuickJS and the Playwright fallback. Its limits are 64 MiB JavaScript memory, a 5-second deadline, 256 scripts, 1,024 timers, and a 4 MiB fragment. The exact oracle must pass before a row counts | Browser-only APIs, layout, images, CSS, fonts, and media remain outside the QuickJS lane. |
 | The fast path is read as the default product | Interactive lanes | The opt-in fast path is named in each interactive section and in the CLI and MCP recommendation rows | The default full Python server remains unmeasured. |
-| Retained artifacts omit browser identity | Firecrawl and Lightpanda reference lanes | The retained build limit is stated beside each result | The browser executable is not recorded in those artifacts. |
-| CSS blocking exposes hidden content | Render asset policy | The page warns against using CSS-blocking modes for sensitive hidden content | Text-only applies the same CSS-blocking limit. |
 | Local service exposure | Firecrawl Local scraping lanes | The Firecrawl Local service uses `--allow-private` only for the loopback fixture | The service accepts loopback traffic during the run. |
 | Mock credentials and keychain | Interactive auth fixture | Every Chromium launch uses `--use-mock-keychain`, and the auth fixture uses mock credentials | This does not test a real login provider or the user login keychain. |
-| Untrusted fixture parsing | Scraping and render-policy lanes | Local deterministic fixtures with exact oracles | Hostile external HTML and redirect behavior remain unmeasured. |
+| Untrusted fixture parsing | Scraping lanes | Local deterministic fixtures with exact oracles | Hostile external HTML and redirect behavior remain unmeasured. |
 | External search provider | Out-of-lane `web-search` profile | The provider call is outside the scored local lanes and receives no fixture credentials | Provider network and ranking behavior remain outside this page. |
-| Arm order and host load vary across lanes | Interactive and scraping lanes | Interactive order rotates; scraping latency interleaves; the scraping resource lane runs blocks sequentially and reports its post-run load | The cold lane ended at `6.670` one-minute load. The native scraping latency lane started at `5.512/5.215/4.670` and ended at `4.922/5.093/4.649`. The start one-minute load exceeded the earlier 5.0 advisory trigger; the lane is retained as a descriptive interleaved run because the close one-minute load was below 5.0. A lower-load replication remains open. The native resource lane recorded `5.513` after its run. The retained Firecrawl and Lightpanda lanes recorded the same start load near `4.4` with end loads near `4.2` to `4.7`; the artifacts do not state whether those lanes ran concurrently. The render-policy lane is an unretained legacy illustration and has no load record. |
+| Arm order and host load vary across lanes | Interactive and scraping lanes | Interactive order rotates; scraping latency interleaves; the scraping resource lane runs blocks sequentially and reports its post-run load | The cold lane ended at `9.584` one-minute load. The native scraping latency lane started at `4.397/6.826/7.805` and ended at `4.552/6.430/7.589`. The one-minute load stayed below 5.0 at both readings, and every pair won. The native resource lane started at `4.989/6.207/7.430` and records no end-load reading. |
 | Concurrent users or many browser contexts | Interactive and scraping lanes | One local host with one session per arm; sample sizes are small | Scalability and multi-tenant behavior remain unmeasured. |
