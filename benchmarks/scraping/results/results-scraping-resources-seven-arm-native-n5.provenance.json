@@ -2,7 +2,7 @@
   "schema": "openbrowser-publication-provenance-v1",
   "cohort": "2026-12-03-native-all-interface-wheel",
   "product_source_commit": "a324aab2008ba8bd7e5cd99028adea02c4ad860a",
-  "harness_freeze_commit": "a324aab2008ba8bd7e5cd99028adea02c4ad860a",
+  "harness_freeze_commit": "70c68aa93",
   "wheel": {
     "filename": "openbrowser_ai-0.1.63.dev15+ga324aab20-py3-none-macosx_11_0_arm64.whl",
     "sha256": "51e9be380b9e4e39edf0d065f5f4b0e748f87c935c72cef1c20c1aef9aa183ad",
@@ -27,7 +27,7 @@
   "lane": "scraping-resources",
   "artifact": {
     "path": "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.json",
-    "sha256": "c983c42224c7b0c9a6413ea105fb1fbe6f771888c8fc1bb3ac90704c3a4ff22a"
+    "sha256": "a9c521db58b19bf20ff752cf96484d665535543ebf9ea872c553c926c0f09a4e"
   },
   "method": "scraping-resource-external-tree-v4"
 }
