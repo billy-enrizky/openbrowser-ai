@@ -135,6 +135,20 @@ fn assert_no_connection(listener: &UnixListener) {
     }
 }
 
+fn retry_busy<T>(mut action: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for attempt in 0..20 {
+        match action() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 19 =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    unreachable!("the retry loop returns on the final attempt")
+}
+
 fn run_native(
     executable: &Path,
     home: &Path,
@@ -166,21 +180,25 @@ fn run_native(
     command.args(arguments);
     match stdin {
         Some(bytes) => {
-            let mut child = command
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
+            let mut child = retry_busy(|| {
+                command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+            })
+            .unwrap();
             child.stdin.take().unwrap().write_all(bytes).unwrap();
             child.wait_with_output().unwrap()
         }
-        None => command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap(),
+        None => retry_busy(|| {
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+        })
+        .unwrap(),
     }
 }
 
