@@ -1,0 +1,64 @@
+{
+  "schema": "openbrowser-publication-provenance-v1",
+  "cohort": "2026-12-04-v0.1.64-final-wheel",
+  "product_source_commit": "c98e0aa53ebe08244187ba3f5095cd6cebba5621",
+  "wheel": {
+    "filename": "openbrowser_ai-0.1.64.dev2+gc98e0aa53.d20261204-py3-none-macosx_11_0_arm64.whl",
+    "sha256": "a37cddc0ae85d1039a13726b5bdb61a0d28881616e49d10a5e132599999922e6",
+    "entry_sha256": "1738abc1e3b81c5592cf88e6e709fbec93c746cdac1f545409d354860b853c61",
+    "app_payload_sha256": "813bf730c3306d51517e2d2988585c8725a3d4d0b71ebfcd20a91374e781c33e",
+    "native_source_digest": "16f7b3ce76a3567e4a932980050dd2a5ad2b1a046a82c554f86b6a14631fb76e",
+    "native_manifest_sha256": "02e08e62534078a8c7e50a36f6f6e8be96ca0b1cda00fe5d757210c6c604e757"
+  },
+  "packages": {
+    "openbrowser-ai": "0.1.64.dev2+gc98e0aa53.d20261204",
+    "quickjs": "0.15.0",
+    "firecrawl-local": "0.1.1",
+    "lightpanda": "1.0.6",
+    "playwright-cli": "0.1.25",
+    "playwright-mcp": "0.0.86",
+    "chrome-for-testing": "159.0.8154.6 (revision 1255)",
+    "openbrowser-headless-shell": "159.0.8154.6 (revision 1255)"
+  },
+  "framework_binaries": {
+    "firecrawl_local": {
+      "path": "/Users/billy/.local/firecrawl-tools/bin/firecrawl-local",
+      "sha256": "f9646bc057a366b4a6c064f0340c39b5544f17dad4a88bf7e7e606ddea9912f4"
+    },
+    "lightpanda": {
+      "path": "/Users/billy/.cache/openbrowser-lightpanda-bench/lightpanda",
+      "sha256": "1a27a8692bc0e3821fbcbd5108608ef5233d2d64097ff0cf7837d1be9fe3f03b"
+    },
+    "chrome_for_testing": {
+      "path": "/Users/billy/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+      "sha256": "cc8feb37062c287a2670c2dcb5d4de081a5fbeeb4a1a152e0ad2399b5bc6416f"
+    },
+    "openbrowser_headless_shell": {
+      "path": "/Users/billy/Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+      "sha256": "605805a90bbf1ed37d35929c086a829a7b4e67d4324032e813853de61d0b7170"
+    }
+  },
+  "browser_environment": {
+    "CHROME_BIN": "/Users/billy/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "PLAYWRIGHT_BENCH_BROWSER_VERSION": "Google Chrome for Testing 159.0.8154.6"
+  },
+  "lane": "scraping-resources",
+  "method": "scraping-resource-external-tree-v4",
+  "protocol": {
+    "collected_samples": 5,
+    "scored_samples": 5,
+    "warmups": 1
+  },
+  "artifact": {
+    "path": "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5-final.json",
+    "sha256": "85627f47f71a043f616eef72b0ce4f56739a002230d97d0a7ac6f6dc489bc2da"
+  },
+  "host_load": {
+    "start": [
+      4.98876953125,
+      6.20654296875,
+      7.43017578125
+    ],
+    "end": null
+  }
+}
