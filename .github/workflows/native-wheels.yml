@@ -59,11 +59,11 @@ jobs:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             deployment_target: ""
-            baseline_image: quay.io/pypa/manylinux2014_x86_64
+            baseline_image: quay.io/pypa/manylinux2014_x86_64@sha256:f692870e18898b109597578301d09967789cc5f83d1efaf16bfe2f5c2a995e41
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             deployment_target: ""
-            baseline_image: quay.io/pypa/manylinux2014_aarch64
+            baseline_image: quay.io/pypa/manylinux2014_aarch64@sha256:7cda21f8d1379f99f2016430a7846f2b882ef4721d4c0e279e10f968e66c9610
     env:
       OPENBROWSER_NATIVE_TARGET: ${{ matrix.target }}
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
