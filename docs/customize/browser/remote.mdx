@@ -40,10 +40,13 @@ agent = Agent(
 Pass the provider's browser-level `ws://` or `wss://` URL directly as
 `cdp_url`. OpenBrowser uses `/json/version` to discover the WebSocket when
 you pass an HTTP URL. Keep the entire WebSocket URL in an environment variable
-because its query string may contain a credential.
+because its query string may contain a credential. Connection debug logs can
+include the full URL. Leave `OPENBROWSER_LOGGING_LEVEL` at `info` and
+`OPENBROWSER_DEBUG_LOG_FILE` unset when using a credential-bearing URL.
 
-Open a test tab in the hosted browser first. This check lists existing tabs
-without an LLM API key.
+Open a test tab in a disposable hosted browser first. Startup can navigate
+Chrome's new-tab pages to `about:blank`. This check lists existing tabs without
+an LLM API key.
 
 ```python
 import asyncio
