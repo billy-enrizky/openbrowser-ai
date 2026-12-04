@@ -29,7 +29,7 @@ Measure OpenBrowser render modes on deterministic local pages. No external netwo
 
 Last updated: December 3, 2026.
 
-Current scraping lanes use OpenBrowser `0.1.63.dev19+g4d75f8d45.d20261204`, Firecrawl Local `0.1.1`, Lightpanda `1.0.6`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, QuickJS `0.15.0`, and Chrome for Testing `159.0.8154.6` (revision 1255). The OpenBrowser resource rows run simple JavaScript pages in the embedded QuickJS DOM and use the pinned Playwright headless shell `159.0.8154.6` (revision 1255) as the fallback. The retained Firecrawl sequential lane used OpenBrowser `0.1.61` and Firecrawl Local `0.1.1`. The retained Lightpanda lane used OpenBrowser `0.1.61` and Lightpanda `1.0.5`. The batch lane records no product build.
+OpenBrowser release `0.1.63` ships the native scraping worker and the embedded QuickJS DOM lane measured below. Current scraping lanes use OpenBrowser `0.1.63.dev19+g4d75f8d45.d20261204`, the measured native wheel built from the same source that release `0.1.63` ships, Firecrawl Local `0.1.1`, Lightpanda `1.0.6`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, QuickJS `0.15.0`, and Chrome for Testing `159.0.8154.6` (revision 1255). The OpenBrowser resource rows run simple JavaScript pages in the embedded QuickJS DOM and use the pinned Playwright headless shell `159.0.8154.6` (revision 1255) as the fallback. The retained Firecrawl sequential lane used OpenBrowser `0.1.61` and Firecrawl Local `0.1.1`. The retained Lightpanda lane used OpenBrowser `0.1.61` and Lightpanda `1.0.5`. The batch lane records no product build.
 
 ## 1. How to read these numbers
 
@@ -198,7 +198,7 @@ Raw evidence:
 
 | Arm | Resource-lane engine | Render mode |
 | --- | --- | --- |
-| `firecrawl-local` | Firecrawl Local 0.1.1, native per-task wait | not applicable |
+| `firecrawl-local` | Firecrawl Local 0.1.1, native per-task wait | service-managed |
 | `lightpanda` | Lightpanda 1.0.6 | no-render |
 | `openbrowser-full` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 1255 fallback, `engine=auto` | full |
 | `openbrowser-lightweight` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 1255 fallback, `engine=auto` | lightweight |

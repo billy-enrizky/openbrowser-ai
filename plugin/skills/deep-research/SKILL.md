@@ -88,6 +88,8 @@ git rev-parse --show-toplevel
 
 Require Python 3.9 or later and OpenBrowser `0.1.62` or later. The workflow uses `web-search`, the generated `safe_scrape.py` wrapper around `scrape --no-browser`, `daemon list`, `daemon status`, and `-c`; the generated `ensure-daemon.sh` and `stop-daemon.sh` helpers own `daemon ensure`, `warm`, and `daemon force-stop`. The harness must allow the `source` builtin (`.`) and `ls`; the frontmatter declares them as `Bash(source:*)`, `Bash(.:*)`, and `Bash(ls:*)`. The browser fallback also needs a Chromium build. Run `openbrowser-ai install` once when the fallback browser is absent.
 
+OpenBrowser `0.1.63` includes these no-browser search and scrape routes. The first browser fallback still starts the dedicated daemon and Chrome lazily, so the default research path starts no Chrome.
+
 Install or upgrade when any check fails:
 
 ```bash
