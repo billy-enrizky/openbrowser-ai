@@ -44,7 +44,7 @@ allowed-tools:
 
 Analyze and understand web page content, structure, and interactive elements using Python code execution. Produces a comprehensive breakdown of what is on the page and how it is organized.
 
-Some page analysis can start from server-rendered HTML. `openbrowser-ai scrape <url> --no-browser --format text` fetches the page in OpenBrowser no-browser mode and starts no Chrome, Blink, or V8 process, but it cannot run JavaScript, take screenshots, or use browser cookies. The rendered DOM and JavaScript checks below need the browser workflow.
+Some page analysis can start from server-rendered HTML. `openbrowser-ai scrape <url> --no-browser --format text` fetches the page in OpenBrowser no-browser mode and starts no Chrome, Blink, or V8 process. It cannot run JavaScript, take screenshots, or use browser cookies. The rendered DOM and JavaScript checks below need the browser workflow.
 
 The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`; place a complete task sequence in one `execute_code` call and reuse its `context_id` for later calls. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
