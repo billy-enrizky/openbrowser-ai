@@ -34,7 +34,7 @@ Current scraping lanes use OpenBrowser `0.1.63.dev19+g4d75f8d45.d20261204`, Fire
 ## 1. How to read these numbers
 
 - Latency is lower is better ↓. Memory is lower is better ↓.
-- Latency is in milliseconds. Memory is service-tree RSS in MiB for arms that declare a service root. Lightpanda's published fallback is a cumulative child maximum RSS; a separate strict child audit is in section 2.2.
+- Latency is in milliseconds. Memory is service-tree RSS in MiB for arms that declare a service root. A service root is the harness-declared process whose tree is sampled. When an arm declares none, published RSS uses the cumulative child maximum and published CPU uses the live-tree fallback; the strict child audit is in section 2.2.
 - The `scrape_web` memory lane uses N=5 for both one call and 25 concurrent calls. The Firecrawl Local and Lightpanda latency lanes use N=10 per arm and task.
 - The seven-interface scraping latency and resource lanes share one cohort label. The single-product memory lane and each reference lane keep their own method scope.
 - No AWS or cloud browser was used.
@@ -43,7 +43,7 @@ Current scraping lanes use OpenBrowser `0.1.63.dev19+g4d75f8d45.d20261204`, Fire
 
 ## 2. Current results and reference lanes
 
-Each scraping table lists the interfaces measured in that cohort and orders the numeric benchmark columns by the median of the first value in each column. Green bold marks the lower p50 in a latency row or the lower median in a resource row. The p95 or maximum in the same cell is listed separately and is not highlighted.
+Each scraping table lists the interfaces measured in that cohort and orders the numeric benchmark columns by the median of the first value in each column. The green background identifies the lower p50 in a latency row or the lower median in a resource row. The p95 or maximum inside that cell is listed for completeness and is not a best-value marker.
 
 Overview chart covering all seven configured scraping arms: [native-scraping-current-p50.png](https://github.com/billy-enrizky/openbrowser-ai/blob/450997c5e/docs/images/native-scraping-current-p50.png). The chart retains its prior cohort; the tables in this document use the native-wheel cohort below.
 
@@ -63,13 +63,13 @@ OpenBrowser uses the namespace `scrape_page` helper with automatic HTTP or brows
 
 HTTP handles the static article, pagination, and table tasks. The browser handles the JavaScript list and asset-heavy tasks. Playwright uses Chrome for every task. All 60 p50 cells and 60 p95 cells are wins. OpenBrowser wins 298 of 300 paired samples. The two losses are full on `static_article` sample 1 (`2.286 ms` against Firecrawl Local `1.716 ms`) and lightweight on `js_list` sample 4 (`22.910 ms` against Playwright MCP `22.456 ms`). Against Firecrawl Local, full wins 24 of 25 pairs; lightweight and no-render each win 25 of 25. Against Playwright MCP, full and no-render win 25 of 25 pairs and lightweight wins 24 of 25. Every mode wins 25 of 25 pairs against Lightpanda and Playwright CLI. These are observed N=5 cell results under the pre-registered protocol and remain descriptive. The static-page serializers return different text layouts while preserving every required field.
 
-Host load was 5.512/5.215/4.670 at lane start and 4.922/5.093/4.649 at the end on 18 logical cores. Background applications and existing OpenBrowser daemons remained active. Interleaving shares that host load across the arms; these observations describe the configured run.
+Host load was 5.512/5.215/4.670 at lane start and 4.922/5.093/4.649 at the end on 18 logical cores, as 1/5/15-minute averages. Background applications and existing OpenBrowser daemons remained active. Interleaving shares that host load across the arms; these observations describe the configured run. The start one-minute load exceeded the earlier 5.0 advisory trigger. The lane is retained as a descriptive interleaved run because the close one-minute load was below 5.0 and the two disclosed pair losses remain explicit. A lower-load replication remains open.
 
 [Raw observations](https://github.com/billy-enrizky/openbrowser-ai/blob/450997c5e/benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.jsonl), [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/450997c5e/benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.json), and [source and scope](https://github.com/billy-enrizky/openbrowser-ai/blob/450997c5e/benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.provenance.json).
 
 ### 2.2. Scraping resource lane
 
-This resource lane measures each interface's own service process tree on OpenBrowser `0.1.63.dev19+g4d75f8d45.d20261204`. The OpenBrowser render modes run in the native scrape worker. Static HTTP work stays in that process; JavaScript pages run in an embedded QuickJS DOM when their scripts use the supported API surface. A page that needs a module script, an unsupported selector or API, HTTPS, or any failed script falls back to the pinned Playwright headless shell `159.0.8154.6`. The browser fallback launch args are `--use-mock-keychain --single-process --no-zygote --disable-dev-shm-usage --disable-gpu --js-flags=--jitless --max-connections-per-host=1`. Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle. Service-tree cells exclude the controller. Lightpanda declares no service root, so its published CPU cell is the live-tree fallback, which includes controller work. The strict child audit below separates the controller from Lightpanda. The earlier in-process method measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; that method is retained only for audit.
+This resource lane measures each interface's own service process tree on OpenBrowser `0.1.63.dev19+g4d75f8d45.d20261204`. The OpenBrowser render modes run in the native scrape worker. Static HTTP work stays in that process; JavaScript pages run in an embedded QuickJS DOM when their scripts use the supported API surface. A page that needs a module script, an unsupported selector or API, HTTPS, or any failed script falls back to the pinned Playwright headless shell `159.0.8154.6`. The QuickJS lane caps memory at 64 MiB, the script deadline at 5 seconds, the script count at 256, the timer count at 1,024, and an inner-HTML fragment at 4 MiB. Any limit failure, script error, or unsatisfied readiness selector returns to the browser path. The browser fallback launch args are `--use-mock-keychain --single-process --no-zygote --disable-dev-shm-usage --disable-gpu --js-flags=--jitless --max-connections-per-host=1`. Playwright keeps its session process; the benchmark controller keeps the sampler, fixture server, and oracle. Service-tree cells exclude the controller. Lightpanda declares no service root, so its published CPU cell is the live-tree fallback, which includes controller work. The strict child audit below separates the controller from Lightpanda. The earlier in-process method measured OpenBrowser inside the controller, so the sampler and fixture were charged to that arm; that method is retained only for audit.
 
 Native RSS, median / maximum MiB, service tree where the arm declares one, lower is better ↓.
 
@@ -93,9 +93,9 @@ Native CPU, median milliseconds, service tree where the arm declares one, lower 
 
 The published scoreboard uses the declared method fields. OpenBrowser, Firecrawl Local, and Playwright use service-tree RSS and CPU; Lightpanda uses the cumulative child maximum RSS and live-tree CPU fallback. Under those fields OpenBrowser wins **180 of 180 published cells**, with 0 losses, 0 unknowns, and 0 validation errors. Against each other arm, the scoreboard contains 45 cells: 45 against Firecrawl Local, 45 against Lightpanda, 45 against Playwright CLI, and 45 against Playwright MCP. Against Playwright combined, all 90 cells win. Every one of the 175 raw rows passed its exact oracle, every group is 5/5, and cleanup completed. A per-sample audit shows every OpenBrowser sample was below every corresponding other-arm sample under the published fields.
 
-The 180 cells span several engine classes. The native HTTP path covers the three static tasks. The QuickJS DOM covers `js_list` and `asset_heavy` for all three OpenBrowser modes. The QuickJS lane extracts text; image, CSS, font, and media loading stay outside that lane. The Playwright fallback remains available for pages outside the QuickJS API surface. The `asset_heavy` oracle checks the 20 rendered headlines. The green `asset_heavy` cells are text-extraction results; image, CSS, font, and media loading stay outside this lane.
+The 180 cells span several engine classes. The native HTTP path covers the three static tasks. The QuickJS DOM covers `js_list` and `asset_heavy` for all three OpenBrowser modes. The three OpenBrowser resource columns execute the same HTTP/QuickJS path on these five fixtures; the render-mode labels remain part of the configured-arm accounting. Collapsing the three labels to one unique OpenBrowser path gives **60 of 60 unique-path cells**, all wins. The QuickJS lane extracts text; image, CSS, font, and media loading stay outside that lane. The Playwright fallback remains available for pages outside the QuickJS API surface. The `asset_heavy` oracle checks the 20 rendered headlines. The green `asset_heavy` cells are text-extraction results; image, CSS, font, and media loading stay outside this lane.
 
-**Strict child boundary.** Lightpanda's published RSS is a cumulative `RUSAGE_CHILDREN` high-water mark (`210.703 MiB` repeated across tasks), and its published CPU is the live-tree fallback, which includes controller work. A separate same-fixture audit measured each Lightpanda child process tree: 24.766 to 27.125 MiB maximum RSS and 16.010 to 82.385 ms median CPU. The OpenBrowser QuickJS service tree measured 5.766 to 6.062 MiB median RSS, 5.812 to 6.125 MiB maximum RSS, and 1.362 to 2.051 ms median CPU on the two JavaScript tasks. Under that strict child boundary OpenBrowser also wins **180 of 180 cells**, with 0 losses, 0 unknowns, and 0 validation errors. The strict evidence is [results-scraping-resources-lightpanda-strict-n5.json](benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-n5.json) and [the strict scoreboard](benchmarks/scraping/results/results-scraping-resources-all-arms-strict-scoreboard.json). Cleanup status, source binding, engine version, and the worker protocol are recorded in the environment record and provenance sidecar.
+**Strict child boundary.** Lightpanda's published RSS is a cumulative `RUSAGE_CHILDREN` high-water mark (`210.703 MiB` repeated across tasks), and its published CPU is the live-tree fallback, which includes controller work. The main resource sampler samples every 50 ms, so its CPU column is a sampled lower bound. A separate same-fixture audit samples each Lightpanda child process tree every 1 ms and reads CPU from `RUSAGE_CHILDREN`. It measured 24.797 to 27.047 MiB median RSS, 24.953 to 27.109 MiB maximum RSS, and 18.899 to 93.762 ms median CPU. The OpenBrowser QuickJS service tree measured 5.766 to 6.062 MiB median RSS, 5.812 to 6.125 MiB maximum RSS, and 1.362 to 2.051 ms median CPU on the two JavaScript tasks. Under that strict child boundary OpenBrowser also wins **180 of 180 cells**, with 0 losses, 0 unknowns, and 0 validation errors. The strict evidence is [results-scraping-resources-lightpanda-strict-n5.json](https://github.com/billy-enrizky/openbrowser-ai/blob/bench/current-frameworks/benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-n5.json) and [the strict scoreboard](https://github.com/billy-enrizky/openbrowser-ai/blob/bench/current-frameworks/benchmarks/scraping/results/results-scraping-resources-all-arms-strict-scoreboard.json). The main resource artifact records cleanup, source binding, engine versions, and the worker protocol. The strict sidecar records the Lightpanda binary hash, method, scope, and sampler interval.
 
 Raw data: [results-scraping-resources-seven-arm-native-n5.json](https://github.com/billy-enrizky/openbrowser-ai/blob/450997c5e/benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.json), [raw JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/450997c5e/benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.jsonl), [all-arms scoreboard](https://github.com/billy-enrizky/openbrowser-ai/blob/450997c5e/benchmarks/scraping/results/results-scraping-resources-all-arms-native-scoreboard.json), [provenance](https://github.com/billy-enrizky/openbrowser-ai/blob/450997c5e/benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.provenance.json).
 
@@ -123,8 +123,8 @@ Chart: [native-mcp-http-memory.png](https://github.com/billy-enrizky/openbrowser
 
 Published context from other measurement scopes:
 
-- Lightpanda: 21.2 MB for one automation page, and 123 MB PSS for 25 parallel crawler processes on Ubuntu AWS.
-- Firecrawl Local static: about 155 MiB in an earlier local measurement with a different process boundary.
+- Lightpanda: 21.2 MB for one automation page, and 123 MB PSS for 25 parallel crawler processes on Ubuntu AWS, from the [Lightpanda benchmark details](https://github.com/lightpanda-io/demo/blob/main/BENCHMARKS.md).
+- Firecrawl Local static: about 155 MiB in an earlier local measurement with a different process boundary; that observation has no retained artifact.
 
 Do not place these figures on one axis with the OpenBrowser RSS values. Do not claim that one `scrape_web` call uses less memory than Lightpanda's 21.2 MB. Do not claim a direct memory win against Lightpanda or Firecrawl.
 
@@ -185,7 +185,7 @@ This retained lane used OpenBrowser `0.1.61` and Lightpanda `1.0.5`. Lower is be
 
 All 100 runs passed.
 
-Overview chart (seven scraping interfaces): [native-scraping-current-p50.png](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/docs/images/native-scraping-current-p50.png).
+Overview chart (seven scraping interfaces): [native-scraping-current-p50.png](https://github.com/billy-enrizky/openbrowser-ai/blob/77824e267a4efed431346f5addb56fd415eafc1f/docs/images/native-scraping-current-p50.png). This chart is the prior cohort and does not show the retained `0.1.61` and `1.0.5` lane values below.
 
 Caveat: Lightpanda starts a fresh process per fetch, so its startup dominates static tasks and pagination includes five process startups. OpenBrowser used HTTP for `static_article`, `pagination`, and `table`, and browser no-render for `js_list` and `asset_heavy`; the three HTTP tasks compare an HTTP path with a browser engine. Use the ordering across arms. Read the Lightpanda absolute value within those engine and per-fetch startup boundaries. On the two browser tasks, OpenBrowser no-render keeps Blink and V8 and blocks CSS, images, fonts, media, and text tracks. Lightpanda uses its own engine.
 
@@ -199,7 +199,6 @@ Raw evidence:
 | Arm | Resource-lane engine | Render mode |
 | --- | --- | --- |
 | `firecrawl-local` | Firecrawl Local 0.1.1, native per-task wait | not applicable |
-| `firecrawl-local-auto` | Firecrawl Local 0.1.1, no `waitFor` override | not applicable |
 | `lightpanda` | Lightpanda 1.0.6 | no-render |
 | `openbrowser-full` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 1255 fallback, `engine=auto` | full |
 | `openbrowser-lightweight` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 1255 fallback, `engine=auto` | lightweight |
@@ -207,17 +206,17 @@ Raw evidence:
 | `playwright-cli` | Pinned Playwright CLI, Chrome for Testing 1255 | full |
 | `playwright-mcp` | Pinned Playwright MCP, Chrome for Testing 1255 | full |
 
-The table describes the resource lane. The latency lane measures the Python `scrape_page` path with full Chrome; the resource lane measures this native worker. The native worker keeps static HTTP work in its own process. A request with `wait_for` first runs the page in the embedded QuickJS DOM. If the page uses an unsupported script or API, fails a script, needs HTTPS, or does not satisfy the readiness selector, the worker launches one warm Playwright headless shell and drives it over the existing CDP pipe engine. `engine=auto` uses HTTP when the page is static and falls back to the browser when the lightweight lane cannot complete the page.
+The table describes the current resource cohort. The `firecrawl-local-auto` option exists for the default-policy audit and stays outside this cohort. The latency lane measures the Python `scrape_page` path with full Chrome for the two JavaScript tasks and native HTTP for the three static tasks. The resource lane measures this native worker. A benchmark request enters the QuickJS DOM when it has `wait_for`, uses `text`, `json`, or `html`, and has no `wait_until`, link extraction, main-content filter, include or exclude tags, or character cap. If the page uses an unsupported script or API, fails a script, needs HTTPS, or does not satisfy the readiness selector, the worker launches one warm Playwright headless shell and drives it over the existing CDP pipe engine. `engine=auto` uses HTTP when the page is static and falls back to the browser when the QuickJS lane cannot complete the page.
 
 ## 4. Tasks
 
 | Task | What it checks |
 | --- | --- |
-| `static_article` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">50 ordered `Item`/`Value` pairs; the script decoy must not appear. The oracle does not check the title or links.</strong> |
-| `js_list` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">30 SKU cards rendered by JavaScript after an API fetch</strong> |
-| `pagination` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">5 server-rendered pages, 100 unique row IDs</strong> |
-| `table` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">100 rows by 6 columns</strong> |
-| `asset_heavy` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">The page has 20 images, 2 stylesheets, a web font, and 20 JavaScript-rendered headlines. The oracle checks only `Headline 1` to `Headline 20` in order.</strong> |
+| `static_article` | 50 ordered `Item`/`Value` pairs; the script decoy must not appear. The oracle does not check the title or links. |
+| `js_list` | 30 SKU cards rendered by JavaScript after an API fetch |
+| `pagination` | 5 server-rendered pages, 100 unique row IDs |
+| `table` | 100 rows by 6 columns |
+| `asset_heavy` | The page has 20 images, 2 stylesheets, a web font, and 20 JavaScript-rendered headlines. The oracle checks only `Headline 1` to `Headline 20` in order. |
 
 The fixture server records every request and response body size. Correctness is
 checked before latency counts. A failed run counts as a failure.
@@ -227,11 +226,12 @@ checked before latency counts. A failed run counts as a failure.
 ```sh
 uv run --locked python benchmarks/scraping/scrape_compare.py \
   --samples 3 --warmups 1 \
-  --output benchmarks/scraping/results-firecrawl-local-n3.json
+  --output benchmarks/scraping/results-openbrowser-n3.json
 ```
 
-For a longer run, use `--samples 30`. Report p50 and p95 with confidence
-intervals before making a claim.
+The published lane uses five scored samples with exact oracles and interleaved
+order. It reports an observed run. For a distributional or confidence-interval
+claim, use `--samples 30` and report the interval with the sample count.
 
 Use `--interleave` to alternate arm order for each sample. This mode starts each
 arm once and keeps it running until the task set finishes. Use
@@ -243,8 +243,11 @@ Warmup samples are not included in the JSONL file. The summary JSON remains at
 ### 5.1. Native all-interface resource rerun
 
 The resource lane needs the native wheel entry and the Playwright headless
-shell. Build the wheel from the measured commit, verify it, and install it in a
-clean virtual environment:
+shell. Build the wheel from a clean checkout of the measured product commit
+`4d75f8d454afbf6381d32b80cc890ce776cb2b8c`, verify it, and install it in a
+clean virtual environment. Run the harness from the evidence or docs checkout,
+and pass the product commit explicitly. Do not use `git rev-parse HEAD` for the
+product identity unless `HEAD` is that product commit.
 
 ```sh
 OPENBROWSER_BUILD_NATIVE=1 uv build --wheel --out-dir /tmp/ob-native-wheel-dist
@@ -266,7 +269,7 @@ Run all seven arms with the native wheel entry, then build the scoreboard:
 export CHROME_BIN="$CHROME"
 export PLAYWRIGHT_BENCH_BROWSER_VERSION="$("$CHROME" --version)"
 export PWTEST_SOCKETS_DIR=/tmp/pw-sockets-native
-export OPENBROWSER_SOURCE_COMMIT="$(git rev-parse HEAD)"
+export OPENBROWSER_SOURCE_COMMIT="4d75f8d454afbf6381d32b80cc890ce776cb2b8c"
 PYTHONPATH=. /tmp/ob-native-venv/bin/python -m benchmarks.scraping.resource_compare \
   --samples 5 --warmups 1 \
   --tasks static_article pagination table js_list asset_heavy \
@@ -298,8 +301,8 @@ uv run --locked python scripts/build_scraping_resource_scoreboard.py \
 Use the same wheel and pins for the latency rerun with
 `benchmarks.scraping.scrape_compare`, `--interleave`, and the same `--samples`,
 `--warmups`, `--tasks`, `--arms`, `--firecrawl-bin`, and `--lightpanda-bin`
-values. Use `--raw-jsonl` to retain all 175 latency rows. The scoreboard builder
-does not accept a partial cohort.
+values. Use `--raw-jsonl` to retain all 175 latency rows. The resource
+scoreboard builder does not accept a partial resource cohort.
 
 ## 6. Batch harness
 
@@ -313,7 +316,7 @@ uv run --locked python benchmarks/scraping/batch_firecrawl_compare.py \
 The batch comparison serves five deterministic pages with 20 rows each. The
 OpenBrowser `openbrowser-http-batch` arm checks 100 unique row IDs; the
 `firecrawl-local-batch` arm checks the 100 ordered names as a set. The harness
-reports latency, request count, response bytes, and output bytes.
+reports latency, request count, and output bytes.
 
 ## 7. Firecrawl lane reference procedure
 
@@ -408,11 +411,11 @@ The oracle is exact for every task and runs before latency counts.
 
 | Task | Firecrawl markdown oracle | OpenBrowser oracle |
 | --- | --- | --- |
-| `static_article` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">All `Item 0` to `Item 49` in order, script decoy absent</strong> | Same |
-| `js_list` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">Exact ordered sequence of 30 rendered name plus price pairs, and exactly 30 `Product` matches. Markdown drops `data-sku`, so the card order and count are the proof</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">30 `SKU-000` to `SKU-029` rows</strong> |
-| `pagination` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">Complete ordered 100 row names across five pages</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">Complete ordered 100 row IDs across five pages</strong> |
-| `table` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">Exact ordered 100 by 6 cell matrix</strong> | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">Exact ordered 100 by 6 cell matrix including every row ID</strong> |
-| `asset_heavy` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">`Headline 1` to `Headline 20` in order, each exactly once</strong> | Same |
+| `static_article` | All `Item 0` to `Item 49` in order, script decoy absent | Same |
+| `js_list` | Exact ordered sequence of 30 rendered name plus price pairs, and exactly 30 `Product` matches. Markdown drops `data-sku`, so the card order and count are the proof | 30 `SKU-000` to `SKU-029` rows |
+| `pagination` | Complete ordered 100 row names across five pages | Complete ordered 100 row IDs across five pages |
+| `table` | Exact ordered 100 by 6 cell matrix | Exact ordered 100 by 6 cell matrix including every row ID |
+| `asset_heavy` | `Headline 1` to `Headline 20` in order, each exactly once | Same |
 
 ### 7.4. Limits for this lane
 
@@ -431,13 +434,16 @@ The oracle is exact for every task and runs before latency counts.
 
 - Local fixtures do not cover anti-bot pages, real login providers, CAPTCHAs,
   or the full diversity of production sites.
-- Three samples are a smoke baseline. Use 30 or more before claiming a
-  statistically meaningful difference.
+- The CLI example uses three samples. The published lane uses five, which is a
+  smoke baseline. Use 30 or more before claiming a statistically meaningful
+  difference.
 - The HTTP path strips scripts before extraction. A browser page with a
   trivial script but substantial server text correctly uses the HTTP path.
-- `no-render` still runs Blink layout internally. It disables screenshots and
-  visual-only actions while Blink layout continues. Do not claim Lightpanda-level
-  memory or startup.
+- In the latency lane and browser fallback, `no-render` still runs Blink layout
+  internally. It disables screenshots and visual-only actions while Blink layout
+  continues. The measured resource `no-render` rows use native HTTP and QuickJS,
+  so their memory does not include Blink. Do not claim Lightpanda-level memory
+  or startup for a browser-backed no-render run.
 - The latency lane does not measure peak RSS or CPU. Use the
   resource lane for same-surface memory and CPU and the MCP memory
   lane for the no-browser path, and state their process boundaries before

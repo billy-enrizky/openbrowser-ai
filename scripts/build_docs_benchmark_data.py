@@ -453,7 +453,7 @@ def build_dataset() -> dict:
                 for task, label in SCRAPING_TASKS
             ],
             "arms": scraping_arms,
-            "note": "Lightpanda memory is primary-process RSS and its CPU is the live-tree fallback.",
+            "note": "Lightpanda memory is cumulative child maximum RSS and its CPU is the live-tree fallback.",
             "metrics": [
                 {
                     "id": "latency",

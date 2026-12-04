@@ -1033,7 +1033,7 @@ export const benchmarkData = {
           "color": "#b25f48"
         }
       ],
-      "note": "Lightpanda memory is primary-process RSS and its CPU is the live-tree fallback.",
+      "note": "Lightpanda memory is cumulative child maximum RSS and its CPU is the live-tree fallback.",
       "metrics": [
         {
           "id": "latency",
