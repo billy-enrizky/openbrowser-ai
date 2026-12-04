@@ -91,8 +91,8 @@ def test_linux_uses_oldest_claimed_glibc_baseline_and_retains_image_identity():
     rows = workflow()["jobs"]["build-native"]["strategy"]["matrix"]["include"]
     linux = [row for row in rows if "linux" in row["target"]]
     assert {row["baseline_image"] for row in linux} == {
-        "quay.io/pypa/manylinux2014_x86_64",
-        "quay.io/pypa/manylinux2014_aarch64",
+        "quay.io/pypa/manylinux2014_x86_64@sha256:f692870e18898b109597578301d09967789cc5f83d1efaf16bfe2f5c2a995e41",
+        "quay.io/pypa/manylinux2014_aarch64@sha256:7cda21f8d1379f99f2016430a7846f2b882ef4721d4c0e279e10f968e66c9610",
     }
     baseline = step_named("Verify Linux compatibility baseline")
     assert baseline["if"] == "matrix.baseline_image != ''"
