@@ -652,7 +652,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 13. Benchmark: Native Local Lanes
 
-Section 13.1 reports the current native local baseline. The interactive and scraping lanes use OpenBrowser `0.1.64`.
+Section 13.1 reports the current native local baseline. The scraping and interactive lanes use OpenBrowser `0.1.64`.
 
 ### 13.1. Native Local Benchmarks
 
@@ -662,7 +662,7 @@ Current interactive lanes use OpenBrowser `0.1.64`, agent-browser CLI `0.45.0`, 
 
 In every benchmark table, interface columns are ordered by median result across tasks with the best on the left. The green cell identifies the lower p50 or median in that row; the p95 or maximum inside the same cell is not a best-value marker. Charts order their bars and legends from best to worst by median result.
 
-Local deterministic fixtures, no LLM, and interleaved samples with exact oracles. The full method, raw JSONL, and host-load caveats are in [benchmarks/scraping/README.md](benchmarks/scraping/README.md) and [benchmarks/interactive/README.md](benchmarks/interactive/README.md). Build and host are recorded where the artifact provides them. The figures below use the latest tracked interactive N=5 and scraping N=10 lanes.
+Local deterministic fixtures, no LLM, and interleaved samples with exact oracles. The full method, raw JSONL, and host-load caveats are in [benchmarks/scraping/README.md](benchmarks/scraping/README.md) and [benchmarks/interactive/README.md](benchmarks/interactive/README.md). Build and host are recorded where the artifact provides them. The figures below use the latest tracked scraping N=10 and interactive N=5 lanes.
 
 These interactive figures describe the configured native workflows. The harness was configured with pinned Chrome for Testing `159.0.8154.6`, revision 1255. Per-row identity is recorded where the adapter exposes it: the OpenBrowser receipts record the browser executable hash, and Playwright rows record the Chrome for Testing version string. The agent-browser, browser-use, and Chrome DevTools rows leave a browser version blank or report their package version, so those cross-browser comparisons are approximate. All four interactive lanes were recorded sequentially in one frozen cohort on OpenBrowser `0.1.64`. The scraping lanes add the native worker described below.
 
@@ -837,8 +837,8 @@ uv run --locked python -m benchmarks.interactive.run_benchmark --help
 uv run --locked python benchmarks/scraping/scrape_compare.py --help
 ```
 
-- [Interactive benchmark guide](benchmarks/interactive/README.md)
 - [Scraping benchmark guide](benchmarks/scraping/README.md)
+- [Interactive benchmark guide](benchmarks/interactive/README.md)
 
 Current native evidence is on [Benchmark Comparison](https://docs.openbrowser.me/comparison).
 

@@ -87,8 +87,8 @@ def test_comparison_page_has_current_sections_only():
     assert _sections(_page("comparison.mdx")) == [
         "1. Benchmark index",
         "2. How to read this page",
-        "3. Current interactive lanes",
-        "4. Configured scraping lanes",
+        "3. Configured scraping lanes",
+        "4. Current interactive lanes",
         "5. What the measured paths do",
         "6. How to choose a surface",
         "7. What these lanes show",
