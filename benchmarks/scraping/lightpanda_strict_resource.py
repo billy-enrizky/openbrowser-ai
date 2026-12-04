@@ -197,6 +197,8 @@ async def _run(args: argparse.Namespace) -> int:
             "lightpanda_binary_sha256": _sha256(binary),
             "method": "lightpanda-per-fetch-child-tree",
             "scope": "one Lightpanda child process tree per fetch; controller excluded",
+            "sampler_interval_ms": 1,
+            "cpu_source": "RUSAGE_CHILDREN",
         },
         "samples": args.samples,
         "warmups": args.warmups,

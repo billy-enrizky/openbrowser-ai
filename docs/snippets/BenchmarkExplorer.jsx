@@ -294,7 +294,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
 
       {lane.note ? <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{lane.note}</p> : null}
       <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
-        Per-task p50 and p95 values are computed from the scored samples. The summary chips use a geometric mean across task medians. Bar length uses a logarithmic scale from the task best, so small and large values stay readable. Every value is exact.
+        Per-task p50 and p95 values are computed from the scored samples. The summary chips use a geometric mean across task medians. Bar length uses a logarithmic scale from the task best, so small and large values stay readable. Source values are exact; displayed values are rounded.
       </p>
     </div>
   );
