@@ -31,6 +31,8 @@ Last updated: December 3, 2026.
 
 Versions compared: OpenBrowser `0.1.62`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.6`, and Chrome for Testing `159.0.8154.6` (revision 1255).
 
+OpenBrowser release `0.1.63` ships the native scraping worker measured in the [scraping benchmark](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/README.md). These interactive rows remain measured on OpenBrowser `0.1.62` and were not rerun for that release.
+
 ## 1. How to read these numbers
 
 - Cold means a fresh process tree, daemon or server, and browser for every task. It includes startup cost.
