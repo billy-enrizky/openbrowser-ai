@@ -49,8 +49,8 @@
     "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.json": "b18d36ad554dc948bb6408b7dab9cf3ae01c2f4087261b86378e3d3574c03448",
     "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.jsonl": "729acc7471f8b7ed9f1d35faecc5da8796c96826ae6e45b348ca1867d2f2793e",
     "benchmarks/scraping/results/results-scraping-resources-all-arms-native-scoreboard.json": "f9cb93c567bdaab89a600ebc7586199e5b3eb5c733ce8a4ed30a6aa87977e4f8",
-    "benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-n5.json": "766620a93a5b47fb43deff5337b796922544d24793e47d45e14a59019573bc90",
-    "benchmarks/scraping/results/results-scraping-resources-all-arms-strict-scoreboard.json": "72c36870b135d29d4ed1f9d3af0711038915116336a65ef8bd848d35735211f0",
+    "benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-n5.json": "87aed77bf8ba304cde25584ebfa6ed151b23dee71f0c991460ddefa37f9c33a3",
+    "benchmarks/scraping/results/results-scraping-resources-all-arms-strict-scoreboard.json": "147b67d28dce865ab6f9d087a1f3777599cd1d36c0df3534f8299858fe98b66e",
     "benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.json": "3ca3bafc7e5387627985f1fd1329652e5659aa8c4795f503d90bf171ccbfbe07",
     "benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.jsonl": "75340795bf464843bbb43e1344faca89fa1ade2a7a1984be3755587a40d5fa28"
   },
