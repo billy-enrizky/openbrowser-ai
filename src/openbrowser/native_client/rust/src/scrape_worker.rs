@@ -284,6 +284,37 @@ async fn scrape(state: &mut WorkerState, params: ScrapeParams) -> Result<Value, 
         }
     }
 
+    if engine == "auto"
+        && params.wait_until.is_none()
+        && !params.extract_links
+        && !params.only_main_content
+        && params.include_tags.is_none()
+        && params.exclude_tags.is_none()
+        && params.max_chars.is_none()
+        && matches!(params.format.as_str(), "text" | "json" | "html")
+    {
+        if let Some(wait_for) = params
+            .wait_for
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            match crate::lightweight_js::scrape(
+                &url,
+                &params.format,
+                params.selector.as_deref(),
+                wait_for,
+                params.timeout_ms.unwrap_or(30_000),
+            ) {
+                Ok(result) => return Ok(result),
+                Err(error) => {
+                    if std::env::var_os("OPENBROWSER_LIGHT_DOM_DEBUG").is_some() {
+                        eprintln!("lightweight DOM fallback: {error}");
+                    }
+                }
+            }
+        }
+    }
+
     state.ensure_browser().await?;
     let browser = state
         .browser
@@ -399,15 +430,15 @@ fn http_result(
     result
 }
 
-struct Fetched {
-    final_url: String,
-    request_url: String,
-    status: u16,
-    body: String,
-    body_len: usize,
+pub(crate) struct Fetched {
+    pub(crate) final_url: String,
+    pub(crate) request_url: String,
+    pub(crate) status: u16,
+    pub(crate) body: String,
+    pub(crate) body_len: usize,
 }
 
-fn fetch_url(url: &str, timeout_ms: u64) -> Result<Fetched, String> {
+pub(crate) fn fetch_url(url: &str, timeout_ms: u64) -> Result<Fetched, String> {
     let mut current = url.to_string();
     for _ in 0..6 {
         let requested = current.clone();
@@ -637,7 +668,7 @@ fn decode_chunked(raw: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn resolve_location(base: &str, location: &str) -> String {
+pub(crate) fn resolve_location(base: &str, location: &str) -> String {
     if location.starts_with("http://") || location.starts_with("https://") {
         return location.to_string();
     }
@@ -660,22 +691,22 @@ fn resolve_location(base: &str, location: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-enum Part {
+pub(crate) enum Part {
     Text(String),
     Child(usize),
 }
 
 #[derive(Debug, Clone)]
-struct Node {
-    tag: String,
-    attrs: HashMap<String, String>,
-    parts: Vec<Part>,
+pub(crate) struct Node {
+    pub(crate) tag: String,
+    pub(crate) attrs: HashMap<String, String>,
+    pub(crate) parts: Vec<Part>,
 }
 
-struct Document {
-    nodes: Vec<Node>,
-    body: usize,
-    has_script: bool,
+pub(crate) struct Document {
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) body: usize,
+    pub(crate) has_script: bool,
 }
 
 impl Document {
@@ -687,6 +718,9 @@ impl Document {
 
     fn collect_text(&self, node_id: usize, out: &mut String) {
         let node = &self.nodes[node_id];
+        if matches!(node.tag.as_str(), "script" | "style") {
+            return;
+        }
         let block = matches!(
             node.tag.as_str(),
             "p" | "div"
@@ -715,7 +749,7 @@ impl Document {
         }
     }
 
-    fn title(&self) -> String {
+    pub(crate) fn title(&self) -> String {
         let titles = self.query_tag("title");
         titles
             .first()
@@ -795,6 +829,23 @@ impl Document {
             current = next;
         }
         current
+    }
+
+    pub(crate) fn tree_json(&self, node_id: usize) -> Value {
+        let node = &self.nodes[node_id];
+        let children = node
+            .parts
+            .iter()
+            .map(|part| match part {
+                Part::Text(text) => json!({"tag": "#text", "text": text}),
+                Part::Child(child) => self.tree_json(*child),
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "tag": node.tag,
+            "attrs": node.attrs,
+            "children": children,
+        })
     }
 }
 
@@ -962,7 +1013,7 @@ fn decode_entities(text: &str) -> String {
     out
 }
 
-fn parse_html(input: &str) -> Document {
+pub(crate) fn parse_html(input: &str) -> Document {
     let mut nodes = vec![Node {
         tag: "#document".to_string(),
         attrs: HashMap::new(),
@@ -1051,6 +1102,10 @@ fn parse_html(input: &str) -> Document {
                 if (tag == "script" || tag == "style") && !self_closing {
                     let close = format!("</{tag}");
                     if let Some(offset) = input[index..].to_ascii_lowercase().find(&close) {
+                        let content = input[index..index + offset].to_string();
+                        if !content.is_empty() {
+                            nodes[node_id].parts.push(Part::Text(content));
+                        }
                         if let Some(close_end) = input[index + offset..].find('>') {
                             index += offset + close_end + 1;
                             if stack.last() == Some(&node_id) {
