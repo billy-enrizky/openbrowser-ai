@@ -1,0 +1,33 @@
+{
+  "schema": "openbrowser-publication-provenance-v1",
+  "cohort": "2026-12-03-native-all-interface-wheel",
+  "product_source_commit": "a324aab2008ba8bd7e5cd99028adea02c4ad860a",
+  "harness_freeze_commit": "a324aab2008ba8bd7e5cd99028adea02c4ad860a",
+  "wheel": {
+    "filename": "openbrowser_ai-0.1.63.dev15+ga324aab20-py3-none-macosx_11_0_arm64.whl",
+    "sha256": "51e9be380b9e4e39edf0d065f5f4b0e748f87c935c72cef1c20c1aef9aa183ad",
+    "entry_sha256": "413ac70d04bbd509fb41c34e11e88e90def2a7488e587f8737eb10e6db3aa99e",
+    "app_payload_sha256": "e0db3bbedd861785dac7e734a1753617cf3b46fb0abe410cd8d7d21abca8be71",
+    "native_source_digest": "c9e2ac4f66f70f9953d84ae2d2a9571ebae598f908955d5390a6f48e98803388"
+  },
+  "packages": {
+    "openbrowser-ai": "0.1.63.dev15+ga324aab20",
+    "firecrawl-local": "0.1.1",
+    "lightpanda": "1.0.6",
+    "playwright-cli": "0.1.25",
+    "playwright-mcp": "0.0.86",
+    "chrome-for-testing": "159.0.8154.6 (revision 1255)",
+    "openbrowser-headless-shell": "159.0.8154.6 (revision 1255)"
+  },
+  "protocol": {
+    "collected_samples": 5,
+    "scored_samples": 5,
+    "warmups": 1
+  },
+  "lane": "scraping-resources",
+  "artifact": {
+    "path": "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.json",
+    "sha256": "c983c42224c7b0c9a6413ea105fb1fbe6f771888c8fc1bb3ac90704c3a4ff22a"
+  },
+  "method": "scraping-resource-external-tree-v4"
+}
