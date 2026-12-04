@@ -26,7 +26,7 @@ def test_posix_help_describes_frontends_without_installer_dependencies(tmp_path)
     )
     assert result.returncode == 0, result.stderr
     assert "openbrowser-ai-py" in result.stdout
-    assert "0.1.61" in result.stdout
+    assert "0.1.64" in result.stdout
     assert GUIDE in result.stdout
 
 

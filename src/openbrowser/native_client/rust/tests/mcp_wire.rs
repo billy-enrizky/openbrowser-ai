@@ -40,7 +40,7 @@ fn fixture() -> (PathBuf, PathBuf) {
         "blank_page_policy": "pristine",
         "surface": "mcp",
         "owner_id": owner,
-        "server_version": "0.1.61",
+        "server_version": "0.1.64",
     });
     let mut unsigned = spec.as_object().unwrap().clone();
     unsigned.remove("spec_sha256");

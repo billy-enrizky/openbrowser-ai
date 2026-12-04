@@ -27,7 +27,7 @@ Deterministic local benchmark for scripted interactive browser tasks. No LLM,
 no cloud browser, no AWS, and no external network. Every task is scored by a
 server-side oracle.
 
-Last updated: December 3, 2026.
+Last updated: December 4, 2026.
 
 Versions compared: OpenBrowser `0.1.64`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, Firecrawl Local `0.1.1`, Lightpanda `1.0.6`, and Chrome for Testing `159.0.8154.6` (revision 1255).
 
@@ -72,10 +72,9 @@ Across all five other interfaces, both OpenBrowser surfaces win 50 of 50 cold me
 
 Raw evidence:
 
-- [results-cold-seven-arm-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.jsonl)
-- [results-cold-seven-arm-n5.meta.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.meta.json)
-- [results-cold-seven-arm-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.summary.json)
-- [results-cold-seven-arm-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5.provenance.json)
+- [results-cold-seven-arm-n5-win.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5-win.jsonl)
+- [results-cold-seven-arm-n5-win.meta.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5-win.meta.json)
+- [results-cold-seven-arm-n5-win.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-seven-arm-n5-win.summary.json)
 
 ### 2.2. Warm interactive
 
@@ -94,9 +93,8 @@ OpenBrowser MCP has the lowest warm p50 and p95 on all four tasks among all seve
 
 Raw data and method provenance:
 
-- [results-warm-seven-arm-n5.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5.jsonl)
-- [results-warm-seven-arm-n5.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5.summary.json)
-- [results-warm-seven-arm-n5.provenance.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5.provenance.json)
+- [results-warm-seven-arm-n5-win.jsonl](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5-win.jsonl)
+- [results-warm-seven-arm-n5-win.summary.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-seven-arm-n5-win.summary.json)
 
 ### 2.3. Timer and cleanup boundary
 
