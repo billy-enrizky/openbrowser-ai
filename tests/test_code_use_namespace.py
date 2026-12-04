@@ -1588,6 +1588,30 @@ class TestScrapePage:
         assert result["content"] == "Ready"
 
     @pytest.mark.asyncio
+    async def test_wait_for_skips_the_http_probe(self):
+        ns, session, _ = self._make_namespace([True, "Example", "Ready"])
+        with patch(
+            "openbrowser.code_use.namespace.scrape_http",
+            new_callable=AsyncMock,
+            return_value=None,
+        ) as http_mock:
+            result = await ns["scrape_page"]("https://example.com", format="text", wait_for=".ready")
+        http_mock.assert_not_awaited()
+        session.navigate_to.assert_awaited_once()
+        assert result["content"] == "Ready"
+
+    @pytest.mark.asyncio
+    async def test_wait_for_rejects_the_http_engine(self):
+        ns, _, _ = self._make_namespace([])
+        with pytest.raises(ValueError, match="wait_for requires"):
+            await ns["scrape_page"](
+                "https://example.com",
+                format="text",
+                wait_for=".ready",
+                engine="http",
+            )
+
+    @pytest.mark.asyncio
     async def test_links_format_returns_link_objects(self):
         links = [{"text": "Docs", "href": "https://example.com/docs", "title": None}]
         ns, _, _ = self._make_namespace(["Example", links])
@@ -1690,6 +1714,47 @@ class TestScrapePages:
         assert all(result["duration_ms"] >= 0 for result in results)
         assert all("total_ms" in result["timing"] for result in results)
         session.start.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_wait_for_skips_the_http_batch(self):
+        ns, session = self._make_namespace()
+        ns["scrape_page"] = AsyncMock(
+            return_value={
+                "url": "https://example.com",
+                "title": "Browser",
+                "format": "text",
+                "content_type": "text/text",
+                "content": "browser",
+                "stats": {"engine_used": "browser"},
+                "engine_used": "browser",
+            }
+        )
+        with patch(
+            "openbrowser.code_use.namespace.scrape_http",
+            new_callable=AsyncMock,
+            return_value=None,
+        ) as http_mock:
+            results = await ns["scrape_pages"](
+                ["https://example.com"],
+                format="text",
+                wait_for="#ready",
+            )
+        http_mock.assert_not_awaited()
+        session.start.assert_awaited_once()
+        assert results[0]["ok"] is True
+        assert ns["scrape_page"].await_args.kwargs["engine"] == "browser"
+        assert ns["scrape_page"].await_args.kwargs["wait_for"] == "#ready"
+
+    @pytest.mark.asyncio
+    async def test_wait_for_rejects_the_http_batch_engine(self):
+        ns, _ = self._make_namespace()
+        with pytest.raises(ValueError, match="wait_for requires"):
+            await ns["scrape_pages"](
+                ["https://example.com"],
+                format="text",
+                wait_for="#ready",
+                engine="http",
+            )
 
     @pytest.mark.asyncio
     async def test_http_batch_isolates_failures(self):

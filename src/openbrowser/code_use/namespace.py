@@ -1997,8 +1997,13 @@ def create_namespace(
 			raise ValueError(f'format must be one of {sorted(allowed_formats)}, got {format!r}')
 		if engine not in {'auto', 'http', 'browser'}:
 			raise ValueError(f"engine must be one of ['auto', 'browser', 'http'], got {engine!r}")
+		if wait_for is not None and engine == 'http':
+			raise ValueError("wait_for requires engine='auto' or engine='browser'")
 
-		if engine in {'auto', 'http'} and url:
+		# The HTTP path cannot run scripts or wait for a selector. A request
+		# with wait_for goes straight to the browser path so the probe never
+		# fetches a page that it cannot finish.
+		if engine in {'auto', 'http'} and url and wait_for is None:
 			http_result = await _resolve_scrape_http()(
 				url,
 				format=format,
@@ -2174,6 +2179,8 @@ def create_namespace(
 			raise ValueError(f"engine must be one of ['auto', 'browser', 'http'], got {engine!r}")
 		if not isinstance(concurrency, int) or isinstance(concurrency, bool) or concurrency < 1:
 			raise ValueError('concurrency must be a positive integer')
+		if wait_for is not None and engine == 'http':
+			raise ValueError("wait_for requires engine='auto' or engine='browser'")
 
 		if isinstance(urls, str):
 			url_list = [urls]
@@ -2190,7 +2197,7 @@ def create_namespace(
 			(None, None, 0.0) for _ in url_list
 		]
 
-		if engine in {'auto', 'http'}:
+		if engine in {'auto', 'http'} and wait_for is None:
 			semaphore = asyncio.Semaphore(concurrency)
 
 			async def _fetch_http(url: str) -> tuple[dict[str, Any] | None, str | None, float]:
