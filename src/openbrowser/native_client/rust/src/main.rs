@@ -83,6 +83,9 @@ impl Failure {
 
 fn main() {
     let arguments: Vec<OsString> = env::args_os().collect();
+    if arguments.len() == 2 && arguments[1] == "__scrape-worker" {
+        std::process::exit(openbrowser_native_client::scrape_worker::run());
+    }
     if arguments.len() == 2 && arguments[1] == "__native-serve" {
         run_native_service();
         return;

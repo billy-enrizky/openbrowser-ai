@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import hashlib
 import json
 import os
 import platform
@@ -19,6 +21,7 @@ import resource as resource_module
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -69,6 +72,20 @@ class OpenBrowserWorkerArm:
     charged to the arm.
     """
 
+    # The native scraping worker launches one headless shell per browser task.
+    # These flags keep one process tree for text scraping. The shell is already
+    # the product's default headless scrape engine; single-process avoids the
+    # renderer/GPU fan-out that makes the resource lane pay for unused UI work.
+    NATIVE_BROWSER_ARGS = (
+        "--use-mock-keychain",
+        "--single-process",
+        "--no-zygote",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--js-flags=--jitless",
+        "--max-connections-per-host=1",
+    )
+
     def __init__(
         self,
         name: str,
@@ -78,6 +95,8 @@ class OpenBrowserWorkerArm:
         root: Path | None = None,
         request_timeout: float = 180.0,
         worker_module: str = "benchmarks.scraping.ob_worker",
+        native_binary: str | None = None,
+        native_browser_path: str | None = None,
     ) -> None:
         self.name = name
         self.render_mode = render_mode
@@ -86,6 +105,10 @@ class OpenBrowserWorkerArm:
         self._root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
         self._request_timeout = request_timeout
         self._worker_module = worker_module
+        self._native_binary = native_binary
+        self._native_browser_path = native_browser_path
+        self._native_profile_root: Path | None = None
+        self._native_backend = native_binary is not None
         self._process: asyncio.subprocess.Process | None = None
         self.stdout_skipped = 0
 
@@ -94,6 +117,9 @@ class OpenBrowserWorkerArm:
             return
         env = dict(os.environ)
         env.setdefault("ANONYMIZED_TELEMETRY", "false")
+        if self._native_backend:
+            await self._start_native(env)
+            return
         self._process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -113,6 +139,64 @@ class OpenBrowserWorkerArm:
             }
         )
 
+    async def _start_native(self, env: dict[str, str]) -> None:
+        """Start the product-native scrape worker before any sample is timed."""
+        from openbrowser.browser import BrowserProfile
+        from openbrowser.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
+
+        browser_path = self._native_browser_path
+        if not browser_path:
+            browser_path = LocalBrowserWatchdog._find_installed_browser_path(prefer_headless_shell=True)
+        if not browser_path:
+            raise RuntimeError("native OpenBrowser browser path could not be resolved")
+        browser_path = await asyncio.to_thread(lambda: str(Path(browser_path).expanduser().resolve()))
+        self._native_browser_path = browser_path
+        self._native_profile_root = Path(tempfile.mkdtemp(prefix=f"openbrowser-native-{self.render_mode}-"))
+        profile_dir = self._native_profile_root / "profile"
+        downloads_dir = self._native_profile_root / "downloads"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        downloads_dir.mkdir(parents=True, exist_ok=True)
+        profile = BrowserProfile(
+            headless=True,
+            render_mode=self.render_mode,
+            enable_default_extensions=False,
+            executable_path=browser_path,
+            args=list(self.NATIVE_BROWSER_ARGS),
+            keep_alive=False,
+            user_data_dir=str(profile_dir),
+            downloads_path=str(downloads_dir),
+            chromium_sandbox=False,
+        )
+        argv = profile.get_args()
+        env = dict(env)
+        env["CHROME_BIN"] = browser_path
+        env.setdefault("OPENBROWSER_SETUP_LOGGING", "false")
+        assert self._native_binary is not None
+        self._process = await asyncio.create_subprocess_exec(
+            self._native_binary,
+            "__scrape-worker",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=str(self._root),
+            env=env,
+        )
+        await self._request(
+            {
+                "op": "init",
+                "name": self.name,
+                "mode": self.render_mode,
+                "engine": self.engine,
+                "chrome_path": browser_path,
+                "argv": argv,
+                "profile_dir": str(profile_dir.resolve()),
+                "downloads_dir": str(downloads_dir.resolve()),
+                "config_dir": str(self._native_profile_root.resolve()),
+                "cwd": str(self._root),
+                "engine_pin": {"CHROME_BIN": browser_path},
+            }
+        )
+
     async def _request(self, payload: dict) -> dict:
         process = self._process
         if process is None or process.stdin is None or process.stdout is None:
@@ -125,7 +209,7 @@ class OpenBrowserWorkerArm:
         for _ in range(200):
             try:
                 raw = await asyncio.wait_for(process.stdout.readline(), self._request_timeout)
-            except asyncio.TimeoutError as error:
+            except TimeoutError as error:
                 raise RuntimeError(f"worker request timed out: {payload.get('op')}") from error
             if not raw:
                 raise RuntimeError(f"worker closed the pipe: rc={process.returncode}")
@@ -150,7 +234,10 @@ class OpenBrowserWorkerArm:
         return response
 
     async def prepare(self, task_name: str) -> None:
-        await self._request({"op": "prepare", "task": task_name})
+        payload: dict = {"op": "prepare", "task": task_name}
+        if self._native_backend:
+            payload["needs_browser"] = self.engine == "browser" or task_name in {"js_list", "asset_heavy"}
+        await self._request(payload)
 
     async def _scrape(self, params: dict) -> dict:
         response = await self._request({"op": "scrape", "params": params})
@@ -211,21 +298,35 @@ class OpenBrowserWorkerArm:
         process = self._process
         if process is None:
             return
-        try:
-            await self._request({"op": "stop"})
-        except Exception:  # noqa: BLE001
-            pass
+        if self._native_backend:
+            # The native worker exits when its stdin closes. Do not require a
+            # final protocol line for a completed stop request.
+            try:
+                if process.stdin is not None:
+                    process.stdin.write(b'{"op":"stop"}\n')
+                    await process.stdin.drain()
+                    process.stdin.close()
+            except (BrokenPipeError, ConnectionResetError, RuntimeError):
+                pass
+        else:
+            with contextlib.suppress(Exception):
+                await self._request({"op": "stop"})
         try:
             await asyncio.wait_for(process.wait(), self._request_timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.terminate()
             try:
                 await asyncio.wait_for(process.wait(), 10.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 process.kill()
                 await process.wait()
         finally:
             self._process = None
+            if self._native_profile_root is not None:
+                import shutil
+
+                shutil.rmtree(self._native_profile_root, ignore_errors=True)
+                self._native_profile_root = None
 
 
 class ResourceSampler:
@@ -376,11 +477,31 @@ def _chrome_version(path: str | None) -> str:
     return text.rsplit(" ", 1)[-1] if text else ""
 
 
+def _file_sha256(path: str | None) -> str:
+    """Return the file digest for provenance without loading the binary into memory."""
+    if not path:
+        return ""
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
 def _build_arm(name: str, args: argparse.Namespace, firecrawl_server: FirecrawlServer | None):
     if name in OB_MODES:
         if getattr(args, "ob_in_process", False):
             return BrowserArm(name, OB_MODES[name], chrome_path=args.chrome)
-        return OpenBrowserWorkerArm(name, OB_MODES[name], chrome_path=args.chrome)
+        return OpenBrowserWorkerArm(
+            name,
+            OB_MODES[name],
+            chrome_path=args.chrome,
+            native_binary=getattr(args, "ob_native_bin", None),
+            native_browser_path=getattr(args, "ob_native_browser", None),
+        )
     if name in {"playwright-mcp", "playwright-cli"}:
         return make_scrape_arm(name)
     if name == "firecrawl-local":
@@ -503,6 +624,16 @@ async def _run(args: argparse.Namespace) -> int:
                     "loaded": True,
                     "version": getattr(firecrawl_server, "version", "") if firecrawl_server else "",
                 }
+                if arm_name in OB_MODES:
+                    environments[arm_name].update(
+                        {
+                            "worker_backend": "native" if getattr(args, "ob_native_bin", None) else "python",
+                            "native_binary": getattr(args, "ob_native_bin", None),
+                            "native_binary_sha256": _file_sha256(getattr(args, "ob_native_bin", None)),
+                            "native_browser_path": getattr(args, "ob_native_browser", None),
+                            "native_browser_version": _chrome_version(getattr(args, "ob_native_browser", None)),
+                        }
+                    )
                 await arm.start()
                 try:
                     for task_name in args.tasks:
@@ -556,7 +687,7 @@ async def _run(args: argparse.Namespace) -> int:
                 finally:
                     try:
                         await arm.stop()
-                    except Exception as error:  # noqa: BLE001
+                    except Exception as error:
                         cleanup_errors.append(f"{arm_name}: {type(error).__name__}: {error}")
                     skipped = getattr(arm, "stdout_skipped", None)
                     if skipped is not None:
@@ -584,6 +715,10 @@ async def _run(args: argparse.Namespace) -> int:
             "python": sys.version.split()[0],
             "chrome_path": args.chrome or "",
             "chrome_version": _chrome_version(args.chrome),
+            "openbrowser_native_binary": getattr(args, "ob_native_bin", None),
+            "openbrowser_native_binary_sha256": _file_sha256(getattr(args, "ob_native_bin", None)),
+            "openbrowser_native_browser_path": getattr(args, "ob_native_browser", None),
+            "openbrowser_native_browser_version": _chrome_version(getattr(args, "ob_native_browser", None)),
             "source_commit": os.environ.get("OPENBROWSER_SOURCE_COMMIT", ""),
             "load_average": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
             "arms": environments,
@@ -630,6 +765,16 @@ def main() -> int:
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--chrome", default=None)
+    parser.add_argument(
+        "--ob-native-bin",
+        default=os.environ.get("OPENBROWSER_NATIVE_BIN"),
+        help="Ship-built native openbrowser-ai binary used by the external worker.",
+    )
+    parser.add_argument(
+        "--ob-native-browser",
+        default=os.environ.get("OPENBROWSER_NATIVE_BROWSER"),
+        help="Headless shell or Chromium executable used by the native OpenBrowser worker.",
+    )
     parser.add_argument("--firecrawl-bin", default=None)
     parser.add_argument("--firecrawl-url", default=None)
     parser.add_argument("--lightpanda-bin", default=None)
