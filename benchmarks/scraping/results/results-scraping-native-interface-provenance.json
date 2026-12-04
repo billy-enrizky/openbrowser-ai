@@ -1,17 +1,19 @@
 {
   "schema": "openbrowser-publication-provenance-v1",
-  "cohort": "2026-12-03-native-all-interface-wheel",
-  "product_source_commit": "a324aab2008ba8bd7e5cd99028adea02c4ad860a",
-  "harness_freeze_commit": "70c68aa93",
+  "cohort": "2026-12-03-lightweight-dom-wheel",
+  "product_source_commit": "4d75f8d454afbf6381d32b80cc890ce776cb2b8c",
+  "harness_freeze_commit": "4d75f8d45",
   "wheel": {
-    "filename": "openbrowser_ai-0.1.63.dev15+ga324aab20-py3-none-macosx_11_0_arm64.whl",
-    "sha256": "51e9be380b9e4e39edf0d065f5f4b0e748f87c935c72cef1c20c1aef9aa183ad",
-    "entry_sha256": "413ac70d04bbd509fb41c34e11e88e90def2a7488e587f8737eb10e6db3aa99e",
-    "app_payload_sha256": "e0db3bbedd861785dac7e734a1753617cf3b46fb0abe410cd8d7d21abca8be71",
-    "native_source_digest": "c9e2ac4f66f70f9953d84ae2d2a9571ebae598f908955d5390a6f48e98803388"
+    "filename": "openbrowser_ai-0.1.63.dev19+g4d75f8d45.d20261204-py3-none-macosx_11_0_arm64.whl",
+    "sha256": "03316aa34f7441a3f3edf6465dd25f73925a820cb68c5b250376b32d7cc6f2a7",
+    "entry_sha256": "1738abc1e3b81c5592cf88e6e709fbec93c746cdac1f545409d354860b853c61",
+    "app_payload_sha256": "13fec272655eb2b5dfb06be01610280a3b7902eaf2ddec49e6cf58e11d6c5fe6",
+    "native_source_digest": "16f7b3ce76a3567e4a932980050dd2a5ad2b1a046a82c554f86b6a14631fb76e",
+    "native_manifest_sha256": "b0ce4a0769a9ba2d6502d0733d58b7df815aea0257f1aed11b45caadc4fb609a"
   },
   "packages": {
-    "openbrowser-ai": "0.1.63.dev15+ga324aab20",
+    "openbrowser-ai": "0.1.63.dev19+g4d75f8d45.d20261204",
+    "quickjs": "0.15.0",
     "firecrawl-local": "0.1.1",
     "lightpanda": "1.0.6",
     "playwright-cli": "0.1.25",
@@ -26,10 +28,12 @@
   },
   "lane": "scraping-resources-and-latency",
   "artifacts": {
-    "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.json": "a9c521db58b19bf20ff752cf96484d665535543ebf9ea872c553c926c0f09a4e",
-    "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.jsonl": "67fb4be66d1205579b3b3bcd472aaefa00a7590127cdfab2e742519da064c5df",
-    "benchmarks/scraping/results/results-scraping-resources-all-arms-native-scoreboard.json": "d792eb6d265649bea363ee416af5b7486aaf8d3c77ac2d5b918e5300433b52f6",
-    "benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.json": "3d82fe7fdd85933a09be2a2afc70a673307de4f3b8c23e2eb6e3339a16e0b942",
-    "benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.jsonl": "73d4133bd8bd7d1a8ce6da470db7628383d8a9a31c34cb3cf08692e7071c54b8"
+    "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.json": "b18d36ad554dc948bb6408b7dab9cf3ae01c2f4087261b86378e3d3574c03448",
+    "benchmarks/scraping/results/results-scraping-resources-seven-arm-native-n5.jsonl": "729acc7471f8b7ed9f1d35faecc5da8796c96826ae6e45b348ca1867d2f2793e",
+    "benchmarks/scraping/results/results-scraping-resources-all-arms-native-scoreboard.json": "f9cb93c567bdaab89a600ebc7586199e5b3eb5c733ce8a4ed30a6aa87977e4f8",
+    "benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-n5.json": "0e6d8e289f7980ab2b787b38cca279075f03bc500dc67e5a732ad7a91e2b591b",
+    "benchmarks/scraping/results/results-scraping-resources-all-arms-strict-scoreboard.json": "21d8b09353b76068d69bfec9aac7ef90ec28d0e8d16a7f0574ba90c9cb325fea",
+    "benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.json": "3ca3bafc7e5387627985f1fd1329652e5659aa8c4795f503d90bf171ccbfbe07",
+    "benchmarks/scraping/results/results-scraping-latency-seven-arm-native-n5.jsonl": "75340795bf464843bbb43e1344faca89fa1ade2a7a1984be3755587a40d5fa28"
   }
 }
