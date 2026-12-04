@@ -51,6 +51,15 @@ def test_native_toolchain_and_build_dependencies_are_pinned():
         assert pin in deps
 
 
+def test_linux_musl_builds_install_a_target_c_compiler():
+    step = step_named("Install musl toolchain")
+    assert "apt-get install -y musl-tools" in step["run"]
+    assert 'CC_${target_env}=musl-gcc' in step["run"]
+    assert 'CARGO_TARGET_${target_upper}_LINKER=musl-gcc' in step["run"]
+    names = [item.get("name") for item in workflow()["jobs"]["build-native"]["steps"]]
+    assert names.index("Install musl toolchain") < names.index("Verify Rust core")
+
+
 def test_rust_protocol_tests_and_static_checks_precede_native_build():
     steps = workflow()["jobs"]["build-native"]["steps"]
     check = step_named("Verify Rust core")["run"]
