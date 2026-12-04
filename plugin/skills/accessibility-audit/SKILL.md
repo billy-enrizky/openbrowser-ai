@@ -47,7 +47,7 @@ allowed-tools:
 
 Audit web pages for accessibility issues following WCAG 2.1 guidelines using Python code execution. Checks heading structure, form labels, image alt text, ARIA attributes, landmark regions, and keyboard navigation.
 
-This audit reads the rendered DOM and runs JavaScript, so it needs the browser workflow. OpenBrowser no-browser mode (`openbrowser-ai scrape <url> --no-browser`) starts no Chrome, Blink, or V8 process, but it cannot run JavaScript, take screenshots, or use browser cookies, so it cannot perform these checks.
+This audit reads the rendered DOM and runs JavaScript. It needs the browser workflow. OpenBrowser no-browser mode (`openbrowser-ai scrape <url> --no-browser`) starts no Chrome, Blink, or V8 process. It cannot run JavaScript, take screenshots, or use browser cookies, so it cannot perform these checks.
 
 The CLI examples below run with `openbrowser-ai -c`. The MCP route runs the same browser functions inside `execute_code`; place a complete task sequence in one `execute_code` call and reuse its `context_id` for later calls. The CLI daemon starts automatically and persists variables across calls. Run `openbrowser-ai warm` once before a multi-call CLI workflow to start the daemon and browser before the workflow begins. Most browser functions are async, use `await`. `list_downloads()`, `download_outcomes()`, and `download_failures()` are synchronous.
 
