@@ -1,0 +1,23 @@
+{
+  "backend_version": "0.1.63.dev15+ga324aab20",
+  "binding": {
+    "actual_app_digest": "e0db3bbedd861785dac7e734a1753617cf3b46fb0abe410cd8d7d21abca8be71",
+    "backend_entry_sha": "cbee447b610ffb33538bd137cd3c2090b27288381b4dab1c7a371d5c6b5d823a",
+    "dist_version": "0.1.63.dev15+ga324aab20",
+    "entry_sha256": "413ac70d04bbd509fb41c34e11e88e90def2a7488e587f8737eb10e6db3aa99e",
+    "expected_app_digest": "e0db3bbedd861785dac7e734a1753617cf3b46fb0abe410cd8d7d21abca8be71",
+    "native_manifest_sha": "19758290b2a4f472f4e3de06b2fe68bfff641a4246eb876a41d5317e6627aa93",
+    "native_source_digest": "c9e2ac4f66f70f9953d84ae2d2a9571ebae598f908955d5390a6f48e98803388",
+    "origin_matches_expected": false,
+    "reason": "byte_identical_package",
+    "target": "aarch64-apple-darwin",
+    "verified": true
+  },
+  "binding_before_after_equal": true,
+  "entry_version": "0.1.63.dev15+ga324aab20",
+  "package_version": "0.1.63.dev15+ga324aab20",
+  "reason": "verified",
+  "verified": true,
+  "wheel": "openbrowser_ai-0.1.63.dev15+ga324aab20-py3-none-macosx_11_0_arm64.whl",
+  "wheel_sha256": "51e9be380b9e4e39edf0d065f5f4b0e748f87c935c72cef1c20c1aef9aa183ad"
+}
