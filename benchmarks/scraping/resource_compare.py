@@ -236,7 +236,10 @@ class OpenBrowserWorkerArm:
     async def prepare(self, task_name: str) -> None:
         payload: dict = {"op": "prepare", "task": task_name}
         if self._native_backend:
-            payload["needs_browser"] = self.engine == "browser" or task_name in {"js_list", "asset_heavy"}
+            # The native worker decides whether a page needs the lightweight
+            # JavaScript DOM or the browser. Prelaunching Chrome for every
+            # JavaScript task would charge an unused browser tree to the arm.
+            payload["needs_browser"] = self.engine == "browser"
         await self._request(payload)
 
     async def _scrape(self, params: dict) -> dict:
