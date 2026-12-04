@@ -244,6 +244,7 @@ class OpenBrowserWorkerArm:
         result = response.get("result")
         if not isinstance(result, dict):
             raise RuntimeError("worker returned no scrape result")
+        self.last_engine = str(result.get("engine_used") or "")
         return result
 
     async def run_static(self, base: str):
