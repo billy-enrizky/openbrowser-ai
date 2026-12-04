@@ -1042,49 +1042,49 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "static_article": {
-              "firecrawl-local": 1.745,
-              "lightpanda": 159.585,
-              "openbrowser-full": 1.183,
-              "openbrowser-lightweight": 1.14,
-              "openbrowser-no-render": 1.101,
-              "playwright-cli": 201.492,
-              "playwright-mcp": 11.189
+              "firecrawl-local": 1.892,
+              "lightpanda": 214.883,
+              "openbrowser-full": 1.173,
+              "openbrowser-lightweight": 1.121,
+              "openbrowser-no-render": 1.204,
+              "playwright-cli": 224.356,
+              "playwright-mcp": 11.329
             },
             "pagination": {
-              "firecrawl-local": 6.319,
-              "lightpanda": 861.361,
-              "openbrowser-full": 4.619,
-              "openbrowser-lightweight": 3.868,
-              "openbrowser-no-render": 4.188,
-              "playwright-cli": 443.469,
-              "playwright-mcp": 228.124
+              "firecrawl-local": 6.11,
+              "lightpanda": 1255.607,
+              "openbrowser-full": 4.535,
+              "openbrowser-lightweight": 4.626,
+              "openbrowser-no-render": 4.133,
+              "playwright-cli": 423.791,
+              "playwright-mcp": 228.488
             },
             "table": {
-              "firecrawl-local": 3.962,
-              "lightpanda": 161.944,
-              "openbrowser-full": 1.567,
-              "openbrowser-lightweight": 1.556,
-              "openbrowser-no-render": 1.526,
-              "playwright-cli": 232.992,
-              "playwright-mcp": 19.874
+              "firecrawl-local": 4.088,
+              "lightpanda": 212.63,
+              "openbrowser-full": 1.704,
+              "openbrowser-lightweight": 1.664,
+              "openbrowser-no-render": 1.694,
+              "playwright-cli": 218.031,
+              "playwright-mcp": 20.03
             },
             "js_list": {
-              "firecrawl-local": 548.324,
-              "lightpanda": 162.079,
-              "openbrowser-full": 12.818,
-              "openbrowser-lightweight": 13.179,
-              "openbrowser-no-render": 13.236,
-              "playwright-cli": 223.824,
-              "playwright-mcp": 23.869
+              "firecrawl-local": 547.667,
+              "lightpanda": 246.298,
+              "openbrowser-full": 12.132,
+              "openbrowser-lightweight": 13.775,
+              "openbrowser-no-render": 14.128,
+              "playwright-cli": 225.541,
+              "playwright-mcp": 24.841
             },
             "asset_heavy": {
-              "firecrawl-local": 565.302,
-              "lightpanda": 173.116,
-              "openbrowser-full": 19.839,
-              "openbrowser-lightweight": 14.043,
-              "openbrowser-no-render": 14.297,
-              "playwright-cli": 235.237,
-              "playwright-mcp": 28.708
+              "firecrawl-local": 563.832,
+              "lightpanda": 229.601,
+              "openbrowser-full": 21.845,
+              "openbrowser-lightweight": 14.745,
+              "openbrowser-no-render": 15.314,
+              "playwright-cli": 248.748,
+              "playwright-mcp": 32.076
             }
           }
         },
@@ -1095,49 +1095,49 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "static_article": {
-              "firecrawl-local": 2.661,
-              "lightpanda": 177.049,
-              "openbrowser-full": 1.725,
-              "openbrowser-lightweight": 1.259,
-              "openbrowser-no-render": 1.528,
-              "playwright-cli": 213.593,
-              "playwright-mcp": 12.708
+              "firecrawl-local": 4.179,
+              "lightpanda": 307.774,
+              "openbrowser-full": 2.286,
+              "openbrowser-lightweight": 1.315,
+              "openbrowser-no-render": 1.985,
+              "playwright-cli": 237.66,
+              "playwright-mcp": 14.502
             },
             "pagination": {
-              "firecrawl-local": 11.732,
-              "lightpanda": 1033.889,
-              "openbrowser-full": 4.883,
-              "openbrowser-lightweight": 5.11,
-              "openbrowser-no-render": 6.733,
-              "playwright-cli": 451.524,
-              "playwright-mcp": 229.787
+              "firecrawl-local": 12.856,
+              "lightpanda": 1267.366,
+              "openbrowser-full": 4.57,
+              "openbrowser-lightweight": 5.887,
+              "openbrowser-no-render": 6.532,
+              "playwright-cli": 432.5,
+              "playwright-mcp": 229.74
             },
             "table": {
-              "firecrawl-local": 5.33,
-              "lightpanda": 171.212,
-              "openbrowser-full": 2.173,
-              "openbrowser-lightweight": 1.691,
-              "openbrowser-no-render": 2.387,
-              "playwright-cli": 235.473,
-              "playwright-mcp": 20.296
+              "firecrawl-local": 6.136,
+              "lightpanda": 249.714,
+              "openbrowser-full": 1.976,
+              "openbrowser-lightweight": 1.857,
+              "openbrowser-no-render": 2.345,
+              "playwright-cli": 247.027,
+              "playwright-mcp": 20.391
             },
             "js_list": {
-              "firecrawl-local": 549.825,
-              "lightpanda": 168.121,
-              "openbrowser-full": 14.239,
-              "openbrowser-lightweight": 14.545,
-              "openbrowser-no-render": 17.085,
-              "playwright-cli": 247.064,
-              "playwright-mcp": 24.735
+              "firecrawl-local": 552.308,
+              "lightpanda": 292.677,
+              "openbrowser-full": 16.396,
+              "openbrowser-lightweight": 22.91,
+              "openbrowser-no-render": 20.052,
+              "playwright-cli": 249.55,
+              "playwright-mcp": 27.469
             },
             "asset_heavy": {
-              "firecrawl-local": 573.915,
-              "lightpanda": 178.894,
-              "openbrowser-full": 22.515,
-              "openbrowser-lightweight": 18.398,
-              "openbrowser-no-render": 29.949,
-              "playwright-cli": 284.105,
-              "playwright-mcp": 30.409
+              "firecrawl-local": 569.042,
+              "lightpanda": 288.929,
+              "openbrowser-full": 23.73,
+              "openbrowser-lightweight": 23.332,
+              "openbrowser-no-render": 28.174,
+              "playwright-cli": 314.911,
+              "playwright-mcp": 55.601
             }
           }
         },
@@ -1148,49 +1148,49 @@ export const benchmarkData = {
           "kind": "mib",
           "rows": {
             "static_article": {
-              "firecrawl-local": 13.406,
-              "lightpanda": 212.531,
-              "openbrowser-full": 62.219,
-              "openbrowser-lightweight": 62.141,
-              "openbrowser-no-render": 62.25,
-              "playwright-cli": 777.391,
-              "playwright-mcp": 771.797
+              "firecrawl-local": 13.422,
+              "lightpanda": 210.703,
+              "openbrowser-full": 2.859,
+              "openbrowser-lightweight": 2.828,
+              "openbrowser-no-render": 2.812,
+              "playwright-cli": 776.766,
+              "playwright-mcp": 766.688
             },
             "pagination": {
-              "firecrawl-local": 13.5,
-              "lightpanda": 212.531,
-              "openbrowser-full": 62.422,
-              "openbrowser-lightweight": 62.359,
-              "openbrowser-no-render": 62.469,
-              "playwright-cli": 876.016,
-              "playwright-mcp": 878.266
+              "firecrawl-local": 13.516,
+              "lightpanda": 210.703,
+              "openbrowser-full": 3.203,
+              "openbrowser-lightweight": 3.219,
+              "openbrowser-no-render": 3.172,
+              "playwright-cli": 875.641,
+              "playwright-mcp": 872.531
             },
             "table": {
-              "firecrawl-local": 15.016,
-              "lightpanda": 212.531,
-              "openbrowser-full": 62.719,
-              "openbrowser-lightweight": 62.625,
-              "openbrowser-no-render": 62.734,
-              "playwright-cli": 936.422,
-              "playwright-mcp": 934.719
+              "firecrawl-local": 15.031,
+              "lightpanda": 210.703,
+              "openbrowser-full": 3.828,
+              "openbrowser-lightweight": 3.844,
+              "openbrowser-no-render": 3.812,
+              "playwright-cli": 938.016,
+              "playwright-mcp": 929.109
             },
             "js_list": {
-              "firecrawl-local": 1405.531,
-              "lightpanda": 212.531,
-              "openbrowser-full": 562.359,
-              "openbrowser-lightweight": 566.438,
-              "openbrowser-no-render": 565.688,
-              "playwright-cli": 965.234,
-              "playwright-mcp": 960.938
+              "firecrawl-local": 1402.781,
+              "lightpanda": 210.703,
+              "openbrowser-full": 5.766,
+              "openbrowser-lightweight": 5.906,
+              "openbrowser-no-render": 5.875,
+              "playwright-cli": 971.203,
+              "playwright-mcp": 953.75
             },
             "asset_heavy": {
-              "firecrawl-local": 2081.609,
-              "lightpanda": 212.531,
-              "openbrowser-full": 597.328,
-              "openbrowser-lightweight": 594.5,
-              "openbrowser-no-render": 593.609,
-              "playwright-cli": 977.531,
-              "playwright-mcp": 973.953
+              "firecrawl-local": 2078.203,
+              "lightpanda": 210.703,
+              "openbrowser-full": 5.891,
+              "openbrowser-lightweight": 6.031,
+              "openbrowser-no-render": 6.062,
+              "playwright-cli": 987.625,
+              "playwright-mcp": 972.141
             }
           }
         },
@@ -1201,49 +1201,49 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "static_article": {
-              "firecrawl-local": 0.756,
-              "lightpanda": 39.911,
-              "openbrowser-full": 0.813,
-              "openbrowser-lightweight": 0.896,
-              "openbrowser-no-render": 0.839,
-              "playwright-cli": 40.504,
-              "playwright-mcp": 28.898
+              "firecrawl-local": 0.807,
+              "lightpanda": 51.038,
+              "openbrowser-full": 0.277,
+              "openbrowser-lightweight": 0.263,
+              "openbrowser-no-render": 0.27,
+              "playwright-cli": 43.019,
+              "playwright-mcp": 30.488
             },
             "pagination": {
-              "firecrawl-local": 2.161,
-              "lightpanda": 143.969,
-              "openbrowser-full": 2.278,
-              "openbrowser-lightweight": 2.508,
-              "openbrowser-no-render": 2.239,
-              "playwright-cli": 254.088,
-              "playwright-mcp": 236.05
+              "firecrawl-local": 2.211,
+              "lightpanda": 197.489,
+              "openbrowser-full": 0.967,
+              "openbrowser-lightweight": 0.904,
+              "openbrowser-no-render": 0.901,
+              "playwright-cli": 265.561,
+              "playwright-mcp": 247.97
             },
             "table": {
-              "firecrawl-local": 2.193,
-              "lightpanda": 40.955,
-              "openbrowser-full": 0.901,
-              "openbrowser-lightweight": 0.944,
-              "openbrowser-no-render": 0.893,
-              "playwright-cli": 52.215,
-              "playwright-mcp": 39.124
+              "firecrawl-local": 2.203,
+              "lightpanda": 50.379,
+              "openbrowser-full": 0.583,
+              "openbrowser-lightweight": 0.514,
+              "openbrowser-no-render": 0.518,
+              "playwright-cli": 55.899,
+              "playwright-mcp": 40.133
             },
             "js_list": {
-              "firecrawl-local": 120.055,
-              "lightpanda": 43.125,
-              "openbrowser-full": 25.487,
-              "openbrowser-lightweight": 26.375,
-              "openbrowser-no-render": 26.489,
-              "playwright-cli": 59.107,
-              "playwright-mcp": 46.151
+              "firecrawl-local": 119.639,
+              "lightpanda": 53.316,
+              "openbrowser-full": 2.04,
+              "openbrowser-lightweight": 2.051,
+              "openbrowser-no-render": 2.041,
+              "playwright-cli": 63.061,
+              "playwright-mcp": 47.745
             },
             "asset_heavy": {
-              "firecrawl-local": 151.751,
-              "lightpanda": 39.916,
-              "openbrowser-full": 60.137,
-              "openbrowser-lightweight": 28.659,
-              "openbrowser-no-render": 28.681,
-              "playwright-cli": 79.484,
-              "playwright-mcp": 79.289
+              "firecrawl-local": 156.354,
+              "lightpanda": 59.458,
+              "openbrowser-full": 1.399,
+              "openbrowser-lightweight": 1.362,
+              "openbrowser-no-render": 1.407,
+              "playwright-cli": 98.003,
+              "playwright-mcp": 81.018
             }
           }
         }
