@@ -1,21 +1,33 @@
 {
   "schema": "openbrowser-publication-provenance-v1",
+  "cohort": "2026-12-03-current-frameworks-final2",
   "lane": "interactive-warm-resources",
-  "product_source_commit": "6102a7c83",
+  "product_source_commit": "6a31377fb8cf0082c64e23f816bd0be3c3049606",
   "harness_freeze_commit": "c8be2a777591adef1220b0e23ff40e293b0d631f",
   "wheel": {
-    "filename": "openbrowser_ai-0.1.61-py3-none-macosx_11_0_arm64.whl",
-    "sha256": "f8adbbb2ad34d3228ef67e04f1d9e899acf9531e282d9150f73b6aa59f6f1345",
+    "filename": "openbrowser_ai-0.1.62-py3-none-macosx_11_0_arm64.whl",
+    "sha256": "78009b38609c5426d58c2652ee8aa2ef7da8810f473d92bd89aeced4d70b3aa4",
     "entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
-    "app_payload_sha256": "cff8af5dcfc87ec70622ef8ecb9c88948322692fd2a4c1c4cd04d0a40615c541"
+    "app_payload_sha256": "c1dc53c8b9f00d42095d44547d2ec26a099a846f0e17fca27b23f15100acd21b"
   },
   "pins": {
     "n5": "4406be4c28726da24f3d8b4ce3d89dc28bc6bd1e21e88997ddc08b2fc2a60b50",
     "m3": "78e175956ceee961448b3736117e6f0b067580c412adc13f6a08e64b0efd9358"
   },
+  "packages": {
+    "openbrowser-ai": "0.1.62",
+    "agent-browser": "0.45.0",
+    "browser-use": "1.0.9",
+    "chrome-devtools-mcp": "1.15.0",
+    "playwright-cli": "0.1.25",
+    "playwright-mcp": "0.0.86",
+    "firecrawl-local": "0.1.1",
+    "lightpanda": "1.0.6",
+    "chrome-for-testing": "159.0.8154.6 (revision 1255)"
+  },
   "artifact": {
     "path": "benchmarks/interactive/results/results-warm-resources-seven-arm-n5.jsonl",
-    "sha256": "46a457cfa9f0a7af2aa286f354788745a7d8902f96a7c06b2ae6d6244ec090be"
+    "sha256": "460c0650f4aaabb3618f3f8e685c239961e934a6f9304f4f1c1f8f172be62536"
   },
   "protocol": {
     "collected_samples": 6,
@@ -23,6 +35,6 @@
     "discard_first": true
   },
   "release_venv_entry_sha256": "e8795ea5825e017e72199fd8cba5ae53ee1901d4a3c3eb2dd6af15b9666a57a2",
-  "freeze_equivalence": "benchmarks/interactive/results/results-freeze-equivalence-n5.json",
+  "summary_path": "benchmarks/interactive/results/results-warm-resources-seven-arm-n5.summary.json",
   "board": "benchmarks/interactive/results/results-seven-arm-n5.scoreboard.md"
 }

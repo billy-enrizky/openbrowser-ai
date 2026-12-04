@@ -7,6 +7,8 @@ pub mod canonical;
 pub mod helper_bridge;
 pub mod interp;
 pub mod ir;
+pub mod lightweight_js;
 pub mod mcp_server;
 pub mod program;
+pub mod scrape_worker;
 pub mod service;

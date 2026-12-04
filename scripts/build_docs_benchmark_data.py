@@ -1,4 +1,4 @@
-"""Build the interactive docs benchmark dataset from the pinned result summaries."""
+"""Build the interactive docs benchmark dataset from the scored raw samples."""
 
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ SCRAPING_RESULTS = ROOT / "benchmarks" / "scraping" / "results"
 OUTPUT = ROOT / "docs" / "snippets" / "benchmark-data.jsx"
 MIB = 1024 * 1024
 
-COLD_LATENCY = RESULTS / "results-cold-seven-arm-n5.summary.json"
-WARM_LATENCY = RESULTS / "results-warm-seven-arm-n5.summary.json"
-COLD_RESOURCES = RESULTS / "results-cold-resources-seven-arm-n5.summary.json"
-WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-n5.summary.json"
-SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-n5.json"
-SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-n5-v4.json"
+COLD_LATENCY = RESULTS / "results-cold-seven-arm-n5.jsonl"
+WARM_LATENCY = RESULTS / "results-warm-seven-arm-n5.jsonl"
+COLD_RESOURCES = RESULTS / "results-cold-resources-seven-arm-n5.jsonl"
+WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-n5.jsonl"
+SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-native-n5.json"
+SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-native-n5.json"
 FIRECRAWL = SCRAPING_RESULTS / "results-firecrawl-final6-n10-interleaved.json"
 LIGHTPANDA = SCRAPING_RESULTS / "results-lightpanda-final6-n10-interleaved.json"
 BATCH = SCRAPING_RESULTS / "results-batch-firecrawl-final-n10.json"
@@ -48,8 +48,40 @@ SCRAPING_TASKS = (
 
 
 def _rows(path: Path) -> list[dict]:
+    if path.suffix == ".jsonl":
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     payload = json.loads(path.read_text(encoding="utf-8"))
     return payload["rows"] if isinstance(payload, dict) else payload
+
+
+def _nearest_rank(values: list[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, min(len(ordered) - 1, round(fraction * (len(ordered) - 1))))]
+
+
+def _scored_latency(path: Path) -> dict[tuple[str, str], tuple[float | None, float | None]]:
+    grouped: dict[tuple[str, str], list[float]] = {}
+    for row in _rows(path):
+        if row.get("sample", 0) < 1 or row.get("ok") is not True:
+            continue
+        if row.get("adapter_ok") is not True or row.get("oracle_ok") is not True:
+            continue
+        grouped.setdefault((row["task"], row["arm"]), []).append(float(row["latency_ms"]))
+    return {key: (statistics.median(values), _nearest_rank(values, 0.95)) for key, values in grouped.items()}
+
+
+def _scored_resource_median(path: Path, getter) -> dict[tuple[str, str], float | None]:
+    grouped: dict[tuple[str, str], list[float]] = {}
+    for row in _rows(path):
+        if row.get("sample", 0) < 1 or row.get("ok") is not True or row.get("resource_ok") is False:
+            continue
+        value = getter(row)
+        if value is None:
+            continue
+        grouped.setdefault((row["task"], row["arm"]), []).append(float(value))
+    return {key: statistics.median(values) for key, values in grouped.items()}
 
 
 def _interactive_arms() -> list[dict]:
@@ -73,33 +105,24 @@ def _metric(rows: dict[tuple[str, str], float | None], tasks, arms, *, kind: str
 
 
 def build_dataset() -> dict:
-    cold_latency_rows = _rows(COLD_LATENCY)
-    warm_latency_rows = _rows(WARM_LATENCY)
-    cold_latency = {(row["task"], row["arm"]): row.get("p50_ms") for row in cold_latency_rows}
-    cold_p95 = {(row["task"], row["arm"]): row.get("p95_ms") for row in cold_latency_rows}
-    warm_latency = {(row["task"], row["arm"]): row.get("warm_p50_ms") for row in warm_latency_rows}
-    warm_p95 = {(row["task"], row["arm"]): row.get("warm_p95_ms") for row in warm_latency_rows}
-    cold_rows = {(row["task"], row["arm"]): row for row in _rows(COLD_RESOURCES)}
-    warm_rows = {(row["task"], row["arm"]): row for row in _rows(WARM_RESOURCES)}
-
-    def resource(rows, field):
-        return {
-            key: (
-                row.get("metrics", {}).get(field, {}).get("median") / MIB
-                if row.get("metrics", {}).get(field, {}).get("median")
-                else None
-            )
-            for key, row in rows.items()
-        }
-
-    cold_cpu = {
-        key: row.get("metrics", {}).get("observed_child_cpu_seconds", {}).get("median")
-        for key, row in cold_rows.items()
-    }
-    warm_cpu = {
-        key: row.get("metrics", {}).get("warm_task_tree_cpu_delta_seconds", {}).get("median")
-        for key, row in warm_rows.items()
-    }
+    cold_scored = _scored_latency(COLD_LATENCY)
+    warm_scored = _scored_latency(WARM_LATENCY)
+    cold_latency = {key: value[0] for key, value in cold_scored.items()}
+    cold_p95 = {key: value[1] for key, value in cold_scored.items()}
+    warm_latency = {key: value[0] for key, value in warm_scored.items()}
+    warm_p95 = {key: value[1] for key, value in warm_scored.items()}
+    cold_memory = _scored_resource_median(
+        COLD_RESOURCES, lambda row: row.get("resources", {}).get("peak_child_tree_rss_bytes")
+    )
+    cold_footprint = _scored_resource_median(
+        COLD_RESOURCES, lambda row: row.get("resources", {}).get("peak_child_footprint_bytes")
+    )
+    cold_cpu = _scored_resource_median(
+        COLD_RESOURCES, lambda row: row.get("resources", {}).get("observed_child_cpu_seconds")
+    )
+    warm_memory = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_tree_rss_bytes"))
+    warm_footprint = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_child_footprint_bytes"))
+    warm_cpu = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_task_tree_cpu_delta_seconds"))
 
     interactive_arms = _interactive_arms()
     warm_tasks = WARM_TASKS
@@ -157,19 +180,19 @@ def build_dataset() -> dict:
         ("policy", "full"): 44.6,
         ("policy", "lightweight"): 44.6,
         ("policy", "no-render"): 31.3,
-        ("policy", "text-only"): 31.6,
+        ("policy", "no-render-no-assets"): 31.6,
     }
     policy_requests = {
         ("policy", "full"): 25,
         ("policy", "lightweight"): 4,
         ("policy", "no-render"): 2,
-        ("policy", "text-only"): 2,
+        ("policy", "no-render-no-assets"): 2,
     }
     policy_bytes = {
         ("policy", "full"): 2908,
         ("policy", "lightweight"): 1336,
         ("policy", "no-render"): 1174,
-        ("policy", "text-only"): 1174,
+        ("policy", "no-render-no-assets"): 1174,
     }
 
     lanes = [
@@ -197,7 +220,7 @@ def build_dataset() -> dict:
                     "label": "Memory",
                     "unit": "MiB",
                     **_metric(
-                        resource(cold_rows, "peak_child_tree_rss_bytes"),
+                        {key: value / MIB for key, value in cold_memory.items() if value is not None},
                         INTERACTIVE_TASKS,
                         interactive_arms,
                         kind="mib",
@@ -208,7 +231,7 @@ def build_dataset() -> dict:
                     "label": "Footprint",
                     "unit": "MiB",
                     **_metric(
-                        resource(cold_rows, "peak_child_footprint_bytes"),
+                        {key: value / MIB for key, value in cold_footprint.items() if value is not None},
                         INTERACTIVE_TASKS,
                         interactive_arms,
                         kind="mib",
@@ -246,7 +269,10 @@ def build_dataset() -> dict:
                     "label": "Memory",
                     "unit": "MiB",
                     **_metric(
-                        resource(warm_rows, "warm_peak_tree_rss_bytes"), warm_tasks, interactive_arms, kind="mib"
+                        {key: value / MIB for key, value in warm_memory.items() if value is not None},
+                        warm_tasks,
+                        interactive_arms,
+                        kind="mib",
                     ),
                 },
                 {
@@ -254,7 +280,10 @@ def build_dataset() -> dict:
                     "label": "Footprint",
                     "unit": "MiB",
                     **_metric(
-                        resource(warm_rows, "warm_peak_child_footprint_bytes"), warm_tasks, interactive_arms, kind="mib"
+                        {key: value / MIB for key, value in warm_footprint.items() if value is not None},
+                        warm_tasks,
+                        interactive_arms,
+                        kind="mib",
                     ),
                 },
                 {
@@ -270,7 +299,7 @@ def build_dataset() -> dict:
             "label": "Firecrawl sequential",
             "subject": "Interfaces",
             "note": (
-                "N=10 per arm and task, one warmup, interleaved. "
+                "N 10 per arm and task, one warmup, interleaved. "
                 "Firecrawl returns markdown pages; OpenBrowser returns structured rows."
             ),
             "tasks": [
@@ -328,15 +357,18 @@ def build_dataset() -> dict:
         },
         {
             "id": "render-policy",
-            "label": "Render asset policy",
+            "label": "Render asset policy illustration",
             "subject": "Render modes",
-            "note": "One local policy run with two stylesheets, one web font, 20 images, and 20 JavaScript headlines.",
+            "note": (
+                "Legacy illustrative values with no retained samples, build receipt, or host-load record. "
+                "Do not use as a measurement claim."
+            ),
             "tasks": [{"id": "policy", "label": "Render asset policy", "badge": "Browser / Policy"}],
             "arms": [
                 {"id": "full", "label": "Full", "color": "#0f6270"},
                 {"id": "lightweight", "label": "Lightweight", "color": "#6db3ab"},
                 {"id": "no-render", "label": "No-render", "color": "#2f7f8a"},
-                {"id": "text-only", "label": "Text-only", "color": "#8871b4"},
+                {"id": "no-render-no-assets", "label": "CSS-plus-image control", "color": "#8871b4"},
             ],
             "metrics": [
                 {
@@ -346,7 +378,7 @@ def build_dataset() -> dict:
                     **_metric(
                         policy_requests,
                         (("policy", "Render asset policy"),),
-                        [{"id": "full"}, {"id": "lightweight"}, {"id": "no-render"}, {"id": "text-only"}],
+                        [{"id": "full"}, {"id": "lightweight"}, {"id": "no-render"}, {"id": "no-render-no-assets"}],
                         kind="count",
                     ),
                 },
@@ -357,18 +389,18 @@ def build_dataset() -> dict:
                     **_metric(
                         policy_bytes,
                         (("policy", "Render asset policy"),),
-                        [{"id": "full"}, {"id": "lightweight"}, {"id": "no-render"}, {"id": "text-only"}],
+                        [{"id": "full"}, {"id": "lightweight"}, {"id": "no-render"}, {"id": "no-render-no-assets"}],
                         kind="count",
                     ),
                 },
                 {
                     "id": "latency",
-                    "label": "Task time",
+                    "label": "Scrape call time",
                     "unit": "ms",
                     **_metric(
                         policy_values,
                         (("policy", "Render asset policy"),),
-                        [{"id": "full"}, {"id": "lightweight"}, {"id": "no-render"}, {"id": "text-only"}],
+                        [{"id": "full"}, {"id": "lightweight"}, {"id": "no-render"}, {"id": "no-render-no-assets"}],
                         kind="ms",
                     ),
                 },
@@ -378,7 +410,10 @@ def build_dataset() -> dict:
             "id": "lightpanda",
             "label": "Lightpanda no-render",
             "subject": "Interfaces",
-            "note": "N=10 per arm and task, one warmup, interleaved. Lightpanda starts one process per sample.",
+            "note": (
+                "N 10 per arm and task, one warmup, interleaved. Lightpanda starts a fresh process per fetch; "
+                "pagination includes five process startups."
+            ),
             "tasks": [
                 {
                     "id": task,
@@ -418,7 +453,7 @@ def build_dataset() -> dict:
                 for task, label in SCRAPING_TASKS
             ],
             "arms": scraping_arms,
-            "note": "Lightpanda memory is primary-process RSS and its CPU is the live-tree fallback.",
+            "note": "Lightpanda memory is cumulative child maximum RSS and its CPU is the live-tree fallback.",
             "metrics": [
                 {
                     "id": "latency",
@@ -447,7 +482,7 @@ def build_dataset() -> dict:
             ],
         },
     ]
-    return {"lastUpdated": "December 1, 2026", "lanes": lanes}
+    return {"lastUpdated": "December 3, 2026", "lanes": lanes}
 
 
 def render(data: dict) -> str:

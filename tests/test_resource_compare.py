@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from benchmarks.scraping.resource_compare import ResourceSampler, _group
+from benchmarks.scraping.resource_compare import OpenBrowserWorkerArm, ResourceSampler, _group
 
 
 def test_resource_sampler_reports_peak_rss_and_cpu():
@@ -118,3 +118,41 @@ def test_cpu_map_skips_children_that_exit_during_the_read():
     alive = SimpleNamespace(pid=1, cpu_times=lambda: SimpleNamespace(user=0.5, system=0.25))
     exited = SimpleNamespace(pid=2, cpu_times=gone)
     assert sampler._cpu_map([alive, exited]) == {1: 0.75}
+
+
+def test_native_worker_args_keep_one_shell_process_tree():
+    args = OpenBrowserWorkerArm.NATIVE_BROWSER_ARGS
+    assert "--single-process" in args
+    assert "--no-zygote" in args
+    assert "--use-mock-keychain" in args
+    assert "--max-connections-per-host=1" in args
+
+
+async def test_native_prepare_lets_auto_lane_choose_the_lightweight_dom():
+    arm = OpenBrowserWorkerArm("openbrowser-full", "full", native_binary="native")
+    seen = []
+
+    async def fake_request(payload):
+        seen.append(payload)
+        return {"ok": True}
+
+    arm._request = fake_request  # type: ignore[method-assign]
+    await arm.prepare("static_article")
+    await arm.prepare("js_list")
+    assert seen == [
+        {"op": "prepare", "task": "static_article", "needs_browser": False},
+        {"op": "prepare", "task": "js_list", "needs_browser": False},
+    ]
+
+
+async def test_native_prepare_keeps_explicit_browser_engine_warm():
+    arm = OpenBrowserWorkerArm("openbrowser-full", "full", engine="browser", native_binary="native")
+    seen = []
+
+    async def fake_request(payload):
+        seen.append(payload)
+        return {"ok": True}
+
+    arm._request = fake_request  # type: ignore[method-assign]
+    await arm.prepare("js_list")
+    assert seen == [{"op": "prepare", "task": "js_list", "needs_browser": True}]

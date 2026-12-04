@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1198,6 +1199,85 @@ impl Browser {
             message: error,
         })?;
         Ok(PyValue::Str(Rc::from("navigated")))
+    }
+
+    /// Navigate and wait for the requested document readiness phase.
+    ///
+    /// The Python scrape helper defaults to `domcontentloaded`; waiting for the
+    /// full load event makes a scrape pay for unrelated image and font work.
+    /// `wait_for` remains the authoritative readiness gate for client-rendered
+    /// content, so the native scrape worker can use this method without
+    /// changing the task contract.
+    pub async fn helper_navigate_wait_until(
+        &self,
+        url: &str,
+        wait_until: &str,
+    ) -> Result<PyValue, PyException> {
+        match wait_until {
+            "load" => self.helper_navigate(url).await,
+            "commit" => {
+                let result = self
+                    .cdp
+                    .send("Page.navigate", json!({"url": url}), Some(&self.session))
+                    .await
+                    .map_err(|error| PyException {
+                        class: "RuntimeError",
+                        message: error,
+                    })?;
+                if let Some(error) = result.get("errorText").and_then(|item| item.as_str()) {
+                    return Err(PyException {
+                        class: "RuntimeError",
+                        message: format!("navigation error: {error}"),
+                    });
+                }
+                Ok(PyValue::Str(Rc::from("navigated")))
+            }
+            "networkidle" => {
+                self.helper_navigate(url).await?;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok(PyValue::Str(Rc::from("navigated")))
+            }
+            _ => {
+                let result = self
+                    .cdp
+                    .send("Page.navigate", json!({"url": url}), Some(&self.session))
+                    .await
+                    .map_err(|error| PyException {
+                        class: "RuntimeError",
+                        message: error,
+                    })?;
+                if let Some(error) = result.get("errorText").and_then(|item| item.as_str()) {
+                    return Err(PyException {
+                        class: "RuntimeError",
+                        message: format!("navigation error: {error}"),
+                    });
+                }
+                let deadline = Instant::now() + DEFAULT_WAIT;
+                loop {
+                    if Instant::now() >= deadline {
+                        return Err(PyException {
+                            class: "TimeoutError",
+                            message: format!("navigation timeout: {url}"),
+                        });
+                    }
+                    let ready = self
+                        .cdp
+                        .evaluate(
+                            &self.session,
+                            "document.readyState !== 'loading' && location.href.length > 0",
+                        )
+                        .await
+                        .unwrap_or(Value::Bool(false));
+                    if ready.as_bool() == Some(true) {
+                        return Ok(PyValue::Str(Rc::from("navigated")));
+                    }
+                    tokio::time::sleep(
+                        POLL.min(deadline.saturating_duration_since(Instant::now())),
+                    )
+                    .await;
+                }
+            }
+        }
     }
 
     pub async fn helper_evaluate(&self, expression: &str) -> Result<PyValue, PyException> {
@@ -2540,8 +2620,22 @@ fn executable_sha256(path: &str, config_dir: &str) -> String {
             }
         }
     }
-    let sha = match std::fs::read(path) {
-        Ok(bytes) => hex::encode(Sha256::digest(&bytes)),
+    let sha = match std::fs::File::open(path) {
+        Ok(mut file) => {
+            let mut hasher = Sha256::new();
+            let mut buffer = [0u8; 1024 * 1024];
+            loop {
+                match file.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => hasher.update(&buffer[..count]),
+                    Err(_) => {
+                        hasher = Sha256::new();
+                        break;
+                    }
+                }
+            }
+            hex::encode(hasher.finalize())
+        }
         Err(_) => String::new(),
     };
     let _ = std::fs::create_dir_all(config_dir);
