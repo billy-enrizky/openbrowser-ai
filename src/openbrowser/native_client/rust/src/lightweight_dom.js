@@ -1,0 +1,706 @@
+(function () {
+  'use strict';
+
+  var BLOCK_TAGS = {
+    address: 1, article: 1, aside: 1, blockquote: 1, br: 1, dd: 1, div: 1,
+    dl: 1, dt: 1, fieldset: 1, figcaption: 1, figure: 1, footer: 1, form: 1,
+    h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, header: 1, hr: 1, li: 1,
+    main: 1, nav: 1, ol: 1, p: 1, pre: 1, section: 1, table: 1, tbody: 1,
+    td: 1, tfoot: 1, th: 1, thead: 1, tr: 1, ul: 1
+  };
+  var VOID_TAGS = {
+    area: 1, base: 1, br: 1, col: 1, embed: 1, hr: 1, img: 1, input: 1,
+    link: 1, meta: 1, param: 1, source: 1, track: 1, wbr: 1
+  };
+  var JS_TYPES = {
+    '': 1,
+    'text/javascript': 1,
+    'application/javascript': 1,
+    'application/ecmascript': 1,
+    'text/ecmascript': 1
+  };
+
+  var documentNode = null;
+  var documentElement = null;
+  var headElement = null;
+  var bodyElement = null;
+  var locationValue = null;
+  var timerQueue = [];
+  var timerId = 0;
+  var scriptCount = 0;
+  var nodeCount = 0;
+  var MAX_TIMERS = 1024;
+  var MAX_SCRIPTS = 256;
+
+  function isText(node) {
+    return node && node.nodeType === 3;
+  }
+
+  function htmlEscape(value) {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function attrEscape(value) {
+    return htmlEscape(value).replace(/"/g, '&quot;');
+  }
+
+  function TextNode(data, parent) {
+    this.nodeType = 3;
+    this.nodeName = '#text';
+    this.tagName = '#text';
+    this.data = String(data);
+    this.parentNode = parent || null;
+    this.childNodes = [];
+  }
+
+  function Element(tag, attrs, parent) {
+    this.nodeType = 1;
+    this._tag = String(tag || 'div').toLowerCase();
+    this.tagName = this._tag.toUpperCase();
+    this.nodeName = this.tagName;
+    this.attributes = {};
+    this.childNodes = [];
+    this.parentNode = parent || null;
+    this.__order = ++nodeCount;
+    if (attrs) {
+      for (var key in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, key)) {
+          this.attributes[String(key).toLowerCase()] = String(attrs[key]);
+        }
+      }
+    }
+  }
+
+  Object.defineProperty(Element.prototype, 'id', {
+    get: function () { return this.getAttribute('id') || ''; },
+    set: function (value) { this.setAttribute('id', value); }
+  });
+  Object.defineProperty(Element.prototype, 'className', {
+    get: function () { return this.getAttribute('class') || ''; },
+    set: function (value) { this.setAttribute('class', value); }
+  });
+  Object.defineProperty(Element.prototype, 'children', {
+    get: function () {
+      var out = [];
+      for (var i = 0; i < this.childNodes.length; i++) {
+        if (this.childNodes[i].nodeType === 1) out.push(this.childNodes[i]);
+      }
+      return out;
+    }
+  });
+  Object.defineProperty(Element.prototype, 'firstChild', {
+    get: function () { return this.childNodes.length ? this.childNodes[0] : null; }
+  });
+  Object.defineProperty(Element.prototype, 'lastChild', {
+    get: function () { return this.childNodes.length ? this.childNodes[this.childNodes.length - 1] : null; }
+  });
+  Object.defineProperty(Element.prototype, 'parentElement', {
+    get: function () { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
+  });
+  Object.defineProperty(Element.prototype, 'textContent', {
+    get: function () { return textContentOf(this); },
+    set: function (value) {
+      this.childNodes = [];
+      if (value !== null && value !== undefined && String(value) !== '') {
+        var child = new TextNode(value, this);
+        this.childNodes.push(child);
+      }
+    }
+  });
+  Object.defineProperty(Element.prototype, 'innerText', {
+    get: function () { return renderText(this); },
+    set: function (value) {
+      this.childNodes = [];
+      if (value !== null && value !== undefined && String(value) !== '') {
+        var child = new TextNode(value, this);
+        this.childNodes.push(child);
+      }
+    }
+  });
+  Object.defineProperty(Element.prototype, 'innerHTML', {
+    get: function () { return innerHTMLOf(this); },
+    set: function (value) { replaceInnerHTML(this, value); }
+  });
+  Object.defineProperty(Element.prototype, 'outerHTML', {
+    get: function () { return serializeNode(this); }
+  });
+  Object.defineProperty(Element.prototype, 'classList', {
+    get: function () { return classListFor(this); }
+  });
+  Object.defineProperty(Element.prototype, 'dataset', {
+    get: function () { return datasetFor(this); }
+  });
+
+  Element.prototype.getAttribute = function (name) {
+    var key = String(name).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(this.attributes, key) ? this.attributes[key] : null;
+  };
+  Element.prototype.setAttribute = function (name, value) {
+    this.attributes[String(name).toLowerCase()] = String(value);
+  };
+  Element.prototype.hasAttribute = function (name) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, String(name).toLowerCase());
+  };
+  Element.prototype.removeAttribute = function (name) {
+    delete this.attributes[String(name).toLowerCase()];
+  };
+  Element.prototype.appendChild = function (child) {
+    if (child && child.parentNode) child.parentNode.removeChild(child);
+    this.childNodes.push(child);
+    child.parentNode = this;
+    return child;
+  };
+  Element.prototype.insertBefore = function (child, reference) {
+    var index = this.childNodes.indexOf(reference);
+    if (index < 0) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    this.childNodes.splice(index, 0, child);
+    child.parentNode = this;
+    return child;
+  };
+  Element.prototype.removeChild = function (child) {
+    var index = this.childNodes.indexOf(child);
+    if (index >= 0) this.childNodes.splice(index, 1);
+    if (child) child.parentNode = null;
+    return child;
+  };
+  Element.prototype.replaceChild = function (child, old) {
+    var index = this.childNodes.indexOf(old);
+    if (index < 0) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    this.childNodes[index] = child;
+    child.parentNode = this;
+    old.parentNode = null;
+    return old;
+  };
+  Element.prototype.remove = function () {
+    if (this.parentNode) this.parentNode.removeChild(this);
+  };
+  Element.prototype.matches = function (selector) {
+    return matchesCompound(this, selector);
+  };
+  Element.prototype.querySelector = function (selector) {
+    var matches = queryAll(this, selector);
+    return matches.length ? matches[0] : null;
+  };
+  Element.prototype.querySelectorAll = function (selector) {
+    return queryAll(this, selector);
+  };
+  Element.prototype.getElementsByTagName = function (tag) {
+    var wanted = String(tag).toLowerCase();
+    var all = descendants(this);
+    if (wanted === '*') return all.filter(function (node) { return node.nodeType === 1; });
+    return all.filter(function (node) { return node.nodeType === 1 && node._tag === wanted; });
+  };
+  Element.prototype.getElementsByClassName = function (name) {
+    var wanted = String(name);
+    return descendants(this).filter(function (node) {
+      if (node.nodeType !== 1) return false;
+      var classes = (node.getAttribute('class') || '').split(/\s+/);
+      return classes.indexOf(wanted) >= 0;
+    });
+  };
+
+  function textContentOf(node) {
+    if (node.nodeType === 3) return node.data;
+    var out = '';
+    if (node.childNodes) {
+      for (var i = 0; i < node.childNodes.length; i++) out += textContentOf(node.childNodes[i]);
+    }
+    return out;
+  }
+
+  function renderText(node) {
+    if (node.nodeType === 3) return node.data;
+    var out = '';
+    if (node.nodeType === 1 && BLOCK_TAGS[node._tag] && out.length && out.charAt(out.length - 1) !== '\n') {
+      out += '\n';
+    }
+    if (node.childNodes) {
+      for (var i = 0; i < node.childNodes.length; i++) {
+        var child = node.childNodes[i];
+        var before = out.length;
+        out += renderText(child);
+        if (child.nodeType === 1 && BLOCK_TAGS[child._tag] && out.length > before && out.charAt(out.length - 1) !== '\n') {
+          out += '\n';
+        }
+      }
+    }
+    if (node.nodeType === 1 && BLOCK_TAGS[node._tag] && out.length && out.charAt(out.length - 1) !== '\n') {
+      out += '\n';
+    }
+    return out;
+  }
+
+  function innerHTMLOf(node) {
+    var out = '';
+    for (var i = 0; i < node.childNodes.length; i++) out += serializeNode(node.childNodes[i]);
+    return out;
+  }
+
+  function serializeNode(node) {
+    if (node.nodeType === 3) return htmlEscape(node.data);
+    var out = '<' + node._tag;
+    var keys = Object.keys(node.attributes).sort();
+    for (var i = 0; i < keys.length; i++) {
+      out += ' ' + keys[i] + '="' + attrEscape(node.attributes[keys[i]]) + '"';
+    }
+    out += '>';
+    if (VOID_TAGS[node._tag]) return out;
+    for (var j = 0; j < node.childNodes.length; j++) out += serializeNode(node.childNodes[j]);
+    return out + '</' + node._tag + '>';
+  }
+
+  function replaceInnerHTML(node, value) {
+    var fragment = String(value === null || value === undefined ? '' : value);
+    var raw = globalThis.__ob_parse_fragment(fragment);
+    var parsed = JSON.parse(raw);
+    if (parsed && parsed.__error) throw new Error(parsed.__error);
+    var children = Array.isArray(parsed) ? parsed : [];
+    node.childNodes = [];
+    for (var i = 0; i < children.length; i++) {
+      var child = buildNode(children[i], node);
+      node.childNodes.push(child);
+    }
+  }
+
+  function classListFor(element) {
+    function values() {
+      var raw = element.getAttribute('class') || '';
+      return raw.split(/\s+/).filter(function (item) { return item.length > 0; });
+    }
+    function write(items) {
+      element.setAttribute('class', items.join(' '));
+    }
+    return {
+      add: function (name) {
+        var items = values();
+        if (items.indexOf(name) < 0) items.push(name);
+        write(items);
+      },
+      remove: function (name) {
+        write(values().filter(function (item) { return item !== name; }));
+      },
+      contains: function (name) { return values().indexOf(name) >= 0; },
+      toggle: function (name, force) {
+        var present = values().indexOf(name) >= 0;
+        var wanted = force === undefined ? !present : Boolean(force);
+        if (wanted && !present) this.add(name);
+        if (!wanted && present) this.remove(name);
+        return wanted;
+      },
+      toString: function () { return values().join(' '); }
+    };
+  }
+
+  function datasetFor(element) {
+    return new Proxy({}, {
+      get: function (_target, key) {
+        if (typeof key !== 'string') return undefined;
+        var name = 'data-' + key.replace(/[A-Z]/g, function (letter) { return '-' + letter.toLowerCase(); });
+        var value = element.getAttribute(name);
+        return value === null ? undefined : value;
+      },
+      set: function (_target, key, value) {
+        if (typeof key !== 'string') return false;
+        var name = 'data-' + key.replace(/[A-Z]/g, function (letter) { return '-' + letter.toLowerCase(); });
+        element.setAttribute(name, String(value));
+        return true;
+      },
+      has: function (_target, key) { return typeof key === 'string' && element.hasAttribute('data-' + key); },
+      deleteProperty: function (_target, key) {
+        if (typeof key === 'string') element.removeAttribute('data-' + key);
+        return true;
+      }
+    });
+  }
+
+  function buildNode(value, parent) {
+    if (!value || typeof value !== 'object') return new TextNode('', parent);
+    if (value.tag === '#text') return new TextNode(value.text || '', parent);
+    var element = new Element(value.tag || 'div', value.attrs || {}, parent);
+    var children = value.children || [];
+    for (var i = 0; i < children.length; i++) {
+      element.childNodes.push(buildNode(children[i], element));
+    }
+    return element;
+  }
+
+  function descendants(root) {
+    var out = [];
+    function visit(node) {
+      if (node.childNodes) {
+        for (var i = 0; i < node.childNodes.length; i++) {
+          var child = node.childNodes[i];
+          out.push(child);
+          visit(child);
+        }
+      }
+    }
+    visit(root);
+    return out;
+  }
+
+  function matchesCompound(element, part) {
+    if (!element || element.nodeType !== 1) return false;
+    var text = String(part).trim();
+    if (!text || text === '*') return true;
+    if (/[>+~,:]/.test(text)) throw new Error('unsupported selector combinator: ' + text);
+    var index = 0;
+    var tagEnd = 0;
+    while (tagEnd < text.length && '#.['.indexOf(text.charAt(tagEnd)) < 0) tagEnd++;
+    if (tagEnd > 0) {
+      var tag = text.slice(0, tagEnd).toLowerCase();
+      if (tag !== '' && tag !== '*' && element._tag !== tag) return false;
+    }
+    index = tagEnd;
+    while (index < text.length) {
+      var marker = text.charAt(index);
+      if (marker === '#') {
+        var idStart = index + 1;
+        index = idStart;
+        while (index < text.length && '#.['.indexOf(text.charAt(index)) < 0) index++;
+        if (element.getAttribute('id') !== text.slice(idStart, index)) return false;
+      } else if (marker === '.') {
+        var classStart = index + 1;
+        index = classStart;
+        while (index < text.length && '#.['.indexOf(text.charAt(index)) < 0) index++;
+        var wanted = text.slice(classStart, index);
+        if ((element.getAttribute('class') || '').split(/\s+/).indexOf(wanted) < 0) return false;
+      } else if (marker === '[') {
+        var close = text.indexOf(']', index + 1);
+        if (close < 0) throw new Error('invalid attribute selector: ' + text);
+        var body = text.slice(index + 1, close);
+        var eq = body.indexOf('=');
+        if (eq < 0) {
+          if (!element.hasAttribute(body.trim())) return false;
+        } else {
+          var name = body.slice(0, eq).trim();
+          var expected = body.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '');
+          if (element.getAttribute(name) !== expected) return false;
+        }
+        index = close + 1;
+      } else {
+        throw new Error('unsupported selector token: ' + marker);
+      }
+    }
+    return true;
+  }
+
+  function queryAll(root, selector) {
+    var text = String(selector || '').trim();
+    if (!text) return [];
+    var parts = text.split(/\s+/);
+    var current = [root];
+    for (var p = 0; p < parts.length; p++) {
+      var next = [];
+      var seen = {};
+      for (var r = 0; r < current.length; r++) {
+        var nodes = descendants(current[r]);
+        for (var i = 0; i < nodes.length; i++) {
+          var node = nodes[i];
+          if (node.nodeType === 1 && matchesCompound(node, parts[p]) && !seen[node.__order]) {
+            seen[node.__order] = true;
+            next.push(node);
+          }
+        }
+      }
+      next.sort(function (left, right) { return left.__order - right.__order; });
+      current = next;
+    }
+    return current;
+  }
+
+  function makeLocation(href) {
+    var parsed = String(href);
+    var match = parsed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/);
+    if (!match) {
+      return { href: parsed, protocol: '', host: '', hostname: '', pathname: parsed, search: '', hash: '', origin: '' };
+    }
+    return {
+      href: parsed,
+      protocol: match[1] + ':',
+      host: match[2],
+      hostname: match[2].split(':')[0],
+      pathname: match[3] || '/',
+      search: match[4] || '',
+      hash: match[5] || '',
+      origin: match[1] + '://' + match[2]
+    };
+  }
+
+  function makeDocument(rootValue, href) {
+    var doc = {
+      nodeType: 9,
+      nodeName: '#document',
+      childNodes: [],
+      parentNode: null,
+      readyState: 'loading',
+      currentScript: null,
+      location: makeLocation(href),
+      documentElement: null,
+      head: null,
+      body: null
+    };
+    var children = rootValue.children || [];
+    for (var i = 0; i < children.length; i++) {
+      var child = buildNode(children[i], doc);
+      doc.childNodes.push(child);
+      if (child.nodeType === 1 && child._tag === 'html' && !doc.documentElement) doc.documentElement = child;
+    }
+    doc.documentElement = doc.documentElement || queryAll(doc, 'html')[0] || null;
+    doc.head = doc.documentElement ? queryAll(doc.documentElement, 'head')[0] || null : null;
+    doc.body = doc.documentElement ? queryAll(doc.documentElement, 'body')[0] || null : null;
+    if (!doc.body) doc.body = queryAll(doc, 'body')[0] || null;
+    Object.defineProperty(doc, 'title', {
+      get: function () {
+        var title = queryAll(doc, 'title')[0];
+        return title ? textContentOf(title).trim() : '';
+      },
+      set: function (value) {
+        var title = queryAll(doc, 'title')[0];
+        if (!title) {
+          title = new Element('title', {}, doc.head || doc.documentElement || doc);
+          (doc.head || doc.documentElement || doc).appendChild(title);
+        }
+        title.textContent = value;
+      }
+    });
+    Object.defineProperty(doc, 'documentURI', { get: function () { return href; } });
+    Object.defineProperty(doc, 'URL', { get: function () { return href; } });
+    Object.defineProperty(doc, 'baseURI', { get: function () { return href; } });
+    return doc;
+  }
+
+  function attachDocumentMethods(doc) {
+    doc.getElementById = function (id) {
+      var wanted = String(id);
+      var nodes = descendants(doc);
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].nodeType === 1 && nodes[i].getAttribute('id') === wanted) return nodes[i];
+      }
+      return null;
+    };
+    doc.querySelector = function (selector) {
+      var values = queryAll(doc, selector);
+      return values.length ? values[0] : null;
+    };
+    doc.querySelectorAll = function (selector) { return queryAll(doc, selector); };
+    doc.getElementsByTagName = function (tag) {
+      var wanted = String(tag).toLowerCase();
+      return descendants(doc).filter(function (node) {
+        return node.nodeType === 1 && (wanted === '*' || node._tag === wanted);
+      });
+    };
+    doc.getElementsByClassName = function (name) {
+      var wanted = String(name);
+      return descendants(doc).filter(function (node) {
+        return node.nodeType === 1 && (node.getAttribute('class') || '').split(/\s+/).indexOf(wanted) >= 0;
+      });
+    };
+    doc.createElement = function (tag) { return new Element(tag, {}, null); };
+    doc.createTextNode = function (value) { return new TextNode(value, null); };
+    doc.createDocumentFragment = function () { return new Element('#fragment', {}, null); };
+    doc.write = function () { throw new Error('document.write is not supported by the lightweight DOM'); };
+    doc.writeln = function () { throw new Error('document.writeln is not supported by the lightweight DOM'); };
+    doc.addEventListener = function () {};
+    doc.removeEventListener = function () {};
+    doc.dispatchEvent = function () { return true; };
+  }
+
+  function valueThenable(value) {
+    return {
+      then: function (fulfilled, rejected) {
+        try {
+          var next = fulfilled ? fulfilled(value) : value;
+          if (next && typeof next.then === 'function') return next;
+          return valueThenable(next);
+        } catch (error) {
+          if (rejected) {
+            var recovered = rejected(error);
+            if (recovered && typeof recovered.then === 'function') return recovered;
+            return valueThenable(recovered);
+          }
+          throw error;
+        }
+      },
+      catch: function (rejected) {
+        return valueThenable(value);
+      },
+      finally: function (callback) {
+        if (callback) callback();
+        return valueThenable(value);
+      }
+    };
+  }
+
+  function responseFor(payload) {
+    return {
+      ok: payload.status >= 200 && payload.status < 400,
+      status: payload.status,
+      statusText: '',
+      url: payload.url,
+      redirected: payload.url !== locationValue.href,
+      headers: {
+        get: function (name) {
+          var headers = payload.headers || {};
+          var key = String(name).toLowerCase();
+          return Object.prototype.hasOwnProperty.call(headers, key) ? headers[key] : null;
+        }
+      },
+      text: function () { return valueThenable(payload.body || ''); },
+      json: function () { return valueThenable(JSON.parse(payload.body || 'null')); },
+      clone: function () { return responseFor(payload); }
+    };
+  }
+
+  function fetchShim(input) {
+    var target = String(input && input.url ? input.url : input);
+    var raw = globalThis.__ob_fetch(target, locationValue.href);
+    var payload = JSON.parse(raw);
+    if (payload && payload.__error) throw new Error(payload.__error);
+    if (!payload.ok) throw new Error(payload.error || 'fetch failed');
+    return valueThenable(responseFor(payload));
+  }
+
+  function flushTimers() {
+    var ran = 0;
+    while (timerQueue.length && ran < MAX_TIMERS) {
+      var callback = timerQueue.shift();
+      ran++;
+      callback();
+    }
+    if (timerQueue.length) throw new Error('lightweight DOM timer limit exceeded');
+  }
+
+  function runScripts(doc) {
+    var scripts = queryAll(doc, 'script');
+    for (var i = 0; i < scripts.length; i++) {
+      if (scriptCount >= MAX_SCRIPTS) throw new Error('lightweight DOM script limit exceeded');
+      var script = scripts[i];
+      var type = (script.getAttribute('type') || '').trim().toLowerCase();
+      if (type === 'module') throw new Error('module scripts are not supported by the lightweight DOM');
+      if (!JS_TYPES[type]) continue;
+      var code = '';
+      var src = script.getAttribute('src');
+      if (src) {
+        var raw = globalThis.__ob_fetch(src, locationValue.href);
+        var payload = JSON.parse(raw);
+        if (payload && payload.__error) throw new Error(payload.__error);
+        if (!payload.ok) throw new Error(payload.error || 'script fetch failed');
+        code = payload.body || '';
+      } else {
+        code = textContentOf(script);
+      }
+      if (!code.trim()) continue;
+      doc.currentScript = script;
+      try {
+        (0, eval)(code);
+      } catch (error) {
+        throw new Error('script ' + (i + 1) + ' failed: ' + error);
+      }
+      doc.currentScript = null;
+      scriptCount++;
+    }
+    flushTimers();
+    doc.readyState = 'complete';
+  }
+
+  function extract(selector, format) {
+    var chosen = selector ? queryAll(documentNode, selector) : [];
+    var content;
+    if (format === 'json') {
+      if (!selector) {
+        content = renderText(bodyElement || documentElement || documentNode);
+      } else {
+        content = chosen.map(function (node) {
+          var attrs = {};
+          var keys = Object.keys(node.attributes || {});
+          for (var i = 0; i < keys.length; i++) attrs[keys[i]] = node.attributes[keys[i]];
+          return {
+            text: renderText(node).trim(),
+            html: serializeNode(node),
+            attributes: attrs
+          };
+        });
+      }
+    } else if (format === 'html') {
+      content = chosen.length ? serializeNode(chosen[0]) : (bodyElement ? serializeNode(bodyElement) : '');
+    } else if (format === 'links') {
+      content = queryAll(documentNode, 'a').map(function (node) {
+        return {
+          text: renderText(node).trim(),
+          href: node.getAttribute('href') || '',
+          title: node.getAttribute('title')
+        };
+      });
+    } else {
+      content = chosen.length ? renderText(chosen[0]) : renderText(bodyElement || documentElement || documentNode);
+    }
+    return JSON.stringify({
+      content: content,
+      title: documentNode.title,
+      scripts_executed: scriptCount,
+      dom_nodes: descendants(documentNode).length
+    });
+  }
+
+  globalThis.__ob_lightweight = function (documentJSON, href, selector, format, waitFor) {
+    var rootValue = JSON.parse(documentJSON);
+    if (rootValue && rootValue.__error) throw new Error(rootValue.__error);
+    locationValue = makeLocation(href);
+    documentNode = makeDocument(rootValue, href);
+    attachDocumentMethods(documentNode);
+    documentElement = documentNode.documentElement;
+    headElement = documentNode.head;
+    bodyElement = documentNode.body;
+    globalThis.document = documentNode;
+    globalThis.window = globalThis;
+    globalThis.self = globalThis;
+    globalThis.location = locationValue;
+    globalThis.navigator = {
+      userAgent: 'Mozilla/5.0 OpenBrowser-Lightweight-DOM/1',
+      language: 'en-US',
+      languages: ['en-US'],
+      onLine: true
+    };
+    globalThis.console = {
+      log: function () {},
+      info: function () {},
+      warn: function () {},
+      error: function () {},
+      debug: function () {}
+    };
+    globalThis.fetch = fetchShim;
+    globalThis.setTimeout = function (callback) {
+      if (typeof callback !== 'function') return 0;
+      timerQueue.push(callback);
+      return ++timerId;
+    };
+    globalThis.clearTimeout = function () {};
+    globalThis.setInterval = function () {
+      throw new Error('setInterval is not supported by the lightweight DOM');
+    };
+    globalThis.clearInterval = function () {};
+    globalThis.queueMicrotask = function (callback) {
+      if (typeof callback === 'function') callback();
+    };
+    globalThis.requestAnimationFrame = function (callback) {
+      if (typeof callback === 'function') callback(0);
+      return ++timerId;
+    };
+    globalThis.cancelAnimationFrame = function () {};
+    runScripts(documentNode);
+    if (waitFor && !documentNode.querySelector(waitFor)) {
+      var visible = bodyElement ? innerHTMLOf(bodyElement) : '';
+      throw new Error(
+        'wait_for selector not satisfied by the lightweight DOM: ' + waitFor +
+        ' scripts=' + scriptCount + ' body=' + visible.slice(0, 1200)
+      );
+    }
+    return extract(selector, format);
+  };
+})();
