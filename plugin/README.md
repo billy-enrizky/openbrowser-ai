@@ -169,7 +169,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 4. Benchmark: Native Local Lanes
 
-Last updated: December 3, 2026.
+Last updated: December 4, 2026.
 
 Versions compared: interactive lanes use OpenBrowser `0.1.64`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, and Chrome for Testing `159.0.8154.6` (revision 1255). Scraping lanes use OpenBrowser `0.1.64`, the measured native wheel built from the same source that release `0.1.64` ships, Firecrawl Local `0.1.1`, Lightpanda `1.0.6`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, QuickJS `0.15.0`, and Chrome for Testing `159.0.8154.6` (revision 1255).
 
@@ -211,11 +211,10 @@ Scraping resources, N=5 per arm and task. OpenBrowser wins **180 of 180 publishe
 
 Scraping evidence is in the [scraping benchmark guide](../benchmarks/scraping/README.md). Both cohorts are on the [Benchmark Comparison](https://docs.openbrowser.me/comparison).
 
-Out-of-lane profiling on the benchmark macOS host records one sample per command: `openbrowser-ai --version` at 23,953,408 peak RSS bytes (22.84 MiB) and 0.03 s user CPU; `web-search --json` at 52,641,792 bytes (50.20 MiB), 0.18 s user CPU, and 3.70 s wall; and `scrape --no-browser` at 55,787,520 bytes (53.20 MiB), 0.11 s user CPU, and 0.22 s wall, with no browser process. The raw commands and measurements are in [results-cli-profile-20261203.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cli-profile-20261203.json). The retained single-product `scrape_web` memory lane used OpenBrowser `0.1.61`; it was not rerun on the current build. The deep-research workflow starts no Chrome on its no-browser path; the first browser fallback starts the dedicated daemon and Chrome lazily. The same artifact records a descriptive fallback sample: 526.438 MiB for the warm dedicated daemon and Chrome, and 805.750 MiB with four additional tabs held open, one sample per state. These profile observations are separate from the timed benchmark lanes in this document.
+Out-of-lane profiling on the benchmark macOS host records one sample per command: `openbrowser-ai --version` at 23,953,408 peak RSS bytes (22.84 MiB) and 0.03 s user CPU; `web-search --json` at 52,641,792 bytes (50.20 MiB), 0.18 s user CPU, and 3.70 s wall; and `scrape --no-browser` at 55,787,520 bytes (53.20 MiB), 0.11 s user CPU, and 0.22 s wall, with no browser process. The raw commands and measurements are in [results-cli-profile-20261203.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cli-profile-20261203.json). The deep-research workflow starts no Chrome on its no-browser path; the first browser fallback starts the dedicated daemon and Chrome lazily. The same artifact records a descriptive fallback sample: 526.438 MiB for the warm dedicated daemon and Chrome, and 805.750 MiB with four additional tabs held open, one sample per state. These profile observations are separate from the timed benchmark lanes in this document.
 
 OpenBrowser reuses its daemon and MCP context between warm tasks. Code execution batches browser actions and returns text or structured values. These lanes do not ablate session reuse or request granularity, so they describe the configured interfaces. Every interactive claim refers to the measured native fast-path arms; the default full Python surface is outside these lanes.
 
-Read the [per-task scoreboard](../benchmarks/interactive/results/results-seven-arm-n5.scoreboard.md) for the measured values.
 [Benchmark Comparison](https://docs.openbrowser.me/comparison) includes the full interactive and scraping benchmark lanes.
 
 ## 5. Native web search

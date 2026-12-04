@@ -26,9 +26,6 @@ COLD_RESOURCES = RESULTS / "results-cold-resources-seven-arm-n5-final.jsonl"
 WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-n5-final2.jsonl"
 SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-native-n10-final2.json"
 SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-native-n5-final.json"
-FIRECRAWL = SCRAPING_RESULTS / "results-firecrawl-final6-n10-interleaved.json"
-LIGHTPANDA = SCRAPING_RESULTS / "results-lightpanda-final6-n10-interleaved.json"
-BATCH = SCRAPING_RESULTS / "results-batch-firecrawl-final-n10.json"
 
 INTERACTIVE_TASKS = (
     ("wizard", "Form flow"),
@@ -153,48 +150,6 @@ def build_dataset() -> dict:
     }
     scraping_arms = _scraping_arms()
 
-    def groups(path):
-        return json.loads(path.read_text(encoding="utf-8"))["groups"]
-
-    def group_latency(path, arms, field="p50_ms"):
-        return {(group["task"], group["arm"]): group.get("latency", {}).get(field) for group in groups(path)}
-
-    firecrawl_arms = [
-        {"id": "firecrawl-local", "label": "Firecrawl Local", "color": "#c25b2a"},
-        {"id": "openbrowser-full", "label": "OpenBrowser full", "color": "#0f6270"},
-        {"id": "openbrowser-lightweight", "label": "OpenBrowser lightweight", "color": "#6db3ab"},
-    ]
-    lightpanda_arms = [
-        {"id": "openbrowser-no-render", "label": "OpenBrowser no-render", "color": "#2f7f8a"},
-        {"id": "lightpanda", "label": "Lightpanda", "color": "#8871b4"},
-    ]
-    batch_rows = [json.loads(line) for line in BATCH.read_text(encoding="utf-8").splitlines() if line.strip()]
-    batch_medians = {}
-    for row in batch_rows:
-        batch_medians.setdefault(row["arm"], []).append(row["latency_ms"])
-    batch_values = {
-        ("batch", "openbrowser-batch"): statistics.median(batch_medians["openbrowser-http-batch"]),
-        ("batch", "firecrawl-batch"): statistics.median(batch_medians["firecrawl-local-batch"]),
-    }
-    policy_values = {
-        ("policy", "full"): 44.6,
-        ("policy", "lightweight"): 44.6,
-        ("policy", "no-render"): 31.3,
-        ("policy", "no-render-no-assets"): 31.6,
-    }
-    policy_requests = {
-        ("policy", "full"): 25,
-        ("policy", "lightweight"): 4,
-        ("policy", "no-render"): 2,
-        ("policy", "no-render-no-assets"): 2,
-    }
-    policy_bytes = {
-        ("policy", "full"): 2908,
-        ("policy", "lightweight"): 1336,
-        ("policy", "no-render"): 1174,
-        ("policy", "no-render-no-assets"): 1174,
-    }
-
     lanes = [
         {
             "id": "cold",
@@ -295,152 +250,6 @@ def build_dataset() -> dict:
             ],
         },
         {
-            "id": "firecrawl",
-            "label": "Firecrawl sequential",
-            "subject": "Interfaces",
-            "note": (
-                "N 10 per arm and task, one warmup, interleaved. "
-                "Firecrawl returns markdown pages; OpenBrowser returns structured rows."
-            ),
-            "tasks": [
-                {
-                    "id": task,
-                    "label": label,
-                    "badge": "HTTP / Static" if task in ("static_article", "pagination", "table") else "Browser / JS",
-                }
-                for task, label in SCRAPING_TASKS
-            ],
-            "arms": firecrawl_arms,
-            "metrics": [
-                {
-                    "id": "latency",
-                    "label": "Task time",
-                    "unit": "ms",
-                    **_metric(group_latency(FIRECRAWL, firecrawl_arms), SCRAPING_TASKS, firecrawl_arms, kind="ms"),
-                },
-                {
-                    "id": "p95",
-                    "label": "Task time p95",
-                    "unit": "ms",
-                    **_metric(
-                        group_latency(FIRECRAWL, firecrawl_arms, "p95_ms"), SCRAPING_TASKS, firecrawl_arms, kind="ms"
-                    ),
-                },
-            ],
-        },
-        {
-            "id": "firecrawl-batch",
-            "label": "Firecrawl batch",
-            "subject": "Implementations",
-            "note": (
-                "Five pagination URLs. OpenBrowser uses scrape_pages concurrency 5 with no browser; "
-                "Firecrawl submits one batch job."
-            ),
-            "tasks": [{"id": "batch", "label": "Five-page batch", "badge": "HTTP / Batch"}],
-            "arms": [
-                {"id": "openbrowser-batch", "label": "OpenBrowser no-browser batch", "color": "#0f6270"},
-                {"id": "firecrawl-batch", "label": "Firecrawl Local batch", "color": "#c25b2a"},
-            ],
-            "metrics": [
-                {
-                    "id": "latency",
-                    "label": "Task time",
-                    "unit": "ms",
-                    **_metric(
-                        batch_values,
-                        (("batch", "Five-page batch"),),
-                        [{"id": "openbrowser-batch"}, {"id": "firecrawl-batch"}],
-                        kind="ms",
-                    ),
-                },
-            ],
-        },
-        {
-            "id": "render-policy",
-            "label": "Render asset policy illustration",
-            "subject": "Render modes",
-            "note": (
-                "Legacy illustrative values with no retained samples, build receipt, or host-load record. "
-                "Do not use as a measurement claim."
-            ),
-            "tasks": [{"id": "policy", "label": "Render asset policy", "badge": "Browser / Policy"}],
-            "arms": [
-                {"id": "full", "label": "Full", "color": "#0f6270"},
-                {"id": "lightweight", "label": "Lightweight", "color": "#6db3ab"},
-                {"id": "no-render", "label": "No-render", "color": "#2f7f8a"},
-                {"id": "no-render-no-assets", "label": "CSS-plus-image control", "color": "#8871b4"},
-            ],
-            "metrics": [
-                {
-                    "id": "requests",
-                    "label": "Requests",
-                    "unit": "requests",
-                    **_metric(
-                        policy_requests,
-                        (("policy", "Render asset policy"),),
-                        [{"id": "full"}, {"id": "lightweight"}, {"id": "no-render"}, {"id": "no-render-no-assets"}],
-                        kind="count",
-                    ),
-                },
-                {
-                    "id": "bytes",
-                    "label": "Bytes",
-                    "unit": "bytes",
-                    **_metric(
-                        policy_bytes,
-                        (("policy", "Render asset policy"),),
-                        [{"id": "full"}, {"id": "lightweight"}, {"id": "no-render"}, {"id": "no-render-no-assets"}],
-                        kind="count",
-                    ),
-                },
-                {
-                    "id": "latency",
-                    "label": "Scrape call time",
-                    "unit": "ms",
-                    **_metric(
-                        policy_values,
-                        (("policy", "Render asset policy"),),
-                        [{"id": "full"}, {"id": "lightweight"}, {"id": "no-render"}, {"id": "no-render-no-assets"}],
-                        kind="ms",
-                    ),
-                },
-            ],
-        },
-        {
-            "id": "lightpanda",
-            "label": "Lightpanda no-render",
-            "subject": "Interfaces",
-            "note": (
-                "N 10 per arm and task, one warmup, interleaved. Lightpanda starts a fresh process per fetch; "
-                "pagination includes five process startups."
-            ),
-            "tasks": [
-                {
-                    "id": task,
-                    "label": label,
-                    "badge": "HTTP / Static" if task in ("static_article", "pagination", "table") else "Browser / JS",
-                }
-                for task, label in SCRAPING_TASKS
-            ],
-            "arms": lightpanda_arms,
-            "metrics": [
-                {
-                    "id": "latency",
-                    "label": "Task time",
-                    "unit": "ms",
-                    **_metric(group_latency(LIGHTPANDA, lightpanda_arms), SCRAPING_TASKS, lightpanda_arms, kind="ms"),
-                },
-                {
-                    "id": "p95",
-                    "label": "Task time p95",
-                    "unit": "ms",
-                    **_metric(
-                        group_latency(LIGHTPANDA, lightpanda_arms, "p95_ms"), SCRAPING_TASKS, lightpanda_arms, kind="ms"
-                    ),
-                },
-            ],
-        },
-        {
             "id": "scraping",
             "label": "Scraping",
             "subject": "Interfaces",
@@ -482,7 +291,7 @@ def build_dataset() -> dict:
             ],
         },
     ]
-    return {"lastUpdated": "December 3, 2026", "lanes": lanes}
+    return {"lastUpdated": "December 4, 2026", "lanes": lanes}
 
 
 def render(data: dict) -> str:

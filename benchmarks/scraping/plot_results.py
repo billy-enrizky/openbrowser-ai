@@ -47,9 +47,9 @@ from benchmarks.interactive.plot_common import (
 )
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_FIRECRAWL = HERE / "results" / "results-scraping-latency-seven-arm-n5.json"
-DEFAULT_LIGHTPANDA = HERE / "results" / "results-scraping-latency-seven-arm-n5.json"
-DEFAULT_PLAYWRIGHT = HERE / "results" / "results-scraping-latency-seven-arm-n5.json"
+DEFAULT_FIRECRAWL = HERE / "results" / "results-scraping-latency-seven-arm-native-n10-final2.json"
+DEFAULT_LIGHTPANDA = HERE / "results" / "results-scraping-latency-seven-arm-native-n10-final2.json"
+DEFAULT_PLAYWRIGHT = HERE / "results" / "results-scraping-latency-seven-arm-native-n10-final2.json"
 DEFAULT_OUTPUT = HERE.parents[1] / "docs" / "images"
 TASKS = ("static_article", "pagination", "table", "js_list", "asset_heavy")
 TASK_LABELS = {
@@ -142,7 +142,7 @@ def main() -> int:
         styles=styles,
         title="Configured scraping: task time \u2193 Lower is better",
         note=(
-            "Seven interfaces, five scored samples after one warmup, interleaved. "
+            "Seven interfaces, ten scored samples after two warmups, interleaved. "
             "OpenBrowser selects HTTP or browser; Firecrawl Local uses its local service; "
             "Lightpanda uses its own engine; Playwright uses Chrome."
         ),
@@ -158,7 +158,7 @@ def main() -> int:
         styles=current_styles,
         title="Scraping, OpenBrowser and Playwright \u2193 Lower is better",
         note=(
-            "Five scored samples after one warmup, Chrome for Testing 159.0.8154.6. "
+            "Ten scored samples after two warmups, Chrome for Testing 159.0.8154.6. "
             "Session startup, warmup and cleanup are outside timing. "
             "OpenBrowser selects HTTP or browser; Playwright uses Chrome. "
             "Memory and CPU are measured in the separate resource lane."
