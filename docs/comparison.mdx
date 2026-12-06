@@ -10,10 +10,6 @@ Last updated: December 4, 2026.
 
 OpenBrowser release `0.1.64` ships the native scraping worker and the embedded QuickJS DOM lane reported on this page. Current interactive lanes use OpenBrowser `0.1.64`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, and Chrome for Testing `159.0.8154.6` (revision 1255). Current scraping lanes use OpenBrowser `0.1.64`, the measured native wheel built from the same source that release `0.1.64` ships, Firecrawl Local `0.1.1`, Lightpanda `1.0.6`, Playwright CLI `0.1.25`, Playwright MCP `0.0.86`, and QuickJS `0.15.0`. The OpenBrowser resource rows run simple JavaScript pages in the embedded QuickJS DOM and use the pinned Playwright headless shell `159.0.8154.6` (revision 1255) as the fallback.
 
-<Note>
-**Latest scraping result:** OpenBrowser's direct path returns the checked paginated scrape in **3.1 ms** median; Lightpanda takes **836 ms**. That is **268x faster** on the same fixture, with ten local samples per arm after two warmups and exact task checks. See [3.1. Scraping latency](#scraping-latency-current).
-</Note>
-
 <div className="xl:hidden">
 
 {/* toc:start */}
