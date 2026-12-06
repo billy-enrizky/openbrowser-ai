@@ -109,7 +109,7 @@ def test_search_rejects_invalid_options_before_provider_call(monkeypatch, query,
 def test_empty_provider_result_returns_empty_list(monkeypatch):
     calls = _install_provider(monkeypatch, lambda *_: [])
 
-    assert web_search("query") == []
+    assert web_search("query", backend="duckduckgo") == []
     assert len(calls) == 1
 
 
@@ -118,7 +118,7 @@ def test_provider_no_results_error_retries_then_returns_empty(monkeypatch):
     calls = _install_provider(monkeypatch, lambda *_: (_ for _ in ()).throw(DDGSException("No results found.")))
     monkeypatch.setattr(search_module.time, "sleep", delays.append)
 
-    assert web_search("query") == []
+    assert web_search("query", backend="duckduckgo") == []
     assert len(calls) == 2
     assert delays == [0.2]
 
@@ -134,7 +134,7 @@ def test_provider_no_results_retry_can_recover(monkeypatch):
     calls = _install_provider(monkeypatch, respond)
     monkeypatch.setattr(search_module.time, "sleep", delays.append)
 
-    assert web_search("query") == [WebSearchResult("Recovered", "https://example.com/", "")]
+    assert web_search("query", backend="duckduckgo") == [WebSearchResult("Recovered", "https://example.com/", "")]
     assert len(calls) == 2
     assert delays == [0.2]
 
@@ -151,7 +151,7 @@ def test_no_results_after_another_provider_failure_does_not_become_empty(monkeyp
     monkeypatch.setattr(search_module.time, "sleep", delays.append)
 
     with pytest.raises(WebSearchError) as error:
-        web_search("query")
+        web_search("query", backend="duckduckgo")
 
     assert error.value.attempts == 3
     assert len(calls) == 3
@@ -162,7 +162,7 @@ def test_nonempty_invalid_provider_rows_raise_instead_of_becoming_empty(monkeypa
     calls = _install_provider(monkeypatch, lambda *_: [{"title": "No usable URL", "href": "file:///tmp/a"}])
 
     with pytest.raises(WebSearchError, match="absolute HTTP or HTTPS URLs") as error:
-        web_search("query")
+        web_search("query", backend="duckduckgo")
 
     assert error.value.attempts == 1
     assert len(calls) == 1
@@ -174,7 +174,7 @@ def test_provider_failures_retry_with_bounded_backoff_and_actionable_error(monke
     monkeypatch.setattr(search_module.time, "sleep", delays.append)
 
     with pytest.raises(WebSearchError, match="browser search fallback") as error:
-        web_search("query")
+        web_search("query", backend="duckduckgo")
 
     assert error.value.attempts == 3
     assert len(calls) == 3
@@ -192,7 +192,7 @@ def test_provider_retry_can_recover(monkeypatch):
     calls = _install_provider(monkeypatch, respond)
     monkeypatch.setattr(search_module.time, "sleep", delays.append)
 
-    assert web_search("query") == [WebSearchResult("Ready", "https://example.com/", "")]
+    assert web_search("query", backend="duckduckgo") == [WebSearchResult("Ready", "https://example.com/", "")]
     assert len(calls) == 2
     assert delays == [0.2]
 
