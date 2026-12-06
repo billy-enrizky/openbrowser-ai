@@ -8,11 +8,11 @@ import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"
 
 Last updated: December 6, 2026.
 
-This page reports a measured candidate: OpenBrowser `0.1.65.dev12+gdd02d6ef7.d20261206`. The candidate is base commit `dd02d6ef758c8e8a802d253a1b1e13ea14cd3817` plus `36a4af65c`, `7bb96ee9e`, `07065c51e`, and `802e2ba16`. The final commit is the run source. Treat the build as an unreleased candidate.
+This page reports OpenBrowser `0.1.65`, the released build, on every lane. The benchmark source is the same source that release `0.1.65` ships.
 
-The interactive lanes use OpenBrowser `0.1.65.dev12`. Comparator versions are agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. Every Chromium arm uses Chrome for Testing `159.0.8154.6`, revision 1255.
+The interactive lanes use OpenBrowser `0.1.65`. Comparator versions are agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. Every Chromium arm uses Chrome for Testing `159.0.8154.6`, revision 1255.
 
-The scraping lanes use OpenBrowser `0.1.65.dev12` from the same source. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. The render path uses QuickJS `0.15.0`.
+The scraping lanes use OpenBrowser `0.1.65` from the same source. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. The render path uses QuickJS `0.15.0`.
 
 <div className="xl:hidden">
 
@@ -147,7 +147,7 @@ The explorer below shows all seven scraping arms with ten scored samples after t
 
 ### 3.1. Scraping latency
 
-Seven arms, five tasks, ten scored samples after two warmup runs, interleaved. The lane ran on OpenBrowser `0.1.65.dev12`.
+Seven arms, five tasks, ten scored samples after two warmup runs, interleaved. The lane ran on OpenBrowser `0.1.65`.
 
 OpenBrowser uses `scrape_page` with automatic HTTP or browser selection. Playwright uses its scripted MCP and CLI interfaces. Firecrawl Local uses its local service. Lightpanda uses its own engine.
 
@@ -175,7 +175,7 @@ Raw data: [latency JSON](https://github.com/billy-enrizky/openbrowser-ai/blob/ma
 
 ### 3.2. Scraping resource lane
 
-This lane measures each interface's declared service boundary on OpenBrowser `0.1.65.dev12`.
+This lane measures each interface's declared service boundary on OpenBrowser `0.1.65`.
 
 The OpenBrowser render modes run in the native scrape worker. Static HTTP work stays in that process. Supported JavaScript pages run in the embedded QuickJS DOM. Unsupported pages use the browser fallback to the pinned Playwright headless shell `159.0.8154.6` with one single-process shell.
 
@@ -254,7 +254,7 @@ Latency summary artifacts report all six collected samples. The interactive late
 
 ### 4.2. Warm interactive
 
-Warm-session readiness uses the native session workflow with OpenBrowser `0.1.65.dev12`. Each arm starts once. Every task receives a fresh fixture page.
+Warm-session readiness uses the native session workflow with OpenBrowser `0.1.65`. Each arm starts once. Every task receives a fresh fixture page.
 
 Host load was 4.827, 6.106, and 6.561 at 1, 5, and 15 minutes before the warm lane. It was 4.819, 5.428, and 6.180 after on the 18-logical-CPU host.
 
