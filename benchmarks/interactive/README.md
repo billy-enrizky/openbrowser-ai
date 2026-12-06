@@ -108,7 +108,9 @@ Memory and CPU: **Lower is better** ↓.
 
 The cold lane collects 210 rows, five tasks by seven interfaces by six samples, and scores 175 after discarding sample 0. The warm lane collects 168 and scores 140. Every collected resource row passed the exact oracle, keychain check, resource gate, and cleanup. Latency rows passed the oracle and keychain checks. The launcher binding and application bytes were unchanged before and after each lane. No row needed a lower-bound exception; CPU remains a sampled lower bound.
 
-The cold lane collects 210 rows and scores 175 after discarding sample 0. The warm lane collects 168 and scores 140. Every scored latency row passed the exact oracle and keychain check. The cold resource lane has 175 scored rows with resource data. Six discarded cold sample-0 reads and nine warm sample-1 reads missed a short-lived process under host load. Those reads are excluded. The launcher binding and application bytes were unchanged before and after each lane. CPU remains a sampled lower bound.
+The cold lane collects 210 rows and scores 175 after discarding sample 0. The warm lane collects 168 and scores 140. Every scored latency row passed the exact oracle and keychain check. The cold resource lane has 175 scored rows with resource data.
+
+Six discarded cold sample-0 reads and nine warm sample-1 reads missed a short-lived process under host load. Those reads are excluded. The launcher binding and application bytes were unchanged before and after each lane. CPU remains a sampled lower bound.
 
 Cold resource, samples 1 through 5: each OpenBrowser surface wins **50 of 50 median groups, 50 of 50 maximum groups, and 250 of 250 pairs** for native child footprint, native child-tree RSS, and sampled child CPU. Warm resource: each OpenBrowser surface wins **40 of 40 median groups, 40 of 40 maximum groups, and 188 of 200 available pairs** for native child footprint, warm process-tree RSS, and observed task CPU. No comparison group is a loss. Twelve warm pairs are unavailable because a resource read missed a short-lived process.
 
