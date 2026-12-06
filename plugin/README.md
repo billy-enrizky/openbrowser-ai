@@ -26,7 +26,13 @@
 
 AI-powered browser automation for Claude Code. Control real web browsers directly from Claude -- navigate websites, fill forms, extract data, inspect accessibility trees, and automate multi-step workflows.
 
-Local CLI daemon sessions persist cookies and login state in Chrome's user-data directory at `~/.config/openbrowser/profiles/daemon` by default. No `storage_state.json` file is written unless you configure one explicitly. Each modern MCP context uses an isolated `~/.config/openbrowser/profiles/mcp-<owner-id>` profile. It seeds its state once from `profiles/default/storage_state.json`. This prevents concurrent contexts from terminating or corrupting one another's browser. The legacy no-handle owner uses `mcp-<server-instance-id>`. The owner ID is internal. Read the resolved path from `get_status.profile.user_data_dir`. The `context_id` handle is separate. MCP profiles are retained on disk after `close_context`. A new server process cannot resume the old context handle. Configure `OPENBROWSER_USER_DATA_DIR` for a profile that survives restarts. `OPENBROWSER_STORAGE_STATE` is a one-time seed for managed profiles. Later changes are saved to the active profile copy. Managed profiles also auto-clean disposable Chromium caches so they do not grow like normal long-lived Chrome profiles. Explicitly configured shared profiles are protected by a lease and reject concurrent owners.
+Local CLI daemon sessions persist cookies and login state in Chrome's user-data directory at `~/.config/openbrowser/profiles/daemon` by default. No `storage_state.json` file is written unless you configure one explicitly. Each modern MCP context uses an isolated `~/.config/openbrowser/profiles/mcp-<owner-id>` profile. It seeds its state once from `profiles/default/storage_state.json`.
+
+This prevents concurrent contexts from terminating or corrupting one another's browser. The legacy no-handle owner uses `mcp-<server-instance-id>`. The owner ID is internal. Read the resolved path from `get_status.profile.user_data_dir`.
+
+The `context_id` handle is separate. MCP profiles are retained on disk after `close_context`. A new server process cannot resume the old context handle. Configure `OPENBROWSER_USER_DATA_DIR` for a profile that survives restarts.
+
+`OPENBROWSER_STORAGE_STATE` is a one-time seed for managed profiles. Later changes are saved to the active profile copy. Managed profiles also auto-clean disposable Chromium caches so they do not grow like normal long-lived Chrome profiles. Explicitly configured shared profiles are protected by a lease and reject concurrent owners.
 
 ## 1. Prerequisites
 
@@ -132,15 +138,25 @@ Windows uses the pure Python wheel. The Linux wheels contain static musl binarie
 
 ## 3. Available Tools
 
-A `2026-07-28` MCP client sees seven tools: `create_context`, `execute_code`, `get_status`, `reset_browser`, `close_context`, `web_search`, and `scrape_web`. The legacy handshakes `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` see four tools: `execute_code`, `get_status`, `reset_browser`, and `web_search`. Both catalogs include stateless `web_search`, which uses the package-native DDGS client. The modern catalog also includes `scrape_web`, which fetches one HTTP(S) page in OpenBrowser no-browser mode: it starts no Chrome, Blink, or V8 process and stays on the HTTP path. JavaScript, screenshots, and browser cookies are unavailable on this path. Neither stateless tool needs a `context_id` or starts a browser. Search snippets are discovery previews. Scrape and read source pages before you cite them.
+A `2026-07-28` MCP client sees seven tools: `create_context`, `execute_code`, `get_status`, `reset_browser`, `close_context`, `web_search`, and `scrape_web`. The legacy handshakes `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` see four tools: `execute_code`, `get_status`, `reset_browser`, and `web_search`. Both catalogs include stateless `web_search`, which uses the package-native DDGS client. The modern catalog also includes `scrape_web`, which fetches one HTTP(S) page in OpenBrowser no-browser mode: it starts no Chrome, Blink, or V8 process and stays on the HTTP path.
 
-For stateful calls, call `create_context` first and keep the returned `context_id`. Pass that handle to `execute_code`, `get_status`, and `reset_browser`, then call `close_context` when finished. `execute_code` runs Python code in a persistent per-context namespace with browser automation functions. `get_status` is a read-only lifecycle and tab snapshot. `reset_browser` closes a stuck browser while preserving scalar and scalar-only container variables by default. Inspect `namespace_transfer.dropped` for names that could not be carried. `close_context` releases the context and its browser profile.
+JavaScript, screenshots, and browser cookies are unavailable on this path. Neither stateless tool needs a `context_id` or starts a browser. Search snippets are discovery previews. Scrape and read source pages before you cite them.
 
-A context is process-local. The handle lives until `close_context` or server exit, and a new MCP server process cannot resume it. The browser session inside a context auto-closes after 10 minutes without an `execute_code` call. `get_status` does not refresh that timer. The context handle and scalar variables remain available, and the next `execute_code` call starts a fresh browser. A successful `close_context` invalidates the handle. If cleanup fails, the result is `close_failed` with a retryable flag. Retry `close_context` to finish cleanup; the handle remains unavailable for `execute_code`, `get_status`, and `reset_browser`. New calls while closing fail with `context_closing`, and non-close calls after a failed close fail with `context_close_failed`.
+For stateful calls, call `create_context` first and keep the returned `context_id`. Pass that handle to `execute_code`, `get_status`, and `reset_browser`, then call `close_context` when finished. `execute_code` runs Python code in a persistent per-context namespace with browser automation functions. `get_status` is a read-only lifecycle and tab snapshot.
+
+`reset_browser` closes a stuck browser while preserving scalar and scalar-only container variables by default. Inspect `namespace_transfer.dropped` for names that could not be carried. `close_context` releases the context and its browser profile.
+
+A context is process-local. The handle lives until `close_context` or server exit, and a new MCP server process cannot resume it. The browser session inside a context auto-closes after 10 minutes without an `execute_code` call. `get_status` does not refresh that timer.
+
+The context handle and scalar variables remain available, and the next `execute_code` call starts a fresh browser. A successful `close_context` invalidates the handle. If cleanup fails, the result is `close_failed` with a retryable flag. Retry `close_context` to finish cleanup; the handle remains unavailable for `execute_code`, `get_status`, and `reset_browser`.
+
+New calls while closing fail with `context_closing`, and non-close calls after a failed close fail with `context_close_failed`.
 
 Older clients that negotiate `2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25` see four tools: `execute_code`, `get_status`, `reset_browser`, and `web_search`. Stateful calls use a legacy no-handle context. OpenBrowser rejects other protocol versions with MCP error `-32602`. It does not downgrade them.
 
-`get_status` also adds `browser.health` for an existing session. It reports the latest page crash, focus-recovery outcome, and local process binding. Treat it as a status snapshot. A page read shows the current page state. Hydration and target readiness can differ. `process_present` is `null` when the current root is not bound to the recorded local owner or when process identity is inconclusive. Wait while recovery is pending. Reset only when no usable target exists.
+`get_status` also adds `browser.health` for an existing session. It reports the latest page crash, focus-recovery outcome, and local process binding. Treat it as a status snapshot. A page read shows the current page state.
+
+Hydration and target readiness can differ. `process_present` is `null` when the current root is not bound to the recorded local owner or when process identity is inconclusive. Wait while recovery is pending. Reset only when no usable target exists.
 
 Authenticated browser state persists within one context, so later calls in that context keep using the same cookies and localStorage. A different context, or a new context after close, gets a separate managed profile seeded from the default profile. Use an explicit shared `OPENBROWSER_USER_DATA_DIR` when state must cross contexts; concurrent owners of that profile are rejected by the lease.
 
@@ -175,7 +191,9 @@ Versions compared: scraping lanes use OpenBrowser `0.1.64`, the measured native 
 
 **Scraping lanes, release `0.1.64`.** The scraping latency and resource lanes run seven arms: OpenBrowser no-render, OpenBrowser full, OpenBrowser lightweight, Firecrawl Local, Lightpanda, Playwright CLI, and Playwright MCP. The OpenBrowser resource rows run in the native scrape worker that ships in `0.1.64`. Static HTTP work stays in that process. Simple JavaScript pages run in the embedded QuickJS `0.15.0` DOM. Pages outside that API surface fall back to one pinned Playwright headless shell `159.0.8154.6` (revision 1255).
 
-Scraping latency, N=10 after two warmups, interleaved, exact oracles. Cells show **p50 / p95 milliseconds**, lower is better. All 350 measured samples passed. OpenBrowser wins **60 of 60 p50 cells and 60 of 60 p95 cells**, and **600 of 600 paired samples**. Each OpenBrowser mode wins 50 of 50 pairs against Firecrawl Local, 50 of 50 pairs against Playwright MCP, 50 of 50 pairs against Lightpanda, and 50 of 50 pairs against Playwright CLI. The lane started at host load `4.397/6.826/7.805` and ended at `4.552/6.430/7.589` as 1/5/15-minute averages. The one-minute load stayed below 5.0 at both readings, and every pair won.
+Scraping latency, N=10 after two warmups, interleaved, exact oracles. Cells show **p50 / p95 milliseconds**, lower is better. All 350 measured samples passed. OpenBrowser wins **60 of 60 p50 cells and 60 of 60 p95 cells**, and **600 of 600 paired samples**.
+
+Each OpenBrowser mode wins 50 of 50 pairs against Firecrawl Local, 50 of 50 pairs against Playwright MCP, 50 of 50 pairs against Lightpanda, and 50 of 50 pairs against Playwright CLI. The lane started at host load `4.397/6.826/7.805` and ended at `4.552/6.430/7.589` as 1/5/15-minute averages. The one-minute load stayed below 5.0 at both readings, and every pair won.
 
 | Task | OpenBrowser lightweight | OpenBrowser full | OpenBrowser no-render | Firecrawl Local | Playwright MCP | Lightpanda | Playwright CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -185,9 +203,15 @@ Scraping latency, N=10 after two warmups, interleaved, exact oracles. Cells show
 | `js_list` | 13.350 / 14.791 | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">12.815 / 16.769</strong> | 14.899 / 18.012 | 548.132 / 551.649 | 26.906 / 29.518 | 168.439 / 228.638 | 211.192 / 231.816 |
 | `asset_heavy` | <strong class="bench-best" style="background-color:#dcfce7;color:#14532d;font-weight:700;display:block;padding:0.4rem 0.6rem;margin:-0.4rem -0.6rem;border-radius:4px">16.533 / 20.506</strong> | 19.399 / 23.953 | 17.316 / 21.527 | 563.935 / 580.900 | 31.386 / 34.853 | 175.234 / 225.083 | 218.309 / 261.477 |
 
-Scraping resources, N=5 per arm and task. OpenBrowser wins **180 of 180 published cells** against Firecrawl Local, Lightpanda, Playwright MCP, and Playwright CLI, with 0 losses, 0 unknowns, and 0 validation errors. The scoreboard contains 60 of 60 RSS median cells, 60 of 60 RSS maximum cells, and 60 of 60 CPU median cells. Every one of the 175 raw rows passed its exact oracle, every group is 5/5, and cleanup completed. The three OpenBrowser resource columns execute the same native HTTP/QuickJS path on these five fixtures. Collapsing those labels gives **60 of 60 unique-path cells**. The OpenBrowser QuickJS service tree measured `5.734` to `6.141 MiB` median RSS, `5.844` to `6.172 MiB` maximum RSS, and `1.433` to `2.130 ms` median CPU on the two JavaScript tasks.
+Scraping resources, N=5 per arm and task. OpenBrowser wins **180 of 180 published cells** against Firecrawl Local, Lightpanda, Playwright MCP, and Playwright CLI, with 0 losses, 0 unknowns, and 0 validation errors. The scoreboard contains 60 of 60 RSS median cells, 60 of 60 RSS maximum cells, and 60 of 60 CPU median cells. Every one of the 175 raw rows passed its exact oracle, every group is 5/5, and cleanup completed.
 
-**Strict Lightpanda boundary.** Lightpanda declares no service root, so its published RSS is a cumulative `RUSAGE_CHILDREN` high-water mark and its published CPU uses the live-tree fallback. A separate same-fixture audit samples each Lightpanda child process tree every 1 ms. It measured median RSS `24.844` to `27.062 MiB`, maximum RSS `24.969` to `27.125 MiB`, and median CPU `16.930` to `90.405 ms`. The strict scoreboard substitutes only the 45 Lightpanda-comparison cells with that 1 ms child audit. It keeps the other 135 cells and every OpenBrowser value from the main run. Under that strict substitution OpenBrowser wins **180 of 180 cells**. CPU is a sampled lower bound. The QuickJS lane extracts text. Image, CSS, font, and media loading stay outside it. The Playwright fallback remains available for pages outside the QuickJS API surface. Every all-interface resource cell contains a measured value.
+The three OpenBrowser resource columns execute the same native HTTP/QuickJS path on these five fixtures. Collapsing those labels gives **60 of 60 unique-path cells**. The OpenBrowser QuickJS service tree measured `5.734` to `6.141 MiB` median RSS, `5.844` to `6.172 MiB` maximum RSS, and `1.433` to `2.130 ms` median CPU on the two JavaScript tasks.
+
+**Strict Lightpanda boundary.** Lightpanda declares no service root, so its published RSS is a cumulative `RUSAGE_CHILDREN` high-water mark and its published CPU uses the live-tree fallback. A separate same-fixture audit samples each Lightpanda child process tree every 1 ms. It measured median RSS `24.844` to `27.062 MiB`, maximum RSS `24.969` to `27.125 MiB`, and median CPU `16.930` to `90.405 ms`. The strict scoreboard substitutes only the 45 Lightpanda-comparison cells with that 1 ms child audit.
+
+It keeps the other 135 cells and every OpenBrowser value from the main run. Under that strict substitution OpenBrowser wins **180 of 180 cells**. CPU is a sampled lower bound. The QuickJS lane extracts text.
+
+Image, CSS, font, and media loading stay outside it. The Playwright fallback remains available for pages outside the QuickJS API surface. Every all-interface resource cell contains a measured value.
 
 Scraping evidence is in the [scraping benchmark guide](../benchmarks/scraping/README.md). Both cohorts are on the [Benchmark Comparison](https://docs.openbrowser.me/comparison).
 
@@ -211,7 +235,11 @@ The table reports each interface's median range across the five cold tasks and f
 
 Cold RSS is native child-tree RSS with the worker excluded; warm RSS is process-tree RSS including the worker.
 
-Both OpenBrowser interfaces win every available interactive comparison. Cold: 50 of 50 median groups, 50 of 50 p95 groups, and 250 of 250 pairs. Warm: 40 of 40 median groups, 40 of 40 p95 groups, and 200 of 200 pairs. Cold resource: 50 of 50 median groups, 50 of 50 maximum groups, and 250 of 250 pairs per metric. Warm resource: 40 of 40 median groups, 40 of 40 maximum groups, and 188 of 200 available pairs per metric. No comparison group is a loss. Twelve warm resource pairs are unavailable because a resource read missed a short-lived process. Cold head-to-head time pairs split 20 to 5 in favor of CLI; warm splits 20 to 0 in favor of MCP. CPU remains a sampled lower bound. Cold memory is native child-tree RSS; warm memory is process-tree RSS including the worker.
+Both OpenBrowser interfaces win every available interactive comparison. Cold: 50 of 50 median groups, 50 of 50 p95 groups, and 250 of 250 pairs. Warm: 40 of 40 median groups, 40 of 40 p95 groups, and 200 of 200 pairs. Cold resource: 50 of 50 median groups, 50 of 50 maximum groups, and 250 of 250 pairs per metric.
+
+Warm resource: 40 of 40 median groups, 40 of 40 maximum groups, and 188 of 200 available pairs per metric. No comparison group is a loss. Twelve warm resource pairs are unavailable because a resource read missed a short-lived process. Cold head-to-head time pairs split 20 to 5 in favor of CLI; warm splits 20 to 0 in favor of MCP.
+
+CPU remains a sampled lower bound. Cold memory is native child-tree RSS; warm memory is process-tree RSS including the worker.
 
 Out-of-lane profiling on the benchmark macOS host records one sample per command: `openbrowser-ai --version` at 23,953,408 peak RSS bytes (22.84 MiB) and 0.03 s user CPU; `web-search --json` at 52,641,792 bytes (50.20 MiB), 0.18 s user CPU, and 3.70 s wall; and `scrape --no-browser` at 55,787,520 bytes (53.20 MiB), 0.11 s user CPU, and 0.22 s wall, with no browser process. The raw commands and measurements are in [results-cli-profile-20261203.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cli-profile-20261203.json). The deep-research workflow starts no Chrome on its no-browser path; the first browser fallback starts the dedicated daemon and Chrome lazily. The same artifact records a descriptive fallback sample: 526.438 MiB for the warm dedicated daemon and Chrome, and 805.750 MiB with four additional tabs held open, one sample per state. These profile observations are separate from the timed benchmark lanes in this document.
 
@@ -246,11 +274,17 @@ openbrowser-ai -c "print(await evaluate('document.title'))"
 openbrowser-ai daemon start|ensure|stop|force-stop|status|reset|restart|list|reap|doctor
 ```
 
-Variables persist across `-c` calls while the daemon is running when `OPENBROWSER_NATIVE_SPEC` is unset. The measured fast path executes one cell per request and does not persist variables. The daemon starts automatically on first use and shuts down after 10 minutes of inactivity. On a native wheel, an exact `openbrowser-ai -c CODE` call uses the native launcher to send one JSON request to the daemon. On a pure Python install, the Python thin client sends the same request. Both paths keep variables in the daemon. A cold call starts the daemon and browser.
+Variables persist across `-c` calls while the daemon is running when `OPENBROWSER_NATIVE_SPEC` is unset. The measured fast path executes one cell per request and does not persist variables. The daemon starts automatically on first use and shuts down after 10 minutes of inactivity. On a native wheel, an exact `openbrowser-ai -c CODE` call uses the native launcher to send one JSON request to the daemon.
+
+On a pure Python install, the Python thin client sends the same request. Both paths keep variables in the daemon. A cold call starts the daemon and browser.
 
 ### 6.1. Large responses and Python CLI
 
-The native launcher accepts a JSON response frame up to 8 MiB (8,388,608 bytes). The limit includes the JSON envelope. The limit excludes the terminating newline. A larger frame exits with code 1 and `daemon_response_too_large`. The code may have run. Inspect the page before you retry. Run the same code with `openbrowser-ai-py -c CODE` for the Python CLI. The Python CLI uses the same daemon and variables. `OPENBROWSER_MAX_OUTPUT` still applies.
+The native launcher accepts a JSON response frame up to 8 MiB (8,388,608 bytes). The limit includes the JSON envelope. The limit excludes the terminating newline. A larger frame exits with code 1 and `daemon_response_too_large`.
+
+The code may have run. Inspect the page before you retry. Run the same code with `openbrowser-ai-py -c CODE` for the Python CLI. The Python CLI uses the same daemon and variables.
+
+`OPENBROWSER_MAX_OUTPUT` still applies.
 
 For static pages, `openbrowser-ai scrape URL1 URL2 --no-browser --jsonl` uses OpenBrowser no-browser mode. It uses a light console entry, does not import the browser or configuration stack, and starts no Chrome, Blink, or V8 process. It stays on the HTTP path. JavaScript, screenshots, and browser cookies are unavailable. Use this path for batch HTML extraction; use the default `auto` or explicit `browser` engine when a page needs JavaScript.
 
