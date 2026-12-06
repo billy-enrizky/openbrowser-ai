@@ -164,13 +164,17 @@ The explorer reports memory and CPU for the same seven arms. Use the Memory and 
 
 Across all 180 cells, including Firecrawl Local and Lightpanda, OpenBrowser wins **180 of 180** and loses none. The all-arms ledger reports zero losses, zero unknowns, and zero validation errors. Against each comparator, all 45 cells win: 45 against Firecrawl Local, 45 against Lightpanda, 45 against Playwright CLI, and 45 against Playwright MCP. Against Playwright combined, all 90 cells win.
 
-The three OpenBrowser resource columns execute the same native HTTP/QuickJS path on these five fixtures. Collapsing those labels gives **60 of 60 unique-path cells**. Every one of the 175 raw rows passed its exact oracle, every group is 5/5, and cleanup completed. A per-sample audit shows every OpenBrowser sample was below every corresponding other-arm sample under the scoreboard fields.
+The three OpenBrowser resource columns execute the same native HTTP/QuickJS path on these five fixtures. When you collapse those labels, the result is **60 of 60 unique-path cells**. Every one of the 175 raw rows passed its exact oracle. Every group is 5/5, and cleanup completed. A per-sample audit compares each scoreboard field. Every OpenBrowser sample is below the corresponding sample from the other arm.
 
-CPU is a sampled lower bound, and the 50 ms sampler adds overhead. Use the scraping latency lane for clean task time. **Boundary:** Lightpanda declares no service root, so its published CPU cell uses the live-tree fallback. OpenBrowser full `asset_heavy` uses service-tree CPU `1.417 ms` against Lightpanda live-tree `36.569 ms`.
+CPU is a sampled lower bound. The 50 ms sampler adds overhead. Use the scraping latency lane for clean task time.
 
-A separate same-fixture audit samples the Lightpanda child process tree every 1 ms and reads CPU from `RUSAGE_CHILDREN`. Its median RSS is `24.844` to `27.062 MiB`, its maximum RSS is `24.969` to `27.125 MiB`, and its median CPU is `16.930` to `90.405 ms`. The strict scoreboard substitutes only the 45 Lightpanda-comparison cells with that 1 ms child audit. The other 135 cells and every OpenBrowser value stay from the main run. Under that strict substitution OpenBrowser also wins **180 of 180** cells.
+**Boundary:** Lightpanda declares no service root. Its published CPU cell uses the live-tree fallback. OpenBrowser full `asset_heavy` uses service-tree CPU `1.417 ms`. Lightpanda live-tree CPU is `36.569 ms`.
 
-The OpenBrowser QuickJS service tree uses `5.734` to `6.141 MiB` median RSS, `5.844` to `6.172 MiB` maximum RSS, and `1.433` to `2.130 ms` median CPU on the two JavaScript tasks. RSS uses service-tree RSS for OpenBrowser, Firecrawl Local, and Playwright, and child maximum RSS for Lightpanda. OpenBrowser uses the native HTTP worker for three tasks and the QuickJS DOM for two. Playwright uses Chrome for all five.
+A separate same-fixture audit samples the Lightpanda child process tree every 1 ms. It reads CPU from `RUSAGE_CHILDREN`. The audit reports median RSS `24.844` to `27.062 MiB`. Maximum RSS is `24.969` to `27.125 MiB`. Median CPU is `16.930` to `90.405 ms`. The strict scoreboard substitutes only the 45 Lightpanda-comparison cells with that 1 ms child audit. The other 135 cells and all OpenBrowser values remain from the main run. Under that strict substitution, OpenBrowser also wins **180 of 180** cells.
+
+On the two JavaScript tasks, the OpenBrowser QuickJS service tree reports median RSS `5.734` to `6.141 MiB`. Maximum RSS is `5.844` to `6.172 MiB`. Median CPU is `1.433` to `2.130 ms`.
+
+RSS uses service-tree RSS for OpenBrowser, Firecrawl Local, and Playwright. Lightpanda uses child maximum RSS. OpenBrowser uses the native HTTP worker for three tasks and the QuickJS DOM for two. Playwright uses Chrome for all five.
 
 The main resource artifact records cleanup, source binding, engine versions, and the worker protocol. The strict sidecar records the Lightpanda binary hash, method, scope, and sampler interval.
 
