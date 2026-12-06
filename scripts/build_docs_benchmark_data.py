@@ -20,12 +20,12 @@ SCRAPING_RESULTS = ROOT / "benchmarks" / "scraping" / "results"
 OUTPUT = ROOT / "docs" / "snippets" / "benchmark-data.jsx"
 MIB = 1024 * 1024
 
-COLD_LATENCY = RESULTS / "results-cold-seven-arm-n5-win.jsonl"
-WARM_LATENCY = RESULTS / "results-warm-seven-arm-n5-win.jsonl"
-COLD_RESOURCES = RESULTS / "results-cold-resources-seven-arm-n5-final.jsonl"
-WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-n5-final2.jsonl"
-SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-native-n10-final2.json"
-SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-native-n5-final.json"
+COLD_LATENCY = RESULTS / "results-cold-seven-arm-2026-12-06-n6.jsonl"
+WARM_LATENCY = RESULTS / "results-warm-seven-arm-2026-12-06-n6.jsonl"
+COLD_RESOURCES = RESULTS / "results-cold-resources-seven-arm-2026-12-06-n5.jsonl"
+WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-2026-12-06-n6.jsonl"
+SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-2026-12-06-n10.json"
+SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-2026-12-06-n5.json"
 
 INTERACTIVE_TASKS = (
     ("wizard", "Form flow"),
@@ -69,10 +69,10 @@ def _scored_latency(path: Path) -> dict[tuple[str, str], tuple[float | None, flo
     return {key: (statistics.median(values), _nearest_rank(values, 0.95)) for key, values in grouped.items()}
 
 
-def _scored_resource_median(path: Path, getter) -> dict[tuple[str, str], float | None]:
+def _scored_resource_median(path: Path, getter, *, min_sample: int = 1) -> dict[tuple[str, str], float | None]:
     grouped: dict[tuple[str, str], list[float]] = {}
     for row in _rows(path):
-        if row.get("sample", 0) < 1 or row.get("ok") is not True or row.get("resource_ok") is False:
+        if row.get("sample", 0) < min_sample or row.get("ok") is not True or row.get("resource_ok") is False:
             continue
         value = getter(row)
         if value is None:
@@ -109,17 +109,27 @@ def build_dataset() -> dict:
     warm_latency = {key: value[0] for key, value in warm_scored.items()}
     warm_p95 = {key: value[1] for key, value in warm_scored.items()}
     cold_memory = _scored_resource_median(
-        COLD_RESOURCES, lambda row: row.get("resources", {}).get("peak_child_tree_rss_bytes")
+        COLD_RESOURCES,
+        lambda row: row.get("resources", {}).get("peak_child_tree_rss_bytes"),
+        min_sample=0,
     )
     cold_footprint = _scored_resource_median(
-        COLD_RESOURCES, lambda row: row.get("resources", {}).get("peak_child_footprint_bytes")
+        COLD_RESOURCES,
+        lambda row: row.get("resources", {}).get("peak_child_footprint_bytes"),
+        min_sample=0,
     )
     cold_cpu = _scored_resource_median(
-        COLD_RESOURCES, lambda row: row.get("resources", {}).get("observed_child_cpu_seconds")
+        COLD_RESOURCES,
+        lambda row: row.get("resources", {}).get("observed_child_cpu_seconds"),
+        min_sample=0,
     )
-    warm_memory = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_tree_rss_bytes"))
-    warm_footprint = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_child_footprint_bytes"))
-    warm_cpu = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_task_tree_cpu_delta_seconds"))
+    warm_memory = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_tree_rss_bytes"), min_sample=0)
+    warm_footprint = _scored_resource_median(
+        WARM_RESOURCES, lambda row: row.get("warm_peak_child_footprint_bytes"), min_sample=0
+    )
+    warm_cpu = _scored_resource_median(
+        WARM_RESOURCES, lambda row: row.get("warm_task_tree_cpu_delta_seconds"), min_sample=0
+    )
 
     interactive_arms = _interactive_arms()
     warm_tasks = WARM_TASKS
@@ -291,7 +301,7 @@ def build_dataset() -> dict:
             ],
         },
     ]
-    return {"lastUpdated": "December 4, 2026", "lanes": lanes}
+    return {"lastUpdated": "December 6, 2026", "lanes": lanes}
 
 
 def render(data: dict) -> str:

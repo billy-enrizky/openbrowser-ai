@@ -642,7 +642,9 @@ def _default_process_table() -> list[tuple[int, list[str]]]:
         try:
             pid = process.pid
             cmdline = process.cmdline()
-        except (psutil.Error, OSError):
+        except Exception:
+            # A process can exit during the C-level command-line read. On macOS
+            # that can surface as SystemError, so an unreadable process is gone.
             continue
         if not cmdline:
             continue
