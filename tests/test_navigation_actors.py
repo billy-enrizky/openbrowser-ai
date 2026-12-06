@@ -178,7 +178,7 @@ async def test_goto_redirect_commits_on_a_changed_loader():
     assert snapshot.ready_state == "complete"
 
 
-async def test_goto_timeout_reports_the_committed_phase():
+async def test_goto_timeout_reports_the_committed_phase(monkeypatch):
     page, _, _ = make_page(
         frames=[
             frame("loader-old", "about:blank"),
@@ -187,9 +187,19 @@ async def test_goto_timeout_reports_the_committed_phase():
         states=["complete", "loading"],
         navigate_response={"frameId": "frame-1", "loaderId": "loader-new"},
     )
+    original_await_navigation = Page._await_navigation
+
+    async def short_document_wait(self, response, session_id, **kwargs):
+        # The outer goto deadline must stay far away so the readiness barrier
+        # reports the committed phase. The short cap is a test observation
+        # window, not a product timeout.
+        kwargs["timeout_seconds"] = 0.05
+        return await original_await_navigation(self, response, session_id, **kwargs)
+
+    monkeypatch.setattr(Page, "_await_navigation", short_document_wait)
 
     with pytest.raises(NavigationTimeoutError) as raised:
-        await page.goto("https://example.com", timeout_seconds=0.03)
+        await page.goto("https://example.com", timeout_seconds=5.0)
 
     message = str(raised.value)
     assert "did not reach load" in message
