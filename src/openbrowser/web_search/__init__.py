@@ -19,6 +19,7 @@ MAX_WEB_SEARCH_RESULTS = 20
 MAX_QUERY_LENGTH = 2048
 _MAX_OPTION_LENGTH = 256
 _RETRY_BACKOFF_SECONDS = (0.2, 0.4)
+_AUTO_BACKENDS = ("yahoo", "google", "duckduckgo")
 _NO_RESULTS_MESSAGE = "No results found."
 
 
@@ -143,6 +144,44 @@ def _text_option(name: str, value: str, max_length: int) -> str:
 
 
 def _web_search_sync(request: _WebSearchRequest) -> list[WebSearchResult]:
+    if request.backend == "auto":
+        fast = _fast_backend_chain(request)
+        if fast:
+            return fast
+    return _web_search_attempts(request)
+
+
+def _fast_backend_chain(request: _WebSearchRequest) -> list[WebSearchResult]:
+    """Try the fast providers in order and return the first non-empty result.
+
+    The DDGS ``auto`` route can spend several seconds walking providers that
+    return nothing. This chain stops at the first useful answer and leaves the
+    slower auto route as the fallback.
+    """
+    for backend in _AUTO_BACKENDS:
+        try:
+            rows = _search_one_backend(request, backend)
+        except Exception:
+            continue
+        if rows:
+            return rows
+    return []
+
+
+def _search_one_backend(request: _WebSearchRequest, backend: str) -> list[WebSearchResult]:
+    with DDGS() as provider:
+        rows = provider.text(
+            request.query,
+            max_results=request.max_results,
+            backend=backend,
+            region=request.region,
+            safesearch=request.safe_search,
+            timelimit=request.timelimit,
+        )
+    return _normalize_results(rows, request.max_results)
+
+
+def _web_search_attempts(request: _WebSearchRequest) -> list[WebSearchResult]:
     last_error: Exception | None = None
     first_attempt_was_no_results = False
     for attempt in range(len(_RETRY_BACKOFF_SECONDS) + 1):
