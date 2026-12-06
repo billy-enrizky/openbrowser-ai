@@ -30,9 +30,9 @@ Deterministic local benchmark for scripted interactive browser tasks. No LLM, no
 
 Last updated: December 6, 2026.
 
-Versions compared: measured candidate OpenBrowser `0.1.65.dev12+gdd02d6ef7.d20261206`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, and Chrome DevTools MCP `1.15.0`. The Playwright arms use CLI `0.1.25` and MCP `0.0.86`. Every Chromium arm uses Chrome for Testing `159.0.8154.6`, revision 1255.
+Versions compared: OpenBrowser `0.1.65`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, and Chrome DevTools MCP `1.15.0`. The Playwright arms use CLI `0.1.25` and MCP `0.0.86`. Every Chromium arm uses Chrome for Testing `159.0.8154.6`, revision 1255.
 
-The measured candidate is base commit `dd02d6ef758c8e8a802d253a1b1e13ea14cd3817` plus `36a4af65c`, `7bb96ee9e`, `07065c51e`, and `802e2ba16`. The final commit is the run source. Treat the build as an unreleased candidate.
+The benchmark source is the same source that release `0.1.65` ships. Raw artifacts preserve the original pre-release build metadata from the measurement run.
 
 ## 1. How to read these numbers
 

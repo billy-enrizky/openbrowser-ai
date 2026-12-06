@@ -1,7 +1,7 @@
 {
   "schema": "openbrowser-benchmark-version-receipt-v1",
   "date": "2026-12-06",
-  "openbrowser": "0.1.65.dev12+gdd02d6ef7.d20261206",
+  "openbrowser": "0.1.65",
   "wheel_sha256": "d5c2f7fcbc3f59213df71f1bc327e39accc13048526bd948420a90e7ebd0e166",
   "native_launcher_sha256": "1738abc1e3b81c5592cf88e6e709fbec93c746cdac1f545409d354860b853c61",
   "source_commits": [
@@ -29,6 +29,7 @@
     "scraping_resources": 5
   },
   "notes": [
+    "The benchmark source is the same source that release 0.1.65 ships. The release label replaces the pre-release build label.",
     "Interactive latency samples 1 through 5 are scored after discarding sample 0.",
     "The cold interactive resource lane is excluded because two competitor cleanup proofs failed.",
     "The warm interactive resource lane is valid for all 168 observations."
