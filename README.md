@@ -680,17 +680,17 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 13. Benchmark: Native Local Lanes
 
-Section 13.1 reports the current native local baseline. The scraping and interactive lanes use measured candidate OpenBrowser `0.1.65.dev12`.
+Section 13.1 reports the current native local baseline on OpenBrowser `0.1.65`.
 
 ### 13.1. Native Local Benchmarks
 
 Last updated: December 6, 2026.
 
-The benchmark reports a measured candidate: OpenBrowser `0.1.65.dev12+gdd02d6ef7.d20261206`. The candidate is base commit `dd02d6ef758c8e8a802d253a1b1e13ea14cd3817` plus `36a4af65c`, `7bb96ee9e`, `07065c51e`, and `802e2ba16`. The final commit is the run source. Treat the build as an unreleased candidate.
+The benchmark reports OpenBrowser `0.1.65`, the released build. The measurement source is the same source that release `0.1.65` ships.
 
-The interactive lanes use OpenBrowser `0.1.65.dev12`. Comparator versions are agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. Every Chromium arm uses Chrome for Testing `159.0.8154.6`, revision 1255.
+The interactive lanes use OpenBrowser `0.1.65`. Comparator versions are agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, Chrome DevTools MCP `1.15.0`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. Every Chromium arm uses Chrome for Testing `159.0.8154.6`, revision 1255.
 
-The scraping lanes use OpenBrowser `0.1.65.dev12` from the same source. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. The render path uses QuickJS `0.15.0`.
+The scraping lanes use OpenBrowser `0.1.65` from the same source. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. The render path uses QuickJS `0.15.0`.
 
 All lanes use local deterministic fixtures with exact oracles. The full method, raw artifacts, and caveats are in [benchmarks/scraping/README.md](benchmarks/scraping/README.md), [benchmarks/interactive/README.md](benchmarks/interactive/README.md), and [the comparison page](https://docs.openbrowser.me/comparison).
 

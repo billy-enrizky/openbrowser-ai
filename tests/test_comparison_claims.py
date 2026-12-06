@@ -306,7 +306,9 @@ def test_http_memory_artifact_has_five_complete_observations_per_series():
 
 def test_public_benchmark_markdown_uses_the_current_release():
     for name in ("benchmarks/interactive/README.md", "benchmarks/scraping/README.md", "docs/comparison.mdx"):
-        assert "0.1.65.dev12" in (ROOT / name).read_text(), name
+        text = (ROOT / name).read_text()
+        assert "OpenBrowser `0.1.65`" in text, name
+        assert "0.1.65.dev12" not in text, name
     for name in ("benchmarks/scraping/README.md", "docs/comparison.mdx"):
         assert "Lightpanda `1.0.7`" in (ROOT / name).read_text(), name
     public = [
@@ -320,6 +322,10 @@ def test_public_benchmark_markdown_uses_the_current_release():
     previous = re.compile(r"\b0\.1\.(?:5[0-9]|6[0-3])\b|\bLightpanda\s+1\.0\.5\b")
     stale = []
     for path in public:
+        text = path.read_text()
+        assert "0.1.65.dev12" not in text, path.relative_to(ROOT)
+        assert "unreleased candidate" not in text, path.relative_to(ROOT)
+        assert "measured candidate" not in text, path.relative_to(ROOT)
         text = "\n".join(
             line
             for line in path.read_text().splitlines()

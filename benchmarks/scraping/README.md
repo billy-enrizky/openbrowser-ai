@@ -24,11 +24,11 @@ The benchmark measures OpenBrowser render modes on deterministic local pages. Th
 
 Last updated: December 6, 2026.
 
-Current scraping lanes use measured candidate OpenBrowser `0.1.65.dev12+gdd02d6ef7.d20261206`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. The render path uses QuickJS `0.15.0`.
+Current scraping lanes use OpenBrowser `0.1.65`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. The render path uses QuickJS `0.15.0`.
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.6`, revision 1255. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
-The measured candidate is base commit `dd02d6ef758c8e8a802d253a1b1e13ea14cd3817` plus `36a4af65c`, `7bb96ee9e`, `07065c51e`, and `802e2ba16`. The final commit is the run source. Treat the build as an unreleased candidate.
+The benchmark source is the same source that release `0.1.65` ships. Raw artifacts preserve the original pre-release build metadata from the measurement run.
 
 The OpenBrowser resource rows use native HTTP for the three static tasks. The two JavaScript tasks use the embedded QuickJS DOM. Unsupported pages use the pinned Playwright headless shell `159.0.8154.6` as the fallback.
 
@@ -58,7 +58,7 @@ The [comparison page](https://docs.openbrowser.me/comparison) shows all seven ar
 
 Each cell is p50 / p95 task time in milliseconds. Seven arms, five tasks, ten scored samples after two warmup runs, interleaved.
 
-All 350 measured samples passed the complete ordered oracles. The lane ran on measured candidate OpenBrowser `0.1.65.dev12+gdd02d6ef7.d20261206`.
+All 350 measured samples passed the complete ordered oracles. The lane ran on OpenBrowser `0.1.65`.
 
 | Task | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Firecrawl Local | Lightpanda | Playwright MCP | Playwright CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -87,7 +87,7 @@ Raw observations:
 
 ### 2.2. Scraping resource lane
 
-This lane measures each interface's service process tree where declared on measured candidate OpenBrowser `0.1.65.dev12+gdd02d6ef7.d20261206`. Lightpanda uses its child maximum.
+This lane measures each interface's service process tree where declared on OpenBrowser `0.1.65`. Lightpanda uses its child maximum.
 
 The OpenBrowser render modes run in the native scrape worker. Static HTTP work stays in that process. Supported JavaScript pages run in the embedded QuickJS DOM.
 
