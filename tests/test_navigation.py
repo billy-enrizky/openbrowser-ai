@@ -2824,7 +2824,7 @@ async def test_real_wire_ipv4_policy_authority_cannot_be_revoked_by_same_port_ip
     process = await asyncio.create_subprocess_exec(
         sys.executable, '-c', code, str(ready), f'--user-data-dir={profile}', marker
     )
-    session = root = operation = None
+    session = root = operation = navigation = None
     actions = set()
     release, seen, executed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     frame = {'id': 'frame', 'loaderId': 'old', 'url': 'about:blank'}
@@ -2935,10 +2935,19 @@ async def test_real_wire_ipv4_policy_authority_cannot_be_revoked_by_same_port_ip
                     patch.object(BrowserSession, '_cdp_get_all_pages', AsyncMock(return_value=[])),
                     patch.object(BrowserSession, '_close_extension_options_pages', AsyncMock()),
                 ):
-                    with pytest.raises(NavigationError):
-                        await session.navigate_to('https://allowed.test/start', timeout_ms=150)
-                await asyncio.wait_for(seen.wait(), 2)
-                operation = session._navigation_monitor.active
+                    # The policy action is dispatched by a retained event-bus task.
+                    # This observation window is not a product timeout. The
+                    # navigation deadline stays above the slowest CI scheduling
+                    # gap before policy arming.
+                    navigation = asyncio.create_task(
+                        session.navigate_to('https://allowed.test/start', timeout_ms=1000)
+                    )
+                    await asyncio.wait_for(seen.wait(), 10)
+                    operation = session._navigation_monitor.active
+                    (navigated,) = await asyncio.wait_for(
+                        asyncio.gather(navigation, return_exceptions=True), timeout=5.0
+                    )
+                    assert isinstance(navigated, NavigationError)
                 (outcome,) = await asyncio.wait_for(asyncio.gather(session.kill(), return_exceptions=True), timeout=5.0)
                 assert isinstance(outcome, NavigationError), (
                     'Different address-family process death falsely retired the live endpoint'
@@ -2955,6 +2964,10 @@ async def test_real_wire_ipv4_policy_authority_cannot_be_revoked_by_same_port_ip
                 assert session._cdp_client_root is root
             finally:
                 release.set()
+                if navigation is not None:
+                    if not navigation.done():
+                        navigation.cancel()
+                    await asyncio.wait_for(asyncio.gather(navigation, return_exceptions=True), timeout=5.0)
                 if actions:
                     await asyncio.wait_for(asyncio.gather(*actions, return_exceptions=True), timeout=5.0)
                 await asyncio.wait_for(root.stop(), timeout=5.0)
