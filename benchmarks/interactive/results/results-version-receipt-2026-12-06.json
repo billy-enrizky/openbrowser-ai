@@ -1,0 +1,36 @@
+{
+  "schema": "openbrowser-benchmark-version-receipt-v1",
+  "date": "2026-12-06",
+  "openbrowser": "0.1.65.dev12+gdd02d6ef7.d20261206",
+  "wheel_sha256": "d5c2f7fcbc3f59213df71f1bc327e39accc13048526bd948420a90e7ebd0e166",
+  "native_launcher_sha256": "1738abc1e3b81c5592cf88e6e709fbec93c746cdac1f545409d354860b853c61",
+  "source_commits": [
+    "36a4af65c",
+    "7bb96ee9e",
+    "07065c51e",
+    "802e2ba16"
+  ],
+  "base_commit": "dd02d6ef758c8e8a802d253a1b1e13ea14cd3817",
+  "chrome": "Google Chrome for Testing 159.0.8154.6",
+  "agent_browser": "0.45.0",
+  "browser_use": "1.0.9",
+  "chrome_devtools_mcp": "1.15.0",
+  "playwright_cli": "0.1.25",
+  "playwright_mcp": "0.0.86",
+  "playwright_core": "1.66.0-alpha-2026-11-18",
+  "firecrawl_local": "0.1.1",
+  "lightpanda": "1.0.7",
+  "lightpanda_sha256": "5dd68481f143d373bde21e1d7c567b39e36d962ed8acddf95f6992cfceafbbbc",
+  "quickjs": "0.15.0",
+  "samples": {
+    "interactive_latency": 6,
+    "interactive_resources": 6,
+    "scraping_latency": 10,
+    "scraping_resources": 5
+  },
+  "notes": [
+    "Interactive latency samples 1 through 5 are scored after discarding sample 0.",
+    "The cold interactive resource lane is excluded because two competitor cleanup proofs failed.",
+    "The warm interactive resource lane is valid for all 168 observations."
+  ]
+}

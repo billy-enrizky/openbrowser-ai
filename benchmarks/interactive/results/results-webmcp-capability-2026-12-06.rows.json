@@ -1,0 +1,166 @@
+[
+  {
+    "arm": "openbrowser-cli",
+    "surface": "native scripted page API",
+    "result": {
+      "available": true,
+      "catalog": [
+        {
+          "name": "openbrowser_sum",
+          "description": "Add two integers for the capability fixture.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "left": {
+                "type": "integer"
+              },
+              "right": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "left",
+              "right"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "invoked": {
+        "content": [
+          {
+            "type": "text",
+            "text": "42"
+          }
+        ]
+      }
+    },
+    "tasks": {
+      "webmcp-discovery": true,
+      "webmcp-invocation": true
+    }
+  },
+  {
+    "arm": "openbrowser-mcp",
+    "surface": "native scripted page API",
+    "result": {
+      "available": true,
+      "catalog": [
+        {
+          "name": "openbrowser_sum",
+          "description": "Add two integers for the capability fixture.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "left": {
+                "type": "integer"
+              },
+              "right": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "left",
+              "right"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "invoked": {
+        "content": [
+          {
+            "type": "text",
+            "text": "42"
+          }
+        ]
+      }
+    },
+    "tasks": {
+      "webmcp-discovery": true,
+      "webmcp-invocation": true
+    }
+  },
+  {
+    "arm": "playwright-cli",
+    "surface": "native scripted page API",
+    "result": {
+      "available": true,
+      "catalog": [
+        {
+          "name": "openbrowser_sum",
+          "description": "Add two integers for the capability fixture.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "left": {
+                "type": "integer"
+              },
+              "right": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "left",
+              "right"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "invoked": {
+        "content": [
+          {
+            "type": "text",
+            "text": "42"
+          }
+        ]
+      }
+    },
+    "tasks": {
+      "webmcp-discovery": true,
+      "webmcp-invocation": true
+    }
+  },
+  {
+    "arm": "playwright-mcp",
+    "surface": "native scripted page API",
+    "result": {
+      "available": true,
+      "catalog": [
+        {
+          "name": "openbrowser_sum",
+          "description": "Add two integers for the capability fixture.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "left": {
+                "type": "integer"
+              },
+              "right": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "left",
+              "right"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "invoked": {
+        "content": [
+          {
+            "type": "text",
+            "text": "42"
+          }
+        ]
+      }
+    },
+    "tasks": {
+      "webmcp-discovery": true,
+      "webmcp-invocation": true
+    }
+  }
+]
