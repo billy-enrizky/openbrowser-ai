@@ -1817,17 +1817,27 @@ def test_memory_task_proof_success_stays_fatal():
     assert detail["memory_task_verification"] == "success"
 
 
-def test_memory_task_proof_access_denied_then_exit_resolves_as_gone():
+def test_memory_task_proof_access_denied_then_exit_resolves_as_gone(monkeypatch):
     module = resource_module()
     calls = []
 
+    class Clock:
+        now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
     def sequence():
         calls.append(len(calls))
-        if len(calls) <= 2:
+        if len(calls) <= 1:
             raise module.psutil.AccessDenied(20)
         raise module.psutil.NoSuchProcess(20)
 
     sampler, memory_calls = memory_task_sampler(module, sequence)
+    monkeypatch.setattr(module, "time", Clock())
     sampler.sample()
 
     result = sampler.result()

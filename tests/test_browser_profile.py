@@ -486,31 +486,37 @@ class TestBrowserProfile:
         The filtered default list used to come from a set, so Python hash randomization reordered the
         switches in every process and no launch argv pin could ever match across runs.
         """
+        import json
         import subprocess
-        import sys
         import textwrap
 
+        home = tmp_path / "home"
+        home.mkdir()
         script = textwrap.dedent(
             """
             import json
+            import sys
             from openbrowser.browser.profile import CHROME_DEFAULT_ARGS, BrowserProfile
             profile = BrowserProfile(
                 ignore_default_args=[CHROME_DEFAULT_ARGS[1], CHROME_DEFAULT_ARGS[3]],
+                enable_default_extensions=False,
                 user_data_dir="USER_DIR",
             )
-            print(json.dumps(profile.get_args()))
+            with open(sys.argv[1], "w", encoding="utf-8") as handle:
+                json.dump(profile.get_args(), handle)
             """
         ).replace("USER_DIR", str(tmp_path / "data"))
-        outputs = [
+        outputs = []
+        for index, seed in enumerate(("1", "2")):
+            output = tmp_path / f"args-{index}.json"
             subprocess.run(
-                [sys.executable, "-c", script],
+                [sys.executable, "-c", script, str(output)],
                 capture_output=True,
                 text=True,
                 check=True,
-                env={"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin"},
-            ).stdout
-            for seed in ("1", "2")
-        ]
+                env={"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin", "HOME": str(home)},
+            )
+            outputs.append(json.loads(output.read_text(encoding="utf-8")))
         assert outputs[0] == outputs[1]
 
     def test_ignore_default_args_true(self, tmp_path):
