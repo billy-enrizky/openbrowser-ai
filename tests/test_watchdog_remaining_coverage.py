@@ -1809,19 +1809,12 @@ class TestLocalBrowserWatchdog:
         """Line 400, 405: CDP URL not available within timeout."""
         from openbrowser.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
 
-        with patch("asyncio.get_event_loop") as mock_loop:
-            mock_time = MagicMock()
-            mock_time.time.side_effect = [0, 31]
-            mock_loop.return_value = mock_time
-
-            mock_client = AsyncMock()
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock()
-            mock_client.get = AsyncMock(side_effect=ConnectionError("refused"))
-
-            with patch("httpx.AsyncClient", return_value=mock_client):
-                with pytest.raises(TimeoutError):
-                    await LocalBrowserWatchdog._wait_for_cdp_url(9222, timeout=30)
+        with patch(
+            "openbrowser.browser.watchdogs.local_browser_watchdog.local_discovery.fetch_loopback_version",
+            side_effect=ConnectionError("refused"),
+        ):
+            with pytest.raises(TimeoutError):
+                await LocalBrowserWatchdog._wait_for_cdp_url(9222, timeout=0.01)
 
 
 # ===========================================================================

@@ -165,7 +165,9 @@ def _process_table() -> list[tuple[int, str]]:
     for process in psutil.process_iter(["pid"]):
         try:
             command = " ".join(process.cmdline())
-        except (OSError, psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
+        except Exception:
+            # A process can exit during the C-level command-line read. On macOS
+            # that can surface as SystemError, so an unreadable process is gone.
             continue
         if command:
             rows.append((int(process.pid), command))

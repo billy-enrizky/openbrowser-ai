@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from benchmarks.interactive.adapters.base import RunContext, host_playwright_cache
+from benchmarks.interactive.adapters.base import RunContext, _process_table, host_playwright_cache
 from benchmarks.interactive.adapters.openbrowser import _env, _write_config
 
 
@@ -45,6 +45,7 @@ def test_openbrowser_benchmark_pins_the_daemon_socket(tmp_path: Path) -> None:
     assert env["HOME"] == str(ctx.home)
     assert env["OPENBROWSER_CONFIG_DIR"] == str(ctx.config)
     assert env["OPENBROWSER_SOCKET"] == str(ctx.home / ".openbrowser" / "daemon.sock")
+    assert env["OPENBROWSER_IDLE_TIMEOUT"] == "86400"
 
 
 def test_benchmark_environment_exposes_the_host_browser_cache(tmp_path: Path) -> None:
@@ -104,3 +105,14 @@ def test_process_table_keeps_cmdline_sysctl_errors_inside_the_process_boundary(m
         (102, "chrome --user-data-dir=/tmp/private-owned-profile --use-mock-keychain"),
     ]
     assert base.verify_mock_keychain("/tmp/private-owned-profile") is True
+
+
+def test_process_table_skips_a_process_that_vanishes(monkeypatch):
+    class Vanishing:
+        pid = 123
+
+        def cmdline(self):
+            raise SystemError("<built-in function proc_cmdline> returned a result with an exception set")
+
+    monkeypatch.setattr("benchmarks.interactive.adapters.base.psutil.process_iter", lambda _fields: [Vanishing()])
+    assert _process_table() == []

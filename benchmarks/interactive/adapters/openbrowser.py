@@ -379,6 +379,7 @@ def _env(ctx: RunContext) -> dict[str, str]:
             "OPENBROWSER_LOGGING_LEVEL": "result",
             "OPENBROWSER_SETUP_LOGGING": "false",
             "OPENBROWSER_HEADLESS": "true",
+            "OPENBROWSER_IDLE_TIMEOUT": os.environ.get("OPENBROWSER_IDLE_TIMEOUT", "86400"),
         }
     )
     return env
