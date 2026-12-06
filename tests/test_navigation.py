@@ -2762,8 +2762,11 @@ async def test_policy_consumer_error_is_failure_not_disguised_readiness_timeout(
 
     session._security_watchdog = SimpleNamespace(_is_url_allowed=allowed)
     try:
+        # The policy error is the result under test. Keep the navigation
+        # deadline away from the policy dispatch so coverage overhead cannot
+        # replace the error with a readiness timeout.
         with patches[0], patches[1], pytest.raises(NavigationError, match='policy evaluator failed'):
-            await session.navigate_to('https://allowed.test/start', timeout_ms=300)
+            await session.navigate_to('https://allowed.test/start', timeout_ms=5000)
         assert session.lifecycle_snapshot()['navigation']['phase'] == 'failed'
     finally:
         await session.event_bus.stop(clear=True, timeout=0.1)
