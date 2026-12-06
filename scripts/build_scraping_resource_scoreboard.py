@@ -91,12 +91,15 @@ def build_scoreboard(
                     if openbrowser_value is None or other_value is None:
                         unknowns.append(key)
                         continue
-                    cells[key] = {
+                    cell = {
                         "ok": openbrowser_value < other_value,
                         "openbrowser": openbrowser_value,
                         "other": other_value,
                         "strict": strict,
                     }
+                    if strict_lightpanda is not None:
+                        cell["strict_substituted"] = other == "lightpanda"
+                    cells[key] = cell
     losses = [key for key, cell in cells.items() if not cell["ok"]]
     expected = len(OPENBROWSER_ARMS) * len(TASKS) * len(OTHER_ARMS) * len(METRICS)
     return {

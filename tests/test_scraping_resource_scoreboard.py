@@ -106,3 +106,4 @@ def test_strict_lightpanda_child_boundary_is_also_180_of_180() -> None:
     assert rebuilt["losses"] == []
     assert rebuilt["unknowns"] == []
     assert rebuilt["validation_errors"] == []
+    assert sum(1 for cell in rebuilt["cells"].values() if cell.get("strict_substituted")) == 45

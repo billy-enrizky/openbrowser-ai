@@ -449,6 +449,14 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			'Use it for scraping and headless text work, not for VNC, extensions, or exact screenshot bytes.'
 		),
 	)
+	low_memory: bool = Field(
+		default=False,
+		description=(
+			'Run the local headless browser in one process. This cuts the browser process tree '
+			'to one process and lowers memory for scripted research and scraping. '
+			'It removes Chromium site isolation, so keep it off for untrusted interactive browsing.'
+		),
+	)
 	text_only: bool = Field(
 		default=False,
 		description=(
@@ -702,6 +710,27 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			return self.render_mode
 		return RenderMode.LIGHTWEIGHT if self.lightweight else RenderMode.FULL
 
+	@property
+	def low_memory_enabled(self) -> bool:
+		"""Return whether the one-process low-memory launch applies.
+
+		The environment override wins over the profile field. A full Chrome
+		launch and an extension bundle keep the normal multi-process tree.
+		"""
+		import os
+
+		override = os.environ.get('OPENBROWSER_LOW_MEMORY', '').strip().lower()
+		if override in ('0', 'false', 'no'):
+			return False
+		enabled = self.low_memory or override in ('1', 'true', 'yes')
+		return bool(
+			enabled
+			and self.headless
+			and not self.enable_default_extensions
+			and not self.executable_path
+			and self.prefers_headless_shell()
+		)
+
 	def prefers_headless_shell(self) -> bool:
 		"""Return whether to launch the Playwright headless shell.
 
@@ -804,6 +833,7 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 				else []
 			),
 			*(self._get_extension_args() if self.enable_default_extensions else []),
+			*(['--single-process'] if self.low_memory_enabled else []),
 		]
 
 		# Proxy flags

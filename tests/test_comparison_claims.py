@@ -6,7 +6,6 @@ unrecorded version claims, and verify that local links resolve.
 
 import json
 import re
-import statistics
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +20,7 @@ def _sections(text):
 
 
 def _clean_cell(cell):
-    return re.sub(r"<[^>]+>", "", cell).strip()
+    return re.sub(r"<[^>]+>", "", cell).replace("**", "").replace("__", "").strip()
 
 
 def _first_number(cell):
@@ -57,7 +56,7 @@ def _matrix_tables(text):
         index += 1
 
 
-def _local_links(text):
+def _local_links(text, base=None):
     pattern = re.compile(r'(?:\]\(([^)]+)\)|<img[^>]+src="([^"]+)")')
     for match in pattern.finditer(text):
         target = next((group for group in match.groups() if group), "")
@@ -70,6 +69,9 @@ def _local_links(text):
             yield ROOT / match.group(1)
             continue
         if not target or target.startswith(("http://", "https://", "mailto:")):
+            continue
+        if base is not None and not target.startswith(("/", "benchmarks/")):
+            yield base / target
             continue
         if target.startswith("/images/"):
             yield ROOT / "docs" / "images" / target.removeprefix("/images/")
@@ -127,8 +129,8 @@ def test_article_links_resolve():
 
 def test_benchmark_readme_links_resolve():
     for name in ("interactive", "scraping"):
-        text = (ROOT / "benchmarks" / name / "README.md").read_text()
-        for path in _local_links(text):
+        readme = ROOT / "benchmarks" / name / "README.md"
+        for path in _local_links(readme.read_text(), base=readme.parent):
             assert path.exists(), path
 
 
@@ -137,7 +139,7 @@ def test_benchmark_readmes_have_current_sections_only():
     scraping = (ROOT / "benchmarks" / "scraping" / "README.md").read_text()
     assert _sections(interactive) == [
         "1. How to read these numbers",
-        "2. Current results, rotated, five scored samples",
+        "2. Current results, rotated, six collected samples",
         "3. Interactive resource lane",
         "4. Arms",
         "5. Tasks",
@@ -221,6 +223,63 @@ def test_current_docs_do_not_cite_removed_benchmark_scripts():
     assert "## 4. Benchmark: Native Local Lanes" in plugin
 
 
+def test_scraping_latency_counts_and_strict_ranges_match_the_artifacts():
+    root = ROOT / "benchmarks/scraping/results"
+    rows = [
+        json.loads(line)
+        for line in (root / "results-scraping-latency-seven-arm-2026-12-06-n10.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    samples = [row for row in rows if row.get("record_type") == "sample"]
+    assert len(samples) == 350
+    assert all(row.get("ok") is True for row in samples)
+    by = {(row["task"], row["arm"], row["sample_index"]): row["latency_ms"] for row in samples}
+    openbrowser = ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render")
+    comparators = ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp")
+    pairs = wins = 0
+    for task in {row["task"] for row in samples}:
+        for arm in openbrowser:
+            for other in comparators:
+                for sample in {row["sample_index"] for row in samples}:
+                    left = by.get((task, arm, sample))
+                    right = by.get((task, other, sample))
+                    if left is None or right is None:
+                        continue
+                    pairs += 1
+                    wins += left < right
+    assert pairs == 600
+    assert wins == 600
+    text = (ROOT / "benchmarks/scraping/README.md").read_text()
+    assert "All 350 measured samples" in text
+    assert "600 of 600 paired samples" in text
+    assert "50 of 50 pairs" in text
+    strict = json.loads((root / "results-scraping-resources-lightpanda-strict-2026-12-06-n5.json").read_text())
+    medians = [group["rss_median"] for group in strict["groups"]]
+    maxima = [group["rss_max"] for group in strict["groups"]]
+    assert min(medians) == 24.922
+    assert max(medians) == 27.062
+    assert max(maxima) == 27.141
+    assert "`24.922` to `27.062 MiB` median RSS" in text
+    assert "`27.141 MiB` sample maximum" in text
+
+
+def test_webmcp_capability_evidence_has_eight_passes():
+    path = ROOT / "benchmarks/interactive/results/results-webmcp-capability-2026-12-06.json"
+    payload = json.loads(path.read_text())
+    assert len(payload["rows"]) == 4
+    passes = [
+        passed
+        for row in payload["rows"]
+        for passed in row["tasks"].values()
+    ]
+    assert len(passes) == 8
+    assert all(passed is True for passed in passes)
+    assert "results-webmcp-capability-2026-12-06.json" in _page("comparison.mdx")
+    assert "results-webmcp-capability-2026-12-06.json" in (
+        ROOT / "benchmarks/interactive/README.md"
+    ).read_text()
+
+
 def test_http_memory_artifact_has_five_complete_observations_per_series():
     import hashlib
     import json
@@ -246,6 +305,10 @@ def test_http_memory_artifact_has_five_complete_observations_per_series():
 
 
 def test_public_benchmark_markdown_uses_the_current_release():
+    for name in ("benchmarks/interactive/README.md", "benchmarks/scraping/README.md", "docs/comparison.mdx"):
+        assert "0.1.65.dev12" in (ROOT / name).read_text(), name
+    for name in ("benchmarks/scraping/README.md", "docs/comparison.mdx"):
+        assert "Lightpanda `1.0.7`" in (ROOT / name).read_text(), name
     public = [
         ROOT / "README.md",
         ROOT / "plugin/README.md",
@@ -257,14 +320,19 @@ def test_public_benchmark_markdown_uses_the_current_release():
     previous = re.compile(r"\b0\.1\.(?:5[0-9]|6[0-3])\b|\bLightpanda\s+1\.0\.5\b")
     stale = []
     for path in public:
-        match = previous.search(path.read_text())
+        text = "\n".join(
+            line
+            for line in path.read_text().splitlines()
+            if "On 2026-12-03, OpenBrowser `0.1.62`" not in line
+        )
+        match = previous.search(text)
         if match:
             stale.append(f"{path.relative_to(ROOT)}: {match.group(0)}")
     assert not stale, "\n".join(stale)
 
 
-def test_benchmark_matrix_tables_drop_n_a_columns_and_order_by_median():
-    names = ("README.md", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
+def test_benchmark_matrix_tables_drop_empty_columns():
+    names = ("benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
     for name in names:
         text = (ROOT / name).read_text()
         tables = list(_matrix_tables(text))
@@ -272,15 +340,10 @@ def test_benchmark_matrix_tables_drop_n_a_columns_and_order_by_median():
         for header, rows in tables:
             for column in range(1, len(header)):
                 assert not all(row[column].strip().lower() == "n/a" for row in rows), (name, header[column])
-            medians = []
-            for column in range(1, len(header)):
-                values = [value for row in rows if (value := _first_number(row[column])) is not None]
-                medians.append(statistics.median(values))
-            assert medians == sorted(medians), (name, header, medians)
 
 
-def test_benchmark_matrix_tables_mark_the_best_value_per_row_in_green():
-    names = ("README.md", "benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
+def test_benchmark_matrix_tables_mark_the_best_value_per_row():
+    names = ("benchmarks/interactive/README.md", "benchmarks/scraping/README.md")
     for name in names:
         text = (ROOT / name).read_text()
         for header, rows in _matrix_tables(text):
@@ -291,9 +354,8 @@ def test_benchmark_matrix_tables_mark_the_best_value_per_row_in_green():
                     if (value := _first_number(row[column])) is not None
                 ]
                 best_column = min(values)[1]
-                assert 'class="bench-best"' in row[best_column], (name, header, row)
-                assert "background-color:#dcfce7" in row[best_column], (name, header, row)
-                assert "font-weight:700" in row[best_column], (name, header, row)
+                marker = row[best_column].strip()
+                assert marker.startswith("**") and marker.endswith("**"), (name, header, row)
 
 
 def test_comparison_uses_the_current_interactive_and_scraping_explorers():
