@@ -86,17 +86,19 @@ if _mode is CliMode.MCP:
 	# Early exit: run MCP server directly without loading heavy CLI dependencies
 	# (anthropic, openai, etc. are not needed for MCP server mode)
 	try:
+		from openbrowser.config import CONFIG
 		from openbrowser.telemetry import CLITelemetryEvent, ProductTelemetry
 		from openbrowser.utils import get_openbrowser_version
 
-		telemetry = ProductTelemetry()
-		telemetry.capture(
-			CLITelemetryEvent(
-				version=get_openbrowser_version(),
-				action='start',
-				mode='mcp_server',
+		if CONFIG.MCP_TELEMETRY and CONFIG.ANONYMIZED_TELEMETRY:
+			telemetry = ProductTelemetry()
+			telemetry.capture(
+				CLITelemetryEvent(
+					version=get_openbrowser_version(),
+					action='start',
+					mode='mcp_server',
+				)
 			)
-		)
 	except Exception:
 		pass
 
@@ -1103,14 +1105,17 @@ def run_main_interface(ctx: click.Context, debug: bool = False, **kwargs):
 			return
 		# Capture telemetry for MCP server mode via CLI (suppress any logging from this)
 		try:
-			telemetry = ProductTelemetry()
-			telemetry.capture(
-				CLITelemetryEvent(
-					version=get_openbrowser_version(),
-					action='start',
-					mode='mcp_server',
+			from openbrowser.config import CONFIG
+
+			if CONFIG.MCP_TELEMETRY and CONFIG.ANONYMIZED_TELEMETRY:
+				telemetry = ProductTelemetry()
+				telemetry.capture(
+					CLITelemetryEvent(
+						version=get_openbrowser_version(),
+						action='start',
+						mode='mcp_server',
+					)
 				)
-			)
 		except Exception:
 			# Ignore telemetry errors in MCP mode to prevent any stdout contamination
 			pass
