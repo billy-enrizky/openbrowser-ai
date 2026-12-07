@@ -28,7 +28,7 @@ def mcp_mod():
 
 
 @pytest.fixture
-def server_instance(monkeypatch, mcp_mod):
+def server_instance(monkeypatch, mcp_mod, isolated_config_path):
     """Create an OpenBrowserServer with dummy MCP SDK stubs."""
     monkeypatch.setattr(mcp_mod, "MCP_AVAILABLE", True)
     monkeypatch.setattr(mcp_mod, "Server", DummyServer)

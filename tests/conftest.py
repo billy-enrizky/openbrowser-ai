@@ -19,6 +19,7 @@ Path Setup:
     ``from openbrowser.browser.session import BrowserSession``
 """
 
+import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -157,3 +158,29 @@ def monkeypatch_module():
     mp = MonkeyPatch()
     yield mp
     mp.undo()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def real_mcp_profile_guard():
+    """Fail the session when a test creates MCP profiles in the real config dir.
+
+    Tests must isolate configuration with isolated_config_path. Set
+    OPENBROWSER_TEST_ALLOW_REAL_PROFILES=1 on a host that intentionally runs
+    concurrent OpenBrowser MCP clients during the suite.
+    """
+    if os.environ.get("OPENBROWSER_TEST_ALLOW_REAL_PROFILES") == "1":
+        yield
+        return
+    config_dir = Path(os.environ.get("OPENBROWSER_TEST_REAL_CONFIG_DIR") or Path.home() / ".config" / "openbrowser")
+    profiles = config_dir / "profiles"
+
+    def snapshot() -> set[str]:
+        return {entry.name for entry in profiles.glob("mcp-*")} if profiles.is_dir() else set()
+
+    before = snapshot()
+    yield
+    created = sorted(snapshot() - before)
+    assert not created, (
+        f"tests created real MCP profiles under {profiles}: {created}. "
+        "Add isolated_config_path to the fixture that builds the server."
+    )
