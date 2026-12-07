@@ -226,6 +226,7 @@ _MCP_WORKSPACE_ROOT = os.environ.get('OPENBROWSER_MCP_WORKSPACE_DIR', '').strip(
 
 _PARTIAL_RUN_WARNING = 'The code may have partially run; run get_status before retrying.'
 _MCP_PROFILE_PREFIX = 'mcp-'
+_MCP_PROFILE_PERSISTENCE_MARKER = '.openbrowser-persistent-profile'
 _MCP_PROFILE_STALE_AFTER_SECONDS = 7 * 24 * 60 * 60
 _MCP_PROFILE_SWEEP_MAX_COUNT = 32
 _MCP_PROFILE_SWEEP_MAX_BYTES = 512 * 1024 * 1024
@@ -461,6 +462,8 @@ def _sweep_stale_managed_profiles(
 					path = Path(entry.path)
 					try:
 						if path.is_symlink() or not path.is_dir():
+							continue
+						if (path / _MCP_PROFILE_PERSISTENCE_MARKER).exists():
 							continue
 						mtime = path.stat(follow_symlinks=False).st_mtime
 					except OSError:
@@ -1238,6 +1241,8 @@ class _BrowserOwner:
 			managed_dir = CONFIG.OPENBROWSER_PROFILES_DIR / f'{_MCP_PROFILE_PREFIX}{self.owner_id}'
 			self._managed_profile_dir = managed_dir
 		managed_dir.mkdir(parents=True, exist_ok=True)
+		if self._profile_persistence_configured():
+			(managed_dir / _MCP_PROFILE_PERSISTENCE_MARKER).touch(exist_ok=True)
 		return managed_dir
 
 	def _profile_persistence_configured(self) -> bool:
@@ -1253,7 +1258,10 @@ class _BrowserOwner:
 	def _cleanup_managed_profile(self) -> bool:
 		"""Remove this owner's managed profile after a confirmed close."""
 		managed_dir = self._managed_profile_dir
-		if managed_dir is None or self._profile_persistence_configured():
+		if managed_dir is None:
+			return True
+		if self._profile_persistence_configured():
+			(managed_dir / _MCP_PROFILE_PERSISTENCE_MARKER).touch(exist_ok=True)
 			return True
 		profiles_root = Path(CONFIG.OPENBROWSER_PROFILES_DIR).expanduser()
 		if managed_dir.name != f'{_MCP_PROFILE_PREFIX}{self.owner_id}':

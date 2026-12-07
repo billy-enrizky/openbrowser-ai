@@ -6,12 +6,12 @@
     "url": "https://github.com/billy-enrizky/openbrowser-ai.git",
     "source": "github"
   },
-  "version": "0.1.68",
+  "version": "0.1.69",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "openbrowser-ai",
-      "version": "0.1.68",
+      "version": "0.1.69",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -51,10 +51,10 @@
         },
         {
           "name": "OPENBROWSER_COMPACT_DESCRIPTION",
-          "description": "Use minimal tool description (~500 tokens instead of ~1,430)",
+          "description": "Compact tool descriptions are the default. Set to false for the full descriptions.",
           "isRequired": false,
           "isSecret": false,
-          "default": "false"
+          "default": "true"
         },
         {
           "name": "OPENBROWSER_MAX_OUTPUT",
@@ -65,10 +65,10 @@
         },
         {
           "name": "ANONYMIZED_TELEMETRY",
-          "description": "Enable anonymized usage telemetry (true/false)",
+          "description": "Enable anonymized usage telemetry. MCP events also require MCP_TELEMETRY=true.",
           "isRequired": false,
           "isSecret": false,
-          "default": "true"
+          "default": "false"
         },
         {
           "name": "OPENBROWSER_MCP_MAX_CONTEXTS",
@@ -103,6 +103,53 @@
           "isRequired": false,
           "isSecret": false,
           "default": "20"
+        },
+        {
+          "name": "OPENBROWSER_FULL_DESCRIPTION",
+          "description": "Set to true for full tool descriptions. Takes precedence over the compact flag.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false"
+        },
+        {
+          "name": "MCP_TELEMETRY",
+          "description": "Enable MCP usage events. Requires ANONYMIZED_TELEMETRY=true too.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false"
+        },
+        {
+          "name": "OPENBROWSER_MCP_DISABLE_EXECUTE_CODE",
+          "description": "Set to true to remove execute_code from both catalogs and reject direct calls.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false"
+        },
+        {
+          "name": "OPENBROWSER_ALLOW_NO_SANDBOX",
+          "description": "Set to true to start Chromium without its sandbox in a detected container.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false"
+        },
+        {
+          "name": "OPENBROWSER_MCP_PROFILE_PERSISTENCE",
+          "description": "Set to true to keep managed profiles after a confirmed close and skip them in the stale sweep.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false"
+        },
+        {
+          "name": "OPENBROWSER_PROFILES_DIR",
+          "description": "Optional root for managed profiles. Defaults to OPENBROWSER_CONFIG_DIR/profiles.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "OPENBROWSER_CONFIG_DIR",
+          "description": "Optional config root. Defaults to XDG_CONFIG_HOME/openbrowser.",
+          "isRequired": false,
+          "isSecret": false
         }
       ]
     }

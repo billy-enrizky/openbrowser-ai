@@ -313,7 +313,7 @@ async def test_lean_scrape_web_never_starts_a_browser(tmp_path):
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_port}/"
-        async with lean_wire(tmp_path) as c:
+        async with lean_wire(tmp_path, extra_env={"OPENBROWSER_ALLOW_PRIVATE_SCRAPE": "true"}) as c:
             result = await c.request(
                 1,
                 "tools/call",
