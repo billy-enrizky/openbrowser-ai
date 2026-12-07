@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import os
+import socket
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from .catalog import load_tool_definitions
 
@@ -12,6 +16,36 @@ if TYPE_CHECKING:
     from .schema import CompiledSchema
 
 STATELESS_TOOL_NAMES = frozenset({"web_search", "search_web", "scrape_web"})
+
+
+def _allow_private_scrape() -> bool:
+    return os.environ.get("OPENBROWSER_ALLOW_PRIVATE_SCRAPE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def validate_public_http_url(url: str) -> None:
+    """Reject scrape targets that resolve to private, loopback, or reserved addresses."""
+    if _allow_private_scrape():
+        return
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError("url must be an absolute http:// or https:// URL")
+    try:
+        infos = socket.getaddrinfo(parts.hostname, None)
+    except socket.gaierror as error:
+        raise ValueError(f"Unable to resolve host: {parts.hostname}") from error
+    for info in infos:
+        address = ipaddress.ip_address(info[4][0])
+        if (
+            address.is_private
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_multicast
+            or address.is_reserved
+            or address.is_unspecified
+        ):
+            raise ValueError("url resolves to a private, loopback, link-local, multicast, or reserved address")
+
+
 _CANONICAL_TOOL_NAMES = {"search_web": "web_search"}
 
 
@@ -67,6 +101,7 @@ async def _scrape_web(arguments: dict[str, Any]) -> tuple[str, bool]:
     url = arguments["url"]
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         raise ValueError("url must be an absolute http:// or https:// URL")
+    validate_public_http_url(url)
     try:
         result = await scrape_http(
             url,
@@ -78,6 +113,7 @@ async def _scrape_web(arguments: dict[str, Any]) -> tuple[str, bool]:
             only_main_content=bool(arguments.get("only_main_content", False)),
             include_tags=arguments.get("include_tags"),
             exclude_tags=arguments.get("exclude_tags"),
+            url_validator=validate_public_http_url,
         )
     except Exception as error:
         return _json_error("http_fetch_failed", f"{type(error).__name__}: {error}")

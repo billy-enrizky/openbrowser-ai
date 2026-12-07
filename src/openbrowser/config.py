@@ -211,7 +211,12 @@ class OldConfig:
 
 	@property
 	def OPENBROWSER_PROFILES_DIR(self) -> Path:
-		path = self.OPENBROWSER_CONFIG_DIR / 'profiles'
+		profiles_dir_env = os.getenv('OPENBROWSER_PROFILES_DIR')
+		if profiles_dir_env:
+			path = Path(profiles_dir_env).expanduser().resolve()
+		else:
+			path = self.OPENBROWSER_CONFIG_DIR / 'profiles'
+		path.mkdir(parents=True, exist_ok=True)
 		self._ensure_dirs()
 		return path
 
@@ -333,6 +338,7 @@ def _get_flat_env_config_cls() -> type[Any]:
 		XDG_CACHE_HOME: str = Field(default='~/.cache')
 		XDG_CONFIG_HOME: str = Field(default='~/.config')
 		OPENBROWSER_CONFIG_DIR: str | None = Field(default=None)
+		OPENBROWSER_PROFILES_DIR: str | None = Field(default=None)
 
 		# LLM API keys
 		OPENAI_API_KEY: str = Field(default='')
