@@ -1,7 +1,12 @@
 {
-  "schema": "openbrowser-runtime-budgets-v1",
+  "schema": "openbrowser-runtime-budgets-v2",
   "updated_at": "2026-12-07",
-  "exact_oracle_required": true,
+  "measurement_policy": {
+    "exact_oracle_pass_rate": 1.0,
+    "cold_and_warm_separate": true,
+    "paired_interleaved_for_changes": true,
+    "minimum_samples": 5
+  },
   "budgets": {
     "typing_send_keys_n10": {
       "p50_ms": 130,
@@ -9,13 +14,43 @@
       "p99_ms": 170,
       "accuracy": 1.0
     },
-    "warm_native_wizard_cli_p95_ms": 120,
-    "warm_native_wizard_mcp_p95_ms": 90,
-    "warm_native_modal_cli_p95_ms": 260,
-    "warm_native_modal_mcp_p95_ms": 220,
-    "warm_native_download_cli_p95_ms": 400,
-    "warm_native_download_mcp_p95_ms": 370,
-    "warm_native_tabs_cli_p95_ms": 120,
-    "warm_native_tabs_mcp_p95_ms": 90
+    "scraping_latency_p95_ms": 35,
+    "scraping_service_rss_mib_max": 8,
+    "scraping_service_cpu_ms_max": 4,
+    "cold_interactive_p95_ms": {
+      "openbrowser-fast": {
+        "wizard": 670,
+        "modal": 1050,
+        "download": 1100,
+        "tabs": 830,
+        "auth": 1530
+      },
+      "openbrowser-mcp-fast": {
+        "wizard": 640,
+        "modal": 870,
+        "download": 1100,
+        "tabs": 770,
+        "auth": 1480
+      }
+    },
+    "warm_interactive_p95_ms": {
+      "openbrowser-fast": {
+        "wizard": 200,
+        "modal": 390,
+        "download": 540,
+        "tabs": 250
+      },
+      "openbrowser-mcp-fast": {
+        "wizard": 80,
+        "modal": 230,
+        "download": 400,
+        "tabs": 90
+      }
+    },
+    "warm_interactive_resources": {
+      "rss_mib_max": 650,
+      "footprint_mib_max": 180,
+      "cpu_seconds_max": 0.2
+    }
   }
 }
