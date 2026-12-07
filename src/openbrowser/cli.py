@@ -172,10 +172,17 @@ if _mode is CliMode.EXECUTE_CODE:
 
 	from openbrowser.daemon.client import execute_code_via_daemon
 
-	if reset_before:
-		result = asyncio.run(execute_code_via_daemon(code, reset_before=True))
-	else:
-		result = asyncio.run(execute_code_via_daemon(code))
+	try:
+		if reset_before:
+			result = asyncio.run(execute_code_via_daemon(code, reset_before=True))
+		else:
+			result = asyncio.run(execute_code_via_daemon(code))
+	except KeyboardInterrupt:
+		print('Cancelled. Run `openbrowser-ai daemon status` before retrying.', file=sys.stderr)
+		sys.exit(130)
+	except asyncio.CancelledError:
+		print('Cancelled. Run `openbrowser-ai daemon status` before retrying.', file=sys.stderr)
+		sys.exit(130)
 	if result.success:
 		if result.output:
 			print(result.output)
