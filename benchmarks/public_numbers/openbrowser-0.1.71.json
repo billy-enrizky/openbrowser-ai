@@ -1226,7 +1226,7 @@
   "native_binary_sha256": "1738abc1e3b81c5592cf88e6e709fbec93c746cdac1f545409d354860b853c61",
   "native_dist_version": "0.1.69.dev3+g1a5d0f6f3",
   "native_wheel_sha256": "c90d5505838a191fcfdc671fa2d03d6b352925ccac643060a2d4f08d62c371b8",
-  "release_source_commit": "bf0bd90b1049e82e59fac3357b182f0a4a0a30f8",
+  "release_source_commit": "a439aeb9",
   "release_version": "0.1.71",
   "schema": "openbrowser-public-numbers-v1",
   "scraping": {

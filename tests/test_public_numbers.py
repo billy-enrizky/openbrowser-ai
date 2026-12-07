@@ -30,7 +30,7 @@ def test_manifest_matches_the_raw_artifacts() -> None:
     assert manifest["schema"] == "openbrowser-public-numbers-v1"
     assert manifest["release_version"] == "0.1.71"
     assert manifest["measured_source_commit"] == "1a5d0f6f34d2f192f32aabf1d743325c094ae71e"
-    assert manifest["release_source_commit"] == "bf0bd90b1049e82e59fac3357b182f0a4a0a30f8"
+    assert manifest["release_source_commit"] == "a439aeb9"
     assert manifest["browser"] == "Google Chrome for Testing 159.0.8154.6"
     assert manifest["artifact_hashes"]
     for name, relative in manifest["artifacts"].items():
