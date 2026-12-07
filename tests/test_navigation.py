@@ -751,12 +751,15 @@ async def test_blocked_containment_outlives_the_navigation_deadline():
         from openbrowser.browser.events import NavigationCompleteEvent
 
         if isinstance(event, NavigationCompleteEvent):
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.3)
         return await original_dispatch(bus, event)
 
     session._await_navigation_event = slow_dispatch
+    # The blocked containment path must win after the deadline. The 0.3s
+    # completion dispatch exceeds the 0.2s deadline, with enough setup headroom
+    # for a loaded macOS runner.
     with patches[0], patches[1], pytest.raises(NavigationBlockedError):
-        await session.go_back(event_timeout=0.02)
+        await session.go_back(event_timeout=0.2)
 
 
 async def test_go_back_reports_unconfirmed_containment():
