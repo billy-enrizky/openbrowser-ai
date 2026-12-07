@@ -1,7 +1,7 @@
 """Shared browser-agent step execution and terminal policy.
 
-This module is engine-agnostic. The LangGraph adapter and the first-party
-loop engines call the same fused step and the same router.
+This module is engine-agnostic. Every first-party engine calls the same
+fused step and the same router.
 """
 
 from __future__ import annotations

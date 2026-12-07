@@ -30,11 +30,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Full agent stack: LangGraph, LangChain, hosted LLM SDKs, Bedrock, and Modal.
+# Full agent stack: hosted LLM SDKs, Bedrock, and Modal.
 agent = [
-    "langgraph",
-    "langchain-core>=0.3.0",
-    "langchain-openai>=0.2.0",
     "google-genai>=0.2.0",
     "litellm==1.80.0",
     "openai>=1.99.5,<2.0.0",
@@ -63,9 +60,6 @@ dev = [
     "mcp>=2.3.0,<3.0.0",
 ]
 all = [
-    "langgraph",
-    "langchain-core>=0.3.0",
-    "langchain-openai>=0.2.0",
     "google-genai>=0.2.0",
     "litellm==1.80.0",
     "openai>=1.99.5,<2.0.0",

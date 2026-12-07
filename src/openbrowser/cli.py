@@ -650,7 +650,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Resolve the agent stack only when prompt mode runs. The base package keeps
-# the browser and MCP runtime importable without LangGraph, OpenAI, or other
+# the browser and MCP runtime importable without the optional agent stack or other
 # optional agent dependencies.
 Agent: Any = None
 Controller: Any = None
