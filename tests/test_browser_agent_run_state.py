@@ -1341,3 +1341,102 @@ def test_final_failure_message_uses_current_run_success():
 		agent._log_final_outcome_messages()
 
 	assert any('Did the Agent not work as expected?' in str(call) for call in log_info.call_args_list)
+
+
+async def test_starting_to_running_is_observed_before_the_graph_step():
+	agent = make_full_live_agent()
+	agent._execute_initial_actions = AsyncMock()
+	observed: dict[str, AgentRunPhase] = {}
+
+	async def graph_run(max_steps):
+		observed['phase'] = agent.status.phase
+		return agent.history
+
+	with patch('openbrowser.agent.graph.create_agent_graph', return_value=SimpleNamespace(run=graph_run)), \
+		patch('builtins.print'):
+		await agent.run(max_steps=3)
+
+	assert observed['phase'] is AgentRunPhase.RUNNING
+
+
+async def test_stop_during_browser_start_enters_stopping_then_stopped():
+	agent = make_full_live_agent()
+	entered = asyncio.Event()
+	release = asyncio.Event()
+
+	async def start():
+		entered.set()
+		await release.wait()
+
+	agent.browser_session.start = AsyncMock(side_effect=start)
+	run_task = asyncio.create_task(agent.run(max_steps=3))
+	await asyncio.wait_for(entered.wait(), timeout=1)
+	assert agent.stop() is True
+	assert agent.status.phase is AgentRunPhase.STOPPING
+	release.set()
+	await asyncio.wait_for(run_task, timeout=1)
+
+	assert agent.status.phase is AgentRunPhase.STOPPED
+
+
+async def test_cancel_while_graph_is_running_enters_cancelled():
+	agent = make_full_live_agent()
+	agent._execute_initial_actions = AsyncMock()
+	started = asyncio.Event()
+	release = asyncio.Event()
+
+	async def graph_run(max_steps):
+		started.set()
+		await release.wait()
+		return agent.history
+
+	with patch('openbrowser.agent.graph.create_agent_graph', return_value=SimpleNamespace(run=graph_run)):
+		run_task = asyncio.create_task(agent.run(max_steps=3))
+		await asyncio.wait_for(started.wait(), timeout=1)
+		assert agent.status.phase is AgentRunPhase.RUNNING
+		run_task.cancel()
+		with patch('builtins.print'), pytest.raises(asyncio.CancelledError):
+			await run_task
+
+	assert agent.status.phase is AgentRunPhase.CANCELLED
+
+
+async def test_cancel_after_stop_while_graph_is_running_enters_cancelled():
+	agent = make_full_live_agent()
+	agent._execute_initial_actions = AsyncMock()
+	started = asyncio.Event()
+	release = asyncio.Event()
+
+	async def graph_run(max_steps):
+		started.set()
+		await release.wait()
+		return agent.history
+
+	with patch('openbrowser.agent.graph.create_agent_graph', return_value=SimpleNamespace(run=graph_run)):
+		run_task = asyncio.create_task(agent.run(max_steps=3))
+		await asyncio.wait_for(started.wait(), timeout=1)
+		assert agent.stop() is True
+		assert agent.status.phase is AgentRunPhase.STOPPING
+		run_task.cancel()
+		with patch('builtins.print'), pytest.raises(asyncio.CancelledError):
+			await run_task
+
+	assert agent.status.phase is AgentRunPhase.CANCELLED
+
+
+def test_terminal_finish_is_idempotent_for_the_same_phase():
+	agent = make_graph_agent()
+	append_history(agent, done=True, success=True)
+	agent._finish_run(AgentRunPhase.SUCCEEDED, 'done', True)
+	agent._finish_run(AgentRunPhase.SUCCEEDED, 'done', True)
+
+	assert agent._run_phase is AgentRunPhase.SUCCEEDED
+
+
+def test_terminal_finish_rejects_a_different_phase():
+	agent = make_graph_agent()
+	append_history(agent, done=True, success=True)
+	agent._finish_run(AgentRunPhase.SUCCEEDED, 'done', True)
+
+	with pytest.raises(AgentRunStateError):
+		agent._finish_run(AgentRunPhase.FAILED, 'overwrite', False)
