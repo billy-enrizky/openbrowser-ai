@@ -248,8 +248,11 @@ Source and editable installs use the Python frontend by default. Native wheel bu
 ### 3.9. Optional Dependencies
 
 ```bash
-pip install openbrowser-ai             # CLI, MCP, Agent, and CodeAgent (base package)
-pip install openbrowser-ai[all]        # Optional providers plus the interactive CLI
+pip install openbrowser-ai             # CLI, lean MCP server, and browser runtime
+pip install openbrowser-ai[agent]      # Agent and CodeAgent with the LLM SDKs
+pip install openbrowser-ai[mcp]        # MCP SDK transport for OPENBROWSER_MCP_TRANSPORT=sdk
+pip install openbrowser-ai[telemetry]  # PostHog telemetry, off until you opt in
+pip install openbrowser-ai[all]        # Every optional provider, extra, and the interactive CLI
 pip install openbrowser-ai[anthropic]  # Anthropic Claude
 pip install openbrowser-ai[groq]       # Groq
 pip install openbrowser-ai[ollama]     # Ollama (local models)
@@ -262,7 +265,7 @@ pip install openbrowser-ai[video]      # Video recording support
 
 ## 4. Quick Start
 
-The CodeAgent examples below use hosted providers and need the matching provider key. Local models need no hosted provider key. BrowserSession examples and `openbrowser-ai -c` need no separate OpenAI, OpenBrowser, or MCP API key.
+The CodeAgent examples below need `openbrowser-ai[agent]` and a matching provider key. Local models need no hosted provider key. BrowserSession examples and `openbrowser-ai -c` need no separate OpenAI, OpenBrowser, or MCP API key.
 
 ### 4.1. Basic Usage
 
@@ -564,7 +567,7 @@ Set `OPENBROWSER_MCP_TRANSPORT=sdk` to use the MCP SDK 2.3 escape hatch. Invalid
 
 By default, each modern MCP context uses an isolated managed profile under `~/.config/openbrowser/profiles/mcp-<owner-id>`. The legacy no-handle owner uses `mcp-<server-instance-id>`. The owner ID is internal. Read the resolved path from `get_status.profile.user_data_dir`.
 
-The `context_id` handle is separate. The profile's `storage_state.json` is seeded once from `~/.config/openbrowser/profiles/default/storage_state.json`, so existing logins are available without allowing concurrent contexts to kill or corrupt one another's browser. After a confirmed `close_context`, OpenBrowser merges the managed login state into `profiles/default/storage_state.json` and removes the managed profile. A failed close keeps the profile for retry. Set `OPENBROWSER_MCP_PROFILE_PERSISTENCE=true`, or configure an explicit `OPENBROWSER_USER_DATA_DIR` or `OPENBROWSER_STORAGE_STATE`, to keep it. A bounded sweep removes orphan `mcp-*` profiles older than seven days, capped at 32 profiles and 512 MiB, and skips live leases, recent entries, `default`, non-`mcp-*` entries, and symlinks. A new MCP server process cannot resume a context handle, and it creates a new isolated profile unless you configure an explicit shared profile.
+The `context_id` handle is separate. The profile's `storage_state.json` is seeded once from `~/.config/openbrowser/profiles/default/storage_state.json`, so existing logins are available without allowing concurrent contexts to kill or corrupt one another's browser. After a confirmed `close_context`, OpenBrowser merges the managed login state into `profiles/default/storage_state.json` and removes the managed profile. A failed close keeps the profile for retry. Set `OPENBROWSER_MCP_PROFILE_PERSISTENCE=true`, or configure an explicit `OPENBROWSER_USER_DATA_DIR` or `OPENBROWSER_STORAGE_STATE`, to keep it. The sweep removes old orphan profiles without merging their stale login state. It removes orphan `mcp-*` profiles older than seven days, capped at 32 profiles and 512 MiB, and skips live leases, recent entries, `default`, non-`mcp-*` entries, and symlinks. A new MCP server process cannot resume a context handle, and it creates a new isolated profile unless you configure an explicit shared profile.
 
 Configure `OPENBROWSER_USER_DATA_DIR` for a profile that survives restarts. `OPENBROWSER_STORAGE_STATE` is a one-time seed for managed profiles. Later changes are saved to the active profile copy. OpenBrowser also auto-cleans disposable Chromium caches in managed profiles, which keeps disk usage down without deleting cookies or login state.
 
@@ -633,6 +636,8 @@ A successful `close_context` invalidates the handle. If cleanup fails, the resul
 
 Clients that negotiate `2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25` see four tools: `execute_code`, `get_status`, `reset_browser`, and `web_search`. The catalog includes stateless `web_search` and uses a legacy no-handle context. OpenBrowser rejects other protocol versions with MCP error `-32602`.
 
+`execute_code` runs Python in the MCP server process with the permissions of the user that starts the server. It can read and write files, read environment variables, and open network connections. The MCP client's Bash permission rules do not apply to this path, and the client's tool log sees only the outer tool call. Set `OPENBROWSER_MCP_DISABLE_EXECUTE_CODE=true` to remove the tool, and run the server under a least-privilege account when the client is not fully trusted.
+
 A modern stateful request without `context_id` fails before it affects a browser. `create_context` does not need a handle. The default limit is 16 open contexts, including the legacy context. Set `OPENBROWSER_MCP_MAX_CONTEXTS` to change the limit.
 
 If a browser connection fails, call `get_status` before retrying. Do not replay a page-changing action blindly because the first attempt may have partially run.
@@ -673,7 +678,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 | `OPENBROWSER_FULL_DESCRIPTION` | Set to `true` for the full tool descriptions. Takes precedence when both description flags are set | `false` |
 | `OPENBROWSER_MCP_DISABLE_EXECUTE_CODE` | Set to `true` to remove `execute_code` from both catalogs and reject direct calls | `false` |
 | `OPENBROWSER_MCP_PROFILE_PERSISTENCE` | Set to `true` to keep managed profiles after a confirmed close | `false` |
-| `OPENBROWSER_ALLOW_NO_SANDBOX` | Set to `true` to start Chromium without its sandbox in a detected container. `IN_DOCKER=true` is a legacy alias | `false` |
+| `OPENBROWSER_ALLOW_NO_SANDBOX` | Set to `true` to start Chromium without its sandbox in a detected container. `IN_DOCKER=true` is a legacy alias, and `chromium_sandbox=False` is the profile-level opt-in | `false` |
 | `OPENBROWSER_MAX_OUTPUT` | Max output characters per execution | `10000` |
 | `OPENBROWSER_MCP_START_TIMEOUT` | Browser startup bound in seconds | `30` |
 | `OPENBROWSER_MCP_EXEC_TIMEOUT` | Seconds before a tool call returns a timeout result | `110` |
@@ -681,7 +686,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 | `OPENBROWSER_MCP_WORKSPACE_DIR` | Base directory for per-context workspaces | `~/Downloads/openbrowser-mcp/workspace` |
 | `OPENBROWSER_SHUTDOWN_TIMEOUT` | Browser and context cleanup bound in seconds | `20` |
 | `MCP_TELEMETRY` | Set to `true` to enable MCP usage events. Events also require `ANONYMIZED_TELEMETRY=true` | `false` |
-| `ANONYMIZED_TELEMETRY` | Global telemetry switch. Set to `false` to disable every usage event | `true` |
+| `ANONYMIZED_TELEMETRY` | Global telemetry switch. Set to `true` to opt in. The default sends no events | `false` |
 
 ## 13. Benchmark: Native Local Lanes
 

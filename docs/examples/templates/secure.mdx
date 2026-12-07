@@ -22,7 +22,7 @@ import asyncio
 import os
 from dotenv import load_dotenv
 load_dotenv()
-os.environ['ANONYMIZED_TELEMETRY'] = 'false'
+# Telemetry is off by default. Set ANONYMIZED_TELEMETRY=true only to opt in.
 from openbrowser import Agent, BrowserProfile, ChatAzureOpenAI
 
 # Azure OpenAI configuration
@@ -63,7 +63,7 @@ asyncio.run(main())
 
 **Browser Security:**
 - `allowed_domains`: Restrict navigation to trusted sites
-- `enable_default_extensions=False`: Disable potentially dangerous extensions
+- `enable_default_extensions=False`: Keep extension-injected scripts out of the page. This is the default; set it to `True` only when the task needs a specific extension.
 - `sensitive_data`: Filter sensitive information from LLM input
 
 

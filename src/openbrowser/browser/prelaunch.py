@@ -267,8 +267,28 @@ def _is_in_docker_fast() -> bool:
             text = Path(path).read_text().lower()
         except (OSError, UnicodeError):
             continue
-        if any(marker in text for marker in ("docker", "kubepods", "containerd", "libpod", "kubelet")):
+        markers = ("kubepods", "containerd", "libpod", "kubelet")
+        if path == "/proc/1/cgroup":
+            markers = ("docker", *markers)
+        if any(marker in text for marker in markers):
             return True
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("NSpid:") and len(line.split()) > 2:
+                return True
+    except (OSError, UnicodeError):
+        pass
+    # Keep the prelaunch decline aligned with config.is_running_in_docker.
+    try:
+        import psutil
+
+        init_cmd = " ".join(psutil.Process(1).cmdline())
+        if ("py" in init_cmd) or ("uv" in init_cmd) or ("app" in init_cmd):
+            return True
+        if len(psutil.pids()) < 10:
+            return True
+    except Exception:
+        pass
     return False
 
 

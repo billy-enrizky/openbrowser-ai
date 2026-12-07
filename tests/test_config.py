@@ -278,3 +278,18 @@ class TestContainerDetection:
         self._fake_paths(monkeypatch, {})
         with patch.object(config_module, "psutil", self._host_psutil()):
             assert config_module.is_running_in_docker() is False
+
+    def test_desktop_docker_mountinfo_is_not_a_container(self, monkeypatch):
+        monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+        self._fake_paths(
+            monkeypatch,
+            {
+                "/proc/1/cgroup": "0::/\n",
+                "/proc/self/mountinfo": (
+                    "123 1 0:44 /var/lib/docker/overlay2/abc/merged /mnt/data rw - ext4 ext4 rw\n"
+                ),
+                "/proc/self/status": "Name:\tpython\nNSpid:\t4321\n",
+            },
+        )
+        with patch.object(config_module, "psutil", self._host_psutil()):
+            assert config_module.is_running_in_docker() is False
