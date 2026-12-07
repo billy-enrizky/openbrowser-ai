@@ -110,7 +110,7 @@ The agent has access to browser control functions:
 - `fill_element(text, role=..., name=...)` - Find an input and type in one call
 - `scroll(down, pages=1.0, index=None)` - Scroll the page or a container. `down` is required.
 - `scroll_xy(x, y, delta_x=0, delta_y=0)` - Wheel-scroll a no-index surface
-- `send_keys(keys)` - Send keyboard keys, shortcuts, or text. Text uses the same configurable fast character delay as `input_text`.
+- `send_keys(keys)` - Send keyboard keys, shortcuts, or text. Text uses the same configurable fast character delay as `input_text`. Set `OPENBROWSER_TYPE_CHAR_DELAY_SECONDS` or `OPENBROWSER_TYPE_KEY_DELAY_SECONDS` to tune text-entry timing. See [Timing & Performance](/customize/browser/all-parameters#8-timing-performance).
 - `select_dropdown(index, text)` / `dropdown_options(index)` - Read or change a select element
 - `get_tabs()` - List tabs without a DOM scan
 - `switch(tab_id)` / `close(tab_id)` - Switch or close a tab

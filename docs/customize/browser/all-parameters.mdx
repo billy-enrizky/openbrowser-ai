@@ -114,6 +114,14 @@ If sent authority remains unconfirmed, the runtime stays failed and refuses repl
 - `wait_for_network_idle_page_load_time` (default: `0.5`): Time to wait for network activity to cease in seconds
 - `wait_between_actions` (default: `0.1`): Time to wait between agent actions in seconds
 
+Text-entry timing controls:
+
+- `OPENBROWSER_TYPE_CHAR_DELAY_SECONDS` (default: `0.0`): Seconds between character events in `send_keys` and `_type_to_page`. Accepts a non-negative float. Read at import.
+- `OPENBROWSER_TYPE_KEY_DELAY_SECONDS` (default: `0.001`): Seconds between key-down and char events in `input_text`. Accepts a non-negative float. Read at import.
+- `OPENBROWSER_TYPE_SCROLL_SETTLE_SECONDS` (default: `0.0`): Seconds to settle before a typing action scrolls. Accepts a non-negative float. Read at import.
+
+Use these controls to tune text-entry latency for local fixtures, slow pages, or applications that need slower key events.
+
 ## 9. AI Integration
 
 - `highlight_elements` (default: `True`): Highlight interactive elements for AI vision
