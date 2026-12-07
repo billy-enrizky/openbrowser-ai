@@ -1,12 +1,14 @@
 """Explicit context registry state, isolation, capacity, and close semantics."""
 
 import asyncio
+import json
 import time
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from filelock import FileLock
 
 from openbrowser.browser.lifecycle import LifecyclePhase
 from openbrowser.mcp import server as module
@@ -47,6 +49,49 @@ def test_close_result_rejects_invalid_combinations():
         )
     with pytest.raises(ValueError):
         module.CloseResult(context_id="ctx", status="unknown")
+
+
+@pytest.mark.asyncio
+async def test_close_reports_retryable_failure_when_cleanup_lock_is_held(registry):
+    _, contexts = registry
+    context_id = await contexts.create()
+    entry = contexts._entries[context_id]
+    profile = entry.owner._get_managed_profile_dir()
+    (profile / "storage_state.json").write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {
+                        "name": "managed",
+                        "value": "new",
+                        "domain": "example.com",
+                        "path": "/",
+                    }
+                ],
+                "origins": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    default_state = profile.parent / "default" / "storage_state.json"
+    default_state.parent.mkdir(parents=True, exist_ok=True)
+    default_state.write_text(json.dumps({"cookies": [], "origins": []}), encoding="utf-8")
+    lock = FileLock(str(profile.parent / module._MCP_PROFILE_CLEANUP_LOCK))
+    lock.acquire(timeout=0)
+    try:
+        result = await contexts.close(context_id)
+        assert result.status == "close_failed"
+        assert result.error_code == "cleanup_failed"
+        assert result.retryable is True
+        assert profile.exists()
+    finally:
+        lock.release()
+
+    result = await contexts.close(context_id)
+    assert result.status == "closed"
+    assert not profile.exists()
+    merged = json.loads(default_state.read_text(encoding="utf-8"))
+    assert {cookie["name"] for cookie in merged["cookies"]} == {"managed"}
 
 
 @pytest.mark.asyncio

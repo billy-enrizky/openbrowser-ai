@@ -63,8 +63,11 @@ def _get_darwin_proc_name() -> Any:
 OWNERSHIP_MARKER_PREFIX = '--openbrowser-instance-id='
 _STDERR_TAIL_LIMIT = 4096
 _URL_CREDENTIALS_RE = re.compile(r'(?i)(?P<scheme>https?://)[^/\s:@]+:[^/\s@]+@')
-_AUTH_HEADER_RE = re.compile(r'(?i)\b(authorization\s*:\s*(?:bearer|basic)\s+)[^\s]+')
-_SECRET_QUERY_RE = re.compile(r'(?i)([?&](?:api[_-]?key|access[_-]?token|password|secret|token)=)[^&\s]+')
+_AUTH_HEADER_RE = re.compile(r'(?i)\b((?:proxy-)?authorization\s*:\s*)[^\r\n]+')
+_SECRET_QUERY_RE = re.compile(
+	r'(?i)([?&](?:api[_-]?key|access[_-]?token|id[_-]?token|refresh[_-]?token|client[_-]?secret|'
+	r'password|secret|token|signature|sig|auth|session|sessionid|code|credential)=)[^&\s]+'
+)
 
 
 def _redact_stderr_tail(text: str) -> str:
