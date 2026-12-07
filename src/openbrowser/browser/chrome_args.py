@@ -75,14 +75,21 @@ CHROME_MACOS_ARGS = [
     "--use-mock-keychain",
 ]
 
-CHROME_DOCKER_ARGS = [
+CHROME_NO_SANDBOX_ARGS = [
     "--no-sandbox",
     "--disable-gpu-sandbox",
     "--disable-setuid-sandbox",
+]
+
+CHROME_CONTAINER_RESOURCE_ARGS = [
     "--disable-dev-shm-usage",
     "--no-xshm",
     "--no-zygote",
-    "--disable-site-isolation-trials",
+]
+
+CHROME_DOCKER_ARGS = [
+    *CHROME_NO_SANDBOX_ARGS,
+    *CHROME_CONTAINER_RESOURCE_ARGS,
 ]
 
 CHROME_DISABLE_SECURITY_ARGS = [

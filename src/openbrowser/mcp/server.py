@@ -225,6 +225,247 @@ from openbrowser.mcp.cancellation import _CleanupOutcome, _drain_owned_completio
 _MCP_WORKSPACE_ROOT = os.environ.get('OPENBROWSER_MCP_WORKSPACE_DIR', '').strip()
 
 _PARTIAL_RUN_WARNING = 'The code may have partially run; run get_status before retrying.'
+_MCP_PROFILE_PREFIX = 'mcp-'
+_MCP_PROFILE_STALE_AFTER_SECONDS = 7 * 24 * 60 * 60
+_MCP_PROFILE_SWEEP_MAX_COUNT = 32
+_MCP_PROFILE_SWEEP_MAX_BYTES = 512 * 1024 * 1024
+_MCP_PROFILE_CLEANUP_LOCK = '.mcp-profile-cleanup.lock'
+
+
+def _env_flag(name: str) -> bool:
+	"""Return True when an environment flag uses a conventional true value."""
+	return os.environ.get(name, '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def _storage_state_items(value: object, key: str) -> list[object]:
+	"""Return a storage-state list, or an empty list for malformed input."""
+	if not isinstance(value, dict):
+		return []
+	items = value.get(key)
+	return list(items) if isinstance(items, list) else []
+
+
+def _storage_state_identity(item: object, *, kind: str) -> tuple[object, ...] | None:
+	"""Return a stable identity for one cookie or origin entry."""
+	if not isinstance(item, dict):
+		return None
+	if kind == 'cookies':
+		return (item.get('domain'), item.get('path'), item.get('name'))
+	return (item.get('origin'),)
+
+
+def _merge_storage_state(existing: object, incoming: dict[str, object]) -> dict[str, object]:
+	"""Merge storage-state lists without dropping either side's entries."""
+	merged = deepcopy(existing) if isinstance(existing, dict) else {}
+	for key in ('cookies', 'origins'):
+		items = _storage_state_items(merged, key)
+		positions = {
+			identity: index
+			for index, item in enumerate(items)
+			if (identity := _storage_state_identity(item, kind=key)) is not None
+		}
+		for item in _storage_state_items(incoming, key):
+			identity = _storage_state_identity(item, kind=key)
+			if identity is not None and identity in positions:
+				items[positions[identity]] = item
+			else:
+				if identity is not None:
+					positions[identity] = len(items)
+				items.append(item)
+		merged[key] = items
+	for key, value in incoming.items():
+		if key not in {'cookies', 'origins'}:
+			merged[key] = deepcopy(value)
+	return merged
+
+
+def _read_storage_state(path: Path) -> dict[str, object] | None:
+	"""Read a regular, non-symlink storage-state object."""
+	try:
+		if path.is_symlink() or not path.is_file():
+			return None
+		value = json.loads(path.read_text(encoding='utf-8'))
+	except (OSError, ValueError, TypeError):
+		return None
+	return value if isinstance(value, dict) else None
+
+
+def _preserve_managed_login_state(profile_dir: Path, profiles_root: Path) -> bool:
+	"""Merge managed storage state into the default profile before deletion."""
+	source = profile_dir / 'storage_state.json'
+	if not source.exists() and not source.is_symlink():
+		return True
+	incoming = _read_storage_state(source)
+	if incoming is None:
+		return False
+	destination = profiles_root / 'default' / 'storage_state.json'
+	if destination.is_symlink():
+		return False
+	existing: dict[str, object] = {}
+	temporary: Path | None = None
+	if destination.exists():
+		existing_value = _read_storage_state(destination)
+		if existing_value is None:
+			return False
+		existing = existing_value
+	try:
+		destination.parent.mkdir(parents=True, exist_ok=True)
+		temporary = destination.with_name(f'.{destination.name}.{uuid.uuid4().hex}.tmp')
+		temporary.write_text(
+			json.dumps(_merge_storage_state(existing, incoming), separators=(',', ':')),
+			encoding='utf-8',
+		)
+		os.replace(temporary, destination)
+	except OSError as error:
+		logger.warning('Unable to preserve managed login state in %s: %s', destination, error)
+		if temporary is not None:
+			with contextlib.suppress(OSError):
+				temporary.unlink(missing_ok=True)
+		return False
+	return True
+
+
+def _bounded_directory_bytes(path: Path, limit: int) -> int | None:
+	"""Return the directory byte count, or None when it exceeds the budget."""
+	total = 0
+	try:
+		for root, directories, files in os.walk(path, followlinks=False):
+			directories[:] = [
+				name for name in directories if not Path(root, name).is_symlink()
+			]
+			for name in files:
+				file_path = Path(root, name)
+				try:
+					if file_path.is_symlink():
+						continue
+					total += file_path.stat().st_size
+				except OSError:
+					continue
+				if total > limit:
+					return None
+	except OSError:
+		return None
+	return total
+
+
+def _profile_owner_is_live(profile_dir: Path) -> bool:
+	"""Return True when ownership metadata names a live owner or browser."""
+	from openbrowser.browser.watchdogs.profile_lease import ProfileLease
+
+	metadata = ProfileLease.read_metadata(profile_dir)
+	if metadata is None:
+		return False
+	if ProfileLease.process_is_alive(metadata.get('owner_pid'), metadata.get('owner_start_time')):
+		return True
+	browser = metadata.get('browser')
+	if not isinstance(browser, dict):
+		return False
+	import psutil
+
+	try:
+		process = psutil.Process(int(browser['pid']))
+	except (KeyError, TypeError, ValueError, OSError, psutil.Error):
+		return False
+	return ProfileLease.process_matches_browser(process, browser)
+
+
+def _remove_managed_profile_dir(
+	profile_dir: Path,
+	*,
+	profiles_root: Path,
+	skip_live_owner: bool,
+) -> bool:
+	"""Remove one managed profile while holding its exclusive ownership lease."""
+	from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError, ProfileLease
+
+	if profile_dir.is_symlink() or not profile_dir.is_dir():
+		return False
+	try:
+		resolved = profile_dir.expanduser().resolve()
+		resolved.relative_to(profiles_root.expanduser().resolve())
+	except (OSError, ValueError):
+		return False
+	if not resolved.name.startswith(_MCP_PROFILE_PREFIX) or resolved.name == 'default':
+		return False
+	lease = ProfileLease(resolved, instance_id=f'mcp-cleanup-{uuid.uuid4().hex}')
+	try:
+		lease.acquire()
+	except ProfileInUseError:
+		return False
+	except Exception:
+		return False
+	try:
+		if skip_live_owner and _profile_owner_is_live(resolved):
+			return False
+		if not _preserve_managed_login_state(resolved, profiles_root):
+			return False
+		try:
+			shutil.rmtree(resolved)
+		except FileNotFoundError:
+			return True
+		except OSError as error:
+			logger.warning('Unable to remove managed MCP profile %s: %s', resolved, error)
+			return False
+		return True
+	finally:
+		lease.release()
+
+
+def _sweep_stale_managed_profiles(
+	profiles_dir: Path | None = None,
+	*,
+	now: float | None = None,
+	max_age_seconds: float = _MCP_PROFILE_STALE_AFTER_SECONDS,
+	max_count: int = _MCP_PROFILE_SWEEP_MAX_COUNT,
+	max_bytes: int = _MCP_PROFILE_SWEEP_MAX_BYTES,
+) -> list[Path]:
+	"""Remove old managed profiles under age, count, and byte budgets."""
+	from filelock import FileLock, Timeout
+
+	root = Path(profiles_dir or CONFIG.OPENBROWSER_PROFILES_DIR).expanduser()
+	if not root.is_dir():
+		return []
+	lock = FileLock(str(root / _MCP_PROFILE_CLEANUP_LOCK))
+	try:
+		lock.acquire(timeout=0)
+	except Timeout:
+		return []
+	try:
+		cutoff = (time.time() if now is None else now) - max_age_seconds
+		candidates: list[Path] = []
+		try:
+			with os.scandir(root) as entries:
+				for entry in entries:
+					if entry.name == 'default' or not entry.name.startswith(_MCP_PROFILE_PREFIX):
+						continue
+					candidates.append(Path(entry.path))
+					if len(candidates) >= max_count:
+						break
+		except OSError as error:
+			logger.warning('Unable to scan managed MCP profiles in %s: %s', root, error)
+			return []
+		removed: list[Path] = []
+		scanned_bytes = 0
+		for path in sorted(candidates):
+			try:
+				if path.is_symlink() or not path.is_dir():
+					continue
+				if path.stat(follow_symlinks=False).st_mtime >= cutoff:
+					continue
+			except OSError:
+				continue
+			size = _bounded_directory_bytes(path, max_bytes - scanned_bytes)
+			if size is None:
+				break
+			scanned_bytes += size
+			if scanned_bytes > max_bytes:
+				break
+			if _remove_managed_profile_dir(path, profiles_root=root, skip_live_owner=True):
+				removed.append(path)
+		return removed
+	finally:
+		lock.release()
+
 _MCP_WORKSPACE_DIR = (
 	Path(_MCP_WORKSPACE_ROOT).expanduser()
 	if _MCP_WORKSPACE_ROOT
@@ -610,7 +851,11 @@ from openbrowser.utils import get_openbrowser_version
 
 
 def get_parent_process_cmdline() -> str | None:
-	"""Get the command line of all parent processes up the chain."""
+	"""Get the command line of all parent processes up the chain.
+
+	Retained for existing callers outside telemetry. Never send this through
+	telemetry: parent command lines can contain user prompts and secrets.
+	"""
 	if not PSUTIL_AVAILABLE:
 		return None
 
@@ -637,6 +882,15 @@ def get_parent_process_cmdline() -> str | None:
 		return None
 
 
+def _mcp_telemetry_enabled() -> bool:
+	"""MCP telemetry requires both the MCP opt-in and the global telemetry switch."""
+	return bool(
+		TELEMETRY_AVAILABLE
+		and getattr(CONFIG, 'MCP_TELEMETRY', False)
+		and getattr(CONFIG, 'ANONYMIZED_TELEMETRY', False)
+	)
+
+
 from openbrowser.code_use.descriptions import (
 	EXECUTE_CODE_DESCRIPTION as _EXECUTE_CODE_DESCRIPTION,
 )
@@ -647,7 +901,11 @@ from openbrowser.code_use.namespace_transfer import (
 	NamespaceTransfer,
 	transfer_namespace,
 )
-from openbrowser.mcp.catalog import load_tool_definitions
+from openbrowser.mcp.catalog import (
+	compact_descriptions_enabled,
+	execute_code_enabled,
+	load_tool_definitions,
+)
 
 
 def _compile_tool_definitions(definitions: dict[str, dict[str, Any]]) -> dict[str, CompiledSchema]:
@@ -705,6 +963,7 @@ class _BrowserOwner:
 		self._lifecycle_lock = asyncio.Lock()
 		self._execution_lock = asyncio.Lock()
 		self._execution_task: asyncio.Task[Any] | None = None
+		self._last_execute_outcome: ToolCallOutcome | None = None
 
 	def _carry_namespace(
 		self,
@@ -753,18 +1012,18 @@ class _BrowserOwner:
 				self._file_system = FileSystem(base_dir=str(self._workspace_dir), create_default_files=False)
 		return self._file_system
 
-	async def _handle_tool(self, name: str, arguments: dict[str, Any]) -> str:
+	async def _handle_tool(self, name: str, arguments: dict[str, Any]) -> str | ToolCallOutcome:
 		"""Dispatch one MCP tool call to its implementation."""
 		if name == 'execute_code':
 			code = arguments.get('code', '')
 			if not code.strip():
-				return 'Error: No code provided'
-			return await self._execute_code(code)
+				return ToolCallOutcome.text('Error: No code provided', is_error=True)
+			return await self._execute_code_outcome(code)
 		if name == 'get_status':
 			return json.dumps(self._status_payload(), indent=2)
 		if name == 'reset_browser':
 			return await self._reset_browser(clear_variables=bool(arguments.get('clear_variables', False)))
-		return f'Unknown tool: {name}'
+		raise ProtocolRpcError(code=-32602, message=f'Unknown tool: {name}')
 
 	def _configured_storage_source(self) -> object:
 		"""Resolve the configured storage source without starting a browser."""
@@ -811,6 +1070,7 @@ class _BrowserOwner:
 			'keep_alive': True,
 			'device_scale_factor': 1.0,
 			'disable_security': False,
+			'enable_default_extensions': False,
 			'headless': True,
 		}
 		provenance = ProfileProvenance()
@@ -951,10 +1211,38 @@ class _BrowserOwner:
 		"""Return the stable isolated profile directory for this MCP instance."""
 		managed_dir = self._managed_profile_dir
 		if managed_dir is None:
-			managed_dir = CONFIG.OPENBROWSER_PROFILES_DIR / f'mcp-{self.owner_id}'
+			managed_dir = CONFIG.OPENBROWSER_PROFILES_DIR / f'{_MCP_PROFILE_PREFIX}{self.owner_id}'
 			self._managed_profile_dir = managed_dir
 		managed_dir.mkdir(parents=True, exist_ok=True)
 		return managed_dir
+
+	def _profile_persistence_configured(self) -> bool:
+		"""Return True when the operator asked to keep managed profiles."""
+		if _env_flag('OPENBROWSER_MCP_PROFILE_PERSISTENCE'):
+			return True
+		try:
+			profile_config = dict(get_default_profile(self.config))
+		except Exception:
+			return False
+		return bool(profile_config.get('user_data_dir')) or profile_config.get('storage_state') is not None
+
+	def _cleanup_managed_profile(self) -> None:
+		"""Remove this owner's managed profile after a confirmed close."""
+		managed_dir = self._managed_profile_dir
+		if managed_dir is None or self._profile_persistence_configured():
+			return
+		profiles_root = Path(CONFIG.OPENBROWSER_PROFILES_DIR).expanduser()
+		if managed_dir.name != f'{_MCP_PROFILE_PREFIX}{self.owner_id}':
+			logger.warning('Refusing to remove unexpected managed profile path: %s', managed_dir)
+			return
+		if not _remove_managed_profile_dir(
+			managed_dir,
+			profiles_root=profiles_root,
+			skip_live_owner=False,
+		):
+			return
+		self._managed_profile_dir = None
+		self._managed_storage_state = None
 
 	def _seed_managed_storage_state(self, destination: Path, source: str | Path | None = None) -> None:
 		"""Copy configured or default state once into this instance's profile."""
@@ -1286,8 +1574,8 @@ class _BrowserOwner:
 			text = f'{type(exc_or_text).__name__}: {exc_or_text}'.lower()
 		return any(kw in text for kw in keywords)
 
-	async def _execute_code(self, code: str) -> str:
-		"""Serialize execution with browser lifecycle operations and stdout capture."""
+	async def _execute_code_outcome(self, code: str) -> ToolCallOutcome:
+		"""Serialize execution and return the explicit tool-call outcome."""
 		server = self._server()
 		loop = asyncio.get_running_loop()
 		if server._output_lock is None or server._output_lock_loop is not loop:
@@ -1307,20 +1595,29 @@ class _BrowserOwner:
 				return False
 
 		if not await acquire(self._execution_lock):
-			return (
+			return ToolCallOutcome.text(
 				f'Error: Execution timed out after {timeout:g}s while waiting for the context execution lock. '
-				'The code may still be running. Run get_status before retrying.'
+				'The code may still be running. Run get_status before retrying.',
+				is_error=True,
 			)
 		try:
 			self._execution_task = asyncio.current_task()
 			try:
 				if not await acquire(server._output_lock):
-					return (
+					return ToolCallOutcome.text(
 						f'Error: Execution timed out after {timeout:g}s while waiting for the shared output lock. '
-						'Another context is still executing. Run get_status before retrying.'
+						'Another context is still executing. Run get_status before retrying.',
+						is_error=True,
 					)
 				try:
-					return await self._execute_code_locked(code, deadline=deadline)
+					self._last_execute_outcome = None
+					locked_result = await self._execute_code_locked(code, deadline=deadline)
+					if isinstance(locked_result, ToolCallOutcome):
+						return locked_result
+					outcome = self._last_execute_outcome
+					if outcome is not None:
+						return outcome
+					return ToolCallOutcome.text(str(locked_result))
 				finally:
 					server._output_lock.release()
 			finally:
@@ -1329,17 +1626,36 @@ class _BrowserOwner:
 		finally:
 			self._execution_lock.release()
 
+	async def _execute_code(self, code: str) -> str:
+		"""Return execute_code text for direct callers; use the outcome at the tool boundary."""
+		outcome = await self._execute_code_outcome(code)
+		return outcome.content[0]['text']
+
 	async def _execute_code_locked(self, code: str, *, deadline: float | None = None) -> str:
-		"""Execute Python code in the persistent namespace."""
+		"""Execute Python and retain the structured outcome for the tool boundary."""
+		outcome = await self._execute_code_locked_outcome(code, deadline=deadline)
+		self._last_execute_outcome = outcome
+		return outcome.content[0]['text']
+
+	async def _execute_code_locked_outcome(
+		self, code: str, *, deadline: float | None = None
+	) -> ToolCallOutcome:
+		"""Execute Python in the persistent namespace."""
 		now = time.monotonic()
 		if deadline is not None and now >= deadline:
-			return 'Error: Execution timed out before browser startup. Run get_status before retrying.'
+			return ToolCallOutcome.text(
+				'Error: Execution timed out before browser startup. Run get_status before retrying.',
+				is_error=True,
+			)
 		start_timeout = min(_start_timeout_seconds(), deadline - now) if deadline is not None else None
 		had_session = self.browser_session is not None
 		try:
 			await self._ensure_namespace(start_timeout=start_timeout)
 		except TimeoutError:
-			return 'Error: Browser startup timed out before the code could run. Run get_status before retrying.'
+			return ToolCallOutcome.text(
+				'Error: Browser startup timed out before the code could run. Run get_status before retrying.',
+				is_error=True,
+			)
 		assert self._namespace is not None
 
 		# Keep executor in sync (namespace may be set externally, e.g. tests)
@@ -1353,7 +1669,10 @@ class _BrowserOwner:
 		# browser session on this call (no session existed beforehand).
 		if had_session and self.browser_session and not await self._is_cdp_alive(deadline=deadline):
 			if deadline is not None and time.monotonic() >= deadline:
-				return 'Error: Execution timed out during the browser health check. Run get_status before retrying.'
+				return ToolCallOutcome.text(
+					'Error: Execution timed out during the browser health check. Run get_status before retrying.',
+					is_error=True,
+				)
 			try:
 				await self._recover_browser_session(deadline=deadline)
 			except ConfigStartupError:
@@ -1363,28 +1682,36 @@ class _BrowserOwner:
 
 				logger.error('Pre-flight CDP recovery failed: %s', recovery_err)
 				safe_error = sanitize_error_detail(recovery_err) or type(recovery_err).__name__
-				return (
+				return ToolCallOutcome.text(
 					'Error: Browser connection lost and recovery failed: '
 					f'{type(recovery_err).__name__}: {safe_error}\n\n'
-					'Run get_status, then reset_browser before retrying.'
+					'Run get_status, then reset_browser before retrying.',
+					is_error=True,
 				)
 		if deadline is not None and time.monotonic() >= deadline:
-			return 'Error: Execution timed out after browser recovery. Run get_status before retrying.'
+			return ToolCallOutcome.text(
+				'Error: Execution timed out after browser recovery. Run get_status before retrying.',
+				is_error=True,
+			)
 
 		# Execute via shared CodeExecutor with a bound that leaves room for the
 		# calling agent to receive the timeout message before its own timeout.
 		try:
 			remaining = deadline - time.monotonic() if deadline is not None else _exec_timeout_seconds()
 			if remaining <= 0:
-				return 'Error: Execution timed out before user code could run. Run get_status before retrying.'
+				return ToolCallOutcome.text(
+					'Error: Execution timed out before user code could run. Run get_status before retrying.',
+					is_error=True,
+				)
 			result = await asyncio.wait_for(
 				self._executor.execute(code),
 				timeout=remaining,
 			)
 		except TimeoutError:
-			return (
+			return ToolCallOutcome.text(
 				f'Error: Execution timed out after {_exec_timeout_seconds():g}s. '
-				'The code may still be running. Run get_status before retrying.'
+				'The code may still be running. Run get_status before retrying.',
+				is_error=True,
 			)
 
 		# If the error looks like a CDP connection issue, recover the browser
@@ -1455,16 +1782,18 @@ class _BrowserOwner:
 
 				logger.error('CDP recovery failed: %s', recovery_err)
 				safe_error = sanitize_error_detail(recovery_err) or type(recovery_err).__name__
-				return (
+				return ToolCallOutcome.text(
 					f'{safe_output}\n\n[openbrowser] Browser recovery failed: '
-					f'{type(recovery_err).__name__}: {safe_error}. {_PARTIAL_RUN_WARNING}'
+					f'{type(recovery_err).__name__}: {safe_error}. {_PARTIAL_RUN_WARNING}',
+					is_error=True,
 				)
-			return (
+			return ToolCallOutcome.text(
 				f'{safe_output}\n\n[openbrowser] Browser was recovered. '
-				'The code may have partially run. Run get_status before retrying.'
+				'The code may have partially run. Run get_status before retrying.',
+				is_error=True,
 			)
 
-		return safe_output
+		return ToolCallOutcome.text(safe_output, is_error=not result.success)
 
 	def _downloads_snapshot(self) -> dict[str, Any]:
 		"""Return a bounded download outcome summary without starting the browser."""
@@ -1719,6 +2048,7 @@ class _BrowserOwner:
 						)
 					except LifecycleTransitionError:
 						pass
+					self._cleanup_managed_profile()
 					return
 
 				cleanup = await self._kill_session_safely(session)
@@ -1743,6 +2073,8 @@ class _BrowserOwner:
 					if cleanup.caller_cancellation is not None:
 						raise cleanup.caller_cancellation
 					raise RuntimeError('Unable to safely close the browser session during shutdown')
+				if cleanup.succeeded:
+					self._cleanup_managed_profile()
 				if cleanup.caller_cancellation is not None:
 					raise cleanup.caller_cancellation
 
@@ -2077,7 +2409,7 @@ class OpenBrowserServer(_BrowserOwner):
 		config = CONFIG.config_dict_from_result(self._startup_config_result)
 		self._instance_id = uuid.uuid4().hex
 		self._lifecycle = LifecycleMachine('mcp_server')
-		self._telemetry = ProductTelemetry() if TELEMETRY_AVAILABLE else None
+		self._telemetry = ProductTelemetry() if _mcp_telemetry_enabled() else None
 		self._start_time = time.time()
 		self._output_lock: asyncio.Lock | None = None
 		self._output_lock_loop: Any = None
@@ -2089,11 +2421,7 @@ class OpenBrowserServer(_BrowserOwner):
 			adapter=None,
 		)
 		self._contexts = ContextRegistry(self)
-		self._compact_descriptions = os.environ.get('OPENBROWSER_COMPACT_DESCRIPTION', '').lower() in (
-			'1',
-			'true',
-			'yes',
-		)
+		self._compact_descriptions = compact_descriptions_enabled()
 		self._legacy_defs_cache: dict[str, dict[str, Any]] | None = None
 		self._modern_defs_cache: dict[str, dict[str, Any]] | None = None
 		self._legacy_validators_cache: dict[str, CompiledSchema] | None = None
@@ -2164,11 +2492,18 @@ class OpenBrowserServer(_BrowserOwner):
 		mcp_logger.setLevel(logging.ERROR)
 		mcp_logger.propagate = False
 
-		description = _EXECUTE_CODE_DESCRIPTION
-		if os.environ.get('OPENBROWSER_COMPACT_DESCRIPTION', '').lower() in ('1', 'true', 'yes'):
-			description = _EXECUTE_CODE_DESCRIPTION_COMPACT
-		self._legacy_tools = _tool_catalog(description, modern=False)
-		self._modern_tools = _tool_catalog(description, modern=True)
+		description = (
+			_EXECUTE_CODE_DESCRIPTION_COMPACT if self._compact_descriptions else _EXECUTE_CODE_DESCRIPTION
+		)
+
+		def catalog_tools(*, modern: bool) -> tuple[Any, ...]:
+			tools = _tool_catalog(description, modern=modern)
+			if not execute_code_enabled():
+				tools = tuple(tool for tool in tools if tool.name != 'execute_code')
+			return tools
+
+		self._legacy_tools = catalog_tools(modern=False)
+		self._modern_tools = catalog_tools(modern=True)
 		self._legacy_by_name = {tool.name: tool for tool in self._legacy_tools}
 		self._modern_by_name = {tool.name: tool for tool in self._modern_tools}
 		self._legacy_by_name['search_web'] = self._legacy_by_name['web_search']
@@ -2248,6 +2583,14 @@ class OpenBrowserServer(_BrowserOwner):
 		telemetry_tool_name = 'unknown_tool'
 		try:
 			era = self._protocol_era(protocol_version)
+			if name == 'execute_code' and not execute_code_enabled():
+				telemetry_tool_name = 'execute_code'
+				telemetry_error = 'execute_code_disabled'
+				error_msg = (
+					'Error: execute_code is disabled by '
+					'OPENBROWSER_MCP_DISABLE_EXECUTE_CODE=true'
+				)
+				return ToolCallOutcome.text(error_msg, is_error=True)
 			by_name = self._modern_defs_by_name if era == 'modern' else self._legacy_defs_by_name
 			validators = self._modern_validators if era == 'modern' else self._legacy_validators
 			if name not in by_name:
@@ -2336,7 +2679,7 @@ class OpenBrowserServer(_BrowserOwner):
 					error_msg = f'Error: {error.code}: {error}'
 					return ToolCallOutcome.text(error_msg, is_error=True)
 				try:
-					text, is_error = await self._run_owned_tool(lease.owner, name, call_arguments)
+					return await self._run_owned_tool(lease.owner, name, call_arguments)
 				finally:
 					self._contexts.release(lease.entry)
 			else:
@@ -2350,10 +2693,9 @@ class OpenBrowserServer(_BrowserOwner):
 					error_msg = f'Error: {error.code}: {error}'
 					return ToolCallOutcome.text(error_msg, is_error=True)
 				try:
-					text, is_error = await self._run_owned_tool(self, name, call_arguments)
+					return await self._run_owned_tool(self, name, call_arguments)
 				finally:
 					self._contexts.release(lease.entry)
-			return ToolCallOutcome.text(text, is_error=is_error)
 		except asyncio.CancelledError as error:
 			telemetry_error = 'cancelled'
 			error_msg = f'{type(error).__name__}: {error}'
@@ -2401,14 +2743,14 @@ class OpenBrowserServer(_BrowserOwner):
 						action='tool_call',
 						tool_name=telemetry_tool_name,
 						duration_seconds=time.time() - start_time,
-						error_message=telemetry_error if telemetry_error is not None else error_msg,
+						error_code=telemetry_error,
 					)
 				)
 
-	async def _run_owned_tool(self, owner: Any, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
+	async def _run_owned_tool(self, owner: Any, name: str, arguments: dict[str, Any]) -> ToolCallOutcome:
 		"""Run one validated application call as an owned, drained task."""
 
-		async def owned_call() -> str | BaseException:
+		async def owned_call() -> str | ToolCallOutcome | BaseException:
 			try:
 				return await owner._handle_tool(name, arguments)
 			except asyncio.CancelledError:
@@ -2423,10 +2765,12 @@ class OpenBrowserServer(_BrowserOwner):
 		if caller_cancellation is not None:
 			raise caller_cancellation
 		if operation.cancelled():
-			return 'Error: Tool operation was cancelled', True
+			return ToolCallOutcome.text('Error: Tool operation was cancelled', is_error=True)
 		if isinstance(result, BaseException):
 			raise result
-		return result, False
+		if isinstance(result, ToolCallOutcome):
+			return result
+		return ToolCallOutcome.text(str(result))
 
 	async def _create_context_result(self) -> ToolCallOutcome:
 		context_id = await self._contexts.create()
@@ -2476,7 +2820,11 @@ class OpenBrowserServer(_BrowserOwner):
 			if retry.status == 'closed':
 				failures.remove(failure)
 		owner_error: Exception | None = None
-		if self.browser_session is not None or self._executor.namespace is not None:
+		if (
+			self.browser_session is not None
+			or self._executor.namespace is not None
+			or self._managed_profile_dir is not None
+		):
 			try:
 				await self._shutdown_owner_locked()
 			except Exception as error:
@@ -2523,6 +2871,8 @@ class OpenBrowserServer(_BrowserOwner):
 					logger.error('Error in cleanup task: %s', error)
 					await asyncio.sleep(120)
 
+		if not self._profile_persistence_configured():
+			_sweep_stale_managed_profiles()
 		self._cleanup_task = asyncio.create_task(cleanup_loop())
 
 	async def run(self):
@@ -2582,7 +2932,6 @@ async def main(session_timeout_minutes: int = 10):
 			MCPServerTelemetryEvent(
 				version=get_openbrowser_version(),
 				action='start',
-				parent_process_cmdline=get_parent_process_cmdline(),
 			)
 		)
 
@@ -2596,7 +2945,6 @@ async def main(session_timeout_minutes: int = 10):
 					version=get_openbrowser_version(),
 					action='stop',
 					duration_seconds=duration,
-					parent_process_cmdline=get_parent_process_cmdline(),
 				)
 			)
 			server._telemetry.flush()

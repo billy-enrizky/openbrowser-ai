@@ -135,6 +135,7 @@ class TestSetupHandlers:
         monkeypatch.setattr(mcp_mod, "Server", DummyServer)
         monkeypatch.setattr(mcp_mod, "types", DummyTypes)
         monkeypatch.setattr(mcp_mod, "TELEMETRY_AVAILABLE", True)
+        monkeypatch.setattr(mcp_mod, "_mcp_telemetry_enabled", lambda: True)
 
         mock_telemetry = MagicMock()
         monkeypatch.setattr(mcp_mod, "ProductTelemetry", lambda: mock_telemetry)

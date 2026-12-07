@@ -1,11 +1,13 @@
 """Local browser watchdog for managing browser subprocess lifecycle."""
 
 import asyncio
+import contextlib
 import inspect
 import json
 import logging
 import math
 import os
+import re
 import shutil
 import stat
 import sys
@@ -59,6 +61,76 @@ def _get_darwin_proc_name() -> Any:
 				_DARWIN_PROC_NAME = None
 	return _DARWIN_PROC_NAME
 OWNERSHIP_MARKER_PREFIX = '--openbrowser-instance-id='
+_STDERR_TAIL_LIMIT = 4096
+_URL_CREDENTIALS_RE = re.compile(r'(?i)(?P<scheme>https?://)[^/\s:@]+:[^/\s@]+@')
+_AUTH_HEADER_RE = re.compile(r'(?i)\b(authorization\s*:\s*(?:bearer|basic)\s+)[^\s]+')
+_SECRET_QUERY_RE = re.compile(r'(?i)([?&](?:api[_-]?key|access[_-]?token|password|secret|token)=)[^&\s]+')
+
+
+def _redact_stderr_tail(text: str) -> str:
+	"""Remove URL, header, and query credentials from a bounded diagnostics tail."""
+	text = _URL_CREDENTIALS_RE.sub(r'\g<scheme>[redacted]@', text)
+	text = _AUTH_HEADER_RE.sub(r'\1[redacted]', text)
+	return _SECRET_QUERY_RE.sub(r'\1[redacted]', text)
+
+
+class _BoundedStderrTail:
+	"""Drain a child stderr stream while keeping only its last bounded bytes."""
+
+	def __init__(self, stream: asyncio.StreamReader | None, limit: int = _STDERR_TAIL_LIMIT) -> None:
+		self._stream = stream
+		self._limit = limit
+		self._tail = ''
+		self._task: asyncio.Task[None] | None = None
+
+	def start(self) -> None:
+		if self._stream is None or self._task is not None:
+			return
+		self._task = asyncio.create_task(self._drain())
+
+	async def _drain(self) -> None:
+		stream = self._stream
+		if stream is None:
+			return
+		try:
+			while True:
+				chunk = await stream.read(1024)
+				if not chunk:
+					return
+				self._tail = (self._tail + chunk.decode('utf-8', errors='replace'))[-self._limit :]
+		except asyncio.CancelledError:
+			raise
+		except Exception:
+			# Diagnostics must never mask the browser startup result.
+			return
+
+	def text(self) -> str:
+		return _redact_stderr_tail(self._tail)[-self._limit :]
+
+	async def wait_for_drain(self, timeout: float = 0.5) -> None:  # noqa: ASYNC109
+		"""Wait briefly for EOF so an exited child's final stderr is captured."""
+		task = self._task
+		if task is None or task.done():
+			return
+		with contextlib.suppress(TimeoutError):
+			await asyncio.wait_for(asyncio.shield(task), timeout)
+
+	async def stop(self) -> None:
+		task = self._task
+		self._task = None
+		if task is None:
+			return
+		task.cancel()
+		with contextlib.suppress(asyncio.CancelledError):
+			await task
+
+
+def _startup_error(reason: str, stderr_tail: _BoundedStderrTail | None) -> TimeoutError:
+	message = reason
+	tail = stderr_tail.text() if stderr_tail is not None else ''
+	if tail:
+		message = f'{message}\nChromium stderr tail:\n{tail}'
+	return TimeoutError(message)
 
 
 def _local_debugger_endpoint(value: Any, port: int) -> str | None:
@@ -125,6 +197,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 	_spawned_subprocess: asyncio.subprocess.Process | None = PrivateAttr(default=None)
 	_live_subprocess: asyncio.subprocess.Process | None = PrivateAttr(default=None)
 	_spawned_event: asyncio.Event | None = PrivateAttr(default=None)
+	_stderr_capture: _BoundedStderrTail | None = PrivateAttr(default=None)
 
 	def adopt_owner(self, previous: 'LocalBrowserWatchdog') -> None:
 		"""Transfer a kept-alive browser owner from a retired watchdog instance."""
@@ -133,6 +206,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		self._live_subprocess = previous._live_subprocess
 		self._profile_lease = previous._profile_lease
 		self._browser_record = previous._browser_record
+		self._stderr_capture = previous._stderr_capture
 		self._temp_dirs_to_cleanup = previous._temp_dirs_to_cleanup
 		self._original_user_data_dir = previous._original_user_data_dir
 		self._instance_id = previous._instance_id
@@ -141,8 +215,21 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		previous._live_subprocess = None
 		previous._profile_lease = None
 		previous._browser_record = None
+		previous._stderr_capture = None
 		previous._temp_dirs_to_cleanup = []
 		previous._original_user_data_dir = None
+
+	def _start_stderr_capture(self, process: asyncio.subprocess.Process) -> _BoundedStderrTail:
+		capture = _BoundedStderrTail(getattr(process, 'stderr', None))
+		capture.start()
+		self._stderr_capture = capture
+		return capture
+
+	async def _stop_stderr_capture(self) -> None:
+		capture = self._stderr_capture
+		self._stderr_capture = None
+		if capture is not None:
+			await capture.stop()
 
 	@observe_debug(ignore_input=True, ignore_output=True, name='browser_launch_event')
 	async def on_BrowserLaunchEvent(self, event: BrowserLaunchEvent) -> BrowserLaunchResult:
@@ -184,6 +271,8 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			if not cleanup_succeeded:
 				raise RuntimeError('Unable to safely close the owned browser process')
 			self._spawned_subprocess = None
+
+		await self._stop_stderr_capture()
 
 		try:
 			active_user_data_dir = self.browser_session.browser_profile.user_data_dir or self._original_user_data_dir
@@ -335,7 +424,12 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			if self._spawned_event is not None:
 				self._spawned_event.set()
 
-			cdp_url = await self._wait_for_cdp_url(prelaunched.debug_port)
+			stderr_capture = self._start_stderr_capture(prelaunched.subprocess)
+			cdp_url = await self._wait_for_cdp_url(
+				prelaunched.debug_port,
+				process=prelaunched.subprocess,
+				stderr_tail=stderr_capture,
+			)
 			return process, cdp_url
 		except PrelaunchCleanupError:
 			raise
@@ -353,6 +447,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				await self._release_profile_lease()
 			else:
 				await self._abort_prelaunched(prelaunched)
+			await self._stop_stderr_capture()
 			return None
 
 	@observe_debug(ignore_input=True, ignore_output=True, name='launch_browser_process')
@@ -459,10 +554,11 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				subprocess = await asyncio.create_subprocess_exec(
 					browser_path,
 					*launch_args,
-					stdout=asyncio.subprocess.PIPE,
+					stdout=asyncio.subprocess.DEVNULL,
 					stderr=asyncio.subprocess.PIPE,
 				)
 				self._spawned_subprocess = subprocess
+				stderr_capture = self._start_stderr_capture(subprocess)
 				self.logger.debug(
 					f'[LocalBrowserWatchdog] Browser running with browser_pid= {subprocess.pid} '
 					f'listening on CDP port :{debug_port}'
@@ -492,7 +588,11 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					self._spawned_event.set()
 
 				# Wait for CDP to be ready and get the URL
-				cdp_url = await self._wait_for_cdp_url(debug_port)
+				cdp_url = await self._wait_for_cdp_url(
+					debug_port,
+					process=subprocess,
+					stderr_tail=stderr_capture,
+				)
 
 				# Success! Clean up temp dirs we created but did not use. Keep the
 				# active fallback profile until the browser itself is cleaned up.
@@ -529,6 +629,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					if not cleanup_succeeded:
 						raise RuntimeError('Unable to safely close the owned browser process') from error
 					self._spawned_subprocess = None
+				await self._stop_stderr_capture()
 				await self._release_profile_lease()
 				self._restore_original_profile(profile)
 				self._cleanup_temp_dirs()
@@ -556,11 +657,13 @@ class LocalBrowserWatchdog(BaseWatchdog):
 						raise RuntimeError('Unable to safely close the owned browser process') from error
 					self._spawned_subprocess = None
 
+				await self._stop_stderr_capture()
+
 				# Check if this is a user_data_dir related error (profile lock,
 				# timeout waiting for CDP, or other startup failure)
 				is_profile_error = any(
 					err in error_str
-					for err in ['singletonlock', 'user data directory', 'cannot create', 'did not start within']
+					for err in ['singletonlock', 'user data directory', 'cannot create', 'did not start']
 				)
 				if is_profile_error:
 					self.logger.warning(f'Browser launch failed (attempt {attempt + 1}/{max_retries}): {error}')
@@ -857,7 +960,12 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		return port
 
 	@staticmethod
-	async def _wait_for_cdp_url(port: int, timeout: float = 30) -> str:
+	async def _wait_for_cdp_url(
+		port: int,
+		timeout: float = 30,
+		process: asyncio.subprocess.Process | None = None,
+		stderr_tail: _BoundedStderrTail | None = None,
+	) -> str:
 		"""Wait for local readiness and return the resolved browser WebSocket URL."""
 		valid_timeout = not isinstance(timeout, bool) and isinstance(timeout, (int, float))
 		try:
@@ -870,9 +978,18 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		started = loop.time()
 		deadline = started + timeout
 		while True:
+			if process is not None and process.returncode is not None:
+				if stderr_tail is not None:
+					await stderr_tail.wait_for_drain()
+				raise _startup_error(
+					f'Browser did not start before the process exited with code {process.returncode}',
+					stderr_tail,
+				)
 			remaining = deadline - loop.time()
 			if remaining <= 0:
-				raise TimeoutError(f'Browser did not start within {timeout} seconds')
+				if stderr_tail is not None:
+					await asyncio.sleep(0)
+				raise _startup_error(f'Browser did not start within {timeout} seconds', stderr_tail)
 			try:
 				version = await local_discovery.fetch_loopback_version(port, timeout=min(2.0, remaining))
 			except asyncio.CancelledError:
@@ -887,7 +1004,9 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			now = loop.time()
 			remaining = deadline - now
 			if remaining <= 0:
-				raise TimeoutError(f'Browser did not start within {timeout} seconds')
+				if stderr_tail is not None:
+					await asyncio.sleep(0)
+				raise _startup_error(f'Browser did not start within {timeout} seconds', stderr_tail)
 			interval = 0.005 if (now - started) < 0.5 else 0.02
 			await asyncio.sleep(min(interval, remaining))
 
@@ -901,14 +1020,14 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			process.terminate()
 			try:
 				await asyncio.wait_for(process.wait(), timeout=5.0)
-			except asyncio.TimeoutError:
+			except TimeoutError:
 				process.kill()
 				await asyncio.wait_for(process.wait(), timeout=5.0)
 
 			return process.returncode is not None
 		except ProcessLookupError:
 			return True
-		except (OSError, asyncio.TimeoutError):
+		except (OSError, TimeoutError):
 			return False
 
 	@staticmethod

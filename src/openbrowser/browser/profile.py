@@ -10,21 +10,25 @@ from urllib.parse import urlparse
 from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from openbrowser.browser.chrome_args import (
-	CHROME_DEBUG_PORT as CHROME_DEBUG_PORT,
-)
-from openbrowser.browser.chrome_args import (
+	CHROME_CONTAINER_RESOURCE_ARGS,
 	CHROME_DEFAULT_ARGS,
 	CHROME_DETERMINISTIC_RENDERING_ARGS,
 	CHROME_DISABLE_SECURITY_ARGS,
-	CHROME_DOCKER_ARGS,
 	CHROME_HEADLESS_ARGS,
 	CHROME_MACOS_ARGS,
+	CHROME_NO_SANDBOX_ARGS,
 	DOMAIN_OPTIMIZATION_THRESHOLD,
 	headless_disabled_feature_args,
 	headless_gpu_args,
 )
 from openbrowser.browser.chrome_args import (
+	CHROME_DEBUG_PORT as CHROME_DEBUG_PORT,
+)
+from openbrowser.browser.chrome_args import (
 	CHROME_DISABLED_COMPONENTS as CHROME_DISABLED_COMPONENTS,
+)
+from openbrowser.browser.chrome_args import (
+	CHROME_DOCKER_ARGS as CHROME_DOCKER_ARGS,
 )
 from openbrowser.browser.chrome_args import (
 	CHROME_HEADLESS_DISABLED_FEATURES as CHROME_HEADLESS_DISABLED_FEATURES,
@@ -32,7 +36,7 @@ from openbrowser.browser.chrome_args import (
 from openbrowser.browser.chrome_args import (
 	CHROME_LIGHTWEIGHT_ARGS as CHROME_LIGHTWEIGHT_ARGS,
 )
-from openbrowser.config import CONFIG
+from openbrowser.config import CONFIG, is_running_in_docker
 from openbrowser.utils import _log_pretty_path, logger
 
 
@@ -262,8 +266,13 @@ class BrowserLaunchArgs(BaseModel):
 		description='List of default CLI args to stop playwright from applying (see https://github.com/microsoft/playwright/blob/41008eeddd020e2dee1c540f7c0cdfa337e99637/packages/playwright-core/src/server/chromium/chromiumSwitches.ts)',
 	)
 	channel: BrowserChannel | None = None  # https://playwright.dev/docs/browsers#chromium-headless-shell
-	chromium_sandbox: bool = Field(
-		default=not CONFIG.IN_DOCKER, description='Whether to enable Chromium sandboxing (recommended unless inside Docker).'
+	chromium_sandbox: bool | None = Field(
+		default=None,
+		description=(
+			'Whether to enable Chromium sandboxing. None uses the container-safe default: a detected container '
+			'requires OPENBROWSER_ALLOW_NO_SANDBOX=true or an explicit False before launch. An explicit True '
+			'or False always wins.'
+		),
 	)
 	devtools: bool = Field(
 		default=False, description='Whether to open DevTools panel automatically for every page, only works when headless=False.'
@@ -508,8 +517,12 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 		description='Proxy settings. Use openbrowser.browser.profile.ProxySettings(server, bypass, username, password)',
 	)
 	enable_default_extensions: bool = Field(
-		default=True,
-		description="Enable automation-optimized extensions: ad blocking (uBlock Origin), cookie handling (I still don't care about cookies), and URL cleaning (ClearURLs). All extensions work automatically without manual intervention. Extensions are automatically downloaded and loaded when enabled.",
+		default=False,
+		description=(
+			"Enable automation-optimized extensions: ad blocking (uBlock Origin), cookie handling "
+			"(I still don't care about cookies), URL cleaning (ClearURLs), and background tab handling. "
+			"Extensions are downloaded and loaded only when explicitly enabled."
+		),
 	)
 	cookie_whitelist_domains: list[str] = Field(
 		default_factory=lambda: ['nature.com', 'qatarairways.com'],
@@ -791,6 +804,36 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			args.append('--disable-accelerated-video-decode')
 		return args
 
+	def _container_detected(self) -> bool:
+		"""Return the container signal without making a sandbox decision."""
+		try:
+			return is_running_in_docker()
+		except Exception:
+			return False
+
+	def _container_no_sandbox_allowed(self) -> bool:
+		"""Return whether the user explicitly allowed Chromium to run without its sandbox."""
+		return self.chromium_sandbox is False or CONFIG.OPENBROWSER_ALLOW_NO_SANDBOX
+
+	def _disable_chromium_sandbox(self) -> bool:
+		"""Return the explicit sandbox decision, separate from container detection."""
+		if self.chromium_sandbox is not None:
+			return not self.chromium_sandbox
+		return CONFIG.OPENBROWSER_ALLOW_NO_SANDBOX
+
+	def _validate_container_sandbox(self) -> bool:
+		"""Reject an implied container sandbox instead of silently weakening it."""
+		container_detected = self._container_detected()
+		if container_detected and not self._container_no_sandbox_allowed():
+			raise RuntimeError(
+				'Container detected, but Chromium sandboxing is still enabled. Chromium cannot start its sandbox '
+				'inside Kubernetes or containerd containers. Set OPENBROWSER_ALLOW_NO_SANDBOX=true '
+				'(IN_DOCKER=true remains a compatibility alias) or browser_profile.chromium_sandbox=False to '
+				'allow --no-sandbox explicitly. Site isolation stays enabled unless disable_security or an '
+				'explicit Chrome arg turns it off.'
+			)
+		return container_detected
+
 	def get_args(self) -> list[str]:
 		"""Get the list of all Chrome CLI launch args for this profile (compiled from defaults, user-provided, and system-specific)."""
 
@@ -803,6 +846,7 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			default_args = CHROME_DEFAULT_ARGS
 
 		assert self.user_data_dir is not None, 'user_data_dir must be set to a non-default path'
+		container_detected = self._validate_container_sandbox()
 
 		# Capture args before conversion for logging
 		pre_conversion_args = [
@@ -810,7 +854,8 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			*self.args,
 			f'--user-data-dir={self.user_data_dir}',
 			f'--profile-directory={self.profile_directory}',
-			*(CHROME_DOCKER_ARGS if (CONFIG.IN_DOCKER or not self.chromium_sandbox) else []),
+			*(CHROME_NO_SANDBOX_ARGS if self._disable_chromium_sandbox() else []),
+			*(CHROME_CONTAINER_RESOURCE_ARGS if container_detected else []),
 			*(CHROME_HEADLESS_ARGS if self.headless else []),
 			*(headless_disabled_feature_args() if self.headless else []),
 			*(CHROME_MACOS_ARGS if sys.platform == 'darwin' else []),

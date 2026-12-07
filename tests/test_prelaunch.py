@@ -357,3 +357,17 @@ def test_product_telemetry_defers_posthog_import_until_flush(monkeypatch):
             if telemetry is not None and telemetry._init_thread is not None and telemetry._init_thread.is_alive():
                 telemetry.flush()
             instance_cache[0] = previous_instance
+
+
+def test_prelaunch_rejects_container_sandbox_opt_ins(monkeypatch):
+    from openbrowser.browser.prelaunch import _validate_simple_profile
+
+    profile = {"enable_default_extensions": False}
+    assert _validate_simple_profile(profile, {"OPENBROWSER_ALLOW_NO_SANDBOX": "true"}) is False
+    assert _validate_simple_profile(profile, {"IN_DOCKER": "true"}) is False
+
+    import openbrowser.browser.prelaunch as prelaunch_module
+
+    monkeypatch.setattr(prelaunch_module.sys, "platform", "linux")
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    assert _validate_simple_profile(profile, {"OPENBROWSER_HEADLESS": "true"}) is False
