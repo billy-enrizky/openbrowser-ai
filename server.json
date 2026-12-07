@@ -6,12 +6,12 @@
     "url": "https://github.com/billy-enrizky/openbrowser-ai.git",
     "source": "github"
   },
-  "version": "0.1.69",
+  "version": "0.1.70",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "openbrowser-ai",
-      "version": "0.1.69",
+      "version": "0.1.70",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -150,6 +150,13 @@
           "description": "Optional config root. Defaults to XDG_CONFIG_HOME/openbrowser.",
           "isRequired": false,
           "isSecret": false
+        },
+        {
+          "name": "OPENBROWSER_ALLOW_PRIVATE_SCRAPE",
+          "description": "Allow scrape_web to fetch loopback, private, link-local, multicast, or reserved addresses. Off by default.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false"
         }
       ]
     }
