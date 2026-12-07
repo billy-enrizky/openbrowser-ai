@@ -172,8 +172,8 @@ class LeanStdioServer:
         }
 
     def _initialize_result(self, params: dict[str, Any]) -> dict[str, Any]:
-        if self._era == "modern":
-            raise ProtocolRpcError(-32022, "initialize is not allowed on a modern connection")
+        if self._era is not None:
+            raise ProtocolRpcError(-32022, "initialize is only allowed once per connection")
         if not isinstance(params.get("capabilities"), dict):
             raise ProtocolRpcError(-32602, "initialize requires capabilities as an object")
         if not isinstance(params.get("clientInfo"), dict):

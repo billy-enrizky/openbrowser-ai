@@ -714,6 +714,20 @@ class TestContainerLaunchArgs:
         assert "--no-sandbox" in args
         assert "--disable-site-isolation-trials" not in args
 
+    def test_container_env_opt_in_conflicts_with_explicit_sandbox_true(
+        self, tmp_path, container_detected, monkeypatch
+    ):
+        monkeypatch.setenv("OPENBROWSER_ALLOW_NO_SANDBOX", "true")
+        _get_env_bool_cached.cache_clear()
+        profile = BrowserProfile(
+            chromium_sandbox=True,
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
+
+        with pytest.raises(RuntimeError, match="conflicts with OPENBROWSER_ALLOW_NO_SANDBOX"):
+            profile.get_args()
+
     def test_desktop_default_keeps_sandbox_and_site_isolation(self, tmp_path, desktop_detected):
         profile = BrowserProfile(
             enable_default_extensions=False,

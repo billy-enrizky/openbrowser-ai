@@ -188,6 +188,75 @@ def test_stale_sweep_honors_count_and_byte_budgets(tmp_path):
     assert remaining.exists()
 
 
+def test_stale_sweep_selects_oldest_profile_beyond_scan_cap(tmp_path):
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    old = profiles / "mcp-zz-old"
+    old.mkdir()
+    (old / "marker.txt").write_text("old", encoding="utf-8")
+    _age(old, days=30)
+    for index in range(33):
+        recent = profiles / f"mcp-recent-{index:02d}"
+        recent.mkdir()
+        (recent / "marker.txt").write_text("recent", encoding="utf-8")
+
+    removed = mcp_mod._sweep_stale_managed_profiles(profiles, max_count=1)
+
+    assert removed == [old]
+    assert not old.exists()
+
+
+def test_stale_sweep_does_not_merge_old_login_state(tmp_path):
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    old = profiles / "mcp-old"
+    old.mkdir()
+    (old / "storage_state.json").write_text(
+        json.dumps({"cookies": [_cookie("stale", "old")], "origins": []}),
+        encoding="utf-8",
+    )
+    default_state = profiles / "default" / "storage_state.json"
+    default_state.parent.mkdir()
+    default_state.write_text(
+        json.dumps({"cookies": [_cookie("current", "new")], "origins": []}),
+        encoding="utf-8",
+    )
+    _age(old, days=30)
+
+    removed = mcp_mod._sweep_stale_managed_profiles(profiles)
+
+    assert removed == [old]
+    merged = json.loads(default_state.read_text(encoding="utf-8"))
+    cookies = {cookie["name"]: cookie["value"] for cookie in merged["cookies"]}
+    assert cookies == {"current": "new"}
+
+
+def test_close_waits_for_the_cleanup_lock(tmp_path):
+    from filelock import FileLock
+
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    managed = profiles / "mcp-locked"
+    managed.mkdir()
+    (managed / "storage_state.json").write_text(
+        json.dumps({"cookies": [_cookie("managed", "value")], "origins": []}),
+        encoding="utf-8",
+    )
+    lock = FileLock(str(profiles / mcp_mod._MCP_PROFILE_CLEANUP_LOCK))
+    lock.acquire(timeout=0)
+    try:
+        removed = mcp_mod._remove_managed_profile_dir(
+            managed,
+            profiles_root=profiles,
+            skip_live_owner=False,
+        )
+    finally:
+        lock.release()
+
+    assert removed is False
+    assert managed.exists()
+
+
 def test_stale_sweep_skips_symlinks_and_live_ownership(tmp_path):
     profiles = tmp_path / "profiles"
     profiles.mkdir()

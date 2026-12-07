@@ -55,7 +55,7 @@ psutil: Any = _LazyPsutilProxy()
 
 _CONTAINER_MARKER_PATHS = ('/.dockerenv', '/run/.containerenv')
 _CONTAINER_CGROUP_MARKERS = ('docker', 'kubepods', 'containerd', 'libpod')
-_CONTAINER_MOUNTINFO_MARKERS = ('docker', 'kubepods', 'kubelet', 'containerd', 'libpod')
+_CONTAINER_MOUNTINFO_MARKERS = ('kubepods', 'kubelet', 'containerd', 'libpod')
 
 
 def _read_optional_proc_file(path: str) -> str:
@@ -179,7 +179,7 @@ class OldConfig:
 
 	@property
 	def ANONYMIZED_TELEMETRY(self) -> bool:
-		return _get_env_bool_cached('ANONYMIZED_TELEMETRY', True)
+		return _get_env_bool_cached('ANONYMIZED_TELEMETRY', False)
 
 	@property
 	def MCP_TELEMETRY(self) -> bool:
@@ -326,7 +326,7 @@ def _get_flat_env_config_cls() -> type[Any]:
 		CDP_LOGGING_LEVEL: str = Field(default='WARNING')
 		OPENBROWSER_DEBUG_LOG_FILE: str | None = Field(default=None)
 		OPENBROWSER_INFO_LOG_FILE: str | None = Field(default=None)
-		ANONYMIZED_TELEMETRY: bool = Field(default=True)
+		ANONYMIZED_TELEMETRY: bool = Field(default=False)
 		MCP_TELEMETRY: bool = Field(default=False)
 
 		# Path configuration
