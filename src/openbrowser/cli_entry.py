@@ -7,6 +7,7 @@ normal library import of `openbrowser.cli` execute a command.
 """
 
 import sys
+from typing import NoReturn
 
 from openbrowser.cli_modes import CliMode, select_cli_mode
 
@@ -81,6 +82,26 @@ _FORMATS = {"markdown", "text", "html", "links", "json"}
 _OUTPUT_FORMATS = {"json", "jsonl"}
 
 
+def _exit_cancelled() -> NoReturn:
+    """Exit cleanly after a local Ctrl+C instead of printing a traceback."""
+    sys.stderr.write("Cancelled. Run `openbrowser-ai daemon status` before retrying.\n")
+    raise SystemExit(130)
+
+
+def _run_async(operation):
+    """Run an async CLI operation with a clean cancellation boundary."""
+    import asyncio
+
+    try:
+        return asyncio.run(operation())
+    except KeyboardInterrupt:
+        _exit_cancelled()
+    except BaseException as error:
+        if isinstance(error, asyncio.CancelledError):
+            _exit_cancelled()
+        raise
+
+
 def _version_fast_path(argv: list[str]) -> bool:
     """Print the package version without importing the Click tree."""
     if len(argv) != 2 or argv[1] != "--version":
@@ -123,7 +144,6 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
         return False
     if not prewarm and args[1] not in {"stop", "force-stop", "reset"}:
         return False
-    import asyncio
 
     from openbrowser.daemon.client import DaemonClient
 
@@ -143,7 +163,7 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
     else:
         operation = client.reset
         default_output = "Session reset"
-    response = asyncio.run(operation())
+    response = _run_async(operation)
     if not response.success:
         print(response.output or response.error, file=sys.stderr)
         if response.error_code:
@@ -178,27 +198,34 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
 
     from openbrowser.daemon import thin_client
 
-    response = thin_client.execute_code_sync(code, reset_before=reset_before)
-    if response is None:
-        import os
+    try:
+        response = thin_client.execute_code_sync(code, reset_before=reset_before)
+        if response is None:
+            import os
 
-        if os.path.isfile(".env"):
-            try:
-                from dotenv import load_dotenv
+            if os.path.isfile(".env"):
+                try:
+                    from dotenv import load_dotenv
 
-                load_dotenv(dotenv_path=".env")
-            except ImportError:
-                pass
-        if thin_client.execute_code_sync is thin_client._DEFAULT_EXECUTE_CODE_SYNC:
-            response = thin_client.start_and_execute_sync(code, reset_before=reset_before)
-    if response is None:
-        # Stale files, lock contention, Windows, or early startup error: fall
-        # back to the full async client without loading the Click command tree.
+                    load_dotenv(dotenv_path=".env")
+                except ImportError:
+                    pass
+            if thin_client.execute_code_sync is thin_client._DEFAULT_EXECUTE_CODE_SYNC:
+                response = thin_client.start_and_execute_sync(code, reset_before=reset_before)
+        if response is None:
+            # Stale files, lock contention, Windows, or early startup error: fall
+            # back to the full async client without loading the Click command tree.
+            from openbrowser.daemon.client import execute_code_via_daemon
+
+            response = _run_async(lambda: execute_code_via_daemon(code, reset_before=reset_before))
+    except KeyboardInterrupt:
+        _exit_cancelled()
+    except BaseException as error:
         import asyncio
 
-        from openbrowser.daemon.client import execute_code_via_daemon
-
-        response = asyncio.run(execute_code_via_daemon(code, reset_before=reset_before))
+        if isinstance(error, asyncio.CancelledError):
+            _exit_cancelled()
+        raise
     if response.success:
         if response.output:
             print(response.output)

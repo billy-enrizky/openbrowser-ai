@@ -538,6 +538,8 @@ class DaemonServer:
         self._init_timeout = _init_timeout()
         self._last_activity = time.time()
         self._started_at = time.time()
+        self._cancelled_requests = 0
+        self._last_cancelled_at: float | None = None
         self._executor = None  # lazy
         self._session = None
         self._tools = None
@@ -1172,6 +1174,10 @@ class DaemonServer:
             'last_error': sanitize_error_detail(snapshot.last_error or self._browser_error),
             'generation': snapshot.generation,
             'uptime_seconds': max(0.0, time.time() - self._started_at),
+            'cancellation': {
+                'count': self._cancelled_requests,
+                'last_at': self._last_cancelled_at,
+            },
             'version': version,
             'browser': browser,
             'startup': {
@@ -1528,8 +1534,17 @@ class DaemonServer:
 
         return self._error_response(req_id, f'Unknown action: {action}', code='unknown_action')
 
+    async def _watch_client_disconnect(self, reader: asyncio.StreamReader) -> None:
+        """Return when the client closes or sends unexpected extra bytes."""
+        await reader.read(1)
+
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        """Handle a single client connection."""
+        """Handle a single client connection.
+
+        A plain execute request is cancelled when its client disconnects before
+        the response. Reset, stop, warm, and status requests are lifecycle
+        operations and are allowed to finish even if the client leaves.
+        """
         try:
             raw = await asyncio.wait_for(reader.readline(), timeout=5.0)
             if not raw:
@@ -1537,11 +1552,37 @@ class DaemonServer:
             data = json.loads(raw.decode())
             if not isinstance(data, dict):
                 raise ValueError('Request must be a JSON object')
-            response = await self._handle_request(data)
+            watch_disconnect = (
+                data.get('action') == 'execute'
+                and data.get('reset_before') is not True
+            )
+            if watch_disconnect:
+                request_task = asyncio.create_task(self._handle_request(data))
+                disconnect_task = asyncio.create_task(self._watch_client_disconnect(reader))
+                done, _ = await asyncio.wait(
+                    {request_task, disconnect_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if disconnect_task in done and not request_task.done():
+                    request_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await request_task
+                    self._cancelled_requests += 1
+                    self._last_cancelled_at = time.time()
+                    logger.info('Client disconnected; cancelled in-flight execute request')
+                    return
+                disconnect_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await disconnect_task
+                response = request_task.result()
+            else:
+                response = await self._handle_request(data)
             writer.write(json.dumps(response).encode() + b'\n')
             await writer.drain()
         except asyncio.TimeoutError:
             pass
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             try:
                 safe_error = sanitize_error_detail(e) or type(e).__name__
