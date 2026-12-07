@@ -35,6 +35,10 @@ if str(src_path) not in sys.path:
     # shadow the worktree under test.
     sys.path.insert(0, str(src_path))
 
+# Import the action service before any test patches openbrowser.browser.
+# The service binds BrowserSession annotations at import time; a mock loaded
+# first would poison the action registry for every later test in the worker.
+import openbrowser.code_use.service as code_use_service  # noqa: E402,F401
 from openbrowser.mcp import server as mcp_server_module  # noqa: E402
 
 # ---------------------------------------------------------------------------
