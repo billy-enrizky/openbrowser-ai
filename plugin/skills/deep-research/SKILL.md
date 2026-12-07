@@ -97,7 +97,7 @@ fi
 
 The six checks are independent. Launch them together, wait once, then read the captured output. The check set is unchanged; only the client-import cost overlaps.
 
-Require Python 3.9 or later and OpenBrowser `0.1.64` or later. The workflow uses `web-search`, the generated `safe_scrape.py` wrapper around `scrape --no-browser`, `daemon list`, `daemon status`, and `-c`; the generated `ensure-daemon.sh` and `stop-daemon.sh` helpers own `daemon ensure`, `warm`, and `daemon force-stop`. The harness must allow the `source` builtin (`.`) and `ls`; the frontmatter declares them as `Bash(source:*)`, `Bash(.:*)`, and `Bash(ls:*)`. The browser fallback also needs a Chromium build. Run `openbrowser-ai install` once when the fallback browser is absent.
+Require Python 3.9 or later and OpenBrowser `0.1.64` or later. The workflow uses `web-search`, the generated `safe_scrape.py` wrapper around `scrape --no-browser`, `daemon list`, `daemon status`, and `-c`; the generated `ensure-daemon.sh` and `stop-daemon.sh` helpers own `warm` and `daemon force-stop`. The harness must allow the `source` builtin (`.`) and `ls`; the frontmatter declares them as `Bash(source:*)`, `Bash(.:*)`, and `Bash(ls:*)`. The browser fallback also needs a Chromium build. Run `openbrowser-ai install` once when the fallback browser is absent.
 
 OpenBrowser `0.1.64` includes these no-browser search and scrape routes. The first browser fallback still starts the dedicated daemon and Chrome lazily, so the default research path starts no Chrome.
 
@@ -664,9 +664,6 @@ try:
         sys.exit(1)
     os.ftruncate(fd, 0)
     os.write(fd, f"{os.getpid()}\n".encode())
-    if run("daemon", "ensure") != 0:
-        failed.touch()
-        sys.exit(1)
     started.touch()
     warm_url = "https://example.com/"
     if literal_ip(warm_url) or not safe_public_url(warm_url, resolve=True):
@@ -2157,7 +2154,7 @@ rm -rf "$DEEP_RESEARCH_RUN_DIR"
 
 - **No-browser first.** Step 1 and the sub-agent native search paths start no Chrome. Step 0 creates the run library and daemon helper without starting Chrome. The first browser fallback runs `ensure-daemon.sh`.
 - **Zero or one tab.** Each sub-agent owns zero tabs on the native path or one recorded tab on the fallback path. The fallback block allocates a fresh target with `browser.new_page`, verifies the data-URL marker title, and records a JSON object with `stem` and the full CDP target id. Every later block checks the stem before `switch()` or `close()`. Step 6 closes only recorded `.tab` files; Step 9 force-stop handles anything unrecorded. The daemon serializes `-c` blocks, so read `browser.current_target_id` inside the block that uses it.
-- **Lazy daemon.** `ensure-daemon.sh` runs `openbrowser-ai daemon ensure` and then `openbrowser-ai warm`, uses a file lock, and writes `daemon-started` after `daemon ensure`, then `daemon-ready` after `warm`. A stale `daemon-ready` is verified with the socket and `daemon status`; a failed check removes the marker and reruns the helper. On failure it writes `daemon-failed`, so waiters exit with the owner failure. A waiter that exceeds 120 seconds writes `daemon-wait-timeout`. If warm fails after startup, the helper attempts `daemon force-stop` and keeps the run state for Step 9.
+- **Lazy daemon.** `ensure-daemon.sh` runs `openbrowser-ai warm`, which starts the daemon on demand and restarts one whose configuration differs, uses a file lock, and writes `daemon-started` before the warm attempt, then `daemon-ready` after the warm navigation and status check. A stale `daemon-ready` is verified with the socket and `daemon status`; a failed check removes the marker and reruns the helper. On failure it writes `daemon-failed`, so waiters exit with the owner failure. A waiter that exceeds 120 seconds writes `daemon-wait-timeout`. If warm fails after startup, the helper attempts `daemon force-stop` and keeps the run state for Step 9.
 - **Source every shell block.** Each Bash block starts with `. "<RUN_ENV_FILE>"`. The env file exports `RUN_ENV_FILE`, `DEEP_RESEARCH_RUN_DIR`, `DEEP_RESEARCH_PARTIAL_DIR`, the socket, the profile, and the run nonce.
 - **Quote handling.** Write the user query to `query.txt` with the host file-writing tool. Put every option before `--`, then pass the query last: `openbrowser-ai web-search --max-results 10 --json --output "$SEARCH_JSON" -- "$(cat "<QUESTION_FILE>")"`. The shell block only reads the file.
 - **Partial files.** First-wave partials are `agent-NN.json`; retry partials are `agent-retry-NN.json`; drilldown partials are `agent-drill-NN.json`. Each merge reads only its own exact pattern. Step 3 performs the full downstream reset; Steps 4 and 5 repeat their own stale-partial wipes before retry and drill dispatch.
