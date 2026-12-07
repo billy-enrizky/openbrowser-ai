@@ -152,6 +152,42 @@ async def test_modern_meta_takes_precedence_and_wrong_version_is_rejected():
 
 
 @pytest.mark.asyncio
+async def test_legacy_connection_rejects_modern_only_scrape_web():
+    server = _lean_without_transport()
+    server._initialize_result(_initialize_params("2025-11-25"))
+
+    with pytest.raises(ProtocolRpcError) as raised:
+        await server._handle_request(
+            2,
+            "tools/call",
+            {"name": "scrape_web", "arguments": {"url": "https://example.com"}},
+        )
+
+    assert raised.value.code == -32602
+
+
+@pytest.mark.asyncio
+async def test_legacy_search_web_alias_stays_available(monkeypatch):
+    from openbrowser.mcp import lean as lean_module
+
+    async def fake_stateless(name, arguments):
+        return ("ok", False)
+
+    monkeypatch.setattr(lean_module, "execute_stateless_tool", fake_stateless)
+    server = _lean_without_transport()
+    server._initialize_result(_initialize_params("2025-11-25"))
+
+    result = await server._handle_request(
+        2,
+        "tools/call",
+        {"name": "search_web", "arguments": {"query": "openbrowser"}},
+    )
+
+    assert result["isError"] is False
+    assert result["content"][0]["text"] == "ok"
+
+
+@pytest.mark.asyncio
 async def test_known_stateless_invalid_arguments_return_tool_error():
     server = _lean_without_transport()
     server._initialize_result(_initialize_params(MODERN_PROTOCOL_VERSION))

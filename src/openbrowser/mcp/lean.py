@@ -210,6 +210,10 @@ class LeanStdioServer:
         if not isinstance(arguments, dict):
             raise ValueError("Tool arguments must be an object")
         if name in STATELESS_TOOL_NAMES:
+            canonical_name = "web_search" if name == "search_web" else name
+            allowed = {tool["name"] for tool in self._catalog_result(modern=modern)["tools"]}
+            if canonical_name not in allowed:
+                raise ProtocolRpcError(-32602, f"Unknown tool: {name}")
             try:
                 text, is_error = await execute_stateless_tool(name, arguments)
             except ValueError as error:

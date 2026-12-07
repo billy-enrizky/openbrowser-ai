@@ -405,7 +405,9 @@ def _remove_managed_profile_dir(
 	except ProfileInUseError:
 		if lock is not None:
 			lock.release()
-		return False
+		# A live owner keeps its profile. A close has nothing left to remove;
+		# a sweep must report that it did not remove this entry.
+		return not skip_live_owner
 	except Exception:
 		if lock is not None:
 			lock.release()
@@ -1248,23 +1250,24 @@ class _BrowserOwner:
 			return False
 		return bool(profile_config.get('user_data_dir')) or profile_config.get('storage_state') is not None
 
-	def _cleanup_managed_profile(self) -> None:
+	def _cleanup_managed_profile(self) -> bool:
 		"""Remove this owner's managed profile after a confirmed close."""
 		managed_dir = self._managed_profile_dir
 		if managed_dir is None or self._profile_persistence_configured():
-			return
+			return True
 		profiles_root = Path(CONFIG.OPENBROWSER_PROFILES_DIR).expanduser()
 		if managed_dir.name != f'{_MCP_PROFILE_PREFIX}{self.owner_id}':
 			logger.warning('Refusing to remove unexpected managed profile path: %s', managed_dir)
-			return
+			return False
 		if not _remove_managed_profile_dir(
 			managed_dir,
 			profiles_root=profiles_root,
 			skip_live_owner=False,
 		):
-			return
+			return False
 		self._managed_profile_dir = None
 		self._managed_storage_state = None
+		return True
 
 	def _seed_managed_storage_state(self, destination: Path, source: str | Path | None = None) -> None:
 		"""Copy configured or default state once into this instance's profile."""
@@ -2070,7 +2073,10 @@ class _BrowserOwner:
 						)
 					except LifecycleTransitionError:
 						pass
-					self._cleanup_managed_profile()
+					if not self._cleanup_managed_profile():
+						raise RuntimeError(
+							'Managed profile cleanup is pending; retry close_context to finish login-state preservation'
+						)
 					return
 
 				cleanup = await self._kill_session_safely(session)
@@ -2095,8 +2101,10 @@ class _BrowserOwner:
 					if cleanup.caller_cancellation is not None:
 						raise cleanup.caller_cancellation
 					raise RuntimeError('Unable to safely close the browser session during shutdown')
-				if cleanup.succeeded:
-					self._cleanup_managed_profile()
+				if cleanup.succeeded and not self._cleanup_managed_profile():
+					raise RuntimeError(
+						'Managed profile cleanup is pending; retry close_context to finish login-state preservation'
+					)
 				if cleanup.caller_cancellation is not None:
 					raise cleanup.caller_cancellation
 
@@ -2893,8 +2901,7 @@ class OpenBrowserServer(_BrowserOwner):
 					logger.error('Error in cleanup task: %s', error)
 					await asyncio.sleep(120)
 
-		if not self._profile_persistence_configured():
-			_sweep_stale_managed_profiles()
+		_sweep_stale_managed_profiles()
 		self._cleanup_task = asyncio.create_task(cleanup_loop())
 
 	async def run(self):
