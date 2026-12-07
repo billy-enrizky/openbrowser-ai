@@ -104,7 +104,7 @@ If sent authority remains unconfirmed, the runtime stays failed and refuses repl
 - `channel`: Browser channel (`'chromium'`, `'chrome'`, `'chrome-beta'`, `'msedge'`, etc.)
 - `args`: Additional command-line arguments for the browser. Use list format: `['--disable-gpu', '--custom-flag=value', '--another-flag']`
 - `env`: Environment variables for browser process. Use dict like `{'DISPLAY': ':0', 'LANG': 'en_US.UTF-8', 'CUSTOM_VAR': 'test'}`
-- `chromium_sandbox` (default: `True`): Enable Chromium sandboxing. In a detected container, OpenBrowser refuses to start unless `OPENBROWSER_ALLOW_NO_SANDBOX=true`, `IN_DOCKER=true`, or `chromium_sandbox=False` is set, because Chromium has no usable sandbox in that environment. Setting `chromium_sandbox=True` together with the environment opt-in raises a clear conflict error.
+- `chromium_sandbox` (default: `None`, sandbox enabled): Enable Chromium sandboxing. Leave the field unset to keep the environment opt-in working. In a detected container, OpenBrowser refuses to start unless `OPENBROWSER_ALLOW_NO_SANDBOX=true`, `IN_DOCKER=true`, or `chromium_sandbox=False` is set, because Chromium has no usable sandbox in that environment. Setting `chromium_sandbox=True` together with the environment opt-in raises a clear conflict error.
 - `devtools` (default: `False`): Open DevTools panel automatically (requires `headless=False`)
 - `ignore_default_args`: List of default args to disable, or `True` to disable all. Use list like `['--enable-automation', '--disable-extensions']`
 

@@ -146,6 +146,20 @@ async def test_start_cleanup_task_runs_the_stale_sweep(mcp_server, monkeypatch):
     assert calls == [True]
 
 
+@pytest.mark.asyncio
+async def test_profile_persistence_does_not_disable_the_stale_sweep(mcp_server, monkeypatch):
+    calls = []
+    monkeypatch.setenv("OPENBROWSER_MCP_PROFILE_PERSISTENCE", "true")
+    monkeypatch.setattr(mcp_mod, "_sweep_stale_managed_profiles", lambda: calls.append(True))
+
+    await mcp_server._start_cleanup_task()
+    mcp_server._cleanup_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await mcp_server._cleanup_task
+
+    assert calls == [True]
+
+
 def test_stale_sweep_removes_old_mcp_profiles_and_keeps_recent_ones(tmp_path):
     profiles = tmp_path / "profiles"
     profiles.mkdir()

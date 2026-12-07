@@ -488,6 +488,21 @@ class TestWaitForCdpUrl:
         tail = message.split("Chromium stderr tail:\n", 1)[1]
         assert len(tail) <= 4096
 
+    def test_redact_stderr_tail_covers_auth_schemes_and_query_secrets(self):
+        from openbrowser.browser.watchdogs.local_browser_watchdog import _redact_stderr_tail
+
+        text = (
+            "Authorization: token abc123\n"
+            "Proxy-Authorization: Digest xyz789\n"
+            "https://example.test/?client_secret=s3cr3t&signature=sig123&ok=1"
+        )
+        redacted = _redact_stderr_tail(text)
+
+        for secret in ("abc123", "xyz789", "s3cr3t", "sig123"):
+            assert secret not in redacted
+        assert "ok=1" in redacted
+        assert "[redacted]" in redacted
+
     async def test_timeout_redacts_stderr_credentials(self, monkeypatch):
         from openbrowser.browser import local_discovery
         from openbrowser.browser.watchdogs import local_browser_watchdog as module
