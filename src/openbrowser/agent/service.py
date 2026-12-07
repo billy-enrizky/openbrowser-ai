@@ -82,10 +82,10 @@ logger = logging.getLogger(__name__)
 
 
 def _load_agent_graph():
-	"""Import the LangGraph builder off the event loop so browser start overlaps it."""
-	from openbrowser.agent.graph import create_agent_graph
+	"""Import the selected agent engine off the event loop so browser start overlaps it."""
+	from openbrowser.agent.loops import create_agent_engine
 
-	return create_agent_graph
+	return create_agent_engine
 
 
 def log_response(response: AgentOutput, registry=None, logger=None) -> None:
