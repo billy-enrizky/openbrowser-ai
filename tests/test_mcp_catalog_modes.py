@@ -82,7 +82,17 @@ def test_restricted_catalogs_exclude_execute_code(monkeypatch):
         for modern in (False, True):
             names = {tool["name"] for tool in load_tool_definitions(modern=modern, compact=compact)}
             assert "execute_code" not in names
-            assert {"get_status", "reset_browser", "web_search"} <= names
+            if modern:
+                assert names == {
+                    "create_context",
+                    "get_status",
+                    "reset_browser",
+                    "close_context",
+                    "web_search",
+                    "scrape_web",
+                }
+            else:
+                assert names == {"get_status", "reset_browser", "web_search"}
 
 
 def test_restricted_server_and_lean_catalogs_exclude_execute_code(monkeypatch, isolated_config_path):
