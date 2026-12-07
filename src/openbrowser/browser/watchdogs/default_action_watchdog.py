@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -42,6 +43,45 @@ UploadFileEvent.model_rebuild()
 _NEW_CONTEXT_RELEASE_ACK_TIMEOUT = 0.3
 _NEW_CONTEXT_TARGET_WAIT_TIMEOUT = 0.5
 _NEW_CONTEXT_TARGET_POLL_INTERVAL = 0.025
+
+
+def _env_seconds(name: str, default: float) -> float:
+	raw = os.environ.get(name, '')
+	try:
+		value = float(raw) if raw else default
+	except ValueError:
+		return default
+	return max(0.0, value)
+
+
+# Fast automation defaults. The previous 50/50/80 ms click waits and 5 ms/key
+# typing waits cost about 180 ms per click and 60-100 ms per text field. These
+# small settle gaps preserve event ordering for framework-driven pages.
+# Override with the environment variables for deliberate human-paced input.
+_FAST_CLICK_SCROLL_SETTLE_SECONDS = 0.005
+_FAST_CLICK_MOUSE_MOVE_SETTLE_SECONDS = 0.005
+_FAST_CLICK_MOUSE_DOWN_SETTLE_SECONDS = 0.01
+_FAST_TYPE_SCROLL_SETTLE_SECONDS = 0.0
+_FAST_TYPE_KEY_DELAY_SECONDS = 0.001
+_FAST_TYPE_CHAR_DELAY_SECONDS = 0.0
+_CLICK_SCROLL_SETTLE_SECONDS = _env_seconds(
+	'OPENBROWSER_CLICK_SCROLL_SETTLE_SECONDS', _FAST_CLICK_SCROLL_SETTLE_SECONDS
+)
+_CLICK_MOUSE_MOVE_SETTLE_SECONDS = _env_seconds(
+	'OPENBROWSER_CLICK_MOUSE_MOVE_SETTLE_SECONDS', _FAST_CLICK_MOUSE_MOVE_SETTLE_SECONDS
+)
+_CLICK_MOUSE_DOWN_SETTLE_SECONDS = _env_seconds(
+	'OPENBROWSER_CLICK_MOUSE_DOWN_SETTLE_SECONDS', _FAST_CLICK_MOUSE_DOWN_SETTLE_SECONDS
+)
+_TYPE_SCROLL_SETTLE_SECONDS = _env_seconds(
+	'OPENBROWSER_TYPE_SCROLL_SETTLE_SECONDS', _FAST_TYPE_SCROLL_SETTLE_SECONDS
+)
+_TYPE_KEY_DELAY_SECONDS = _env_seconds(
+	'OPENBROWSER_TYPE_KEY_DELAY_SECONDS', _FAST_TYPE_KEY_DELAY_SECONDS
+)
+_TYPE_CHAR_DELAY_SECONDS = _env_seconds(
+	'OPENBROWSER_TYPE_CHAR_DELAY_SECONDS', _FAST_TYPE_CHAR_DELAY_SECONDS
+)
 
 
 class DefaultActionWatchdog(BaseWatchdog):
@@ -475,7 +515,7 @@ class DefaultActionWatchdog(BaseWatchdog):
 				await cdp_session.cdp_client.send.DOM.scrollIntoViewIfNeeded(
 					params={'backendNodeId': backend_node_id}, session_id=session_id
 				)
-				await asyncio.sleep(0.05)  # Wait for scroll to complete
+				await asyncio.sleep(_CLICK_SCROLL_SETTLE_SECONDS)  # Wait for scroll to complete
 				self.logger.debug('Scrolled element into view before getting coordinates')
 			except Exception as e:
 				self.logger.debug(f'Failed to scroll element into view: {e}')
@@ -627,7 +667,7 @@ class DefaultActionWatchdog(BaseWatchdog):
 					},
 					session_id=session_id,
 				)
-				await asyncio.sleep(0.05)
+				await asyncio.sleep(_CLICK_MOUSE_MOVE_SETTLE_SECONDS)
 
 				# Mouse down
 				self.logger.debug(f'👆🏾 Clicking x: {center_x}px y: {center_y}px ...')
@@ -645,7 +685,7 @@ class DefaultActionWatchdog(BaseWatchdog):
 						),
 						timeout=3.0,  # 3 second timeout for mousePressed
 					)
-					await asyncio.sleep(0.08)
+					await asyncio.sleep(_CLICK_MOUSE_DOWN_SETTLE_SECONDS)
 				except TimeoutError:
 					self.logger.debug('⏱️ Mouse down timed out (likely due to dialog), continuing...')
 					# Don't sleep if we timed out
@@ -1415,7 +1455,7 @@ class DefaultActionWatchdog(BaseWatchdog):
 				await cdp_session.cdp_client.send.DOM.scrollIntoViewIfNeeded(
 					params={'backendNodeId': backend_node_id}, session_id=cdp_session.session_id
 				)
-				await asyncio.sleep(0.01)
+				await asyncio.sleep(_TYPE_SCROLL_SETTLE_SECONDS)
 			except Exception as e:
 				# Node detached errors are common with shadow DOM and dynamic content
 				# The element can still be interacted with even if scrolling fails
@@ -1508,7 +1548,7 @@ class DefaultActionWatchdog(BaseWatchdog):
 					)
 
 					# Small delay to emulate human typing speed
-					await asyncio.sleep(0.001)
+					await asyncio.sleep(_TYPE_CHAR_DELAY_SECONDS)
 
 					# Send char event with carriage return
 					await cdp_session.cdp_client.send.Input.dispatchKeyEvent(
@@ -1551,7 +1591,7 @@ class DefaultActionWatchdog(BaseWatchdog):
 					)
 
 					# Small delay to emulate human typing speed
-					await asyncio.sleep(0.005)
+					await asyncio.sleep(_TYPE_KEY_DELAY_SECONDS)
 
 					# Step 2: Send char event (WITH text parameter) - this is crucial for text input
 					await cdp_session.cdp_client.send.Input.dispatchKeyEvent(
@@ -1576,7 +1616,7 @@ class DefaultActionWatchdog(BaseWatchdog):
 					)
 
 				# Small delay between characters to look human (realistic typing speed)
-				await asyncio.sleep(0.001)
+				await asyncio.sleep(_TYPE_CHAR_DELAY_SECONDS)
 
 			# Step 4: Trigger framework-aware DOM events after typing completion
 			# Modern JavaScript frameworks (React, Vue, Angular) rely on these events
