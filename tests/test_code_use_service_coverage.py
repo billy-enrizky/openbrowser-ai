@@ -50,6 +50,7 @@ def _make_mock_session():
     session.get_browser_state_summary = AsyncMock(
         return_value=MagicMock(screenshot="base64screenshot")
     )
+    session.capture_clean_screenshot = AsyncMock(return_value="base64screenshot")
 
     cdp_session = AsyncMock()
     cdp_session.cdp_client.send.Runtime.evaluate = AsyncMock(
@@ -219,9 +220,7 @@ class TestCaptureScreenshot:
     @pytest.mark.asyncio
     async def test_capture_success(self):
         agent = _create_agent()
-        mock_state = MagicMock()
-        mock_state.screenshot = "base64data"
-        agent.browser_session.get_browser_state_summary = AsyncMock(return_value=mock_state)
+        agent.browser_session.capture_clean_screenshot = AsyncMock(return_value="base64data")
         agent.screenshot_service.store_screenshot = AsyncMock(return_value=Path("/tmp/screenshot.png"))
 
         path, b64 = await agent._capture_screenshot(1)
@@ -231,21 +230,35 @@ class TestCaptureScreenshot:
     @pytest.mark.asyncio
     async def test_capture_failure(self):
         agent = _create_agent()
-        agent.browser_session.get_browser_state_summary = AsyncMock(side_effect=RuntimeError("fail"))
+        agent.browser_session.capture_clean_screenshot = AsyncMock(side_effect=RuntimeError("fail"))
 
         path, b64 = await agent._capture_screenshot(1)
         assert path is None
         assert b64 is None
 
     @pytest.mark.asyncio
-    async def test_capture_no_screenshot_in_state(self):
+    async def test_capture_no_screenshot(self):
         agent = _create_agent()
-        mock_state = MagicMock()
-        mock_state.screenshot = None
-        agent.browser_session.get_browser_state_summary = AsyncMock(return_value=mock_state)
+        agent.browser_session.capture_clean_screenshot = AsyncMock(return_value=None)
 
         path, b64 = await agent._capture_screenshot(1)
         assert path is None
+        assert b64 is None
+
+    @pytest.mark.asyncio
+    async def test_capture_never_builds_the_dom(self):
+        """Budget gate: eval capture must not rebuild the DOM it discards."""
+        agent = _create_agent()
+        agent.browser_session.capture_clean_screenshot = AsyncMock(return_value="base64data")
+        agent.browser_session.get_browser_state_summary = AsyncMock(
+            side_effect=AssertionError("capture must not build the DOM")
+        )
+        agent.screenshot_service.store_screenshot = AsyncMock(return_value=Path("/tmp/screenshot.png"))
+
+        path, b64 = await agent._capture_screenshot(1)
+        assert path is not None
+        assert b64 == "base64data"
+        agent.browser_session.get_browser_state_summary.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

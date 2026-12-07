@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from openbrowser.browser.events import (
 	BrowserErrorEvent,
 	BrowserStateRequestEvent,
-	ScreenshotEvent,
 	TabCreatedEvent,
 )
 from openbrowser.browser.watchdog_base import BaseWatchdog
@@ -643,30 +642,10 @@ class DOMWatchdog(BaseWatchdog):
 	async def _capture_clean_screenshot(self) -> str:
 		"""Capture a clean screenshot without JavaScript highlights."""
 		try:
-			self.logger.debug('🔍 DOMWatchdog._capture_clean_screenshot: Capturing clean screenshot...')
-
-			# Ensure we have a focused CDP session
-			assert self.browser_session.agent_focus is not None, 'No current target ID'
-			await self.browser_session.get_or_create_cdp_session(target_id=self.browser_session.agent_focus.target_id, focus=True)
-
-			# Check if handler is registered
-			handlers = self.event_bus.handlers.get('ScreenshotEvent', [])
-			handler_names = [getattr(h, '__name__', str(h)) for h in handlers]
-			self.logger.debug(f'📸 ScreenshotEvent handlers registered: {len(handlers)} - {handler_names}')
-
-			screenshot_event = self.event_bus.dispatch(ScreenshotEvent(full_page=False))
-			self.logger.debug('📸 Dispatched ScreenshotEvent, waiting for event to complete...')
-
-			# Wait for the event itself to complete (this waits for all handlers)
-			await screenshot_event
-
-			# Get the single handler result
-			screenshot_b64 = await screenshot_event.event_result(raise_if_any=True, raise_if_none=True)
-			if screenshot_b64 is None:
+			screenshot = await self.browser_session.capture_clean_screenshot()
+			if screenshot is None:
 				raise RuntimeError('Screenshot handler returned None')
-			self.logger.debug('🔍 DOMWatchdog._capture_clean_screenshot: ✅ Clean screenshot captured successfully')
-			return str(screenshot_b64)
-
+			return screenshot
 		except TimeoutError:
 			self.logger.warning('📸 Clean screenshot timed out after 6 seconds - no handler registered or slow page?')
 			raise
