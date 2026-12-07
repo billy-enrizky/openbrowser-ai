@@ -1525,3 +1525,29 @@ class TestClickElementNodeImpl:
         ):
             node = _make_element_node()
             result = await watchdog._click_element_node_impl(node)
+
+
+# ---------------------------------------------------------------------------
+# Action delay budget
+# ---------------------------------------------------------------------------
+
+class TestActionDelayBudget:
+    def test_env_seconds_uses_default_and_clamps(self, monkeypatch):
+        from openbrowser.browser.watchdogs import default_action_watchdog as module
+
+        monkeypatch.delenv("OPENBROWSER_TEST_SETTLE", raising=False)
+        assert module._env_seconds("OPENBROWSER_TEST_SETTLE", 0.25) == 0.25
+        monkeypatch.setenv("OPENBROWSER_TEST_SETTLE", "-1")
+        assert module._env_seconds("OPENBROWSER_TEST_SETTLE", 0.25) == 0.0
+        monkeypatch.setenv("OPENBROWSER_TEST_SETTLE", "not-a-number")
+        assert module._env_seconds("OPENBROWSER_TEST_SETTLE", 0.25) == 0.25
+
+    def test_default_action_settles_stay_within_fast_budget(self):
+        from openbrowser.browser.watchdogs import default_action_watchdog as module
+
+        assert module._FAST_CLICK_SCROLL_SETTLE_SECONDS <= 0.005
+        assert module._FAST_CLICK_MOUSE_MOVE_SETTLE_SECONDS <= 0.005
+        assert module._FAST_CLICK_MOUSE_DOWN_SETTLE_SECONDS <= 0.01
+        assert module._FAST_TYPE_SCROLL_SETTLE_SECONDS == 0.0
+        assert module._FAST_TYPE_KEY_DELAY_SECONDS <= 0.001
+        assert module._FAST_TYPE_CHAR_DELAY_SECONDS == 0.0
