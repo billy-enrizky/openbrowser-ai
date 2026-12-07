@@ -128,6 +128,8 @@ class TestCodeAgentServiceGaps:
 
     def test_line_117_chat_browser_use_init(self):
         """Line 117: llm = ChatBrowserUse() succeeds, logger.debug called."""
+        from openbrowser.code_use.service import CodeAgent
+
         mock_llm = MagicMock()
         mock_llm.__class__.__name__ = "ChatBrowserUse"
         mock_llm.model = "test-model"
@@ -135,22 +137,13 @@ class TestCodeAgentServiceGaps:
         mock_llm.max_tokens = 4096
 
         with patch("openbrowser.code_use.service.get_openbrowser_version", return_value="0.1.0"), \
-             patch("openbrowser.code_use.service.ProductTelemetry", return_value=MagicMock()), \
-             patch.dict("sys.modules", {"openbrowser": MagicMock()}):
-            from openbrowser.code_use.service import CodeAgent
-
-            # Patch the import path used inside __init__
-            mock_cbu_class = MagicMock(return_value=mock_llm)
-            mock_module = MagicMock()
-            mock_module.ChatBrowserUse = mock_cbu_class
-
-            with patch.dict("sys.modules", {"openbrowser": mock_module}):
-                agent = CodeAgent(
-                    task="test task",
-                    llm=mock_llm,  # provide directly to skip import path
-                    browser_session=MagicMock(),
-                )
-                assert agent.llm is mock_llm
+             patch("openbrowser.code_use.service.ProductTelemetry", return_value=MagicMock()):
+            agent = CodeAgent(
+                task="test task",
+                llm=mock_llm,  # provide directly to skip import path
+                browser_session=MagicMock(),
+            )
+            assert agent.llm is mock_llm
 
     def test_line_195_source_git(self):
         """Line 195: self.source = 'git' when all repo files exist."""
