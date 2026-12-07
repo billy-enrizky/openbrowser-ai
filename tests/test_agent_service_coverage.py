@@ -3197,7 +3197,7 @@ class TestRunWithLanggraph(TestAgentAsyncMethods):
         mock_graph = MagicMock()
         mock_graph.run = AsyncMock()
 
-        with patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph), \
+        with patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph), \
              patch("openbrowser.utils.SignalHandler") as mock_sh:
             mock_sh_instance = MagicMock()
             mock_sh.return_value = mock_sh_instance
@@ -3222,7 +3222,7 @@ class TestRunWithLanggraph(TestAgentAsyncMethods):
         mock_graph = MagicMock()
         mock_graph.run = AsyncMock()
 
-        with patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph), \
+        with patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph), \
              patch("openbrowser.utils.SignalHandler") as mock_sh:
             await agent._run_with_langgraph(max_steps=5)
 
@@ -3241,7 +3241,7 @@ class TestRunWithLanggraph(TestAgentAsyncMethods):
         mock_graph = MagicMock()
         mock_graph.run = AsyncMock(side_effect=KeyboardInterrupt)
 
-        with patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph), \
+        with patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph), \
              patch("openbrowser.utils.SignalHandler") as mock_sh:
             mock_sh.return_value = MagicMock()
 
@@ -3261,7 +3261,7 @@ class TestRunWithLanggraph(TestAgentAsyncMethods):
         mock_graph = MagicMock()
         mock_graph.run = AsyncMock(side_effect=RuntimeError("graph failed"))
 
-        with patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph), \
+        with patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph), \
              patch("openbrowser.utils.SignalHandler") as mock_sh:
             mock_sh.return_value = MagicMock()
 
@@ -3282,7 +3282,7 @@ class TestRunWithLanggraph(TestAgentAsyncMethods):
         mock_graph = MagicMock()
         mock_graph.run = AsyncMock()
 
-        with patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph), \
+        with patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph), \
              patch("openbrowser.utils.SignalHandler") as mock_sh, \
              patch("openbrowser.agent.gif.create_history_gif") as mock_gif:
             mock_sh.return_value = MagicMock()
@@ -3303,7 +3303,7 @@ class TestRunWithLanggraph(TestAgentAsyncMethods):
         mock_graph = MagicMock()
         mock_graph.run = AsyncMock()
 
-        with patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph), \
+        with patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph), \
              patch("openbrowser.utils.SignalHandler") as mock_sh, \
              patch("openbrowser.agent.gif.create_history_gif") as mock_gif:
             mock_sh.return_value = MagicMock()
@@ -3324,7 +3324,7 @@ class TestRunWithLanggraph(TestAgentAsyncMethods):
         mock_graph = MagicMock()
         mock_graph.run = AsyncMock()
 
-        with patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph), \
+        with patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph), \
              patch("openbrowser.utils.SignalHandler") as mock_sh:
             mock_sh.return_value = MagicMock()
             await agent._run_with_langgraph(max_steps=5)
@@ -3343,7 +3343,7 @@ class TestRunWithLanggraph(TestAgentAsyncMethods):
         mock_graph = MagicMock()
         mock_graph.run = AsyncMock()
 
-        with patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph), \
+        with patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph), \
              patch("openbrowser.utils.SignalHandler") as mock_sh:
             mock_sh.return_value = MagicMock()
             result = await agent._run_with_langgraph(max_steps=5)

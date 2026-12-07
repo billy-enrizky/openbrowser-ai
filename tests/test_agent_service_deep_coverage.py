@@ -1300,7 +1300,7 @@ class TestRunWithLanggraph:
 
         with (
             patch("openbrowser.agent.service.check_latest_openbrowser_version", new_callable=AsyncMock, return_value=None),
-            patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph, create=True),
+            patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph, create=True),
             patch("openbrowser.utils.SignalHandler") as mock_sh_cls,
             patch.object(agent, "close", new_callable=AsyncMock),
             patch.object(agent, "_log_agent_event"),
@@ -1327,7 +1327,7 @@ class TestRunWithLanggraph:
 
         with (
             patch("openbrowser.agent.service.check_latest_openbrowser_version", new_callable=AsyncMock, return_value=None),
-            patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph, create=True),
+            patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph, create=True),
             patch("openbrowser.utils.SignalHandler") as mock_sh_cls,
             patch.object(agent, "close", new_callable=AsyncMock),
             patch.object(agent, "_log_agent_event"),
@@ -1348,7 +1348,7 @@ class TestRunWithLanggraph:
 
         with (
             patch("openbrowser.agent.service.check_latest_openbrowser_version", new_callable=AsyncMock, return_value=None),
-            patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph, create=True),
+            patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph, create=True),
             patch("openbrowser.utils.SignalHandler") as mock_sh_cls,
             patch.object(agent, "close", new_callable=AsyncMock),
             patch.object(agent, "_log_agent_event"),
@@ -1369,7 +1369,7 @@ class TestRunWithLanggraph:
 
         with (
             patch("openbrowser.agent.service.check_latest_openbrowser_version", new_callable=AsyncMock, return_value=None),
-            patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph, create=True),
+            patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph, create=True),
             patch("openbrowser.utils.SignalHandler") as mock_sh_cls,
             patch.object(agent, "close", new_callable=AsyncMock),
             patch.object(agent, "_log_agent_event", side_effect=RuntimeError("telemetry fail")),
@@ -1397,7 +1397,7 @@ class TestRunWithLanggraph:
 
         with (
             patch("openbrowser.agent.service.check_latest_openbrowser_version", new_callable=AsyncMock, return_value=None),
-            patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph, create=True),
+            patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph, create=True),
             patch("openbrowser.utils.SignalHandler") as mock_sh_cls,
             patch.object(agent, "close", new_callable=AsyncMock),
             patch.object(agent, "_log_agent_event") as mock_event,
@@ -1418,7 +1418,7 @@ class TestRunWithLanggraph:
 
         with (
             patch("openbrowser.agent.service.check_latest_openbrowser_version", new_callable=AsyncMock, return_value=None),
-            patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph, create=True),
+            patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph, create=True),
             patch("openbrowser.utils.SignalHandler") as mock_sh_cls,
             patch.object(agent, "close", new_callable=AsyncMock),
             patch.object(agent, "_log_agent_event"),
@@ -1442,7 +1442,7 @@ class TestRunWithLanggraph:
 
         with (
             patch("openbrowser.agent.service.check_latest_openbrowser_version", new_callable=AsyncMock, return_value=None),
-            patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph, create=True),
+            patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph, create=True),
             patch("openbrowser.utils.SignalHandler") as mock_sh_cls,
             patch.object(agent, "close", new_callable=AsyncMock),
             patch.object(agent, "_log_agent_event"),
@@ -1470,7 +1470,7 @@ class TestRunWithLanggraph:
 
         with (
             patch("openbrowser.agent.service.check_latest_openbrowser_version", new_callable=AsyncMock, return_value=None),
-            patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph, create=True),
+            patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph, create=True),
             patch("openbrowser.utils.SignalHandler") as mock_sh_cls,
             patch.object(agent, "close", new_callable=AsyncMock),
             patch.object(agent, "_log_agent_event"),
@@ -1491,7 +1491,7 @@ class TestRunWithLanggraph:
 
         with (
             patch("openbrowser.agent.service.check_latest_openbrowser_version", new_callable=AsyncMock, return_value=None),
-            patch("openbrowser.agent.graph.create_agent_graph", return_value=mock_graph, create=True),
+            patch("openbrowser.agent.loops.create_agent_engine", return_value=mock_graph, create=True),
             patch("openbrowser.utils.SignalHandler") as mock_sh_cls,
             patch.object(agent, "close", new_callable=AsyncMock),
             patch.object(agent, "_log_agent_event"),

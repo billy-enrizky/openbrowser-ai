@@ -79,7 +79,7 @@ class StateMachineEngine:
 
 def create_agent_engine(agent: Agent):
     """Return the engine selected by OPENBROWSER_AGENT_ENGINE."""
-    name = os.environ.get(ENGINE_ENV, "langgraph").strip().lower()
+    name = os.environ.get(ENGINE_ENV, "while_loop").strip().lower()
     if name in {"", "langgraph"}:
         from openbrowser.agent.graph import create_agent_graph
 
