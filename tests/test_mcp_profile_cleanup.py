@@ -160,6 +160,26 @@ async def test_profile_persistence_does_not_disable_the_stale_sweep(mcp_server, 
     assert calls == [True]
 
 
+def test_stale_sweep_keeps_marked_persistent_profile(tmp_path):
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    persistent = profiles / "mcp-persistent"
+    persistent.mkdir()
+    (persistent / mcp_mod._MCP_PROFILE_PERSISTENCE_MARKER).touch()
+    _age(persistent, days=30)
+
+    assert mcp_mod._sweep_stale_managed_profiles(profiles) == []
+    assert persistent.exists()
+
+
+def test_get_managed_profile_dir_marks_persistence(mcp_server, monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_MCP_PROFILE_PERSISTENCE", "true")
+
+    profile = mcp_server._get_managed_profile_dir()
+
+    assert (profile / mcp_mod._MCP_PROFILE_PERSISTENCE_MARKER).exists()
+
+
 def test_stale_sweep_removes_old_mcp_profiles_and_keeps_recent_ones(tmp_path):
     profiles = tmp_path / "profiles"
     profiles.mkdir()

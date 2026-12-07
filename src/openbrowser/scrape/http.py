@@ -88,15 +88,40 @@ class _HttpClientOwner:
             await client.aclose()
 
 
-def _new_http_client(timeout: float):
+def _new_http_client(timeout: float, *, follow_redirects: bool = True):
     """Create a one-shot client that cannot read or write host cookies."""
     import httpx
 
     return httpx.AsyncClient(
-        follow_redirects=True,
+        follow_redirects=follow_redirects,
         timeout=timeout,
         cookies=_NoCookieJar(),
     )
+
+
+async def _get_with_validated_redirects(
+    client: Any,
+    url: str,
+    *,
+    request_timeout: float,
+    url_validator: Any | None,
+) -> Any:
+    """Fetch a URL, validating each redirect target when a validator is set."""
+    if url_validator is None:
+        return await client.get(url, timeout=request_timeout)
+    from urllib.parse import urljoin
+
+    current = url
+    for _ in range(6):
+        url_validator(current)
+        response = await client.get(current, timeout=request_timeout)
+        if not getattr(response, "is_redirect", False):
+            return response
+        location = response.headers.get("location")
+        if not location:
+            return response
+        current = urljoin(current, location)
+    raise ValueError("Too many redirects while scraping")
 
 
 def _http_result_from_response(
@@ -186,6 +211,7 @@ async def scrape_http(
     only_main_content: bool = False,
     include_tags: list[str] | None = None,
     exclude_tags: list[str] | None = None,
+    url_validator: Any | None = None,
 ) -> dict[str, Any] | None:
     """Fetch and parse a URL without a browser.
 
@@ -195,8 +221,10 @@ async def scrape_http(
     """
     timeout = (timeout_ms / 1000) if timeout_ms else 30.0
     if client is None:
-        async with _new_http_client(timeout) as owned_client:
-            response = await owned_client.get(url, timeout=timeout)
+        async with _new_http_client(timeout, follow_redirects=url_validator is None) as owned_client:
+            response = await _get_with_validated_redirects(
+                owned_client, url, request_timeout=timeout, url_validator=url_validator
+            )
             return _http_result_from_response(
                 response,
                 format=format,
@@ -206,7 +234,7 @@ async def scrape_http(
                 include_tags=include_tags,
                 exclude_tags=exclude_tags,
             )
-    response = await client.get(url, timeout=timeout)
+    response = await _get_with_validated_redirects(client, url, request_timeout=timeout, url_validator=url_validator)
     return _http_result_from_response(
         response,
         format=format,

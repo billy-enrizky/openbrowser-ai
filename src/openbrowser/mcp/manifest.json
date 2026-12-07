@@ -3,7 +3,7 @@
   "dxt_version": "0.1",
   "name": "openbrowser",
   "display_name": "OpenBrowser AI Browser Automation",
-  "version": "0.1.68",
+  "version": "0.1.69",
   "description": "CodeAgent MCP server with stateless web_search, explicit contexts, persistent namespaces, and isolated browser profiles",
   "long_description": "OpenBrowser CodeAgent exposes seven tools to 2026-07-28 MCP clients, including stateless web_search and scrape_web. The web_search tool returns title, URL, and a discovery preview snippet without starting a browser or requiring a context_id. Scrape and read source pages before citing them. create_context returns a server-minted context_id; later stateful calls pass that handle explicitly. execute_code runs Python with browser automation functions in a persistent per-context namespace. Older clients that negotiate 2024-11-05 through 2025-11-25 receive a four-tool catalog, including web_search, and a legacy no-handle context.\n\n### Key Features:\n- **OpenBrowser web_search**: Discover sources with DDGS. Result snippets are discovery previews.\n- **No-Browser Scrape**: scrape_web fetches static HTTP pages with no Blink or V8 process. It performs an HTTP fetch and parses the response; JavaScript is outside its scope.\n- **Explicit Contexts**: Modern clients create, use, and close isolated application contexts with an explicit handle\n- **Code Execution**: Write Python code with browser functions; most are async (await navigate, click, evaluate, etc.)\n- **Persistent Namespace**: Variables and state persist between execute_code calls within one context\n- **Recovery Tools**: get_status reports lifecycle and tab state without starting a browser; reset_browser closes a stuck browser while preserving scalar and scalar-only container variables by default\n- **Isolated Resources**: Each context has its own managed profile, workspace, default downloads directory, namespace, and locks\n- **Legacy Compatibility**: Older stdio clients keep four tools, including stateless web_search\n- **Browser Automation**: Full browser control via CodeAgent functions\n- **JavaScript Evaluation**: Run JS in page context via evaluate()\n- **Data Libraries**: numpy and pandas are bundled; matplotlib, BeautifulSoup, pypdf, and tabulate are available only when installed\n- **Standard Libraries**: json, csv, re, datetime, asyncio, Path",
   "icon": "icon.png",
@@ -34,7 +34,14 @@
         "OPENBROWSER_USER_DATA_DIR": "${user_config.user_data_dir}",
         "OPENBROWSER_STORAGE_STATE": "${user_config.storage_state}",
         "OPENBROWSER_MCP_WORKSPACE_DIR": "${user_config.workspace_directory}",
-        "OPENBROWSER_MCP_MAX_CONTEXTS": "${user_config.max_contexts}"
+        "OPENBROWSER_MCP_MAX_CONTEXTS": "${user_config.max_contexts}",
+        "ANONYMIZED_TELEMETRY": "${user_config.anonymized_telemetry}",
+        "MCP_TELEMETRY": "${user_config.mcp_telemetry}",
+        "OPENBROWSER_COMPACT_DESCRIPTION": "${user_config.compact_descriptions}",
+        "OPENBROWSER_MCP_DISABLE_EXECUTE_CODE": "${user_config.disable_execute_code}",
+        "OPENBROWSER_ALLOW_NO_SANDBOX": "${user_config.allow_no_sandbox}",
+        "OPENBROWSER_MCP_PROFILE_PERSISTENCE": "${user_config.profile_persistence}",
+        "OPENBROWSER_PROFILES_DIR": "${user_config.profiles_directory}"
       }
     }
   },
@@ -117,7 +124,7 @@
     "user_data_dir": {
       "type": "directory",
       "title": "User Data Directory",
-      "description": "Optional explicit Chrome profile directory. Omit for an isolated profile per MCP server instance",
+      "description": "Optional explicit Chrome profile directory. Omit for one managed profile per context.",
       "required": false
     },
     "storage_state": {
@@ -139,6 +146,54 @@
       "description": "Maximum open contexts total, including the legacy no-handle context",
       "default": 16,
       "minimum": 1,
+      "required": false
+    },
+    "anonymized_telemetry": {
+      "type": "boolean",
+      "title": "Anonymous Telemetry",
+      "description": "Send anonymous usage events. Off by default. MCP events also require MCP telemetry.",
+      "default": false,
+      "required": false
+    },
+    "mcp_telemetry": {
+      "type": "boolean",
+      "title": "MCP Telemetry",
+      "description": "Send MCP usage events. Requires Anonymous Telemetry too. Off by default.",
+      "default": false,
+      "required": false
+    },
+    "compact_descriptions": {
+      "type": "boolean",
+      "title": "Compact Tool Descriptions",
+      "description": "Use compact tool descriptions. True by default.",
+      "default": true,
+      "required": false
+    },
+    "disable_execute_code": {
+      "type": "boolean",
+      "title": "Disable execute_code",
+      "description": "Remove execute_code from both catalogs and reject direct calls.",
+      "default": false,
+      "required": false
+    },
+    "allow_no_sandbox": {
+      "type": "boolean",
+      "title": "Allow No Sandbox",
+      "description": "Start Chromium without its sandbox in a detected container. Off by default.",
+      "default": false,
+      "required": false
+    },
+    "profile_persistence": {
+      "type": "boolean",
+      "title": "Keep Managed Profiles",
+      "description": "Keep managed profiles after a confirmed close and skip them in the stale sweep.",
+      "default": false,
+      "required": false
+    },
+    "profiles_directory": {
+      "type": "directory",
+      "title": "Profiles Directory",
+      "description": "Optional root for managed profiles. Defaults to the OpenBrowser config directory plus profiles.",
       "required": false
     }
   },

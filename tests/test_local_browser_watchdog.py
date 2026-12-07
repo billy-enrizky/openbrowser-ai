@@ -488,7 +488,7 @@ class TestWaitForCdpUrl:
         tail = message.split("Chromium stderr tail:\n", 1)[1]
         assert len(tail) <= 4096
 
-    def test_redact_stderr_tail_covers_auth_schemes_and_query_secrets(self):
+    async def test_redact_stderr_tail_covers_auth_schemes_and_query_secrets(self):
         from openbrowser.browser.watchdogs.local_browser_watchdog import _redact_stderr_tail
 
         text = (
