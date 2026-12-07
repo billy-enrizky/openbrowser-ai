@@ -19,14 +19,13 @@ icon: "microchip-ai"
 - [6. Groq example](#6-groq-example)
 - [7. Oracle Cloud Infrastructure (OCI) example](#7-oracle-cloud-infrastructure-oci-example)
 - [8. Ollama](#8-ollama)
-- [9. Langchain](#9-langchain)
-- [10. Qwen example](#10-qwen-example)
-- [11. ModelScope example](#11-modelscope-example)
-- [12. Other models (DeepSeek, Novita, OpenRouter...)](#12-other-models-deepseek-novita-openrouter)
-  - [12.1. DeepSeek example](#12-1-deepseek-example)
-  - [12.2. Novita example](#12-2-novita-example)
-  - [12.3. OpenRouter example](#12-3-openrouter-example)
-- [13. Browser-Use LLM example](#13-browser-use-llm-example)
+- [9. Qwen example](#9-qwen-example)
+- [10. ModelScope example](#10-modelscope-example)
+- [11. Other models (DeepSeek, Novita, OpenRouter...)](#11-other-models-deepseek-novita-openrouter)
+  - [11.1. DeepSeek example](#11-1-deepseek-example)
+  - [11.2. Novita example](#11-2-novita-example)
+  - [11.3. OpenRouter example](#11-3-openrouter-example)
+- [12. Browser-Use LLM example](#12-browser-use-llm-example)
 
 {/* toc:end */}
 
@@ -272,11 +271,7 @@ from openbrowser import Agent, ChatOllama
 llm = ChatOllama(model="llama3.1:8b")
 ```
 
-## 9. Langchain
-
-[Example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/langchain) on how to use Langchain with OpenBrowser.
-
-## 10. Qwen [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/qwen.py)
+## 9. Qwen [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/qwen.py)
 
 Currently, only `qwen-vl-max` is recommended for OpenBrowser. Other Qwen models, including `qwen-max`, have issues with the action schema format.
 Smaller Qwen models may return incorrect action schema formats, such as `actions: [{"navigate": "google.com"}]`. The correct format is `[{"navigate": {"url": "google.com"}}]`. If you want to use other models, add concrete examples of the correct action format to your prompt.
@@ -307,7 +302,7 @@ Required environment variables:
 ALIBABA_CLOUD=
 ```
 
-## 11. ModelScope [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/modelscope_example.py)
+## 10. ModelScope [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/modelscope_example.py)
 
 ```python
 from openbrowser import Agent, ChatOpenAI
@@ -335,11 +330,11 @@ Required environment variables:
 MODELSCOPE_API_KEY=
 ```
 
-## 12. Other models (DeepSeek, Novita, OpenRouter...)
+## 11. Other models (DeepSeek, Novita, OpenRouter...)
 
 We support all other models that can be called via OpenAI compatible API. We are open to PRs for more providers.
 
-### 12.1. DeepSeek [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/deepseek-chat.py)
+### 11.1. DeepSeek [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/deepseek-chat.py)
 
 ```python
 from openbrowser import Agent
@@ -367,7 +362,7 @@ Required environment variables:
 DEEPSEEK_API_KEY=
 ```
 
-### 12.2. Novita [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/novita.py)
+### 11.2. Novita [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/novita.py)
 
 ```python
 from openbrowser import Agent, ChatOpenAI
@@ -392,7 +387,7 @@ Required environment variables:
 NOVITA_API_KEY=
 ```
 
-### 12.3. OpenRouter [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/openrouter.py)
+### 11.3. OpenRouter [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/openrouter.py)
 
 ```python
 from openbrowser import Agent, ChatOpenAI
@@ -416,7 +411,7 @@ Required environment variables:
 OPENROUTER_API_KEY=
 ```
 
-## 13. Browser-Use LLM [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/browser_use_llm.py)
+## 12. Browser-Use LLM [example](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/models/browser_use_llm.py)
 
 `ChatBrowserUse()` is an external LLM service from [browser-use.com](https://browser-use.com) optimized for browser automation tasks.
 

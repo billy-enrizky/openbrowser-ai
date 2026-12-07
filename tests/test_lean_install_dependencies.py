@@ -15,9 +15,6 @@ ROOT = Path(__file__).parents[1]
 AGENT_LLM_DEPENDENCIES = {
     "boto3",
     "google-genai",
-    "langchain-core",
-    "langchain-openai",
-    "langgraph",
     "litellm",
     "modal",
     "openai",
@@ -48,9 +45,6 @@ LEAN_BASE_DEPENDENCIES = {
 BLOCKED_AGENT_MODULES = (
     "boto3",
     "google",
-    "langchain_core",
-    "langchain_openai",
-    "langgraph",
     "litellm",
     "modal",
     "openai",

@@ -6,7 +6,7 @@ from importlib.util import find_spec
 
 AGENT_EXTRA = "openbrowser-ai[agent]"
 _INSTALL_HINT = f'Install the optional agent dependencies with: pip install "{AGENT_EXTRA}"'
-_AGENT_CORE_MODULES = ("langgraph", "openai")
+_AGENT_CORE_MODULES = ("openai",)
 
 
 def _module_available(module_name: str) -> bool:

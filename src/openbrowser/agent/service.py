@@ -81,11 +81,11 @@ from openbrowser.utils import (
 logger = logging.getLogger(__name__)
 
 
-def _load_agent_graph():
-	"""Import the LangGraph builder off the event loop so browser start overlaps it."""
-	from openbrowser.agent.graph import create_agent_graph
+def _load_agent_engine():
+	"""Import the selected agent engine off the event loop so browser start overlaps it."""
+	from openbrowser.agent.loops import create_agent_engine
 
-	return create_agent_graph
+	return create_agent_engine
 
 
 def log_response(response: AgentOutput, registry=None, logger=None) -> None:
@@ -497,8 +497,7 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 		if not self.state.paused:
 			self._external_pause_event.set()
 
-		# LangGraph graph builder (lazy initialization)
-		self._graph_builder = None
+		# Agent engine (lazy initialization)
 
 	@property
 	def status(self) -> AgentRunStatus:
@@ -1841,15 +1840,15 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 		on_step_start: AgentHookFunc | None = None,
 		on_step_end: AgentHookFunc | None = None,
 	) -> AgentHistoryList[AgentStructuredOutput]:
-		"""Execute the task with maximum number of steps using LangGraph.
+		"""Execute the task with maximum number of steps using the first-party engine.
 		
-		Uses LangGraph's StateGraph for structured execution with a single fused
+		Uses a first-party while loop with a single fused
 		step node that combines perceive -> plan -> execute -> finalize phases.
 		
 		Args:
 			max_steps: Maximum number of steps to execute
-			on_step_start: Optional callback called before each step (not used in LangGraph mode)
-			on_step_end: Optional callback called after each step (not used in LangGraph mode)
+			on_step_start: Optional callback called before each step (not used by the while loop)
+			on_step_end: Optional callback called after each step (not used by the while loop)
 			
 		Returns:
 			AgentHistoryList containing the execution history
@@ -1860,7 +1859,7 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 		try:
 			self._begin_run(max_steps)
 			try:
-				return await self._run_with_langgraph(max_steps, on_step_start, on_step_end)
+				return await self._run_with_engine(max_steps, on_step_start, on_step_end)
 			except asyncio.CancelledError:
 				if self._run_phase not in TERMINAL_AGENT_RUN_PHASES:
 					self._neutralize_unaccepted_done()
@@ -1891,20 +1890,20 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 		finally:
 			self._run_active = False
 
-	async def _run_with_langgraph(
+	async def _run_with_engine(
 		self,
 		max_steps: int = 100,
 		on_step_start: AgentHookFunc | None = None,
 		on_step_end: AgentHookFunc | None = None,
 	) -> AgentHistoryList[AgentStructuredOutput]:
-		"""Execute the task using LangGraph StateGraph.
+		"""Execute the task using the first-party while loop.
 		
 		Uses a single fused step node for optimal performance:
 		perceive -> plan -> execute -> finalize (all in one node)
 		"""
 		loop = asyncio.get_event_loop()
 		agent_run_error: str | None = None
-		graph_import_task: asyncio.Task | None = None
+		engine_import_task: asyncio.Task | None = None
 		self._force_exit_telemetry_logged = False
 
 		from openbrowser.utils import SignalHandler
@@ -1921,7 +1920,7 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 			signal_handler.register()
 
 		try:
-			graph_import_task = asyncio.create_task(asyncio.to_thread(_load_agent_graph))
+			engine_import_task = asyncio.create_task(asyncio.to_thread(_load_agent_engine))
 			await self._log_agent_run()
 
 			self.logger.debug(
@@ -1972,13 +1971,13 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 				elif self._run_phase is AgentRunPhase.STARTING:
 					self._run_phase = AgentRunPhase.RUNNING
 
-			# Create and run the LangGraph
+			# Create and run the agent engine
 			if self._run_phase not in TERMINAL_AGENT_RUN_PHASES:
-				self.logger.debug(f'Starting LangGraph execution (max {max_steps} steps)')
-				assert graph_import_task is not None
-				create_agent_graph = await graph_import_task
-				graph_builder = create_agent_graph(self)
-				await graph_builder.run(max_steps=max_steps)
+				self.logger.debug(f'Starting agent engine (max {max_steps} steps)')
+				assert engine_import_task is not None
+				create_engine = await engine_import_task
+				engine = create_engine(self)
+				await engine.run(max_steps=max_steps)
 
 			self.history.usage = await self.token_cost_service.get_usage_summary()
 
@@ -2025,11 +2024,11 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 			raise e
 
 		finally:
-			if graph_import_task is not None:
-				if not graph_import_task.done():
-					graph_import_task.cancel()
+			if engine_import_task is not None:
+				if not engine_import_task.done():
+					engine_import_task.cancel()
 				with contextlib.suppress(asyncio.CancelledError, Exception):
-					await graph_import_task
+					await engine_import_task
 
 			if signal_handler is not None:
 				signal_handler.unregister()

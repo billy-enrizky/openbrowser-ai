@@ -30,9 +30,6 @@ ROOT = Path(__file__).parents[1]
 AGENT_EXTRA_DEPENDENCIES = {
     "boto3",
     "google-genai",
-    "langchain-core",
-    "langchain-openai",
-    "langgraph",
     "litellm",
     "modal",
     "openai",

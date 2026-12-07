@@ -2,7 +2,7 @@
 Oracle Cloud Infrastructure (OCI) Raw API Example
 
 This example demonstrates how to use OCI's Generative AI service with openbrowser
-using the raw API integration (ChatOCIRaw) without Langchain dependencies.
+using the raw API integration (ChatOCIRaw) with the OCI SDK only.
 
 @dev You need to:
 1. Set up OCI configuration file at ~/.oci/config

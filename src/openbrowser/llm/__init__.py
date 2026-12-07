@@ -1,5 +1,5 @@
 """
-We have switched all of our code from langchain to openai.types.chat.chat_completion_message_param.
+Message types use openai.types.chat.chat_completion_message_param.
 
 For easier transition we have
 """
@@ -128,7 +128,7 @@ def __getattr__(name: str):
 
 
 __all__ = [
-	# Message types -> for easier transition from langchain
+	# Message types
 	'BaseMessage',
 	'UserMessage',
 	'SystemMessage',
