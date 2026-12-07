@@ -415,7 +415,7 @@ async def _prelaunch_with_profile_data(
         proc = await asyncio.create_subprocess_exec(
             executable_path,
             *launch_args,
-            stdout=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
