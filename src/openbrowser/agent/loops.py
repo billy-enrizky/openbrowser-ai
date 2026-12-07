@@ -38,7 +38,7 @@ class WhileLoopEngine:
         for _ in range(max_steps + 10):
             if self.agent._run_phase in TERMINAL_AGENT_RUN_PHASES:
                 break
-            state = await self.executor.step(state)
+            state = {**state, **await self.executor.step(state)}
             if self.executor.should_continue(state) != "continue":
                 break
 
@@ -65,7 +65,7 @@ class StateMachineEngine:
             if phase is EnginePhase.READY:
                 phase = EnginePhase.STEPPING
             if phase is EnginePhase.STEPPING:
-                state = await self.executor.step(state)
+                state = {**state, **await self.executor.step(state)}
                 phase = EnginePhase.ROUTING
             if phase is EnginePhase.ROUTING:
                 decision = self.executor.should_continue(state)
