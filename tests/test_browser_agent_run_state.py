@@ -262,7 +262,7 @@ async def test_initial_done_success_finishes_without_running_the_graph():
 
 	agent._execute_initial_actions = AsyncMock(side_effect=initial_done)
 
-	with patch('openbrowser.agent.graph.create_agent_graph') as graph_factory:
+	with patch('openbrowser.agent.loops.create_agent_engine') as graph_factory:
 		await agent.run(max_steps=5)
 
 	graph_factory.assert_not_called()
@@ -283,7 +283,7 @@ async def test_initial_failed_done_finishes_without_completion():
 
 	agent._execute_initial_actions = AsyncMock(side_effect=initial_done)
 
-	with patch('openbrowser.agent.graph.create_agent_graph') as graph_factory:
+	with patch('openbrowser.agent.loops.create_agent_engine') as graph_factory:
 		await agent.run(max_steps=5)
 
 	graph_factory.assert_not_called()
@@ -303,7 +303,7 @@ async def test_initial_actions_stop_keeps_the_accepted_reason():
 
 	agent._execute_initial_actions = AsyncMock(side_effect=initial_stop)
 
-	with patch('openbrowser.agent.graph.create_agent_graph') as graph_factory:
+	with patch('openbrowser.agent.loops.create_agent_engine') as graph_factory:
 		await agent.run(max_steps=5)
 
 	graph_factory.assert_not_called()
@@ -324,7 +324,7 @@ async def test_initial_done_waits_for_an_accepted_pause():
 
 	agent._execute_initial_actions = AsyncMock(side_effect=initial_done)
 
-	with patch('openbrowser.agent.graph.create_agent_graph') as graph_factory:
+	with patch('openbrowser.agent.loops.create_agent_engine') as graph_factory:
 		run_task = asyncio.create_task(agent.run(max_steps=5))
 		await asyncio.wait_for(reached_pause.wait(), timeout=1)
 		await asyncio.sleep(0)
@@ -348,7 +348,7 @@ async def test_initial_done_honors_an_external_stop_callback():
 	agent._execute_initial_actions = AsyncMock(side_effect=initial_done)
 	agent.register_should_stop_callback = AsyncMock(return_value=True)
 
-	with patch('openbrowser.agent.graph.create_agent_graph') as graph_factory:
+	with patch('openbrowser.agent.loops.create_agent_engine') as graph_factory:
 		await agent.run(max_steps=5)
 
 	graph_factory.assert_not_called()
@@ -1352,7 +1352,7 @@ async def test_starting_to_running_is_observed_before_the_graph_step():
 		observed['phase'] = agent.status.phase
 		return agent.history
 
-	with patch('openbrowser.agent.graph.create_agent_graph', return_value=SimpleNamespace(run=graph_run)), \
+	with patch('openbrowser.agent.loops.create_agent_engine', return_value=SimpleNamespace(run=graph_run)), \
 		patch('builtins.print'):
 		await agent.run(max_steps=3)
 
@@ -1390,7 +1390,7 @@ async def test_cancel_while_graph_is_running_enters_cancelled():
 		await release.wait()
 		return agent.history
 
-	with patch('openbrowser.agent.graph.create_agent_graph', return_value=SimpleNamespace(run=graph_run)):
+	with patch('openbrowser.agent.loops.create_agent_engine', return_value=SimpleNamespace(run=graph_run)):
 		run_task = asyncio.create_task(agent.run(max_steps=3))
 		await asyncio.wait_for(started.wait(), timeout=1)
 		assert agent.status.phase is AgentRunPhase.RUNNING
@@ -1412,7 +1412,7 @@ async def test_cancel_after_stop_while_graph_is_running_enters_cancelled():
 		await release.wait()
 		return agent.history
 
-	with patch('openbrowser.agent.graph.create_agent_graph', return_value=SimpleNamespace(run=graph_run)):
+	with patch('openbrowser.agent.loops.create_agent_engine', return_value=SimpleNamespace(run=graph_run)):
 		run_task = asyncio.create_task(agent.run(max_steps=3))
 		await asyncio.wait_for(started.wait(), timeout=1)
 		assert agent.stop() is True
