@@ -903,8 +903,8 @@ class DefaultActionWatchdog(BaseWatchdog):
 						},
 						session_id=cdp_session.session_id,
 					)
-				# Add 18ms delay between keystrokes
-				await asyncio.sleep(0.018)
+				# Use the same configurable fast typing budget as input_text.
+				await asyncio.sleep(_TYPE_CHAR_DELAY_SECONDS)
 
 		except Exception as e:
 			raise Exception(f'Failed to type to page: {str(e)}')
@@ -2132,8 +2132,8 @@ class DefaultActionWatchdog(BaseWatchdog):
 							session_id=cdp_session.session_id,
 						)
 
-						# Small delay between characters (18ms like _type_to_page)
-						await asyncio.sleep(0.018)
+						# Use the same configurable fast typing budget as input_text.
+						await asyncio.sleep(_TYPE_CHAR_DELAY_SECONDS)
 
 			self.logger.info(f'⌨️ Sent keys: {event.keys}')
 
