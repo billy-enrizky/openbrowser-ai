@@ -1035,7 +1035,11 @@ class TestMainCommand:
 
     def test_prompt_flag_agent_not_installed(self):
         runner = CliRunner()
-        with patch.object(cli_mod, "Agent", None):
+        with patch.object(
+            cli_mod,
+            "_load_agent_dependencies",
+            side_effect=ImportError("agent extra is not installed"),
+        ):
             result = runner.invoke(main, ["-p", "Search something"])
             assert result.exit_code == 1
 

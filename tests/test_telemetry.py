@@ -212,13 +212,12 @@ class TestMCPServerTelemetryEvent:
             action="tool_call",
             tool_name="screenshot",
             duration_seconds=0.5,
-            error_message=None,
-            parent_process_cmdline="python agent.py",
+            error_code=None,
         )
         props = event.properties
         assert props["action"] == "tool_call"
         assert props["tool_name"] == "screenshot"
-        assert props["parent_process_cmdline"] == "python agent.py"
+        assert "parent_process_cmdline" not in props
         assert "is_docker" in props
 
     def test_optional_fields(self):
@@ -228,8 +227,7 @@ class TestMCPServerTelemetryEvent:
         )
         assert event.tool_name is None
         assert event.duration_seconds is None
-        assert event.error_message is None
-        assert event.parent_process_cmdline is None
+        assert event.error_code is None
 
 
 # ---------------------------------------------------------------------------

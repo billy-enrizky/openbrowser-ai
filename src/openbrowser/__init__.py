@@ -192,6 +192,33 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
 # Cache for imported modules/attributes
 _import_cache: dict[str, object] = {}
 
+# Agent and LLM names require the optional agent extra. Keep the browser and
+# MCP runtime importable without importing any LLM SDK or provider package.
+_AGENT_LAZY_NAMES = frozenset(
+	{
+		'Agent',
+		'AgentHistoryList',
+		'AgentRunInterrupted',
+		'AgentRunPhase',
+		'AgentRunStateError',
+		'AgentRunStatus',
+		'BrowserAgent',
+		'ChatAnthropic',
+		'ChatAzureOpenAI',
+		'ChatBrowserUse',
+		'ChatGoogle',
+		'ChatGroq',
+		'ChatOCIRaw',
+		'ChatOllama',
+		'ChatOpenAI',
+		'CodeAgent',
+		'CodeAgentStateError',
+		'SystemPrompt',
+		'models',
+	}
+)
+_REQUIRE_AGENT_EXTRA = frozenset({'Agent', 'BrowserAgent', 'CodeAgent'})
+
 
 def __getattr__(name: str):
 	"""Lazy import mechanism - only import modules when they're actually accessed.
@@ -205,6 +232,10 @@ def __getattr__(name: str):
 	# Check if it's a lazy import
 	if name in _LAZY_IMPORTS:
 		module_path, attr_name = _LAZY_IMPORTS[name]
+		if name in _REQUIRE_AGENT_EXTRA:
+			from openbrowser.agent._optional import ensure_agent_support
+
+			ensure_agent_support(name)
 		try:
 			from importlib import import_module
 
@@ -219,6 +250,10 @@ def __getattr__(name: str):
 			globals()[name] = attr
 			return attr
 		except ImportError as e:
+			if name in _AGENT_LAZY_NAMES:
+				from openbrowser.agent._optional import raise_agent_import_error
+
+				raise_agent_import_error(name, e)
 			raise ImportError(f'Failed to import {name} from {module_path}: {e}') from e
 
 	raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
