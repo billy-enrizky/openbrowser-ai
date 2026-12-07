@@ -509,7 +509,7 @@ async def test_validated_tool_owner_is_cancelled_once_and_drained_before_telemet
     assert raised.value is observed[0]
     assert len(child_cancellations) == 1
     assert len(telemetry) == 1 and telemetry[0][1]
-    assert telemetry[0][0].error_message == "cancelled"
+    assert telemetry[0][0].error_code == "cancelled"
 
 
 @pytest.mark.asyncio
@@ -552,7 +552,7 @@ async def test_invalid_arguments_never_reach_telemetry_values(monkeypatch):
     assert result.is_error
     assert "hunter2" in result.content[0].text
     assert len(events) == 1
-    assert events[0].error_message == "invalid_tool_arguments"
+    assert events[0].error_code == "invalid_tool_arguments"
     assert "hunter2" not in str(events[0])
 
 

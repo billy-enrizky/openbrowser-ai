@@ -100,14 +100,17 @@ class MCPClientTelemetryEvent(BaseTelemetryEvent):
 
 @dataclass(slots=True)
 class MCPServerTelemetryEvent(BaseTelemetryEvent):
-	"""Telemetry event for MCP server usage"""
+	"""Metadata-only telemetry event for MCP server usage.
+
+	Never add prompts, tool arguments, URLs, result text, or process command
+	lines here. ``error_code`` is a closed value from the MCP dispatcher.
+	"""
 
 	version: str
 	action: str  # 'start', 'stop', 'tool_call'
 	tool_name: str | None = None
 	duration_seconds: float | None = None
-	error_message: str | None = None
-	parent_process_cmdline: str | None = None
+	error_code: str | None = None
 
 	name: str = field(default='mcp_server_event', repr=False)
 

@@ -1607,7 +1607,7 @@ async def test_context_errors_do_not_leak_handles_to_telemetry(monkeypatch):
     )
     assert result.is_error
     assert len(events) == 1
-    assert events[0].error_message == "context_not_found"
+    assert events[0].error_code == "context_not_found"
     assert "secret-handle" not in str(events[0])
 
 
@@ -1632,7 +1632,7 @@ async def test_unknown_tool_telemetry_redacts_caller_name(monkeypatch):
 
     assert len(events) == 1
     event = events[0]
-    assert event.error_message == "unknown_tool"
+    assert event.error_code == "unknown_tool"
     assert event.tool_name == "unknown_tool"
     assert "telemetry-secret" not in str(event)
 
@@ -1708,6 +1708,6 @@ async def test_config_errors_do_not_leak_paths_to_telemetry(isolated_config_path
 
     assert result.is_error
     assert len(events) == 1
-    assert events[0].error_message == "config_restart_required"
+    assert events[0].error_code == "config_restart_required"
     assert str(isolated_config_path) not in str(events[0])
     await server._contexts.close(context_id)
