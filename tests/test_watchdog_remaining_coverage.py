@@ -669,17 +669,7 @@ class TestDOMWatchdog:
         session.agent_focus.target_id = "t1"
 
         watchdog = self._make_watchdog(session=session)
-
-        # Create a mock event that is awaitable and has event_result
-        class AwaitableMockEvent:
-            def __await__(self):
-                return iter([])  # immediately resolves
-
-            async def event_result(self, raise_if_any=False, raise_if_none=False):
-                raise TimeoutError("timeout")
-
-        watchdog.event_bus.handlers = {"ScreenshotEvent": []}
-        watchdog.event_bus.dispatch = MagicMock(return_value=AwaitableMockEvent())
+        session.capture_clean_screenshot = AsyncMock(side_effect=TimeoutError("timeout"))
 
         with pytest.raises(TimeoutError):
             await watchdog._capture_clean_screenshot()
@@ -690,9 +680,8 @@ class TestDOMWatchdog:
         session = _make_mock_browser_session()
         session.agent_focus = MagicMock()
         session.agent_focus.target_id = "t1"
-        session.get_or_create_cdp_session = AsyncMock(side_effect=RuntimeError("no session"))
-
         watchdog = self._make_watchdog(session=session)
+        session.capture_clean_screenshot = AsyncMock(side_effect=RuntimeError("no session"))
 
         with pytest.raises(RuntimeError):
             await watchdog._capture_clean_screenshot()
@@ -705,16 +694,7 @@ class TestDOMWatchdog:
         session.agent_focus.target_id = "t1"
 
         watchdog = self._make_watchdog(session=session)
-
-        class AwaitableMockEvent:
-            def __await__(self):
-                return iter([])
-
-            async def event_result(self, raise_if_any=False, raise_if_none=False):
-                raise RuntimeError("Screenshot handler returned None")
-
-        watchdog.event_bus.handlers = {"ScreenshotEvent": [MagicMock()]}
-        watchdog.event_bus.dispatch = MagicMock(return_value=AwaitableMockEvent())
+        session.capture_clean_screenshot = AsyncMock(return_value=None)
 
         with pytest.raises(RuntimeError, match="Screenshot handler returned None"):
             await watchdog._capture_clean_screenshot()

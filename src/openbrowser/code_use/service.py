@@ -1513,13 +1513,13 @@ __code_exec_coro__ = __code_exec__()
 			return None, None
 
 		try:
-			# Get browser state summary which includes screenshot
-			state = await self.browser_session.get_browser_state_summary(include_screenshot=True)
-			if state and state.screenshot:
+			# Capture the screenshot only. A full summary here would rebuild the DOM and discard it.
+			screenshot = await self.browser_session.capture_clean_screenshot()
+			if screenshot:
 				# Store screenshot using screenshot service
-				screenshot_path = await self.screenshot_service.store_screenshot(state.screenshot, step_number)
+				screenshot_path = await self.screenshot_service.store_screenshot(screenshot, step_number)
 				path_str = str(screenshot_path) if screenshot_path else None
-				return path_str, state.screenshot
+				return path_str, screenshot
 		except Exception as e:
 			logger.warning(f'Failed to capture screenshot for step {step_number}: {e}')
 			return None, None
