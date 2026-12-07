@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from types import SimpleNamespace
@@ -397,3 +398,43 @@ def test_prelaunch_fast_detector_sees_nested_pid_namespace(monkeypatch):
     monkeypatch.setattr(prelaunch_module, "Path", FakePath)
 
     assert prelaunch_module._is_in_docker_fast() is True
+
+
+@pytest.mark.asyncio
+async def test_prelaunch_subprocess_uses_devnull_stdout(tmp_path):
+    """The prelaunch path must not leave Chromium stdout on an undrained pipe."""
+    import openbrowser.browser.prelaunch as prelaunch_module
+
+    lease = MagicMock()
+    prepared = (
+        str(tmp_path / "chrome"),
+        ("--headless=new",),
+        ("--headless=new",),
+        tmp_path,
+        "Default",
+        "--openbrowser-instance-id=test",
+        9222,
+        lease,
+    )
+    process = MagicMock()
+    process.pid = 12345
+    with (
+        patch.object(prelaunch_module, "_prepare_prelaunch_handle", return_value=prepared),
+        patch.object(
+            prelaunch_module.asyncio,
+            "create_subprocess_exec",
+            new_callable=AsyncMock,
+            return_value=process,
+        ) as spawn,
+    ):
+        result = await prelaunch_module._prelaunch_with_profile_data(
+            {},
+            user_data_dir=tmp_path,
+            instance_id="test",
+            headless=True,
+            env={},
+        )
+
+    assert result is not None
+    assert spawn.await_args.kwargs["stdout"] is asyncio.subprocess.DEVNULL
+    assert spawn.await_args.kwargs["stderr"] is asyncio.subprocess.PIPE
