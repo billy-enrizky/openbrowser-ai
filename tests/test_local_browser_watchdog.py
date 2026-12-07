@@ -899,3 +899,21 @@ async def test_cleanup_owned_descendants_waits_concurrently_with_tight_initial_d
     monkeypatch.setattr(module.asyncio, "sleep", record_sleep)
     assert await module.LocalBrowserWatchdog._cleanup_owned_descendants(children, force_kill=True) is True
     assert sleeps == [0.002, 0.002]
+
+
+@pytest.mark.asyncio
+async def test_bounded_stderr_tail_retains_a_byte_bound_for_multibyte_text():
+    from openbrowser.browser.watchdogs import local_browser_watchdog as module
+
+    stderr = asyncio.StreamReader()
+    stderr.feed_data("é".encode() * 3000)
+    stderr.feed_eof()
+    capture = module._BoundedStderrTail(stderr)
+    capture.start()
+    try:
+        await capture.wait_for_drain(timeout=2.0)
+    finally:
+        await capture.stop()
+
+    assert isinstance(capture._tail, bytes)
+    assert len(capture._tail) <= 4096

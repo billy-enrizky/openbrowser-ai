@@ -83,7 +83,7 @@ class _BoundedStderrTail:
 	def __init__(self, stream: asyncio.StreamReader | None, limit: int = _STDERR_TAIL_LIMIT) -> None:
 		self._stream = stream
 		self._limit = limit
-		self._tail = ''
+		self._tail = b''
 		self._task: asyncio.Task[None] | None = None
 
 	def start(self) -> None:
@@ -100,7 +100,7 @@ class _BoundedStderrTail:
 				chunk = await stream.read(1024)
 				if not chunk:
 					return
-				self._tail = (self._tail + chunk.decode('utf-8', errors='replace'))[-self._limit :]
+				self._tail = (self._tail + chunk)[-self._limit :]
 		except asyncio.CancelledError:
 			raise
 		except Exception:
@@ -108,7 +108,8 @@ class _BoundedStderrTail:
 			return
 
 	def text(self) -> str:
-		return _redact_stderr_tail(self._tail)[-self._limit :]
+		decoded = self._tail.decode('utf-8', errors='replace')
+		return _redact_stderr_tail(decoded)[-self._limit :]
 
 	async def wait_for_drain(self, timeout: float = 0.5) -> None:  # noqa: ASYNC109
 		"""Wait briefly for EOF so an exited child's final stderr is captured."""
