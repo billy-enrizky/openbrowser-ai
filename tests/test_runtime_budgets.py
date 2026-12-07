@@ -89,3 +89,9 @@ def test_scraping_latency_and_service_budgets_pass() -> None:
     assert len(openbrowser) == 75
     assert max(row["service_tree_rss_mb"] for row in openbrowser) <= budgets["scraping_service_rss_mib_max"]
     assert max(row["service_tree_cpu_ms"] for row in openbrowser) <= budgets["scraping_service_cpu_ms_max"]
+
+
+def test_typing_send_keys_all_rows_are_ok() -> None:
+    rows = [json.loads(line) for line in TYPING.with_suffix(".jsonl").read_text().splitlines() if line.strip()]
+    assert len(rows) == 20
+    assert all(row.get("ok") is True for row in rows)
