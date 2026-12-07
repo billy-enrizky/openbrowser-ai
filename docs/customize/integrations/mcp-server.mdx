@@ -127,10 +127,10 @@ Optional configuration:
 | `OPENBROWSER_MCP_WORKSPACE_DIR` | Base directory for per-context workspaces | `~/Downloads/openbrowser-mcp/workspace` |
 | `OPENBROWSER_MCP_DISABLE_EXECUTE_CODE` | Set to `true` to remove `execute_code` from both catalogs and reject direct calls with `isError: true` | `false` |
 | `OPENBROWSER_MCP_PROFILE_PERSISTENCE` | Set to `true` to keep managed profiles after a confirmed close | `false` |
-| `OPENBROWSER_ALLOW_NO_SANDBOX` | Set to `true` to start Chromium without its sandbox in a detected container. `IN_DOCKER=true` is a legacy alias | `false` |
+| `OPENBROWSER_ALLOW_NO_SANDBOX` | Set to `true` to start Chromium without its sandbox in a detected container. `IN_DOCKER=true` is a legacy alias, and `chromium_sandbox=False` is the profile-level opt-in | `false` |
 | `OPENBROWSER_SHUTDOWN_TIMEOUT` | Browser and context cleanup bound in seconds | `20` |
 | `MCP_TELEMETRY` | Set to `true` to enable MCP usage events. Events also require `ANONYMIZED_TELEMETRY=true` | `false` |
-| `ANONYMIZED_TELEMETRY` | Global telemetry switch. Set to `false` to disable every usage event | `true` |
+| `ANONYMIZED_TELEMETRY` | Global telemetry switch. Set to `true` to opt in. The default sends no events | `false` |
 
 ## 4. Tools
 
@@ -188,7 +188,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 **Bundled libraries**: `json`, `csv`, `re`, `datetime`, `asyncio`, `Path`, `requests`, `numpy`, `pandas`. **Only if installed**: `matplotlib`, `BeautifulSoup`, `pypdf` (`openbrowser-ai[pdf]`), `tabulate`.
 
-Variables and state persist between `execute_code` calls within the same context. A context is process-local: it lives until `close_context` or server exit, and a new MCP server process cannot resume the same handle. The browser session inside a context auto-closes after 10 minutes without an `execute_code` call. `get_status` does not refresh that timer. The handle and scalar variables remain, and the next `execute_code` call starts a fresh browser. A successful `close_context` invalidates the handle. If cleanup fails, the result is `close_failed` with `retryable: true`. Retry `close_context` to finish cleanup. The handle cannot be used for `execute_code`, `get_status`, or `reset_browser`. The default limit is 16 open contexts total, including the legacy no-handle context. Set `OPENBROWSER_MCP_MAX_CONTEXTS` to a positive integer to change it. Default workspaces are under `~/Downloads/openbrowser-mcp/workspace/<owner-id>` and default downloads are under `~/Downloads/openbrowser-mcp/<owner-id>`. Each context also has a managed browser profile under `~/.config/openbrowser/profiles/mcp-<owner-id>`. After a confirmed close, OpenBrowser merges the managed login state into `~/.config/openbrowser/profiles/default/storage_state.json` and removes the managed profile. A failed close keeps the profile for retry. Set `OPENBROWSER_MCP_PROFILE_PERSISTENCE=true`, or configure an explicit `OPENBROWSER_USER_DATA_DIR` or `OPENBROWSER_STORAGE_STATE`, to keep it. The workspace and downloaded files are retained. A bounded sweep removes orphan `mcp-*` profiles older than seven days, capped at 32 profiles and 512 MiB, and skips live leases, recent entries, `default`, non-`mcp-*` entries, and symlinks. The owner ID is internal. The `context_id` handle is separate. Read the resolved profile path from `get_status.profile.user_data_dir`. `close_context` waits for in-flight calls to finish before it closes the browser and profile. New calls while closing fail with `context_closing`. After a failed close, non-close calls fail with `context_close_failed`. Retry `close_context` only. A second close after success returns `context_not_found`. Server shutdown closes every context and can enter a failed shutdown state if cleanup still fails.
+Variables and state persist between `execute_code` calls within the same context. A context is process-local: it lives until `close_context` or server exit, and a new MCP server process cannot resume the same handle. The browser session inside a context auto-closes after 10 minutes without an `execute_code` call. `get_status` does not refresh that timer. The handle and scalar variables remain, and the next `execute_code` call starts a fresh browser. A successful `close_context` invalidates the handle. If cleanup fails, the result is `close_failed` with `retryable: true`. Retry `close_context` to finish cleanup. The handle cannot be used for `execute_code`, `get_status`, or `reset_browser`. The default limit is 16 open contexts total, including the legacy no-handle context. Set `OPENBROWSER_MCP_MAX_CONTEXTS` to a positive integer to change it. Default workspaces are under `~/Downloads/openbrowser-mcp/workspace/<owner-id>` and default downloads are under `~/Downloads/openbrowser-mcp/<owner-id>`. Each context also has a managed browser profile under `~/.config/openbrowser/profiles/mcp-<owner-id>`. After a confirmed close, OpenBrowser merges the managed login state into `~/.config/openbrowser/profiles/default/storage_state.json` and removes the managed profile. A failed close keeps the profile for retry. Set `OPENBROWSER_MCP_PROFILE_PERSISTENCE=true`, or configure an explicit `OPENBROWSER_USER_DATA_DIR` or `OPENBROWSER_STORAGE_STATE`, to keep it. The workspace and downloaded files are retained. The sweep removes old orphan profiles without merging their stale login state. It removes orphan `mcp-*` profiles older than seven days, capped at 32 profiles and 512 MiB, and skips live leases, recent entries, `default`, non-`mcp-*` entries, and symlinks. The owner ID is internal. The `context_id` handle is separate. Read the resolved profile path from `get_status.profile.user_data_dir`. `close_context` waits for in-flight calls to finish before it closes the browser and profile. New calls while closing fail with `context_closing`. After a failed close, non-close calls fail with `context_close_failed`. Retry `close_context` only. A second close after success returns `context_not_found`. Server shutdown closes every context and can enter a failed shutdown state if cleanup still fails.
 
 ## 5. Example Usage
 
@@ -269,9 +269,9 @@ The CLI equivalent of `scrape_web` is `openbrowser-ai scrape URL --no-browser`. 
 
 **"MCP SDK is required" Error**
 
-This error can appear only when `OPENBROWSER_MCP_TRANSPORT=sdk` is set. The default lean transport does not import the SDK. MCP is included in the base package since v0.1.30. Update to the latest version:
+This error can appear only when `OPENBROWSER_MCP_TRANSPORT=sdk` is set. The default lean transport does not import the SDK. The lean MCP server is in the base package. The SDK transport needs the `mcp` extra:
 ```bash
-pip install --upgrade openbrowser-ai
+pip install --upgrade "openbrowser-ai[mcp]"
 ```
 
 **Browser doesn't start**
@@ -290,10 +290,12 @@ The MCP server keeps Python logging off the stdio channel so JSON-RPC stays vali
 
 ## 9. Security Considerations
 
-- The MCP server has access to your browser and file system
-- Only connect trusted MCP clients
-- Be cautious with sensitive websites and data
-- Use `OPENBROWSER_ALLOWED_DOMAINS` to restrict navigation
+- The MCP server runs with the permissions of the user that starts it. It can read and write files, read environment variables, open network connections, and control the browser.
+- `execute_code` runs Python in the MCP server process with the permissions of the user that starts the server. It can read and write files, read environment variables, and open network connections. The MCP client's Bash permission rules do not apply to this path, and the client's tool log sees only the outer tool call. Set `OPENBROWSER_MCP_DISABLE_EXECUTE_CODE=true` to remove the tool, and run the server under a least-privilege account when the client is not fully trusted.
+- Only connect trusted MCP clients.
+- Use `OPENBROWSER_ALLOWED_DOMAINS` to restrict navigation.
+- Use a least-privilege account, a dedicated container, and a workspace directory that contains only the files the task needs.
+- Be cautious with sensitive websites and data.
 
 ## 10. Next Steps
 

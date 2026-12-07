@@ -824,6 +824,13 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 	def _validate_container_sandbox(self) -> bool:
 		"""Reject an implied container sandbox instead of silently weakening it."""
 		container_detected = self._container_detected()
+		if container_detected and self.chromium_sandbox is True and CONFIG.OPENBROWSER_ALLOW_NO_SANDBOX:
+			raise RuntimeError(
+				'chromium_sandbox=True conflicts with OPENBROWSER_ALLOW_NO_SANDBOX=true in a detected container. '
+				'Set browser_profile.chromium_sandbox=False to allow --no-sandbox explicitly, or remove the '
+				'OPENBROWSER_ALLOW_NO_SANDBOX opt-in to keep the sandbox and fail closed. '
+				'Site isolation stays enabled unless disable_security or an explicit Chrome arg turns it off.'
+			)
 		if container_detected and not self._container_no_sandbox_allowed():
 			raise RuntimeError(
 				'Container detected, but Chromium sandboxing is still enabled. Chromium cannot start its sandbox '

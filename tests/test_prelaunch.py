@@ -371,3 +371,29 @@ def test_prelaunch_rejects_container_sandbox_opt_ins(monkeypatch):
     monkeypatch.setattr(prelaunch_module.sys, "platform", "linux")
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
     assert _validate_simple_profile(profile, {"OPENBROWSER_HEADLESS": "true"}) is False
+
+
+def test_prelaunch_fast_detector_sees_nested_pid_namespace(monkeypatch):
+    import openbrowser.browser.prelaunch as prelaunch_module
+
+    class FakePath:
+        def __init__(self, value):
+            self.value = str(value)
+
+        def exists(self):
+            return False
+
+        def read_text(self, *args, **kwargs):
+            if self.value == "/proc/self/status":
+                return "Name:\tpython\nNSpid:\t4321\t1\n"
+            if self.value == "/proc/1/cgroup":
+                return "0::/\n"
+            if self.value == "/proc/self/mountinfo":
+                return ""
+            raise FileNotFoundError(self.value)
+
+    monkeypatch.setattr(prelaunch_module.sys, "platform", "linux")
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    monkeypatch.setattr(prelaunch_module, "Path", FakePath)
+
+    assert prelaunch_module._is_in_docker_fast() is True

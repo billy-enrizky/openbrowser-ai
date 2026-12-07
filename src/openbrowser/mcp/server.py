@@ -374,30 +374,46 @@ def _remove_managed_profile_dir(
 	*,
 	profiles_root: Path,
 	skip_live_owner: bool,
+	lock_held: bool = False,
+	preserve_login_state: bool = True,
 ) -> bool:
-	"""Remove one managed profile while holding its exclusive ownership lease."""
+	"""Remove one managed profile while holding its lease and the cleanup lock."""
+	from filelock import FileLock, Timeout
+
 	from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError, ProfileLease
 
 	if profile_dir.is_symlink() or not profile_dir.is_dir():
 		return False
 	try:
+		root = profiles_root.expanduser().resolve()
 		resolved = profile_dir.expanduser().resolve()
-		resolved.relative_to(profiles_root.expanduser().resolve())
+		resolved.relative_to(root)
 	except (OSError, ValueError):
 		return False
 	if not resolved.name.startswith(_MCP_PROFILE_PREFIX) or resolved.name == 'default':
 		return False
+	lock = None
+	if not lock_held:
+		lock = FileLock(str(root / _MCP_PROFILE_CLEANUP_LOCK))
+		try:
+			lock.acquire(timeout=0)
+		except Timeout:
+			return False
 	lease = ProfileLease(resolved, instance_id=f'mcp-cleanup-{uuid.uuid4().hex}')
 	try:
 		lease.acquire()
 	except ProfileInUseError:
+		if lock is not None:
+			lock.release()
 		return False
 	except Exception:
+		if lock is not None:
+			lock.release()
 		return False
 	try:
 		if skip_live_owner and _profile_owner_is_live(resolved):
 			return False
-		if not _preserve_managed_login_state(resolved, profiles_root):
+		if preserve_login_state and not _preserve_managed_login_state(resolved, profiles_root):
 			return False
 		try:
 			shutil.rmtree(resolved)
@@ -409,6 +425,8 @@ def _remove_managed_profile_dir(
 		return True
 	finally:
 		lease.release()
+		if lock is not None:
+			lock.release()
 
 
 def _sweep_stale_managed_profiles(
@@ -432,35 +450,39 @@ def _sweep_stale_managed_profiles(
 		return []
 	try:
 		cutoff = (time.time() if now is None else now) - max_age_seconds
-		candidates: list[Path] = []
+		candidates: list[tuple[float, Path]] = []
 		try:
 			with os.scandir(root) as entries:
 				for entry in entries:
 					if entry.name == 'default' or not entry.name.startswith(_MCP_PROFILE_PREFIX):
 						continue
-					candidates.append(Path(entry.path))
-					if len(candidates) >= max_count:
-						break
+					path = Path(entry.path)
+					try:
+						if path.is_symlink() or not path.is_dir():
+							continue
+						mtime = path.stat(follow_symlinks=False).st_mtime
+					except OSError:
+						continue
+					if mtime >= cutoff:
+						continue
+					candidates.append((mtime, path))
 		except OSError as error:
 			logger.warning('Unable to scan managed MCP profiles in %s: %s', root, error)
 			return []
 		removed: list[Path] = []
 		scanned_bytes = 0
-		for path in sorted(candidates):
-			try:
-				if path.is_symlink() or not path.is_dir():
-					continue
-				if path.stat(follow_symlinks=False).st_mtime >= cutoff:
-					continue
-			except OSError:
-				continue
+		for _mtime, path in sorted(candidates, key=lambda item: item[0])[:max_count]:
 			size = _bounded_directory_bytes(path, max_bytes - scanned_bytes)
 			if size is None:
-				break
+				continue
 			scanned_bytes += size
-			if scanned_bytes > max_bytes:
-				break
-			if _remove_managed_profile_dir(path, profiles_root=root, skip_live_owner=True):
+			if _remove_managed_profile_dir(
+				path,
+				profiles_root=root,
+				skip_live_owner=True,
+				lock_held=True,
+				preserve_login_state=False,
+			):
 				removed.append(path)
 		return removed
 	finally:

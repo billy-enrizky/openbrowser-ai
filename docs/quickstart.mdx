@@ -57,10 +57,11 @@ Install OpenBrowser first. Add a provider API key when you use Agent or CodeAgen
     pip install openbrowser-ai
     ```
 
-    Agent and CodeAgent are included in the base package. Add optional providers:
+    The base package includes the CLI, browser runtime, and lean MCP server. Agent and CodeAgent need the agent extra:
 
     ```bash
-    pip install "openbrowser-ai[all]"
+    pip install "openbrowser-ai[agent]"
+    pip install "openbrowser-ai[all]"   # every provider and extra
     ```
   </Tab>
   <Tab title="uv (recommended)">

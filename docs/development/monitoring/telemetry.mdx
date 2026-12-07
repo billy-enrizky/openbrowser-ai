@@ -1,6 +1,6 @@
 ---
 title: "Telemetry"
-description: "Understanding OpenBrowser's telemetry"
+description: "Opt in to OpenBrowser's anonymous usage data"
 icon: "chart-mixed"
 mode: "wide"
 ---
@@ -9,18 +9,57 @@ mode: "wide"
 ## Contents
 
 - [1. Overview](#1-overview)
-- [2. Opting Out](#2-opting-out)
+- [2. Enabling Telemetry](#2-enabling-telemetry)
+- [3. What OpenBrowser Sends](#3-what-openbrowser-sends)
+- [4. Disabling Telemetry](#4-disabling-telemetry)
 
 {/* toc:end */}
 
 ## 1. Overview
 
-OpenBrowser is free under the MIT license. To help us continue improving the library, we collect anonymous usage data with [PostHog](https://posthog.com) . This information helps us understand how the library is used, fix bugs more quickly, and prioritize new features.
+OpenBrowser sends no usage data by default. Telemetry is opt-in. When you enable it, OpenBrowser sends anonymous events to [PostHog](https://posthog.com). The events help the maintainers count which tools run and which errors occur.
 
+A default install creates no PostHog client and opens no telemetry connection.
 
-## 2. Opting Out
+## 2. Enabling Telemetry
 
-You can disable telemetry by setting the environment variable:
+Set the global switch in your environment:
+
+```bash .env
+ANONYMIZED_TELEMETRY=true
+```
+
+For the MCP server, set both switches:
+
+```bash .env
+ANONYMIZED_TELEMETRY=true
+MCP_TELEMETRY=true
+```
+
+The lean install excludes PostHog. Install the telemetry extra first:
+
+```bash
+pip install "openbrowser-ai[telemetry]"
+```
+
+When the extra is absent, OpenBrowser keeps telemetry disabled and does not fail the command.
+
+## 3. What OpenBrowser Sends
+
+The MCP event carries these fields:
+
+- OpenBrowser version.
+- Action: start, stop, or tool call.
+- Tool name.
+- Duration in milliseconds.
+- A closed error code from the dispatcher.
+- A boolean that records whether the process detected a container.
+
+OpenBrowser does not send prompts, tool arguments, URLs, page content, result text, API keys, or parent process command lines.
+
+## 4. Disabling Telemetry
+
+Telemetry is off when either switch is false. Keep every event off with:
 
 ```bash .env
 ANONYMIZED_TELEMETRY=false
@@ -34,6 +73,6 @@ os.environ["ANONYMIZED_TELEMETRY"] = "false"
 ```
 
 <Note>
-  Even when enabled, telemetry has zero impact on the library's performance. Code is available in [Telemetry
+  A disabled telemetry path creates no PostHog client. The code is available in [Telemetry
   Service](https://github.com/billy-enrizky/openbrowser-ai/tree/main/src/openbrowser/telemetry).
 </Note>
