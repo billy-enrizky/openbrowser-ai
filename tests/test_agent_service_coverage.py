@@ -7,6 +7,7 @@ All LLM calls, browser connections, and external services are mocked.
 import asyncio
 import logging
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -3348,6 +3349,88 @@ class TestRunWithLanggraph(TestAgentAsyncMethods):
             result = await agent._run_with_langgraph(max_steps=5)
             # Should not raise, InterruptedError is caught
             assert result == agent.history
+
+
+    @pytest.mark.asyncio
+    async def test_graph_import_overlaps_browser_start(self):
+        agent = self._create_agent()
+        agent._log_agent_run = AsyncMock()
+        agent._log_first_step_startup = MagicMock()
+        agent._execute_initial_actions = AsyncMock()
+        agent._log_agent_event = MagicMock()
+        agent._log_final_outcome_messages = MagicMock()
+        agent.close = AsyncMock()
+
+        browser_started = threading.Event()
+
+        def load_graph():
+            assert browser_started.wait(timeout=5), "browser start waited for the graph import"
+            return graph_factory
+
+        async def start_browser():
+            browser_started.set()
+
+        agent.browser_session.start = AsyncMock(side_effect=start_browser)
+        mock_graph = MagicMock()
+        mock_graph.run = AsyncMock()
+        graph_factory = MagicMock(return_value=mock_graph)
+
+        with patch("openbrowser.agent.service._load_agent_graph", side_effect=load_graph), \
+             patch("openbrowser.utils.SignalHandler") as mock_sh:
+            mock_sh.return_value = MagicMock()
+            result = await agent._run_with_langgraph(max_steps=5)
+
+        assert result == agent.history
+        graph_factory.assert_called_once_with(agent)
+        mock_graph.run.assert_awaited_once_with(max_steps=5)
+
+    @pytest.mark.asyncio
+    async def test_stopped_run_cleans_pending_graph_import(self):
+        agent = self._create_agent()
+        agent.state.stopped = True
+        entered = threading.Event()
+        release = threading.Event()
+
+        async def log_run():
+            assert await asyncio.to_thread(entered.wait, 5)
+
+        agent._log_agent_run = AsyncMock(side_effect=log_run)
+        agent._log_first_step_startup = MagicMock()
+        agent._execute_initial_actions = AsyncMock()
+        agent._log_agent_event = MagicMock()
+        agent._log_final_outcome_messages = MagicMock()
+        agent.close = AsyncMock()
+
+        def load_graph():
+            entered.set()
+            release.wait(timeout=5)
+            raise ImportError("graph import failed after stop")
+
+        with patch("openbrowser.agent.service._load_agent_graph", side_effect=load_graph), \
+             patch("openbrowser.utils.SignalHandler") as mock_sh:
+            mock_sh.return_value = MagicMock()
+            run = asyncio.create_task(agent._run_with_langgraph(max_steps=5))
+            assert await asyncio.to_thread(entered.wait, 5)
+            release.set()
+            result = await run
+
+        assert result == agent.history
+
+    @pytest.mark.asyncio
+    async def test_graph_import_failure_fails_the_run_when_needed(self):
+        agent = self._create_agent()
+        agent._log_agent_run = AsyncMock()
+        agent._log_first_step_startup = MagicMock()
+        agent._execute_initial_actions = AsyncMock()
+        agent._log_agent_event = MagicMock()
+        agent._log_final_outcome_messages = MagicMock()
+        agent.close = AsyncMock()
+
+        with patch("openbrowser.agent.service._load_agent_graph", side_effect=ImportError("graph missing")), \
+             patch("openbrowser.utils.SignalHandler") as mock_sh:
+            mock_sh.return_value = MagicMock()
+            with pytest.raises(ImportError, match="graph missing"):
+                await agent._run_with_langgraph(max_steps=5)
 
 
 class TestUpdateActionModelsForPage(TestAgentAsyncMethods):
