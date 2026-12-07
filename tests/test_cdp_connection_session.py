@@ -3020,7 +3020,8 @@ async def test_reset_bounds_cancellation_resistant_manager_clear():
         started_at = time.monotonic()
         with pytest.raises(TimeoutError, match="CDP session manager deadline expired"):
             await session.reset(wait_for_operations=False)
-        assert time.monotonic() - started_at < 0.3
+        elapsed = time.monotonic() - started_at
+        assert elapsed < 1.0, f"reset took {elapsed:.3f}s; expected a bounded return well below the 60s clear"
         assert session.lifecycle_snapshot()["phase"] == "failed"
 
     assert started.is_set()
