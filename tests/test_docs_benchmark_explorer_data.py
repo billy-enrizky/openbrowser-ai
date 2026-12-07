@@ -59,33 +59,11 @@ def test_docs_latency_medians_match_the_scored_cold_samples():
         assert p95["rows"][task][arm] == ordered[round(0.95 * (len(ordered) - 1))]
 
 
-def test_docs_resource_medians_match_the_scored_cold_samples():
-    generated = module()
-    data = generated["build_dataset"]()
-    cold = next(lane for lane in data["lanes"] if lane["id"] == "cold")
-    expected = {"latency", "p95", "memory", "footprint", "cpu"}
-    assert {metric["id"] for metric in cold["metrics"]} == expected
-    fields = {
-        "memory": "peak_child_tree_rss_bytes",
-        "footprint": "peak_child_footprint_bytes",
-        "cpu": "observed_child_cpu_seconds",
-    }
-    rows = [json.loads(line) for line in generated["COLD_RESOURCES"].read_text().splitlines() if line.strip()]
-    for metric_id, field in fields.items():
-        metric = next(item for item in cold["metrics"] if item["id"] == metric_id)
-        grouped: dict[tuple[str, str], list[float]] = {}
-        for row in rows:
-            if row.get("record_type") != "sample" or row.get("ok") is not True or row.get("resource_ok") is not True:
-                continue
-            grouped.setdefault((row["task"], row["arm"]), []).append(float(row["resources"][field]))
-        divisor = 1024 * 1024 if metric_id != "cpu" else 1
-        for (task, arm), values in grouped.items():
-            assert metric["rows"][task][arm] == pytest.approx(statistics.median(values) / divisor)
-
-
 def test_docs_resource_medians_match_the_scored_warm_samples():
     generated = module()
     data = generated["build_dataset"]()
+    cold = next(lane for lane in data["lanes"] if lane["id"] == "cold")
+    assert {metric["id"] for metric in cold["metrics"]} == {"latency", "p95"}
     warm = next(lane for lane in data["lanes"] if lane["id"] == "warm")
     fields = {
         "memory": "warm_peak_tree_rss_bytes",

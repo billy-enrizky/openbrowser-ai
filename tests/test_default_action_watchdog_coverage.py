@@ -542,14 +542,20 @@ class TestCheckElementOcclusion:
 
 class TestTypeToPage:
     @pytest.mark.asyncio
-    async def test_types_characters(self):
+    async def test_types_characters_use_the_configured_fast_character_delay(self, monkeypatch):
+        from openbrowser.browser.watchdogs import default_action_watchdog as module
+
+        monkeypatch.setattr(module, "_TYPE_CHAR_DELAY_SECONDS", 0.002)
         session = _make_mock_browser_session()
         cdp_session = _make_cdp_session_mock()
         session.get_or_create_cdp_session = AsyncMock(return_value=cdp_session)
         watchdog = _make_watchdog(session=session)
 
-        with patch("asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
             await watchdog._type_to_page("hi")
+
+        assert mock_sleep.await_count == 2
+        mock_sleep.assert_awaited_with(0.002)
 
     @pytest.mark.asyncio
     async def test_types_newline(self):
@@ -846,7 +852,10 @@ class TestOnSendKeysEvent:
         await watchdog.on_SendKeysEvent(event)
 
     @pytest.mark.asyncio
-    async def test_text_keys(self):
+    async def test_text_keys_use_the_configured_fast_character_delay(self, monkeypatch):
+        from openbrowser.browser.watchdogs import default_action_watchdog as module
+
+        monkeypatch.setattr(module, "_TYPE_CHAR_DELAY_SECONDS", 0.002)
         session = _make_mock_browser_session()
         cdp_session = _make_cdp_session_mock()
         session.get_or_create_cdp_session = AsyncMock(return_value=cdp_session)
@@ -854,8 +863,11 @@ class TestOnSendKeysEvent:
         event = MagicMock()
         event.keys = "abc"
 
-        with patch("asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
             await watchdog.on_SendKeysEvent(event)
+
+        assert mock_sleep.await_count == 3
+        mock_sleep.assert_awaited_with(0.002)
 
     @pytest.mark.asyncio
     async def test_key_aliases(self):

@@ -110,7 +110,7 @@ The agent has access to browser control functions:
 - `fill_element(text, role=..., name=...)` - Find an input and type in one call
 - `scroll(down, pages=1.0, index=None)` - Scroll the page or a container. `down` is required.
 - `scroll_xy(x, y, delta_x=0, delta_y=0)` - Wheel-scroll a no-index surface
-- `send_keys(keys)` - Send keyboard keys or shortcuts
+- `send_keys(keys)` - Send keyboard keys, shortcuts, or text. Text uses the same configurable fast character delay as `input_text`.
 - `select_dropdown(index, text)` / `dropdown_options(index)` - Read or change a select element
 - `get_tabs()` - List tabs without a DOM scan
 - `switch(tab_id)` / `close(tab_id)` - Switch or close a tab

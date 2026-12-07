@@ -20,12 +20,12 @@ SCRAPING_RESULTS = ROOT / "benchmarks" / "scraping" / "results"
 OUTPUT = ROOT / "docs" / "snippets" / "benchmark-data.jsx"
 MIB = 1024 * 1024
 
-COLD_LATENCY = RESULTS / "results-cold-seven-arm-2026-12-06-n6.jsonl"
-WARM_LATENCY = RESULTS / "results-warm-seven-arm-2026-12-06-n6.jsonl"
-COLD_RESOURCES = RESULTS / "results-cold-resources-seven-arm-2026-12-06-n5.jsonl"
-WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-2026-12-06-n6.jsonl"
-SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-2026-12-06-n10.json"
-SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-2026-12-06-n5.json"
+COLD_LATENCY = RESULTS / "results-cold-seven-arm-2026-12-07-n6.jsonl"
+WARM_LATENCY = RESULTS / "results-warm-seven-arm-2026-12-07-n6.jsonl"
+WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-2026-12-07-n6.jsonl"
+SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-2026-12-07-n10.json"
+SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-2026-12-07-n5.json"
+PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.71.json"
 
 INTERACTIVE_TASKS = (
     ("wizard", "Form flow"),
@@ -108,21 +108,6 @@ def build_dataset() -> dict:
     cold_p95 = {key: value[1] for key, value in cold_scored.items()}
     warm_latency = {key: value[0] for key, value in warm_scored.items()}
     warm_p95 = {key: value[1] for key, value in warm_scored.items()}
-    cold_memory = _scored_resource_median(
-        COLD_RESOURCES,
-        lambda row: row.get("resources", {}).get("peak_child_tree_rss_bytes"),
-        min_sample=0,
-    )
-    cold_footprint = _scored_resource_median(
-        COLD_RESOURCES,
-        lambda row: row.get("resources", {}).get("peak_child_footprint_bytes"),
-        min_sample=0,
-    )
-    cold_cpu = _scored_resource_median(
-        COLD_RESOURCES,
-        lambda row: row.get("resources", {}).get("observed_child_cpu_seconds"),
-        min_sample=0,
-    )
     warm_memory = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_tree_rss_bytes"), min_sample=0)
     warm_footprint = _scored_resource_median(
         WARM_RESOURCES, lambda row: row.get("warm_peak_child_footprint_bytes"), min_sample=0
@@ -179,34 +164,6 @@ def build_dataset() -> dict:
                     "label": "Task time p95",
                     "unit": "ms",
                     **_metric(cold_p95, INTERACTIVE_TASKS, interactive_arms, kind="ms"),
-                },
-                {
-                    "id": "memory",
-                    "label": "Memory",
-                    "unit": "MiB",
-                    **_metric(
-                        {key: value / MIB for key, value in cold_memory.items() if value is not None},
-                        INTERACTIVE_TASKS,
-                        interactive_arms,
-                        kind="mib",
-                    ),
-                },
-                {
-                    "id": "footprint",
-                    "label": "Footprint",
-                    "unit": "MiB",
-                    **_metric(
-                        {key: value / MIB for key, value in cold_footprint.items() if value is not None},
-                        INTERACTIVE_TASKS,
-                        interactive_arms,
-                        kind="mib",
-                    ),
-                },
-                {
-                    "id": "cpu",
-                    "label": "CPU",
-                    "unit": "s",
-                    **_metric(cold_cpu, INTERACTIVE_TASKS, interactive_arms, kind="seconds"),
                 },
             ],
         },
@@ -301,7 +258,13 @@ def build_dataset() -> dict:
             ],
         },
     ]
-    return {"lastUpdated": "December 6, 2026", "lanes": lanes}
+    public = json.loads(PUBLIC_NUMBERS.read_text(encoding="utf-8"))
+    return {
+        "lastUpdated": public["last_updated"],
+        "releaseVersion": public["release_version"],
+        "sourceCommit": public["measured_source_commit"],
+        "lanes": lanes,
+    }
 
 
 def render(data: dict) -> str:
