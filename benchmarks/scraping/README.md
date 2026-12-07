@@ -28,7 +28,7 @@ Current scraping lanes use OpenBrowser `0.1.71`. The latency lane runs the Pytho
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.6`, revision 1255. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
-The benchmark source is the runtime source that release `0.1.71` ships. The runtime tree is unchanged between the measured commit and the release. Raw artifacts preserve the measured development version string and source commit.
+The benchmark source is the OpenBrowser runtime with the `send_keys` fast-delay change. Release `0.1.71` also includes a prelaunch stdout-pipe fix merged after the measured cohort. The benchmark values do not measure that fix. Raw artifacts preserve the measured development version string and source commit.
 
 The OpenBrowser resource rows use native HTTP for the three static tasks. The two JavaScript tasks use the embedded QuickJS DOM. Unsupported pages use the pinned Playwright headless shell `159.0.8154.6` as the fallback.
 
