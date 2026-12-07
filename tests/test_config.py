@@ -4,8 +4,11 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import pytest
+
+import openbrowser.config as config_module
 from openbrowser.config import (
     CONFIG,
     _get_env_bool_cached,
@@ -174,3 +177,104 @@ class TestConfig:
             result = load_and_migrate_config(config_path)
             assert config_path.exists()
             assert len(result.browser_profile) > 0
+
+
+class TestContainerDetection:
+    """Container detection must cover cgroup v1, cgroup v2, and podman signals."""
+
+    @pytest.fixture(autouse=True)
+    def clear_detection_caches(self):
+        config_module.is_running_in_docker.cache_clear()
+        _get_env_bool_cached.cache_clear()
+        yield
+        config_module.is_running_in_docker.cache_clear()
+        _get_env_bool_cached.cache_clear()
+
+    @staticmethod
+    def _fake_paths(monkeypatch, files):
+        class FakePath:
+            def __init__(self, value):
+                self._value = str(value)
+
+            def exists(self):
+                return self._value in files
+
+            def read_text(self, *args, **kwargs):
+                value = files.get(self._value)
+                if isinstance(value, BaseException):
+                    raise value
+                if value is None:
+                    raise FileNotFoundError(self._value)
+                return value
+
+        monkeypatch.setattr(config_module, "Path", FakePath)
+
+    @staticmethod
+    def _host_psutil():
+        mocked = MagicMock()
+        mocked.Process.return_value.cmdline.return_value = ["/sbin/init"]
+        mocked.pids.return_value = list(range(30))
+        return mocked
+
+    def test_kubernetes_service_host_detected(self, monkeypatch):
+        monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+        self._fake_paths(monkeypatch, {})
+        with patch.object(config_module, "psutil", self._host_psutil()):
+            assert config_module.is_running_in_docker() is True
+
+    @pytest.mark.parametrize("marker", ["kubepods", "containerd", "libpod", "docker"])
+    def test_cgroup_v1_runtime_detected(self, monkeypatch, marker):
+        monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+        self._fake_paths(monkeypatch, {"/proc/1/cgroup": f"12:blkio:/{marker}/abc123\n"})
+        with patch.object(config_module, "psutil", self._host_psutil()):
+            assert config_module.is_running_in_docker() is True
+
+    @pytest.mark.parametrize("marker", ["kubepods", "kubelet", "containerd"])
+    def test_cgroup_v2_mountinfo_runtime_detected(self, monkeypatch, marker):
+        monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+        self._fake_paths(
+            monkeypatch,
+            {
+                "/proc/1/cgroup": "0::/\n",
+                "/proc/self/mountinfo": f"123 1 0:44 /var/lib/{marker}/pod123 /sys/fs/cgroup rw - cgroup2 cgroup rw\n",
+            },
+        )
+        with patch.object(config_module, "psutil", self._host_psutil()):
+            assert config_module.is_running_in_docker() is True
+
+    def test_cgroup_v2_nested_pid_namespace_detected(self, monkeypatch):
+        monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+        self._fake_paths(
+            monkeypatch,
+            {
+                "/proc/1/cgroup": "0::/\n",
+                "/proc/self/status": "Name:\tpython\nNSpid:\t4321\t1\n",
+            },
+        )
+        with patch.object(config_module, "psutil", self._host_psutil()):
+            assert config_module.is_running_in_docker() is True
+
+    def test_containerenv_marker_detected(self, monkeypatch):
+        monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+        self._fake_paths(monkeypatch, {"/run/.containerenv": ""})
+        with patch.object(config_module, "psutil", self._host_psutil()):
+            assert config_module.is_running_in_docker() is True
+
+    def test_desktop_cgroup_v2_is_not_a_container(self, monkeypatch):
+        monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+        self._fake_paths(
+            monkeypatch,
+            {
+                "/proc/1/cgroup": "0::/\n",
+                "/proc/self/mountinfo": "123 1 0:44 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n",
+                "/proc/self/status": "Name:\tpython\nNSpid:\t4321\n",
+            },
+        )
+        with patch.object(config_module, "psutil", self._host_psutil()):
+            assert config_module.is_running_in_docker() is False
+
+    def test_missing_proc_cgroup_is_safe(self, monkeypatch):
+        monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+        self._fake_paths(monkeypatch, {})
+        with patch.object(config_module, "psutil", self._host_psutil()):
+            assert config_module.is_running_in_docker() is False

@@ -63,6 +63,7 @@ _UNSUPPORTED_PROFILE_KEYS = frozenset(
 _UNSUPPORTED_ENV_KEYS = frozenset(
     {
         "IN_DOCKER",
+        "OPENBROWSER_ALLOW_NO_SANDBOX",
         "OPENBROWSER_PROXY_URL",
         "OPENBROWSER_NO_PROXY",
         "OPENBROWSER_PROXY_USERNAME",
@@ -250,12 +251,25 @@ def _read_default_profile_from_config(config_path: Path) -> dict[str, Any] | Non
 
 
 def _is_in_docker_fast() -> bool:
+    """Return a cheap container signal for the synchronous prelaunch path."""
     if sys.platform == "darwin" or os.name == "nt":
         return False
-    try:
-        return Path("/.dockerenv").exists()
-    except OSError:
-        return False
+    if os.environ.get("KUBERNETES_SERVICE_HOST"):
+        return True
+    for marker in ("/.dockerenv", "/run/.containerenv"):
+        try:
+            if Path(marker).exists():
+                return True
+        except OSError:
+            continue
+    for path in ("/proc/1/cgroup", "/proc/self/mountinfo"):
+        try:
+            text = Path(path).read_text().lower()
+        except (OSError, UnicodeError):
+            continue
+        if any(marker in text for marker in ("docker", "kubepods", "containerd", "libpod", "kubelet")):
+            return True
+    return False
 
 
 def _validate_simple_profile(profile_dict: dict[str, Any], env: Mapping[str, str]) -> bool:

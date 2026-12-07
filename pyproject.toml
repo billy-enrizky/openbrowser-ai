@@ -1,13 +1,11 @@
 [project]
 name = "openbrowser-ai"
 dynamic = ["version", "scripts"]
-description = "Agentic browser automation using LangGraph and raw CDP"
+description = "Agentic browser automation for AI agents using raw CDP"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "langgraph",
-    "langchain-core>=0.3.0",
-    "langchain-openai>=0.2.0",
+    # Lean browser and MCP runtime. Agent and LLM SDKs live in the agent extra.
     "pydantic>=2.12.0",
     "pydantic-settings>=2.0.0",
     "playwright",
@@ -17,9 +15,7 @@ dependencies = [
     "websockets>=15.0.1",
     "aiofiles",
     "cdp-use",
-    "google-genai>=0.2.0",
     "bubus>=1.5.6",
-    "litellm==1.80.0",
     "pillow>=11.0.0",
     "pyotp",
     "rich>=13.0.0",
@@ -27,21 +23,24 @@ dependencies = [
     "psutil>=7.2.0",
     "markdownify>=0.11.6",
     "selectolax>=1.0",
-    "imageio>=2.37.2",
-    "imageio-ffmpeg>=0.6.0",
     "numpy>=2.4.0",
-    "openai>=1.99.5,<2.0.0",
     "pandas>=2.2.0",
-    "boto3>=1.36.0",
-    "posthog>=3.7.0",
-    "reportlab",
-    "modal>=1.4.2",
-    "mcp>=2.3.0,<3.0.0",
     "jsonschema>=4.20.0",
     "filelock>=3.20.1",
 ]
 
 [project.optional-dependencies]
+# Full agent stack: LangGraph, LangChain, hosted LLM SDKs, Bedrock, and Modal.
+agent = [
+    "langgraph",
+    "langchain-core>=0.3.0",
+    "langchain-openai>=0.2.0",
+    "google-genai>=0.2.0",
+    "litellm==1.80.0",
+    "openai>=1.99.5,<2.0.0",
+    "boto3>=1.36.0",
+    "modal>=1.4.2",
+]
 cli = ["textual>=3.2.0"]
 video = ["imageio[ffmpeg]", "numpy"]
 anthropic = ["anthropic>=0.68.0"]
@@ -50,7 +49,8 @@ ollama = ["ollama>=0.5.1"]
 jev = ["typesafe-sdk>=0.7.0,<1.0.0"]
 aws = ["boto3"]
 azure = ["openai"]
-mcp = ["posthog>=3.7.0"]
+# Official MCP SDK transport. The lean browser/MCP runtime is the base install.
+mcp = ["mcp>=2.3.0,<3.0.0"]
 telemetry = ["posthog>=3.7.0"]
 pdf = ["pypdf", "reportlab"]
 dev = [
@@ -63,6 +63,14 @@ dev = [
     "mcp>=2.3.0,<3.0.0",
 ]
 all = [
+    "langgraph",
+    "langchain-core>=0.3.0",
+    "langchain-openai>=0.2.0",
+    "google-genai>=0.2.0",
+    "litellm==1.80.0",
+    "openai>=1.99.5,<2.0.0",
+    "boto3>=1.36.0",
+    "modal>=1.4.2",
     "textual>=3.2.0",
     "imageio[ffmpeg]",
     "numpy",
@@ -70,7 +78,6 @@ all = [
     "groq>=0.30.0",
     "ollama>=0.5.1",
     "typesafe-sdk>=0.7.0,<1.0.0",
-    "boto3",
     "posthog>=3.7.0",
     "pypdf",
     "reportlab",

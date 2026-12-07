@@ -53,11 +53,61 @@ class _LazyPsutilProxy:
 psutil: Any = _LazyPsutilProxy()
 
 
+_CONTAINER_MARKER_PATHS = ('/.dockerenv', '/run/.containerenv')
+_CONTAINER_CGROUP_MARKERS = ('docker', 'kubepods', 'containerd', 'libpod')
+_CONTAINER_MOUNTINFO_MARKERS = ('docker', 'kubepods', 'kubelet', 'containerd', 'libpod')
+
+
+def _read_optional_proc_file(path: str) -> str:
+	try:
+		return Path(path).read_text()
+	except (OSError, UnicodeError):
+		return ''
+
+
+def _has_nested_pid_namespace(status: str) -> bool:
+	for line in status.splitlines():
+		if line.startswith('NSpid:'):
+			return len(line.split()) > 2
+	return False
+
+
+def _container_filesystem_signal() -> bool:
+	"""Check Linux container markers without assuming /proc or /run exists."""
+	if os.environ.get('KUBERNETES_SERVICE_HOST'):
+		return True
+
+	for marker in _CONTAINER_MARKER_PATHS:
+		try:
+			if Path(marker).exists():
+				return True
+		except OSError:
+			continue
+
+	cgroup = _read_optional_proc_file('/proc/1/cgroup').lower()
+	if any(marker in cgroup for marker in _CONTAINER_CGROUP_MARKERS):
+		return True
+
+	# Cgroup v2 namespaces often show only "0::/" in /proc/1/cgroup. The
+	# runtime path in mountinfo and a nested PID namespace remain observable.
+	mountinfo = _read_optional_proc_file('/proc/self/mountinfo').lower()
+	if any(marker in mountinfo for marker in _CONTAINER_MOUNTINFO_MARKERS):
+		return True
+
+	status = _read_optional_proc_file('/proc/self/status')
+	return _has_nested_pid_namespace(status)
+
+
 @cache
 def is_running_in_docker() -> bool:
-	"""Detect if we are running in a docker container, for the purpose of optimizing chrome launch flags (dev shm usage, gpu settings, etc.)."""
+	"""Detect a container so Chrome launch flags can match its runtime limits.
+
+	Kubernetes pods often have neither /.dockerenv nor "docker" in their cgroup,
+	so check Kubernetes service discovery, containerd, and podman markers as well.
+	This only detects the container; browser policy remains separate.
+	"""
 	try:
-		if Path('/.dockerenv').exists() or 'docker' in Path('/proc/1/cgroup').read_text().lower():
+		if _container_filesystem_signal():
 			return True
 	except Exception:
 		pass
@@ -130,6 +180,11 @@ class OldConfig:
 	@property
 	def ANONYMIZED_TELEMETRY(self) -> bool:
 		return _get_env_bool_cached('ANONYMIZED_TELEMETRY', True)
+
+	@property
+	def MCP_TELEMETRY(self) -> bool:
+		"""Opt-in switch for MCP server telemetry; off unless explicitly enabled."""
+		return _get_env_bool_cached('MCP_TELEMETRY', False)
 
 	# Path configuration - use cached path lookups
 	@property
@@ -230,6 +285,13 @@ class OldConfig:
 		return _get_env_bool_cached('IN_DOCKER', False) or is_running_in_docker()
 
 	@property
+	def OPENBROWSER_ALLOW_NO_SANDBOX(self) -> bool:
+		"""Return the explicit no-sandbox opt-in; IN_DOCKER=true is a legacy alias."""
+		return _get_env_bool_cached('OPENBROWSER_ALLOW_NO_SANDBOX', False) or _get_env_bool_cached(
+			'IN_DOCKER', False
+		)
+
+	@property
 	def IS_IN_EVALS(self) -> bool:
 		return _get_env_bool_cached('IS_IN_EVALS', False)
 
@@ -265,6 +327,7 @@ def _get_flat_env_config_cls() -> type[Any]:
 		OPENBROWSER_DEBUG_LOG_FILE: str | None = Field(default=None)
 		OPENBROWSER_INFO_LOG_FILE: str | None = Field(default=None)
 		ANONYMIZED_TELEMETRY: bool = Field(default=True)
+		MCP_TELEMETRY: bool = Field(default=False)
 
 		# Path configuration
 		XDG_CACHE_HOME: str = Field(default='~/.cache')
@@ -285,6 +348,7 @@ def _get_flat_env_config_cls() -> type[Any]:
 
 		# Runtime hints
 		IN_DOCKER: bool | None = Field(default=None)
+		OPENBROWSER_ALLOW_NO_SANDBOX: bool = Field(default=False)
 		IS_IN_EVALS: bool = Field(default=False)
 		WIN_FONT_DIR: str = Field(default='C:\\Windows\\Fonts')
 

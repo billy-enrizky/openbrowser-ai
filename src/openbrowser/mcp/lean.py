@@ -80,8 +80,7 @@ class LeanStdioServer:
         return {SERVER_INFO_META: self._server_info}
 
     def _tools_for(self, modern: bool) -> list[dict[str, Any]]:
-        compact = os.environ.get("OPENBROWSER_COMPACT_DESCRIPTION", "").lower() in ("1", "true", "yes")
-        return list(load_tool_definitions(modern=modern, compact=compact))
+        return list(load_tool_definitions(modern=modern))
 
     def _modern_request_version(self, params: dict[str, Any]) -> str:
         meta = params.get("_meta")
@@ -181,12 +180,17 @@ class LeanStdioServer:
             raise ProtocolRpcError(-32602, "initialize requires clientInfo as an object")
         requested = params.get("protocolVersion")
         if requested == MODERN_PROTOCOL_VERSION:
-            chosen = "2025-11-25"
+            chosen = MODERN_PROTOCOL_VERSION
+            era = "modern"
         elif isinstance(requested, str) and requested in LEGACY_PROTOCOL_VERSIONS:
             chosen = requested
+            era = "legacy"
         else:
             raise ProtocolRpcError(-32602, f"Unsupported initialize protocolVersion: {requested!r}")
-        self._era = "legacy"
+        # A modern initialize negotiates the connection era. Follow-up methods
+        # may use the standard params envelope, while the stateless _meta path
+        # remains available for clients that start with tools/list or discover.
+        self._era = era
         self._protocol_version = chosen
         return {
             "protocolVersion": chosen,
@@ -209,7 +213,11 @@ class LeanStdioServer:
             try:
                 text, is_error = await execute_stateless_tool(name, arguments)
             except ValueError as error:
-                raise ProtocolRpcError(-32602, str(error)) from error
+                return {
+                    "content": [{"type": "text", "text": f"Error: {error}"}],
+                    "isError": True,
+                    **self._metadata(modern=modern),
+                }
             return {
                 "content": [{"type": "text", "text": text}],
                 "isError": is_error,
@@ -238,18 +246,23 @@ class LeanStdioServer:
                 raise ProtocolRpcError(-32600, "Modern request arrived on a legacy connection")
             self._require_legacy()
             return False
-        self._activate_modern(params)
+        if isinstance(params.get("_meta"), dict):
+            self._activate_modern(params)
         return True
 
     async def _handle_request(self, request_id: Any, method: str, params: dict[str, Any]) -> dict[str, Any] | object:
         if method == "server/discover":
-            self._activate_modern(params)
+            if self._era is None or isinstance(params.get("_meta"), dict):
+                self._activate_modern(params)
+            elif self._era == "legacy":
+                raise ProtocolRpcError(-32600, "Modern request arrived on a legacy connection")
             return self._discover_result()
         if method == "initialize":
             return self._initialize_result(params)
         if method == "ping":
             if self._era == "modern":
-                self._activate_modern(params)
+                if isinstance(params.get("_meta"), dict):
+                    self._activate_modern(params)
                 return {"resultType": "complete", "_meta": self._meta}
             return {}
         if method == "logging/setLevel":

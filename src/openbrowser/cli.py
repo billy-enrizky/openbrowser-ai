@@ -640,13 +640,30 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-try:
-	from openbrowser import Agent, Controller
-	from openbrowser.agent.views import AgentSettings
-except ImportError:
-	Agent = None  # type: ignore[assignment,misc]
-	Controller = None  # type: ignore[assignment,misc]
-	AgentSettings = None  # type: ignore[assignment,misc]
+# Resolve the agent stack only when prompt mode runs. The base package keeps
+# the browser and MCP runtime importable without LangGraph, OpenAI, or other
+# optional agent dependencies.
+Agent: Any = None
+Controller: Any = None
+AgentSettings: Any = None
+
+
+def _load_agent_dependencies() -> None:
+	"""Resolve prompt-mode dependencies on first use."""
+	global Agent, AgentSettings
+	try:
+		if Agent is None:
+			from openbrowser import Agent as agent_class
+
+			Agent = agent_class
+		if AgentSettings is None:
+			from openbrowser.agent.views import AgentSettings as agent_settings_class
+
+			AgentSettings = agent_settings_class
+	except ImportError as error:
+		from openbrowser.agent._optional import agent_import_error
+
+		raise agent_import_error('CLI prompt mode', error) from error
 from openbrowser.browser import BrowserProfile, BrowserSession
 from openbrowser.telemetry import CLITelemetryEvent, ProductTelemetry
 from openbrowser.utils import get_openbrowser_version
@@ -859,6 +876,8 @@ def get_llm(config: dict[str, Any]):
 
 async def run_prompt_mode(prompt: str, ctx: click.Context, debug: bool = False):
 	"""Run openbrowser in non-interactive mode with a single prompt."""
+	_load_agent_dependencies()
+
 	# Import and call setup_logging to ensure proper initialization
 	from openbrowser.logging_config import setup_logging
 
@@ -1103,9 +1122,11 @@ def run_main_interface(ctx: click.Context, debug: bool = False, **kwargs):
 
 	# Check if prompt mode is activated
 	if kwargs.get('prompt'):
-		if Agent is None:
-			print('Error: Agent dependencies not installed.')
-			print('Install with: pip install "openbrowser-ai[agent]"')
+		try:
+			_load_agent_dependencies()
+		except ImportError as error:
+			print(f'Error: {error}', file=sys.stderr)
+			print('Install with: pip install "openbrowser-ai[agent]"', file=sys.stderr)
 			sys.exit(1)
 		# Set environment variable for prompt mode before running
 		os.environ['OPENBROWSER_LOGGING_LEVEL'] = 'result'

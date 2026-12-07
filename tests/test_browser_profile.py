@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import openbrowser.browser.profile as profile_module
 from openbrowser.browser.profile import (
     CHROME_DEBUG_PORT,
     CHROME_DEFAULT_ARGS,
@@ -39,6 +40,7 @@ from openbrowser.browser.profile import (
     validate_float_range,
     validate_url,
 )
+from openbrowser.config import _get_env_bool_cached
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +323,32 @@ class TestBrowserProfile:
         assert profile.allowed_domains is None
         assert profile.prohibited_domains is None
 
+    def test_default_profile_does_not_enable_extensions(self, tmp_path):
+        with patch.object(BrowserProfile, "_ensure_default_extensions_downloaded") as download:
+            profile = BrowserProfile(user_data_dir=str(tmp_path / "data"))
+            args = profile.get_args()
+
+        assert profile.enable_default_extensions is False
+        download.assert_not_called()
+        assert "--enable-extensions" not in args
+        assert not any(arg.startswith("--load-extension=") for arg in args)
+
+    def test_explicit_extensions_still_load_from_cache(self, tmp_path):
+        with patch.object(
+            BrowserProfile,
+            "_ensure_default_extensions_downloaded",
+            return_value=["/tmp/extensions/ublock"],
+        ) as download:
+            profile = BrowserProfile(
+                enable_default_extensions=True,
+                user_data_dir=str(tmp_path / "data"),
+            )
+            args = profile.get_args()
+
+        download.assert_called_once_with()
+        assert "--enable-extensions" in args
+        assert "--load-extension=/tmp/extensions/ublock" in args
+
     def test_str(self):
         profile = BrowserProfile()
         assert str(profile) == "BrowserProfile"
@@ -335,6 +363,7 @@ class TestBrowserProfile:
         profile = BrowserProfile(disable_security=True, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
         args = profile.get_args()
         assert any("--disable-web-security" in arg for arg in args)
+        assert "--disable-site-isolation-trials" in args
 
     def test_headless_mode(self, tmp_path):
         profile = BrowserProfile(headless=True, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
@@ -612,3 +641,106 @@ class TestBrowserNewContextArgs:
         state = {"cookies": [], "origins": []}
         args = BrowserNewContextArgs(storage_state=state)
         assert args.storage_state == state
+
+
+class TestContainerLaunchArgs:
+    """Container detection and sandbox opt-in stay separate and deterministic."""
+
+    @pytest.fixture(autouse=True)
+    def clean_sandbox_env(self, monkeypatch):
+        monkeypatch.delenv("IN_DOCKER", raising=False)
+        monkeypatch.delenv("OPENBROWSER_ALLOW_NO_SANDBOX", raising=False)
+        _get_env_bool_cached.cache_clear()
+        yield
+        _get_env_bool_cached.cache_clear()
+
+    @pytest.fixture
+    def container_detected(self, monkeypatch):
+        monkeypatch.setattr(profile_module, "is_running_in_docker", lambda: True)
+
+    @pytest.fixture
+    def desktop_detected(self, monkeypatch):
+        monkeypatch.setattr(profile_module, "is_running_in_docker", lambda: False)
+
+    def test_container_without_no_sandbox_opt_in_fails(self, tmp_path, container_detected):
+        profile = BrowserProfile(
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
+
+        with pytest.raises(RuntimeError, match="OPENBROWSER_ALLOW_NO_SANDBOX"):
+            profile.get_args()
+
+    def test_container_with_env_opt_in_keeps_site_isolation(self, tmp_path, container_detected, monkeypatch):
+        monkeypatch.setenv("OPENBROWSER_ALLOW_NO_SANDBOX", "true")
+        _get_env_bool_cached.cache_clear()
+        profile = BrowserProfile(
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
+        args = profile.get_args()
+
+        assert "--no-sandbox" in args
+        assert "--disable-gpu-sandbox" in args
+        assert "--disable-setuid-sandbox" in args
+        assert "--disable-dev-shm-usage" in args
+        assert "--no-xshm" in args
+        assert "--no-zygote" in args
+        assert "--disable-site-isolation-trials" not in args
+        features = _merged_disable_features(args)
+        assert "IsolateOrigins" not in features
+        assert "site-per-process" not in features
+
+    def test_in_docker_is_an_explicit_opt_in_alias(self, tmp_path, container_detected, monkeypatch):
+        monkeypatch.setenv("IN_DOCKER", "true")
+        _get_env_bool_cached.cache_clear()
+        profile = BrowserProfile(
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
+        args = profile.get_args()
+
+        assert "--no-sandbox" in args
+        assert "--disable-site-isolation-trials" not in args
+
+    def test_explicit_profile_sandbox_false_allows_container_launch(self, tmp_path, container_detected):
+        profile = BrowserProfile(
+            chromium_sandbox=False,
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
+        args = profile.get_args()
+
+        assert "--no-sandbox" in args
+        assert "--disable-site-isolation-trials" not in args
+
+    def test_desktop_default_keeps_sandbox_and_site_isolation(self, tmp_path, desktop_detected):
+        profile = BrowserProfile(
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
+        args = profile.get_args()
+
+        assert "--no-sandbox" not in args
+        assert "--disable-gpu-sandbox" not in args
+        assert "--disable-setuid-sandbox" not in args
+        assert "--disable-site-isolation-trials" not in args
+
+    def test_explicit_sandbox_true_keeps_sandbox_on_desktop(self, tmp_path, desktop_detected):
+        profile = BrowserProfile(
+            chromium_sandbox=True,
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
+        args = profile.get_args()
+
+        assert "--no-sandbox" not in args
+        assert "--disable-site-isolation-trials" not in args
+
+    def test_explicit_site_isolation_override_is_preserved(self, tmp_path, desktop_detected):
+        profile = BrowserProfile(
+            args=["--disable-site-isolation-trials"],
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
+        assert "--disable-site-isolation-trials" in profile.get_args()

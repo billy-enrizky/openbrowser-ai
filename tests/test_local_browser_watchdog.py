@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
@@ -457,6 +458,101 @@ class TestWaitForCdpUrl:
         result = await module.LocalBrowserWatchdog._wait_for_cdp_url(9222)
         assert result == "ws://localhost:9222/devtools/browser/test"
 
+    async def test_timeout_includes_bounded_stderr_tail(self, monkeypatch):
+        from openbrowser.browser import local_discovery
+        from openbrowser.browser.watchdogs import local_browser_watchdog as module
+
+        async def failed_fetch(port, *, timeout):  # noqa: ASYNC109
+            raise local_discovery.LocalDiscoveryError("starting")
+
+        monkeypatch.setattr(module.local_discovery, "fetch_loopback_version", failed_fetch)
+        stderr = asyncio.StreamReader()
+        stderr.feed_data(b"old startup detail\n" + b"x" * 6000 + b"FATAL: sandbox is unavailable\n")
+        stderr.feed_eof()
+        capture = module._BoundedStderrTail(stderr)
+        capture.start()
+
+        try:
+            with pytest.raises(TimeoutError) as excinfo:
+                await module.LocalBrowserWatchdog._wait_for_cdp_url(
+                    9999,
+                    timeout=0.02,
+                    stderr_tail=capture,
+                )
+        finally:
+            await capture.stop()
+
+        message = str(excinfo.value)
+        assert "FATAL: sandbox is unavailable" in message
+        assert "old startup detail" not in message
+        tail = message.split("Chromium stderr tail:\n", 1)[1]
+        assert len(tail) <= 4096
+
+    async def test_timeout_redacts_stderr_credentials(self, monkeypatch):
+        from openbrowser.browser import local_discovery
+        from openbrowser.browser.watchdogs import local_browser_watchdog as module
+
+        async def failed_fetch(port, *, timeout):  # noqa: ASYNC109
+            raise local_discovery.LocalDiscoveryError("starting")
+
+        monkeypatch.setattr(module.local_discovery, "fetch_loopback_version", failed_fetch)
+        stderr = asyncio.StreamReader()
+        stderr.feed_data(b"proxy failed for https://user:supersecret@example.test\n")
+        stderr.feed_eof()
+        capture = module._BoundedStderrTail(stderr)
+        capture.start()
+
+        try:
+            with pytest.raises(TimeoutError) as excinfo:
+                await module.LocalBrowserWatchdog._wait_for_cdp_url(
+                    9999,
+                    timeout=0.02,
+                    stderr_tail=capture,
+                )
+        finally:
+            await capture.stop()
+
+        message = str(excinfo.value)
+        assert "supersecret" not in message
+        assert "[redacted]" in message
+
+    async def test_child_exit_drains_more_than_pipe_buffer_and_reports_tail(self):
+        from openbrowser.browser.watchdogs import local_browser_watchdog as module
+
+        script = (
+            "import sys\n"
+            "sys.stderr.write('x' * 70000)\n"
+            "sys.stderr.write('\\nFATAL: sandbox is unavailable\\n')\n"
+            "sys.exit(1)\n"
+        )
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            script,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        capture = module._BoundedStderrTail(process.stderr)
+        capture.start()
+
+        try:
+            with pytest.raises(TimeoutError) as excinfo:
+                await module.LocalBrowserWatchdog._wait_for_cdp_url(
+                    9999,
+                    timeout=5,
+                    process=process,
+                    stderr_tail=capture,
+                )
+        finally:
+            await capture.stop()
+            await process.wait()
+
+        message = str(excinfo.value)
+        assert "exited with code 1" in message
+        assert "FATAL: sandbox is unavailable" in message
+        tail = message.split("Chromium stderr tail:\n", 1)[1]
+        assert len(tail) <= 4096
+
 
 @pytest.mark.asyncio
 class TestGetBrowserPidViaCdp:
@@ -583,17 +679,77 @@ class TestLaunchBrowser:
         mock_subprocess = MagicMock()
         mock_subprocess.pid = 12345
 
-        with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_subprocess):
-            with patch("psutil.Process", return_value=MagicMock()):
-                with patch.object(
-                    type(watchdog), "_wait_for_cdp_url", new_callable=AsyncMock, return_value="http://localhost:9222/"
-                ):
-                    with patch.object(
-                        type(watchdog), "_kill_stale_chrome_for_profile", new_callable=AsyncMock, return_value=False
-                    ):
-                        process, cdp_url = await watchdog._launch_browser(max_retries=1)
+        with (
+            patch(
+                "asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_subprocess
+            ) as mock_create,
+            patch("psutil.Process", return_value=MagicMock()),
+            patch.object(
+                type(watchdog), "_wait_for_cdp_url", new_callable=AsyncMock, return_value="http://localhost:9222/"
+            ),
+            patch.object(type(watchdog), "_kill_stale_chrome_for_profile", new_callable=AsyncMock, return_value=False),
+        ):
+            process, cdp_url = await watchdog._launch_browser(max_retries=1)
 
         assert cdp_url == "http://localhost:9222/"
+        assert mock_create.call_args.kwargs["stdout"] is asyncio.subprocess.DEVNULL
+        assert mock_create.call_args.kwargs["stderr"] is asyncio.subprocess.PIPE
+
+    async def test_reports_stderr_tail_after_retries(self, monkeypatch):
+        from openbrowser.browser.watchdogs import local_browser_watchdog as module
+
+        watchdog, session = _make_watchdog()
+        session.browser_profile.executable_path = "/custom/chrome"
+        script = (
+            "import sys\n"
+            "sys.stderr.write('x' * 70000)\n"
+            "sys.stderr.write('\\nFATAL: sandbox is unavailable\\n')\n"
+            "sys.exit(1)\n"
+        )
+        original_exec = asyncio.create_subprocess_exec
+        processes = []
+        attempts = 0
+
+        async def spawn_failing(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            process = await original_exec(
+                sys.executable,
+                "-c",
+                script,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            processes.append(process)
+            return process
+
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(delay):
+            await real_sleep(0 if delay >= 1.0 else delay)
+
+        monkeypatch.setattr(module.asyncio, "sleep", fast_sleep)
+        with (
+            patch("asyncio.create_subprocess_exec", side_effect=spawn_failing),
+            patch("psutil.Process", return_value=MagicMock()),
+            patch.object(
+                type(watchdog),
+                "_cleanup_process",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch.object(type(watchdog), "_kill_stale_chrome_for_profile", new_callable=AsyncMock, return_value=False),
+        ):
+            with pytest.raises(TimeoutError) as excinfo:
+                await watchdog._launch_browser(max_retries=2)
+
+        for process in processes:
+            await process.wait()
+
+        message = str(excinfo.value)
+        assert attempts == 2
+        assert "FATAL: sandbox is unavailable" in message
+        assert watchdog._stderr_capture is None
 
     async def test_cleans_managed_profile_cache_before_launch(self):
         watchdog, session = _make_watchdog()
