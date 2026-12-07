@@ -143,8 +143,6 @@ image = (
         "bubus>=1.5.6",
         "httpx>=0.28.1",
         "websockets>=15.0.1",
-        "langgraph",
-        "langchain-core>=0.3.0",
         "pydantic>=2.0.0",
         "aiofiles",
         "transformers==4.52.4",
