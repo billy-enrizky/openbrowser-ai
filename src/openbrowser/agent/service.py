@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import gc
 import inspect
 import json
@@ -78,6 +79,13 @@ from openbrowser.utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _load_agent_graph():
+	"""Import the LangGraph builder off the event loop so browser start overlaps it."""
+	from openbrowser.agent.graph import create_agent_graph
+
+	return create_agent_graph
 
 
 def log_response(response: AgentOutput, registry=None, logger=None) -> None:
@@ -1894,10 +1902,9 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 		Uses a single fused step node for optimal performance:
 		perceive -> plan -> execute -> finalize (all in one node)
 		"""
-		from openbrowser.agent.graph import create_agent_graph
-
 		loop = asyncio.get_event_loop()
 		agent_run_error: str | None = None
+		graph_import_task: asyncio.Task | None = None
 		self._force_exit_telemetry_logged = False
 
 		from openbrowser.utils import SignalHandler
@@ -1914,6 +1921,7 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 			signal_handler.register()
 
 		try:
+			graph_import_task = asyncio.create_task(asyncio.to_thread(_load_agent_graph))
 			await self._log_agent_run()
 
 			self.logger.debug(
@@ -1967,6 +1975,8 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 			# Create and run the LangGraph
 			if self._run_phase not in TERMINAL_AGENT_RUN_PHASES:
 				self.logger.debug(f'Starting LangGraph execution (max {max_steps} steps)')
+				assert graph_import_task is not None
+				create_agent_graph = await graph_import_task
 				graph_builder = create_agent_graph(self)
 				await graph_builder.run(max_steps=max_steps)
 
@@ -2015,6 +2025,12 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 			raise e
 
 		finally:
+			if graph_import_task is not None:
+				if not graph_import_task.done():
+					graph_import_task.cancel()
+				with contextlib.suppress(asyncio.CancelledError, Exception):
+					await graph_import_task
+
 			if signal_handler is not None:
 				signal_handler.unregister()
 
