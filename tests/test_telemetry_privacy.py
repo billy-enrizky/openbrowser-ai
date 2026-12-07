@@ -92,7 +92,7 @@ async def _stop_lean_app(app) -> None:
 def test_mcp_telemetry_config_defaults_false(telemetry_env):
     telemetry_env(mcp=None, global_=None)
     assert CONFIG.MCP_TELEMETRY is False
-    assert CONFIG.ANONYMIZED_TELEMETRY is True
+    assert CONFIG.ANONYMIZED_TELEMETRY is False
 
 
 def test_mcp_telemetry_config_reads_explicit_opt_in(telemetry_env):

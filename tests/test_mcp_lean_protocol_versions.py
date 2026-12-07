@@ -130,6 +130,16 @@ def test_late_initialize_after_discovery_is_rejected_with_minus_32022():
     assert raised.value.code == -32022
 
 
+def test_second_initialize_after_legacy_is_rejected_with_minus_32022():
+    server = _lean_without_transport()
+    server._initialize_result(_initialize_params("2025-11-25"))
+
+    with pytest.raises(ProtocolRpcError) as raised:
+        server._initialize_result(_initialize_params(MODERN_PROTOCOL_VERSION))
+
+    assert raised.value.code == -32022
+
+
 @pytest.mark.asyncio
 async def test_modern_meta_takes_precedence_and_wrong_version_is_rejected():
     server = _lean_without_transport()

@@ -17,7 +17,7 @@ mode: "wide"
 import asyncio
 import os
 from openbrowser import Agent, Browser, ChatOpenAI
-os.environ['ANONYMIZED_TELEMETRY'] = "false"
+# Telemetry is off by default. Set ANONYMIZED_TELEMETRY=true only to opt in.
 
 
 company_credentials = {'x_user': 'your-real-username@email.com', 'x_pass': 'your-real-password123'}
