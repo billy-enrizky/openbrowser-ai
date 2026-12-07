@@ -77,7 +77,7 @@ If sent authority remains unconfirmed, the runtime stays failed and refuses repl
   - `['pornhub.com', '*.gambling-site.net']` - Block specific sites and all subdomains
   - `['https://explicit-content.org']` - Block specific protocol/domain combination
   - **Performance**: Lists with 100+ domains are automatically optimized to sets for O(1) lookup (same as `allowed_domains`)
-- `enable_default_extensions` (default: `True`): Load automation extensions (uBlock Origin, cookie handlers, ClearURLs)
+- `enable_default_extensions` (default: `False`): Load automation extensions (uBlock Origin, cookie handlers, ClearURLs) when set to `True`. The default keeps extension-injected scripts out of the page.
 - `cross_origin_iframes` (default: `True`): Enable cross-origin iframe support (OOPIF). Set to `False` to process only same-origin frames.
 - `is_local` (default: `False`): Whether this is a local browser instance. `BrowserSession` sets it to `True` when no `cdp_url` is supplied, or when `executable_path` is set. Set it explicitly for remote browsers. This affects download behavior.
 
@@ -104,7 +104,7 @@ If sent authority remains unconfirmed, the runtime stays failed and refuses repl
 - `channel`: Browser channel (`'chromium'`, `'chrome'`, `'chrome-beta'`, `'msedge'`, etc.)
 - `args`: Additional command-line arguments for the browser. Use list format: `['--disable-gpu', '--custom-flag=value', '--another-flag']`
 - `env`: Environment variables for browser process. Use dict like `{'DISPLAY': ':0', 'LANG': 'en_US.UTF-8', 'CUSTOM_VAR': 'test'}`
-- `chromium_sandbox` (default: `True` except in Docker): Enable Chromium sandboxing for security
+- `chromium_sandbox` (default: `True`): Enable Chromium sandboxing. In a detected container, OpenBrowser refuses to start unless `OPENBROWSER_ALLOW_NO_SANDBOX=true` or `IN_DOCKER=true` is set, because Chromium has no usable sandbox in that environment.
 - `devtools` (default: `False`): Open DevTools panel automatically (requires `headless=False`)
 - `ignore_default_args`: List of default args to disable, or `True` to disable all. Use list like `['--enable-automation', '--disable-extensions']`
 
