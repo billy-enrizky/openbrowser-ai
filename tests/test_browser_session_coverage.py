@@ -8,6 +8,7 @@ error handling paths.
 import asyncio
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -2431,3 +2432,57 @@ class TestNavigateTo:
 
         await session.navigate_to("https://example.com", new_tab=True)
         session.event_bus.dispatch.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# capture_clean_screenshot
+# ---------------------------------------------------------------------------
+
+
+class _AwaitableScreenshotEvent:
+    def __init__(self, result):
+        self._result = result
+
+    def __await__(self):
+        return iter([])
+
+    async def event_result(self, raise_if_any=False, raise_if_none=False):
+        return self._result
+
+
+@pytest.mark.asyncio
+class TestCaptureCleanScreenshot:
+    """Tests for the screenshot-only capture used by CodeAgent eval tracking."""
+
+    async def test_returns_handler_result_without_dom(self):
+        session = _make_browser_session()
+        session.__dict__["agent_focus"] = None
+        session.__dict__["event_bus"] = MagicMock()
+        session.event_bus.dispatch = MagicMock(return_value=_AwaitableScreenshotEvent("base64jpeg"))
+
+        result = await session.capture_clean_screenshot()
+        assert result == "base64jpeg"
+        event = session.event_bus.dispatch.call_args.args[0]
+        assert type(event).__name__ == "ScreenshotEvent"
+        assert event.full_page is False
+
+    async def test_returns_none_when_handler_returns_none(self):
+        session = _make_browser_session()
+        session.__dict__["agent_focus"] = None
+        session.__dict__["event_bus"] = MagicMock()
+        session.event_bus.dispatch = MagicMock(return_value=_AwaitableScreenshotEvent(None))
+
+        result = await session.capture_clean_screenshot()
+        assert result is None
+
+    async def test_focuses_current_target_first(self):
+        session = _make_browser_session()
+        session.__dict__["agent_focus"] = SimpleNamespace(target_id="target-1")
+        session.__dict__["event_bus"] = MagicMock()
+        session.event_bus.dispatch = MagicMock(return_value=_AwaitableScreenshotEvent("data"))
+        focus = AsyncMock()
+        _setattr(session, "get_or_create_cdp_session", focus)
+
+        result = await session.capture_clean_screenshot()
+        assert result == "data"
+        focus.assert_awaited_once_with(target_id="target-1", focus=True)

@@ -39,6 +39,7 @@ from openbrowser.browser.events import (
 	BrowserLaunchResult,
 	BrowserStartEvent,
 	BrowserStateRequestEvent,
+	ScreenshotEvent,
 	BrowserStopEvent,
 	BrowserStoppedEvent,
 	CloseTabEvent,
@@ -8609,6 +8610,19 @@ class BrowserSession(BaseModel):
 		return await self.get_or_create_cdp_session()
 
 	@observe_debug(ignore_input=True, ignore_output=True, name='take_screenshot')
+	async def capture_clean_screenshot(self) -> str | None:
+		"""Capture a clean JPEG screenshot without building the DOM tree.
+
+		Uses the same ScreenshotEvent path as browser state summaries, so the
+		bytes match what a summary screenshot would contain.
+		"""
+		if self.agent_focus is not None:
+			await self.get_or_create_cdp_session(target_id=self.agent_focus.target_id, focus=True)
+		event = self.event_bus.dispatch(ScreenshotEvent(full_page=False))
+		await event
+		result = await event.event_result(raise_if_any=True, raise_if_none=True)
+		return str(result) if result is not None else None
+
 	async def take_screenshot(
 		self,
 		path: str | None = None,
