@@ -227,7 +227,7 @@ def test_scraping_latency_counts_and_strict_ranges_match_the_artifacts():
     root = ROOT / "benchmarks/scraping/results"
     rows = [
         json.loads(line)
-        for line in (root / "results-scraping-latency-seven-arm-2026-12-06-n10.jsonl").read_text().splitlines()
+        for line in (root / "results-scraping-latency-seven-arm-2026-12-07-n10.jsonl").read_text().splitlines()
         if line.strip()
     ]
     samples = [row for row in rows if row.get("record_type") == "sample"]
@@ -253,13 +253,13 @@ def test_scraping_latency_counts_and_strict_ranges_match_the_artifacts():
     assert "All 350 measured samples" in text
     assert "600 of 600 paired samples" in text
     assert "50 of 50 pairs" in text
-    strict = json.loads((root / "results-scraping-resources-lightpanda-strict-2026-12-06-n5.json").read_text())
+    strict = json.loads((root / "results-scraping-resources-lightpanda-strict-2026-12-07-n5.json").read_text())
     medians = [group["rss_median"] for group in strict["groups"]]
     maxima = [group["rss_max"] for group in strict["groups"]]
-    assert min(medians) == 24.922
-    assert max(medians) == 27.062
+    assert min(medians) == 24.969
+    assert max(medians) == 27.078
     assert max(maxima) == 27.141
-    assert "`24.922` to `27.062 MiB` median RSS" in text
+    assert "`24.969` to `27.078 MiB` median RSS" in text
     assert "`27.141 MiB` sample maximum" in text
 
 
@@ -307,8 +307,8 @@ def test_http_memory_artifact_has_five_complete_observations_per_series():
 def test_public_benchmark_markdown_uses_the_current_release():
     for name in ("benchmarks/interactive/README.md", "benchmarks/scraping/README.md", "docs/comparison.mdx"):
         text = (ROOT / name).read_text()
-        assert "OpenBrowser `0.1.65`" in text, name
-        assert "0.1.65.dev12" not in text, name
+        assert "OpenBrowser `0.1.71`" in text, name
+        assert "0.1.71.dev1" not in text, name
     for name in ("benchmarks/scraping/README.md", "docs/comparison.mdx"):
         assert "Lightpanda `1.0.7`" in (ROOT / name).read_text(), name
     public = [
@@ -323,7 +323,7 @@ def test_public_benchmark_markdown_uses_the_current_release():
     stale = []
     for path in public:
         text = path.read_text()
-        assert "0.1.65.dev12" not in text, path.relative_to(ROOT)
+        assert "0.1.71.dev1" not in text, path.relative_to(ROOT)
         assert "unreleased candidate" not in text, path.relative_to(ROOT)
         assert "measured candidate" not in text, path.relative_to(ROOT)
         text = "\n".join(
