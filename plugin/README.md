@@ -196,7 +196,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 Last updated: December 7, 2026.
 
-The benchmark reports OpenBrowser `0.1.71`, the current release. The measurement source is the runtime source that release `0.1.71` ships. The runtime tree is unchanged between the measured commit and the release. Raw artifacts preserve the measured development version string and source commit.
+The benchmark reports OpenBrowser `0.1.71`, the current release. The benchmark source is the OpenBrowser runtime with the `send_keys` fast-delay change. Release `0.1.71` also includes a prelaunch stdout-pipe fix merged after the measured cohort. The benchmark values do not measure that fix. Raw artifacts preserve the measured development version string and source commit.
 
 Scraping lanes use OpenBrowser `0.1.71` from the same source. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.25`, and Playwright MCP `0.0.86`. The render path uses QuickJS `0.15.0`.
 
