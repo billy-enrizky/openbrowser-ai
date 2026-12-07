@@ -36,7 +36,7 @@ mode: "wide"
 - **`scroll`** - Scroll the page up/down
 - **`scroll_xy`** - Wheel-scroll no-index surfaces using CSS viewport coordinates
 - **`find_text`** - Scroll to specific text on page
-- **`send_keys`** - Send special keys (Enter, Escape, etc.)
+- **`send_keys`** - Send special keys, shortcuts, or text. Text uses the same configurable fast character delay as `input_text`.
 
 Prefer indexed actions whenever an element index exists. If converting screenshot coordinates, divide by `window.devicePixelRatio` before using an `*_xy` tool.
 

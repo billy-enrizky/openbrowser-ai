@@ -1,0 +1,21 @@
+{
+  "schema": "openbrowser-runtime-budgets-v1",
+  "updated_at": "2026-12-07",
+  "exact_oracle_required": true,
+  "budgets": {
+    "typing_send_keys_n10": {
+      "p50_ms": 130,
+      "p95_ms": 150,
+      "p99_ms": 170,
+      "accuracy": 1.0
+    },
+    "warm_native_wizard_cli_p95_ms": 120,
+    "warm_native_wizard_mcp_p95_ms": 90,
+    "warm_native_modal_cli_p95_ms": 260,
+    "warm_native_modal_mcp_p95_ms": 220,
+    "warm_native_download_cli_p95_ms": 400,
+    "warm_native_download_mcp_p95_ms": 370,
+    "warm_native_tabs_cli_p95_ms": 120,
+    "warm_native_tabs_mcp_p95_ms": 90
+  }
+}
