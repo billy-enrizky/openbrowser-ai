@@ -24,16 +24,15 @@
   - [5.2. Authentication Types](#52-authentication-types)
   - [5.3. Model Parameters](#53-model-parameters)
 - [6. Error Handling](#6-error-handling)
-- [7. Comparison with Langchain Integration](#7-comparison-with-langchain-integration)
-- [8. Example Response Format](#8-example-response-format)
-- [9. Troubleshooting](#9-troubleshooting)
-  - [9.1. Common Issues](#91-common-issues)
-  - [9.2. Debug Mode](#92-debug-mode)
-- [10. Contributing](#10-contributing)
+- [7. Example Response Format](#7-example-response-format)
+- [8. Troubleshooting](#8-troubleshooting)
+  - [8.1. Common Issues](#81-common-issues)
+  - [8.2. Debug Mode](#82-debug-mode)
+- [9. Contributing](#9-contributing)
 
 <!-- toc:end -->
 
-This module provides direct integration with Oracle Cloud Infrastructure's Generative AI service using raw API calls, without Langchain dependencies.
+This module provides direct integration with Oracle Cloud Infrastructure's Generative AI service using raw API calls and the OCI SDK only.
 
 ## 1. Features
 
@@ -220,17 +219,7 @@ The integration provides proper error handling with specific exception types:
 - `ModelRateLimitError`: For rate limiting (429 errors)
 - `ModelProviderError`: For other API errors (4xx, 5xx)
 
-## 7. Comparison with Langchain Integration
-
-| Feature | OCI Raw API | Langchain Integration |
-|---------|-------------|----------------------|
-| Dependencies | OCI SDK only | Langchain + OCI SDK |
-| Performance | Direct API calls | Additional abstraction layer |
-| Control | Full control over requests | Limited by Langchain interface |
-| Updates | Direct OCI SDK updates | Dependent on Langchain updates |
-| Complexity | Lower complexity | Higher complexity |
-
-## 8. Example Response Format
+## 7. Example Response Format
 
 The OCI GenAI API returns responses in this format:
 
@@ -262,9 +251,9 @@ The OCI GenAI API returns responses in this format:
 }
 ```
 
-## 9. Troubleshooting
+## 8. Troubleshooting
 
-### 9.1. Common Issues
+### 8.1. Common Issues
 
 1. **Authentication Errors**: Ensure your OCI configuration is correct and you have the necessary permissions
 2. **Model Not Found**: Verify your model OCID and ensure it's available in your compartment
@@ -274,11 +263,11 @@ The OCI GenAI API returns responses in this format:
    - Use `provider="cohere"` for Cohere models  
    - Use `provider="xai"` for xAI models
 
-### 9.2. Debug Mode
+### 8.2. Debug Mode
 
 Enable verbose logging by setting the `verbose` parameter to `True` (not implemented in this version but can be added).
 
-## 10. Contributing
+## 9. Contributing
 
 When contributing to this module:
 

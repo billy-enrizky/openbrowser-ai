@@ -839,7 +839,7 @@ openbrowser-ai/
 │   ├── cli.py                 # CLI commands
 │   ├── config.py              # Configuration
 │   ├── actor/                 # Element interaction
-│   ├── agent/                 # LangGraph agent
+│   ├── agent/                 # First-party agent loop
 │   ├── browser/               # CDP browser control
 │   ├── code_use/              # Code agent + shared executor
 │   ├── daemon/                # Persistent browser daemon (Unix socket)

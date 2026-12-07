@@ -1,14 +1,11 @@
-"""Engine selection and first-party loop behavior for the browser agent."""
+"""First-party while-loop engine behavior."""
 
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
-from openbrowser.agent.loops import StateMachineEngine, WhileLoopEngine, create_agent_engine
+from openbrowser.agent.loops import WhileLoopEngine, create_agent_engine
 from openbrowser.agent.views import AgentRunPhase
 
 
@@ -36,10 +33,9 @@ def fake_executor(*, step=None, route="done"):
     )
 
 
-@pytest.mark.parametrize("engine_cls", [WhileLoopEngine, StateMachineEngine])
-async def test_engine_steps_then_routes_to_done(engine_cls):
+async def test_engine_steps_then_routes_to_done():
     agent = make_engine_agent()
-    engine = engine_cls(agent)
+    engine = WhileLoopEngine(agent)
     engine.executor = fake_executor()
 
     await engine.run(max_steps=3)
@@ -49,10 +45,22 @@ async def test_engine_steps_then_routes_to_done(engine_cls):
     agent._publish_completion.assert_not_awaited()
 
 
-@pytest.mark.parametrize("engine_cls", [WhileLoopEngine, StateMachineEngine])
-async def test_engine_publishes_success(engine_cls):
+async def test_engine_merges_partial_state_before_routing():
     agent = make_engine_agent()
-    engine = engine_cls(agent)
+    engine = WhileLoopEngine(agent)
+    engine.executor = fake_executor(step={"step_number": 1, "is_done": False}, route="done")
+    engine.executor.should_continue = MagicMock(
+        side_effect=lambda state: "done" if state["max_steps"] == 0 else "continue"
+    )
+
+    await engine.run(max_steps=0)
+
+    engine.executor.should_continue.assert_called_once_with({"step_number": 1, "max_steps": 0, "is_done": False})
+
+
+async def test_engine_publishes_success():
+    agent = make_engine_agent()
+    engine = WhileLoopEngine(agent)
     engine.executor = fake_executor()
 
     def route(_state):
@@ -67,14 +75,10 @@ async def test_engine_publishes_success(engine_cls):
     agent._publish_completion.assert_awaited_once()
 
 
-@pytest.mark.parametrize("engine_cls", [WhileLoopEngine, StateMachineEngine])
-async def test_engine_falls_back_when_no_terminal_is_reached(engine_cls):
+async def test_engine_falls_back_when_no_terminal_is_reached():
     agent = make_engine_agent()
-    engine = engine_cls(agent)
-    engine.executor = fake_executor(
-        step={"step_number": 1, "max_steps": 1, "is_done": False},
-        route="continue",
-    )
+    engine = WhileLoopEngine(agent)
+    engine.executor = fake_executor(step={"step_number": 1, "max_steps": 1, "is_done": False}, route="continue")
 
     await engine.run(max_steps=1)
 
@@ -82,24 +86,6 @@ async def test_engine_falls_back_when_no_terminal_is_reached(engine_cls):
     agent._publish_completion.assert_not_awaited()
 
 
-def test_create_agent_engine_selects_each_engine():
+def test_create_agent_engine_returns_the_while_loop():
     agent = make_engine_agent()
-    with patch.dict(os.environ, {"OPENBROWSER_AGENT_ENGINE": "while_loop"}):
-        assert isinstance(create_agent_engine(agent), WhileLoopEngine)
-    with patch.dict(os.environ, {"OPENBROWSER_AGENT_ENGINE": "state_machine"}):
-        assert isinstance(create_agent_engine(agent), StateMachineEngine)
-    with (
-        patch.dict(os.environ, {"OPENBROWSER_AGENT_ENGINE": "langgraph"}),
-        patch("openbrowser.agent.graph.create_agent_graph", return_value="graph") as factory,
-    ):
-        assert create_agent_engine(agent) == "graph"
-        factory.assert_called_once_with(agent)
-
-
-def test_create_agent_engine_rejects_unknown_names():
-    agent = make_engine_agent()
-    with (
-        patch.dict(os.environ, {"OPENBROWSER_AGENT_ENGINE": "unknown"}),
-        pytest.raises(ValueError, match="Unknown OPENBROWSER_AGENT_ENGINE"),
-    ):
-        create_agent_engine(agent)
+    assert isinstance(create_agent_engine(agent), WhileLoopEngine)

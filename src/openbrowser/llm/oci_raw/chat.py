@@ -2,7 +2,7 @@
 OCI Raw API chat model integration for openbrowser.
 
 This module provides direct integration with Oracle Cloud Infrastructure's
-Generative AI service using raw API calls without Langchain dependencies.
+Generative AI service using raw API calls and the OCI SDK only.
 """
 
 import asyncio
@@ -35,7 +35,7 @@ T = TypeVar('T', bound=BaseModel)
 @dataclass
 class ChatOCIRaw(BaseChatModel):
 	"""
-	A direct OCI Raw API integration for openbrowser that bypasses Langchain.
+	A direct OCI Raw API integration for openbrowser using the OCI SDK only.
 
 	This class provides an openbrowser compatible interface for OCI GenAI models
 	using direct API calls to Oracle Cloud Infrastructure.

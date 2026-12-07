@@ -1,7 +1,7 @@
-"""Tests for openbrowser.agent.gif and openbrowser.agent.graph modules.
+"""Tests for openbrowser.agent.gif and the shared step executor.
 
 Targets near-100% line coverage for both modules.
-All external dependencies (PIL, langgraph, browser sessions, etc.) are mocked.
+All external dependencies (PIL, browser sessions, etc.) are mocked.
 """
 
 import asyncio
@@ -20,15 +20,15 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 TINY_PNG_B64 = base64.b64encode(
-    b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'
-    b'\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02'
-    b'\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx'
-    b'\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N'
-    b'\x00\x00\x00\x00IEND\xaeB`\x82'
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    b"\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02"
+    b"\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx"
+    b"\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N"
+    b"\x00\x00\x00\x00IEND\xaeB`\x82"
 ).decode()
 
 PLACEHOLDER_4PX = (
-    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAFElEQVR4nGP8//8/AwwwMSAB3BwAlm4DBfIlvvkAAAAASUVORK5CYII='
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAFElEQVR4nGP8//8/AwwwMSAB3BwAlm4DBfIlvvkAAAAASUVORK5CYII="
 )
 
 
@@ -37,7 +37,7 @@ PLACEHOLDER_4PX = (
 # ---------------------------------------------------------------------------
 
 
-def _make_pil_image_mock(width=800, height=600, mode='RGB'):
+def _make_pil_image_mock(width=800, height=600, mode="RGB"):
     """Create a mock PIL Image with real integer dimensions."""
     img = MagicMock()
     img.width = width
@@ -79,8 +79,9 @@ def _make_browser_state_history(url="https://example.com", screenshot_b64=None):
     return state
 
 
-def _make_agent_history_item(screenshot_b64=None, url="https://example.com",
-                             has_model_output=True, next_goal="click button"):
+def _make_agent_history_item(
+    screenshot_b64=None, url="https://example.com", has_model_output=True, next_goal="click button"
+):
     item = MagicMock()
     item.state = _make_browser_state_history(url=url, screenshot_b64=screenshot_b64)
     if has_model_output:
@@ -107,10 +108,10 @@ def _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw):
     pil_mod.ImageFont = mock_ImageFont
     pil_mod.ImageDraw = mock_ImageDraw
     return {
-        'PIL': pil_mod,
-        'PIL.Image': mock_Image,
-        'PIL.ImageFont': mock_ImageFont,
-        'PIL.ImageDraw': mock_ImageDraw,
+        "PIL": pil_mod,
+        "PIL.Image": mock_Image,
+        "PIL.ImageFont": mock_ImageFont,
+        "PIL.ImageDraw": mock_ImageDraw,
     }
 
 
@@ -138,27 +139,28 @@ def _setup_pil_mocks():
 
 
 class TestDecodeUnicodeEscapesToUtf8:
-
     def test_no_escape_sequences(self):
         from openbrowser.agent.gif import decode_unicode_escapes_to_utf8
+
         assert decode_unicode_escapes_to_utf8("hello world") == "hello world"
 
     def test_with_unicode_escape(self):
         from openbrowser.agent.gif import decode_unicode_escapes_to_utf8
+
         result = decode_unicode_escapes_to_utf8(r"click \u0041 button")
         assert "A" in result
 
     def test_decode_failure_returns_original(self):
         from openbrowser.agent.gif import decode_unicode_escapes_to_utf8
+
         # Cyrillic char cannot encode to latin1 -> UnicodeEncodeError -> returns original
         text = r"\u0041" + "\u0410"
         result = decode_unicode_escapes_to_utf8(text)
-        assert result == text, (
-            f"On decode failure, expected original text {text!r} but got {result!r}"
-        )
+        assert result == text, f"On decode failure, expected original text {text!r} but got {result!r}"
 
     def test_empty_string(self):
         from openbrowser.agent.gif import decode_unicode_escapes_to_utf8
+
         assert decode_unicode_escapes_to_utf8("") == ""
 
 
@@ -168,15 +170,16 @@ class TestDecodeUnicodeEscapesToUtf8:
 
 
 class TestWrapText:
-
     def test_short_text_no_wrap(self):
         from openbrowser.agent.gif import _wrap_text
+
         font = _make_font_mock()
         font.getbbox.return_value = (0, 0, 50, 20)
         assert _wrap_text("Hello", font, 500) == "Hello"
 
     def test_long_text_wraps(self):
         from openbrowser.agent.gif import _wrap_text
+
         font = _make_font_mock()
 
         def getbbox_side_effect(text):
@@ -184,10 +187,11 @@ class TestWrapText:
 
         font.getbbox.side_effect = getbbox_side_effect
         result = _wrap_text("one two three four", font, 150)
-        assert len(result.split('\n')) > 1
+        assert len(result.split("\n")) > 1
 
     def test_single_long_word(self):
         from openbrowser.agent.gif import _wrap_text
+
         font = _make_font_mock()
         font.getbbox.return_value = (0, 0, 1000, 20)
         result = _wrap_text("superlongwordthatcannotfit", font, 200)
@@ -195,12 +199,14 @@ class TestWrapText:
 
     def test_empty_text(self):
         from openbrowser.agent.gif import _wrap_text
+
         font = _make_font_mock()
         font.getbbox.return_value = (0, 0, 0, 0)
         assert _wrap_text("", font, 500) == ""
 
     def test_multiple_words_some_wrap(self):
         from openbrowser.agent.gif import _wrap_text
+
         font = _make_font_mock()
 
         def getbbox_side_effect(text):
@@ -208,7 +214,7 @@ class TestWrapText:
 
         font.getbbox.side_effect = getbbox_side_effect
         result = _wrap_text("hello world foo bar", font, 120)
-        assert len(result.split('\n')) >= 2
+        assert len(result.split("\n")) >= 2
 
 
 # ============================================================================
@@ -217,32 +223,43 @@ class TestWrapText:
 
 
 class TestCreateHistoryGif:
-
     def test_empty_history(self):
         from openbrowser.agent.gif import create_history_gif
+
         history = _make_history_list(items=[], screenshots=[])
         create_history_gif(task="test", history=history)
 
     def test_no_screenshots_after_pil_import(self):
         from openbrowser.agent.gif import create_history_gif
+
         mock_Image, mock_ImageFont, mock_ImageDraw, _, _ = _setup_pil_mocks()
         item = _make_agent_history_item(screenshot_b64=None)
         history = _make_history_list(items=[item], screenshots=[])
-        with patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
+        with patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
             create_history_gif(task="test", history=history)
 
     def test_all_placeholder_screenshots(self):
         from openbrowser.agent.gif import create_history_gif
+
         mock_Image, mock_ImageFont, mock_ImageDraw, _, _ = _setup_pil_mocks()
         item = _make_agent_history_item(screenshot_b64=PLACEHOLDER_4PX)
         history = _make_history_list(items=[item], screenshots=[PLACEHOLDER_4PX])
-        with patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
+        with patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
             create_history_gif(task="test", history=history)
 
-    def _run_gif_test(self, *, task="test", items, screenshots,
-                      show_task=False, show_goals=False, show_logo=False,
-                      font_side_effect=None, is_new_tab=False,
-                      extra_patches=None):
+    def _run_gif_test(
+        self,
+        *,
+        task="test",
+        items,
+        screenshots,
+        show_task=False,
+        show_goals=False,
+        show_logo=False,
+        font_side_effect=None,
+        is_new_tab=False,
+        extra_patches=None,
+    ):
         """Reusable helper to run create_history_gif with full mocks."""
         from openbrowser.agent.gif import create_history_gif
 
@@ -272,8 +289,8 @@ class TestCreateHistoryGif:
         history = _make_history_list(items=items, screenshots=screenshots)
 
         ctx_managers = [
-            patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)),
-            patch('openbrowser.utils.is_new_tab_page', return_value=is_new_tab),
+            patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)),
+            patch("openbrowser.utils.is_new_tab_page", return_value=is_new_tab),
         ]
         if extra_patches:
             ctx_managers.extend(extra_patches)
@@ -348,7 +365,7 @@ class TestCreateHistoryGif:
         goal = _make_font_mock(44)
         mock_ImageFont.truetype.side_effect = [regular, title, goal]
 
-        mock_logo = _make_pil_image_mock(width=150, height=150, mode='RGBA')
+        mock_logo = _make_pil_image_mock(width=150, height=150, mode="RGBA")
         mock_Image.open.side_effect = [mock_logo, mock_img, mock_img, mock_img]
 
         mock_logo_path = MagicMock()
@@ -357,14 +374,14 @@ class TestCreateHistoryGif:
         item = _make_agent_history_item(screenshot_b64=TINY_PNG_B64)
         history = _make_history_list(items=[item], screenshots=[TINY_PNG_B64])
 
-        with patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
-            with patch('importlib.resources.files') as mock_files:
+        with patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
+            with patch("importlib.resources.files") as mock_files:
                 mock_static = MagicMock()
                 mock_static.__truediv__ = MagicMock(return_value=mock_logo_path)
                 mock_pkg = MagicMock()
                 mock_pkg.__truediv__ = MagicMock(return_value=mock_static)
                 mock_files.return_value = mock_pkg
-                with patch('openbrowser.utils.is_new_tab_page', return_value=False):
+                with patch("openbrowser.utils.is_new_tab_page", return_value=False):
                     create_history_gif(
                         task="test",
                         history=history,
@@ -381,7 +398,7 @@ class TestCreateHistoryGif:
             show_logo=True,
             show_task=False,
             show_goals=False,
-            extra_patches=[patch('importlib.resources.files', side_effect=Exception("cannot load"))],
+            extra_patches=[patch("importlib.resources.files", side_effect=Exception("cannot load"))],
         )
 
     def test_gif_none_screenshot_skipped(self):
@@ -406,7 +423,7 @@ class TestCreateHistoryGif:
             show_goals=False,
         )
 
-    @patch('platform.system', return_value='Windows')
+    @patch("platform.system", return_value="Windows")
     def test_gif_windows_font_path(self, _mock_platform):
         item = _make_agent_history_item(screenshot_b64=TINY_PNG_B64)
         self._run_gif_test(
@@ -441,8 +458,8 @@ class TestCreateHistoryGif:
         item = _make_agent_history_item(screenshot_b64=TINY_PNG_B64)
         history = _make_history_list(items=[item], screenshots=[PLACEHOLDER_4PX])
 
-        with patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
-            with patch('importlib.resources.files') as mock_files:
+        with patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
+            with patch("importlib.resources.files") as mock_files:
                 mock_static = MagicMock()
                 mock_static.__truediv__ = MagicMock(return_value=mock_logo_path)
                 mock_pkg = MagicMock()
@@ -462,8 +479,8 @@ class TestCreateHistoryGif:
         item = _make_agent_history_item(screenshot_b64=TINY_PNG_B64)
         history = _make_history_list(items=[item], screenshots=[PLACEHOLDER_4PX])
 
-        with patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
-            with patch('importlib.resources.files', side_effect=AttributeError("no files")):
+        with patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
+            with patch("importlib.resources.files", side_effect=AttributeError("no files")):
                 create_history_gif(task="test", history=history, show_logo=True, show_task=False)
 
     def test_gif_logo_inner_type_error(self):
@@ -487,9 +504,9 @@ class TestCreateHistoryGif:
             obj.__truediv__ = MagicMock(side_effect=TypeError("bad path op"))
             return obj
 
-        with patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
-            with patch.object(importlib.resources, 'files', side_effect=fake_files):
-                with patch('openbrowser.utils.is_new_tab_page', return_value=False):
+        with patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
+            with patch.object(importlib.resources, "files", side_effect=fake_files):
+                with patch("openbrowser.utils.is_new_tab_page", return_value=False):
                     create_history_gif(task="test", history=history, show_logo=True, show_task=False)
 
     def test_gif_logo_path_not_file_debug_logged(self):
@@ -518,9 +535,9 @@ class TestCreateHistoryGif:
             mock_pkg.__truediv__ = MagicMock(return_value=mock_static_dir)
             return mock_pkg
 
-        with patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
-            with patch.object(importlib.resources, 'files', side_effect=fake_files):
-                with patch('openbrowser.utils.is_new_tab_page', return_value=False):
+        with patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
+            with patch.object(importlib.resources, "files", side_effect=fake_files):
+                with patch("openbrowser.utils.is_new_tab_page", return_value=False):
                     create_history_gif(task="test", history=history, show_logo=True, show_task=False)
 
     def test_gif_with_task_and_real_screenshot_in_state(self):
@@ -553,9 +570,15 @@ class TestCreateHistoryGif:
 
 
 class TestCreateTaskFrame:
-
-    def _call(self, task="Search for flights", regular_font=None, title_font=None,
-              logo=None, truetype_return=None, truetype_side_effect=None):
+    def _call(
+        self,
+        task="Search for flights",
+        regular_font=None,
+        title_font=None,
+        logo=None,
+        truetype_return=None,
+        truetype_side_effect=None,
+    ):
         from openbrowser.agent.gif import _create_task_frame
 
         mock_Image, mock_ImageFont, mock_ImageDraw, mock_img, mock_draw = _setup_pil_mocks()
@@ -572,7 +595,7 @@ class TestCreateTaskFrame:
         else:
             mock_ImageFont.truetype.return_value = _make_font_mock(56)
 
-        with patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
+        with patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
             result = _create_task_frame(
                 task=task,
                 first_screenshot=TINY_PNG_B64,
@@ -586,11 +609,11 @@ class TestCreateTaskFrame:
         assert self._call() is not None
 
     def test_task_frame_with_logo_rgba(self):
-        logo = _make_pil_image_mock(width=100, height=50, mode='RGBA')
+        logo = _make_pil_image_mock(width=100, height=50, mode="RGBA")
         assert self._call(logo=logo) is not None
 
     def test_task_frame_with_logo_non_rgba(self):
-        logo = _make_pil_image_mock(width=100, height=50, mode='RGB')
+        logo = _make_pil_image_mock(width=100, height=50, mode="RGB")
         assert self._call(logo=logo) is not None
 
     def test_task_frame_long_text(self):
@@ -599,10 +622,13 @@ class TestCreateTaskFrame:
     def test_task_frame_font_path_error(self):
         regular_font = _make_font_mock(40)
         del regular_font.path
-        assert self._call(
-            regular_font=regular_font,
-            truetype_side_effect=AttributeError("no path"),
-        ) is not None
+        assert (
+            self._call(
+                regular_font=regular_font,
+                truetype_side_effect=AttributeError("no path"),
+            )
+            is not None
+        )
 
     def test_task_frame_font_os_error(self):
         assert self._call(truetype_side_effect=OSError("font not found")) is not None
@@ -614,9 +640,7 @@ class TestCreateTaskFrame:
 
 
 class TestAddOverlayToImage:
-
-    def _call(self, *, step_number=1, goal_text="Click the button",
-              margin=40, display_step=True, logo=None):
+    def _call(self, *, step_number=1, goal_text="Click the button", margin=40, display_step=True, logo=None):
         from openbrowser.agent.gif import _add_overlay_to_image
 
         mock_Image, mock_ImageFont, mock_ImageDraw, mock_img, mock_draw = _setup_pil_mocks()
@@ -624,7 +648,7 @@ class TestAddOverlayToImage:
         regular_font = _make_font_mock(40)
         input_img = _make_pil_image_mock()
 
-        with patch.dict('sys.modules', _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
+        with patch.dict("sys.modules", _pil_modules(mock_Image, mock_ImageFont, mock_ImageDraw)):
             result = _add_overlay_to_image(
                 image=input_img,
                 step_number=step_number,
@@ -646,11 +670,11 @@ class TestAddOverlayToImage:
         assert result is not None
 
     def test_overlay_with_logo_rgba(self):
-        logo = _make_pil_image_mock(width=100, height=50, mode='RGBA')
+        logo = _make_pil_image_mock(width=100, height=50, mode="RGBA")
         assert self._call(logo=logo) is not None
 
     def test_overlay_with_logo_rgb(self):
-        logo = _make_pil_image_mock(width=100, height=50, mode='RGB')
+        logo = _make_pil_image_mock(width=100, height=50, mode="RGB")
         assert self._call(logo=logo) is not None
 
     def test_overlay_with_unicode_goal(self):
@@ -665,8 +689,7 @@ class TestAddOverlayToImage:
 # ============================================================================
 
 
-def _make_mock_agent(has_downloads=False, max_failures=3,
-                     final_response_after_failure=True):
+def _make_mock_agent(has_downloads=False, max_failures=3, final_response_after_failure=True):
     agent = MagicMock()
     agent.logger = MagicMock()
     agent.has_downloads_path = has_downloads
@@ -762,11 +785,10 @@ def _make_mock_agent(has_downloads=False, max_failures=3,
 
 
 def _make_graph_builder(agent=None):
-    """Create an AgentGraphBuilder with mocked StateGraph."""
-    with patch('openbrowser.agent.graph.StateGraph') as mock_sg:
-        mock_sg.return_value.compile.return_value = MagicMock()
-        from openbrowser.agent.graph import AgentGraphBuilder
-        return AgentGraphBuilder(agent or _make_mock_agent())
+    """Create a StepExecutor with the mocked agent."""
+    from openbrowser.agent.steps import StepExecutor
+
+    return StepExecutor(agent or _make_mock_agent())
 
 
 # ============================================================================
@@ -775,11 +797,12 @@ def _make_graph_builder(agent=None):
 
 
 class TestGraphState:
-
     def test_graph_state_creation(self):
-        from openbrowser.agent.graph import GraphState
+        from openbrowser.agent.steps import GraphState
+
         state: GraphState = {
-            "step_number": 0, "max_steps": 100,
+            "step_number": 0,
+            "max_steps": 100,
             "is_done": False,
         }
         assert state["step_number"] == 0
@@ -787,79 +810,43 @@ class TestGraphState:
 
 
 # ============================================================================
-# graph.py -- AgentGraphBuilder.__init__ and _build_graph
-# ============================================================================
-
-
-class TestAgentGraphBuilderInit:
-
-    @patch('openbrowser.agent.graph.StateGraph')
-    def test_init(self, mock_state_graph_cls):
-        from openbrowser.agent.graph import AgentGraphBuilder
-        mock_graph = MagicMock()
-        mock_graph.compile.return_value = MagicMock()
-        mock_state_graph_cls.return_value = mock_graph
-
-        agent = _make_mock_agent()
-        builder = AgentGraphBuilder(agent)
-
-        assert builder.agent is agent
-        assert builder._has_downloads == agent.has_downloads_path
-        expected_max = agent.settings.max_failures + int(agent.settings.final_response_after_failure)
-        assert builder._max_failures == expected_max
-        mock_graph.add_node.assert_called_once_with("step", builder._step_node)
-        mock_graph.add_edge.assert_called_once()
-        mock_graph.add_conditional_edges.assert_called_once()
-        mock_graph.compile.assert_called_once()
-
-
-# ============================================================================
-# graph.py -- _should_continue
-# ============================================================================
-
-
 class TestShouldContinue:
-
     def test_done_when_is_done(self):
         builder = _make_graph_builder()
         builder.agent.history.history.append(
-            SimpleNamespace(result=[SimpleNamespace(is_done=True, success=True, extracted_content='done')])
+            SimpleNamespace(result=[SimpleNamespace(is_done=True, success=True, extracted_content="done")])
         )
-        assert builder._should_continue({"is_done": True, "step_number": 1, "max_steps": 100}) == "done"
+        assert builder.should_continue({"is_done": True, "step_number": 1, "max_steps": 100}) == "done"
 
     def test_done_when_stopped(self):
         agent = _make_mock_agent()
         agent.state.stopped = True
         builder = _make_graph_builder(agent)
-        assert builder._should_continue({"is_done": False, "step_number": 1, "max_steps": 100}) == "done"
+        assert builder.should_continue({"is_done": False, "step_number": 1, "max_steps": 100}) == "done"
 
     def test_done_when_paused(self):
         agent = _make_mock_agent()
         agent.state.paused = True
         builder = _make_graph_builder(agent)
-        assert builder._should_continue({"is_done": False, "step_number": 1, "max_steps": 100}) == "continue"
+        assert builder.should_continue({"is_done": False, "step_number": 1, "max_steps": 100}) == "continue"
 
     def test_done_when_max_steps_reached(self):
         builder = _make_graph_builder()
-        assert builder._should_continue({"is_done": False, "step_number": 100, "max_steps": 100}) == "done"
+        assert builder.should_continue({"is_done": False, "step_number": 100, "max_steps": 100}) == "done"
 
     def test_error_when_max_failures(self):
         agent = _make_mock_agent(max_failures=3, final_response_after_failure=True)
         agent.state.consecutive_failures = 4
         builder = _make_graph_builder(agent)
-        assert builder._should_continue({
-            "is_done": False, "step_number": 1, "max_steps": 100
-        }) == "error"
+        assert builder.should_continue({"is_done": False, "step_number": 1, "max_steps": 100}) == "error"
 
     def test_continue_normal(self):
         builder = _make_graph_builder()
-        assert builder._should_continue({
-            "is_done": False, "step_number": 1, "max_steps": 100
-        }) == "continue"
+        assert builder.should_continue({"is_done": False, "step_number": 1, "max_steps": 100}) == "continue"
 
     def test_continue_with_empty_state(self):
         builder = _make_graph_builder()
-        assert builder._should_continue({}) == "continue"
+        assert builder.should_continue({}) == "continue"
 
 
 # ============================================================================
@@ -868,22 +855,26 @@ class TestShouldContinue:
 
 
 class TestStepNode:
-
     @pytest.mark.asyncio
     async def test_success_with_done_action(self):
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = [MagicMock()]
+        mo = MagicMock()
+        mo.action = [MagicMock()]
         agent._get_model_output_with_retry.return_value = mo
 
-        r = MagicMock(); r.is_done = True; r.error = None; r.extracted_content = "done"
+        r = MagicMock()
+        r.is_done = True
+        r.error = None
+        r.extracted_content = "done"
         agent.multi_act.return_value = [r]
 
-        result = await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
+        result = await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
         assert result["step_number"] == 1
         assert result["is_done"] is True
         assert agent.state.consecutive_failures == 0
@@ -893,17 +884,21 @@ class TestStepNode:
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = [MagicMock()]
+        mo = MagicMock()
+        mo.action = [MagicMock()]
         agent._get_model_output_with_retry.return_value = mo
 
-        r = MagicMock(); r.is_done = False; r.error = None
+        r = MagicMock()
+        r.is_done = False
+        r.error = None
         agent.multi_act.return_value = [r]
         agent.state.consecutive_failures = 2
 
-        result = await builder._step_node({"step_number": 5, "max_steps": 100, "is_done": False})
+        result = await builder.step({"step_number": 5, "max_steps": 100, "is_done": False})
         assert result["step_number"] == 6
         assert agent.state.consecutive_failures == 0
 
@@ -912,17 +907,21 @@ class TestStepNode:
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = [MagicMock()]
+        mo = MagicMock()
+        mo.action = [MagicMock()]
         agent._get_model_output_with_retry.return_value = mo
 
-        r = MagicMock(); r.is_done = False; r.error = "oops"
+        r = MagicMock()
+        r.is_done = False
+        r.error = "oops"
         agent.multi_act.return_value = [r]
 
         agent.state.consecutive_failures = 1
-        await builder._step_node({"step_number": 3, "max_steps": 100, "is_done": False})
+        await builder.step({"step_number": 3, "max_steps": 100, "is_done": False})
         assert agent.state.consecutive_failures == 2
 
     @pytest.mark.asyncio
@@ -930,13 +929,15 @@ class TestStepNode:
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = []
+        mo = MagicMock()
+        mo.action = []
         agent._get_model_output_with_retry.return_value = mo
 
-        await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
+        await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
         assert agent.state.consecutive_failures == 1
 
     @pytest.mark.asyncio
@@ -944,11 +945,12 @@ class TestStepNode:
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
         agent._get_model_output_with_retry.return_value = None
 
-        await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
+        await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
         assert agent.state.consecutive_failures == 1
 
     @pytest.mark.asyncio
@@ -956,16 +958,20 @@ class TestStepNode:
         agent = _make_mock_agent(has_downloads=True)
         builder = _make_graph_builder(agent)
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = [MagicMock()]
+        mo = MagicMock()
+        mo.action = [MagicMock()]
         agent._get_model_output_with_retry.return_value = mo
 
-        r = MagicMock(); r.is_done = False; r.error = None
+        r = MagicMock()
+        r.is_done = False
+        r.error = None
         agent.multi_act.return_value = [r]
 
-        await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
+        await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
         assert agent._check_and_update_downloads.call_count >= 2
 
     @pytest.mark.asyncio
@@ -973,7 +979,7 @@ class TestStepNode:
         builder = _make_graph_builder()
         builder.agent._check_stop_or_pause.side_effect = InterruptedError("stopped")
 
-        result = await builder._step_node({"step_number": 2, "max_steps": 100, "is_done": False})
+        result = await builder.step({"step_number": 2, "max_steps": 100, "is_done": False})
         assert result["is_done"] is False
         assert result["step_number"] == 3
         assert builder.agent._run_terminal_reason == "external_interrupt"
@@ -984,7 +990,8 @@ class TestStepNode:
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
         async def wait_for_timeout(coro, **kwargs):
@@ -995,8 +1002,8 @@ class TestStepNode:
                 pass
             raise asyncio.TimeoutError()
 
-        with patch('asyncio.wait_for', side_effect=wait_for_timeout):
-            await builder._step_node({"step_number": 1, "max_steps": 100, "is_done": False})
+        with patch("asyncio.wait_for", side_effect=wait_for_timeout):
+            await builder.step({"step_number": 1, "max_steps": 100, "is_done": False})
 
         assert agent.state.consecutive_failures == 1
 
@@ -1006,7 +1013,7 @@ class TestStepNode:
         builder.agent._check_stop_or_pause.side_effect = RuntimeError("boom")
         builder.agent.state.consecutive_failures = 1
 
-        await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
+        await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
         assert builder.agent.state.consecutive_failures == 2
 
     @pytest.mark.asyncio
@@ -1015,13 +1022,16 @@ class TestStepNode:
         agent = builder.agent
         agent.browser_session.get_browser_state_summary.return_value = None
 
-        mo = MagicMock(); mo.action = [MagicMock()]
+        mo = MagicMock()
+        mo.action = [MagicMock()]
         agent._get_model_output_with_retry = AsyncMock(return_value=mo)
 
-        r = MagicMock(); r.is_done = False; r.error = None
+        r = MagicMock()
+        r.is_done = False
+        r.error = None
         agent.multi_act.return_value = [r]
 
-        result = await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
+        result = await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
 
         assert result["step_number"] == 1
         agent._make_history_item.assert_not_called()
@@ -1032,17 +1042,23 @@ class TestStepNode:
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = [MagicMock(), MagicMock()]
+        mo = MagicMock()
+        mo.action = [MagicMock(), MagicMock()]
         agent._get_model_output_with_retry.return_value = mo
 
-        r1 = MagicMock(); r1.is_done = False; r1.error = "err"
-        r2 = MagicMock(); r2.is_done = False; r2.error = None
+        r1 = MagicMock()
+        r1.is_done = False
+        r1.error = "err"
+        r2 = MagicMock()
+        r2.is_done = False
+        r2.error = None
         agent.multi_act.return_value = [r1, r2]
 
-        await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
+        await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
         assert agent.state.consecutive_failures == 1
 
     @pytest.mark.asyncio
@@ -1050,16 +1066,20 @@ class TestStepNode:
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = [MagicMock()]
+        mo = MagicMock()
+        mo.action = [MagicMock()]
         agent._get_model_output_with_retry.return_value = mo
 
-        r = MagicMock(); r.is_done = False; r.error = None
+        r = MagicMock()
+        r.is_done = False
+        r.error = None
         agent.multi_act.return_value = [r]
 
-        await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
+        await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
         agent._make_history_item.assert_called_once()
         agent.save_file_system_state.assert_called_once()
 
@@ -1068,16 +1088,20 @@ class TestStepNode:
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = [MagicMock()]
+        mo = MagicMock()
+        mo.action = [MagicMock()]
         agent._get_model_output_with_retry.return_value = mo
 
-        r = MagicMock(); r.is_done = False; r.error = None
+        r = MagicMock()
+        r.is_done = False
+        r.error = None
         agent.multi_act.return_value = [r]
 
-        result = await builder._step_node({})
+        result = await builder.step({})
         assert result["step_number"] == 1
 
     @pytest.mark.asyncio
@@ -1085,137 +1109,40 @@ class TestStepNode:
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = [MagicMock()]
+        mo = MagicMock()
+        mo.action = [MagicMock()]
         agent._get_model_output_with_retry.return_value = mo
 
-        r = MagicMock(); r.is_done = True; r.error = None; r.extracted_content = "Final answer"
+        r = MagicMock()
+        r.is_done = True
+        r.error = None
+        r.extracted_content = "Final answer"
         agent.multi_act.return_value = [r]
 
-        await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
-        assert all('Final Result' not in str(call) for call in agent.logger.info.call_args_list)
+        await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
+        assert all("Final Result" not in str(call) for call in agent.logger.info.call_args_list)
 
     @pytest.mark.asyncio
     async def test_no_history_when_empty_results(self):
         builder = _make_graph_builder()
         agent = builder.agent
 
-        bs = MagicMock(); bs.url = "https://example.com"
+        bs = MagicMock()
+        bs.url = "https://example.com"
         agent.browser_session.get_browser_state_summary.return_value = bs
 
-        mo = MagicMock(); mo.action = []
+        mo = MagicMock()
+        mo.action = []
         agent._get_model_output_with_retry.return_value = mo
 
-        await builder._step_node({"step_number": 0, "max_steps": 100, "is_done": False})
+        await builder.step({"step_number": 0, "max_steps": 100, "is_done": False})
         agent._make_history_item.assert_not_called()
 
 
 # ============================================================================
 # graph.py -- run
 # ============================================================================
-
-
-class TestGraphBuilderRun:
-
-    @pytest.mark.asyncio
-    async def test_run_basic(self):
-        with patch('openbrowser.agent.graph.StateGraph') as mock_sg:
-            compiled = AsyncMock(); compiled.ainvoke = AsyncMock()
-            mock_sg.return_value.compile.return_value = compiled
-            agent = _make_mock_agent()
-            from openbrowser.agent.graph import AgentGraphBuilder
-            builder = AgentGraphBuilder(agent)
-            result = await builder.run(max_steps=50)
-            compiled.ainvoke.assert_called_once()
-            assert result is agent.history
-
-    @pytest.mark.asyncio
-    async def test_run_done_sync_callback(self):
-        with patch('openbrowser.agent.graph.StateGraph') as mock_sg:
-            compiled = AsyncMock(); compiled.ainvoke = AsyncMock()
-            mock_sg.return_value.compile.return_value = compiled
-            agent = _make_mock_agent()
-            from openbrowser.agent.views import AgentRunPhase
-            agent.history.history.append(
-                SimpleNamespace(result=[SimpleNamespace(is_done=True, success=True, extracted_content='done')])
-            )
-            agent._run_phase = AgentRunPhase.SUCCEEDED
-            agent._run_success = True
-            agent._run_terminal_reason = 'done'
-            sync_cb = MagicMock()
-            agent.register_done_callback = sync_cb
-            from openbrowser.agent.graph import AgentGraphBuilder
-            builder = AgentGraphBuilder(agent)
-            await builder.run(max_steps=100)
-            agent.log_completion.assert_called_once()
-            sync_cb.assert_called_once_with(agent.history)
-
-    @pytest.mark.asyncio
-    async def test_run_done_async_callback(self):
-        with patch('openbrowser.agent.graph.StateGraph') as mock_sg:
-            compiled = AsyncMock(); compiled.ainvoke = AsyncMock()
-            mock_sg.return_value.compile.return_value = compiled
-            agent = _make_mock_agent()
-            from openbrowser.agent.views import AgentRunPhase
-            agent.history.history.append(
-                SimpleNamespace(result=[SimpleNamespace(is_done=True, success=True, extracted_content='done')])
-            )
-            agent._run_phase = AgentRunPhase.SUCCEEDED
-            agent._run_success = True
-            agent._run_terminal_reason = 'done'
-            async_cb = AsyncMock()
-            agent.register_done_callback = async_cb
-            from openbrowser.agent.graph import AgentGraphBuilder
-            builder = AgentGraphBuilder(agent)
-            await builder.run(max_steps=100)
-            agent.log_completion.assert_called_once()
-            async_cb.assert_called_once_with(agent.history)
-
-    @pytest.mark.asyncio
-    async def test_run_not_done(self):
-        with patch('openbrowser.agent.graph.StateGraph') as mock_sg:
-            compiled = AsyncMock(); compiled.ainvoke = AsyncMock()
-            mock_sg.return_value.compile.return_value = compiled
-            agent = _make_mock_agent()
-            from openbrowser.agent.graph import AgentGraphBuilder
-            builder = AgentGraphBuilder(agent)
-            await builder.run(max_steps=100)
-            agent.log_completion.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_run_done_no_callback(self):
-        with patch('openbrowser.agent.graph.StateGraph') as mock_sg:
-            compiled = AsyncMock(); compiled.ainvoke = AsyncMock()
-            mock_sg.return_value.compile.return_value = compiled
-            agent = _make_mock_agent()
-            from openbrowser.agent.views import AgentRunPhase
-            agent.history.history.append(
-                SimpleNamespace(result=[SimpleNamespace(is_done=True, success=True, extracted_content='done')])
-            )
-            agent._run_phase = AgentRunPhase.SUCCEEDED
-            agent._run_success = True
-            agent._run_terminal_reason = 'done'
-            agent.register_done_callback = None
-            from openbrowser.agent.graph import AgentGraphBuilder
-            builder = AgentGraphBuilder(agent)
-            await builder.run(max_steps=100)
-            agent.log_completion.assert_called_once()
-
-
-# ============================================================================
-# graph.py -- create_agent_graph
-# ============================================================================
-
-
-class TestCreateAgentGraph:
-
-    @patch('openbrowser.agent.graph.StateGraph')
-    def test_creates_builder(self, mock_sg):
-        from openbrowser.agent.graph import AgentGraphBuilder, create_agent_graph
-        mock_sg.return_value.compile.return_value = MagicMock()
-        agent = _make_mock_agent()
-        result = create_agent_graph(agent)
-        assert isinstance(result, AgentGraphBuilder)
-        assert result.agent is agent
