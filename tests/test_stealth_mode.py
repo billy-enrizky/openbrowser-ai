@@ -203,3 +203,90 @@ async def test_apply_stealth_preserves_high_entropy_full_version():
     assert metadata["fullVersion"] == "158.0.8127.108"
     assert metadata["fullVersionList"][0]["version"] == "158.0.8127.108"
     assert metadata["platformVersion"] == "26.6.0"
+
+
+def _stealth_root(permission: dict) -> MagicMock:
+    root = MagicMock()
+    root.send.Runtime.evaluate = AsyncMock(
+        side_effect=[
+            {"result": {"value": "Mozilla/5.0 HeadlessChrome/158.0.8127.108 Safari/537.36"}},
+            {
+                "result": {
+                    "value": {
+                        "uaFullVersion": "158.0.8127.108",
+                        "fullVersionList": [
+                            {"brand": "Chromium", "version": "158.0.8127.108"},
+                            {"brand": "Not.A/Brand", "version": "24.0.0.0"},
+                            {"brand": "Google Chrome", "version": "158.0.8127.108"},
+                        ],
+                        "platformVersion": "26.6.0",
+                        "architecture": "arm",
+                        "bitness": "64",
+                    }
+                }
+            },
+            {"result": {"value": permission}},
+        ]
+    )
+    root.send.Browser.getVersion = AsyncMock(return_value={"product": "Chrome/158.0.8127.108"})
+    root.send.Browser.getWindowForTarget = AsyncMock(return_value={"windowId": 7})
+    root.send.Browser.setWindowBounds = AsyncMock()
+    root.send.Browser.setPermission = AsyncMock()
+    root.send.Emulation.setUserAgentOverride = AsyncMock()
+    root.send.Emulation.setDeviceMetricsOverride = AsyncMock()
+    return root
+
+
+@pytest.mark.asyncio
+async def test_apply_stealth_restores_denied_notification_permission():
+    session = _session(headless=True)
+    root = _stealth_root({"notification": "denied", "state": "denied"})
+
+    await session._apply_stealth(root, "session-id", "target-id")
+
+    root.send.Browser.setPermission.assert_awaited_once_with(
+        params={"permission": {"name": "notifications"}, "setting": "prompt"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_apply_stealth_preserves_granted_notification_permission():
+    session = _session(headless=True)
+    root = _stealth_root({"notification": "granted", "state": "granted"})
+
+    await session._apply_stealth(root, "session-id", "target-id")
+
+    root.send.Browser.setPermission.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_prepare_stealth_permission_sets_origin_prompt():
+    session = _session(headless=True)
+    root = MagicMock()
+    root.send.Browser.setPermission = AsyncMock()
+    session._cdp_client_root = root
+
+    await session._prepare_stealth_permission_for_url("https://example.com/path?q=1")
+
+    root.send.Browser.setPermission.assert_awaited_once_with(
+        params={
+            "permission": {"name": "notifications"},
+            "setting": "prompt",
+            "origin": "https://example.com",
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_prepare_stealth_permission_skips_non_http_and_opt_out(monkeypatch):
+    session = _session(headless=True)
+    root = MagicMock()
+    root.send.Browser.setPermission = AsyncMock()
+    session._cdp_client_root = root
+
+    await session._prepare_stealth_permission_for_url("about:blank")
+    root.send.Browser.setPermission.assert_not_awaited()
+
+    monkeypatch.setenv("OPENBROWSER_STEALTH_NOTIFICATIONS", "0")
+    await session._prepare_stealth_permission_for_url("https://example.com/")
+    root.send.Browser.setPermission.assert_not_awaited()

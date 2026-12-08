@@ -5182,8 +5182,81 @@ class BrowserSession(BaseModel):
 					},
 					session_id=session_id,
 				)
+			await self._normalize_notification_permission(root, session_id)
 		except Exception as error:
 			self.logger.debug(f'Stealth normalization skipped: {type(error).__name__}: {error}')
+
+	async def _normalize_notification_permission(self, root: CDPClientType, session_id: str) -> None:
+		"""Restore a fresh-browser notification state after headless denies it."""
+		if not self.browser_profile.headless:
+			return
+		try:
+			permission_result = await root.send.Runtime.evaluate(
+				params={
+					'expression': (
+						"(async () => {"
+						" if (!('Notification' in window)) return null;"
+						" let state = null;"
+						" try {"
+						"  if (navigator.permissions) {"
+						"   state = (await navigator.permissions.query({name: 'notifications'})).state;"
+						"  }"
+						" } catch (error) {}"
+						" return {notification: Notification.permission, state};"
+						"})()"
+					),
+					'returnByValue': True,
+					'awaitPromise': True,
+				},
+				session_id=session_id,
+			)
+			permission = permission_result.get('result', {}).get('value')
+			if (
+				isinstance(permission, dict)
+				and permission.get('notification') == 'denied'
+				and permission.get('state') in (None, 'denied')
+			):
+				await root.send.Browser.setPermission(
+					params={'permission': {'name': 'notifications'}, 'setting': 'prompt'}
+				)
+		except Exception as error:
+			self.logger.debug(
+				f'Stealth notification permission skipped: {type(error).__name__}: {error}'
+			)
+
+	async def _prepare_stealth_permission_for_url(self, url: str) -> None:
+		"""Set a page origin to a fresh-browser permission state before load."""
+		if not self._stealth_enabled() or not self.browser_profile.headless or self._cdp_client_root is None:
+			return
+		override = os.environ.get('OPENBROWSER_STEALTH_NOTIFICATIONS', '').strip().lower()
+		if override in ('0', 'false', 'no', 'off'):
+			return
+		try:
+			from urllib.parse import urlsplit
+
+			parsed = urlsplit(url)
+			if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+				return
+			origin = f'{parsed.scheme}://{parsed.netloc}'
+			await self._cdp_client_root.send.Browser.setPermission(
+				params={'permission': {'name': 'notifications'}, 'setting': 'prompt', 'origin': origin}
+			)
+		except Exception as error:
+			self.logger.debug(
+				f'Stealth notification permission preflight skipped: {type(error).__name__}: {error}'
+			)
+
+	async def _normalize_notification_permission_current_target(self) -> None:
+		"""Apply notification normalization after a real page navigation."""
+		if not self._stealth_enabled() or self._cdp_client_root is None:
+			return
+		try:
+			session = await self.get_or_create_cdp_session()
+			await self._normalize_notification_permission(self._cdp_client_root, str(session.session_id))
+		except Exception as error:
+			self.logger.debug(
+				f'Stealth notification permission target skipped: {type(error).__name__}: {error}'
+			)
 
 	async def _apply_stealth_to_current_target(self) -> None:
 		if not self._stealth_enabled() or self._cdp_client_root is None:
@@ -7098,10 +7171,12 @@ class BrowserSession(BaseModel):
 		operation = event.get_navigation_operation(self._lifecycle.generation)
 		event_bus = self.event_bus
 		deadline = self._navigation_deadline(event, operation)
+		await self._prepare_stealth_permission_for_url(url)
 		self._reserve_navigation(operation)
 		try:
 			async with asyncio.timeout_at(deadline):
 				await self._await_navigation_event(event_bus, event)
+				await self._normalize_notification_permission_current_target()
 		except (asyncio.CancelledError, TimeoutError) as error:
 			expired = asyncio.get_running_loop().time() >= deadline
 			phase = (
