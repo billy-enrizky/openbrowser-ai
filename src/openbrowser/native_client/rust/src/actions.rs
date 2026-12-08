@@ -1733,7 +1733,9 @@ impl Browser {
                         .unwrap_or("the selected element needs a dedicated helper");
                     return Err(PyException {
                         class: "TypeError",
-                        message: format!("human_click_selector() cannot use {selector:?}: {message}"),
+                        message: format!(
+                            "human_click_selector() cannot use {selector:?}: {message}"
+                        ),
                     });
                 }
                 _ => {}

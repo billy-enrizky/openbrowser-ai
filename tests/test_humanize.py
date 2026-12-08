@@ -1,6 +1,10 @@
 """Opt-in humanized pointer and typing helpers: bounds, order, and errors."""
 
+import os
 import random
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -9,10 +13,20 @@ from openbrowser.browser import humanize
 
 
 def test_namespace_exposes_human_click_selector():
-    from openbrowser.code_use.namespace import create_namespace
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, (str(root / "src"), os.environ.get("PYTHONPATH")))),
+    }
+    program = """
+from unittest.mock import MagicMock
+from openbrowser.code_use.namespace import create_namespace
 
-    namespace = create_namespace(MagicMock())
-    assert callable(namespace["human_click_selector"])
+namespace = create_namespace(MagicMock())
+assert callable(namespace["human_click_selector"])
+"""
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
 
 
 def _session():
