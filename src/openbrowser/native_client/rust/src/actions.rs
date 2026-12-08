@@ -2977,7 +2977,7 @@ const HUMAN_CLICK_MAX_SPEED_PX_S: f64 = 3000.0;
 /// Resting hand tremor measured from mouse cursor signals: mean 6.81 Hz,
 /// median 6 Hz over 19 million searchers (npj Digital Medicine 2019,
 /// https://www.nature.com/articles/s41746-019-0171-4).
-const HUMAN_CLICK_TREMOR_HZ: (f64, f64) = (5.0, 8.0);
+const HUMAN_CLICK_TREMOR_HZ: (f64, f64) = (6.0, 10.0);
 
 struct HumanClickPlan {
     points: Vec<(f64, f64)>,
@@ -2991,6 +2991,62 @@ fn human_click_unit(seed: &mut u64, minimum: f64, maximum: f64) -> f64 {
         .wrapping_add(1442695040888963407);
     let unit = ((*seed >> 11) as f64) / ((1_u64 << 53) as f64);
     minimum + (maximum - minimum) * unit
+}
+
+struct HumanClickShape {
+    start: (f64, f64),
+    target: (f64, f64),
+    steps: u64,
+    curve: f64,
+    tremor: f64,
+    tremor_hz: f64,
+    phase: f64,
+}
+
+/// Points and effective gaps; tremor phase advances with real time, and each
+/// gap is floored so no step exceeds the speed bound.
+fn human_click_points(shape: &HumanClickShape, gaps: &[f64]) -> (Vec<(f64, f64)>, Vec<f64>) {
+    let (start_x, start_y) = shape.start;
+    let dx = shape.target.0 - start_x;
+    let dy = shape.target.1 - start_y;
+    let steps = shape.steps;
+    let distance = (dx * dx + dy * dy).sqrt();
+    let (perpendicular_x, perpendicular_y) = if distance > 0.0 {
+        (-dy / distance, dx / distance)
+    } else {
+        (0.0, 0.0)
+    };
+    let mut points = Vec::with_capacity(steps as usize);
+    let mut effective = Vec::with_capacity(steps as usize);
+    let mut elapsed_ms = 0.0;
+    let mut previous = shape.start;
+    for index in 1..=steps {
+        let t = index as f64 / steps as f64;
+        let progress = 10.0 * t.powi(3) - 15.0 * t.powi(4) + 6.0 * t.powi(5);
+        let curve_offset = (std::f64::consts::PI * t).sin() * shape.curve;
+        let angle =
+            2.0 * std::f64::consts::PI * shape.tremor_hz * elapsed_ms / 1000.0 + shape.phase;
+        let fade = 1.0 - 0.5 * t;
+        let point = (
+            start_x
+                + dx * progress
+                + perpendicular_x * curve_offset
+                + angle.sin() * shape.tremor * fade,
+            start_y
+                + dy * progress
+                + perpendicular_y * curve_offset
+                + angle.cos() * shape.tremor * fade,
+        );
+        let step_distance =
+            ((point.0 - previous.0).powi(2) + (point.1 - previous.1).powi(2)).sqrt();
+        let gap =
+            gaps[(index - 1) as usize].max(step_distance / HUMAN_CLICK_MAX_SPEED_PX_S * 1000.0);
+        points.push(point);
+        effective.push(gap);
+        elapsed_ms += gap;
+        previous = point;
+    }
+    (points, effective)
 }
 
 fn human_click_plan(mut seed: u64, start: (f64, f64), x: f64, y: f64) -> HumanClickPlan {
@@ -3022,44 +3078,23 @@ fn human_click_plan(mut seed: u64, start: (f64, f64), x: f64, y: f64) -> HumanCl
         })
         .collect();
     let curve = human_click_unit(&mut seed, 2.0, 8.0) * if seed & 1 == 0 { 1.0 } else { -1.0 };
-    let tremor = human_click_unit(&mut seed, 1.0, 2.0);
+    let tremor = human_click_unit(&mut seed, 1.2, 2.4);
     let tremor_hz = human_click_unit(&mut seed, HUMAN_CLICK_TREMOR_HZ.0, HUMAN_CLICK_TREMOR_HZ.1);
-    let tremor_cycles = tremor_hz * planned_ms.iter().sum::<f64>() / 1000.0;
     let phase = human_click_unit(&mut seed, 0.0, 2.0 * std::f64::consts::PI);
-    let (perpendicular_x, perpendicular_y) = if distance > 0.0 {
-        (-dy / distance, dx / distance)
-    } else {
-        (0.0, 0.0)
+    // The speed floor lengthens some gaps after the geometry is known, so a
+    // second pass advances tremor phase by the effective times, not the plan.
+    let shape = HumanClickShape {
+        start: (start_x, start_y),
+        target: (x, y),
+        steps,
+        curve,
+        tremor,
+        tremor_hz,
+        phase,
     };
-    let mut points = Vec::with_capacity(steps as usize);
-    let mut delays_ms = Vec::with_capacity(steps as usize);
-    for index in 1..=steps {
-        let t = index as f64 / steps as f64;
-        let progress = 10.0 * t.powi(3) - 15.0 * t.powi(4) + 6.0 * t.powi(5);
-        let curve_offset = (std::f64::consts::PI * t).sin() * curve;
-        let tremor_x = (2.0 * std::f64::consts::PI * tremor_cycles * t + phase).sin()
-            * tremor
-            * (1.0 - 0.5 * t);
-        let tremor_y = (2.0 * std::f64::consts::PI * tremor_cycles * t + phase).cos()
-            * tremor
-            * (1.0 - 0.5 * t);
-        let point = (
-            start_x + dx * progress + perpendicular_x * curve_offset + tremor_x,
-            start_y + dy * progress + perpendicular_y * curve_offset + tremor_y,
-        );
-        let (previous_x, previous_y) = points.last().copied().unwrap_or((start_x, start_y));
-        let step_distance =
-            ((point.0 - previous_x).powi(2) + (point.1 - previous_y).powi(2)).sqrt();
-        let planned = planned_ms[(index - 1) as usize];
-        let speed_floor_ms = step_distance / HUMAN_CLICK_MAX_SPEED_PX_S * 1000.0;
-        // Round, then never fall below the ceiling of the speed floor.
-        let delay_ms = planned
-            .max(speed_floor_ms)
-            .round()
-            .max(speed_floor_ms.ceil());
-        delays_ms.push(delay_ms as u64);
-        points.push(point);
-    }
+    let (_, first_pass) = human_click_points(&shape, &planned_ms);
+    let (points, effective) = human_click_points(&shape, &first_pass);
+    let delays_ms: Vec<u64> = effective.iter().map(|gap| gap.ceil() as u64).collect();
     HumanClickPlan {
         points,
         delays_ms,
