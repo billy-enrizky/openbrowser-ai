@@ -8,7 +8,6 @@ dependencies = [
     # Lean browser and MCP runtime. Agent and LLM SDKs live in the agent extra.
     "pydantic>=2.12.0",
     "pydantic-settings>=2.0.0",
-    "playwright",
     "python-dotenv",
     "ddgs>=9.16.1,<10.0.0",
     "httpx>=0.28.1",
@@ -58,6 +57,7 @@ dev = [
     "ruff==0.17.6",
     "pyright==1.1.414",
     "mcp>=2.3.0,<3.0.0",
+    "playwright",
 ]
 all = [
     "google-genai>=0.2.0",
