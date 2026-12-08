@@ -245,6 +245,55 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
+  const akamaiFrame = document.querySelector(
+    'iframe[src*="/_sec/cp_challenge/"], iframe[src*="sec-if-cpt"]'
+  );
+  const akamaiScript = Boolean(document.querySelector(
+    'script[src*="sec-if-cpt"], script[src*="/_sec/"]'
+  ));
+  const akamaiWidget = document.querySelector(
+    '#sec-if-cpt-container, #sec-if-cpt, [data-akamai-challenge]'
+  );
+  const akamaiToken = tokenFor(['bm-verify', 'akamai-bm-verify', 'sec-if-cpt-response']);
+  if (akamaiWidget || akamaiFrame || akamaiScript || akamaiToken) {
+    add('akamai', 'challenge', {
+      token_present: akamaiToken,
+      frame_url: akamaiFrame ? akamaiFrame.getAttribute('src') : null,
+    });
+  }
+
+  const kasadaFrame = document.querySelector(
+    'iframe[src*="kasada"], iframe[src*="kpsdk"]'
+  );
+  const kasadaScript = Boolean(document.querySelector(
+    'script[src*="kpsdk"], script[src*="kasada"]'
+  ));
+  const kasadaWidget = document.querySelector('#kasada, .kasada, [data-kasada]');
+  const kasadaToken = tokenFor(['kpsdk-ct', 'kpsdk-cd', 'kpsdk-h', 'kasada-token']);
+  if (kasadaWidget || kasadaFrame || kasadaScript || kasadaToken) {
+    add('kasada', 'challenge', {
+      token_present: kasadaToken,
+      frame_url: kasadaFrame ? kasadaFrame.getAttribute('src') : null,
+    });
+  }
+
+  const impervaFrame = document.querySelector(
+    'iframe[src*="incapsula"], iframe[src*="imperva"], iframe[src*="/_Incapsula_Resource"]'
+  );
+  const impervaScript = Boolean(document.querySelector(
+    'script[src*="incapsula"], script[src*="imperva"], script[src*="/_Incapsula_Resource"]'
+  ));
+  const impervaWidget = document.querySelector(
+    '#incapsula-captcha, .incapsula-captcha, [data-imperva-challenge]'
+  );
+  const impervaToken = tokenFor(['incap-captcha-response', 'imperva-captcha-token']);
+  if (impervaWidget || impervaFrame || impervaScript || impervaToken) {
+    add('imperva', impervaWidget ? 'captcha' : 'challenge', {
+      token_present: impervaToken,
+      frame_url: impervaFrame ? impervaFrame.getAttribute('src') : null,
+    });
+  }
+
   if (!details.length && (has('#challenge-stage') || /verify you are human/i.test(bodyText))) {
     add('challenge', 'interstitial', {});
   }
@@ -261,9 +310,13 @@ CAPTCHA_PROBE_JS = """(() => {
   if (dataDomeWidget || dataDomeFrame || dataDomeScript || dataDomeToken) providers.add('datadome');
   if (perimeterWidget || perimeterFrame || perimeterScript || perimeterToken) providers.add('perimeterx');
   if (cloudflareChallenge) providers.add('cloudflare');
+  if (akamaiWidget || akamaiFrame || akamaiScript || akamaiToken) providers.add('akamai');
+  if (kasadaWidget || kasadaFrame || kasadaScript || kasadaToken) providers.add('kasada');
+  if (impervaWidget || impervaFrame || impervaScript || impervaToken) providers.add('imperva');
   const solved = token(['cf-turnstile-response']) || token(['g-recaptcha-response']) || token(['h-captcha-response']) ||
     friendlySolved || geetestV3Token || geetestV4Token || awsWafToken || arkoseToken ||
-    dataDomeToken || perimeterToken || token(['cf-challenge-response']);
+    dataDomeToken || perimeterToken || token(['cf-challenge-response']) ||
+    akamaiToken || kasadaToken || impervaToken;
   const present = details.length > 0 || solved;
   return {present, providers: [...providers], solved, details};
 })()"""
