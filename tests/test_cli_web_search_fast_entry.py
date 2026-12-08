@@ -111,10 +111,22 @@ def test_conflicting_output_modes_fail_before_the_provider(monkeypatch):
     assert called is False
 
 
-def test_table_output_falls_back_to_click():
+def test_table_output_uses_the_fast_entry(monkeypatch, capsys):
     import openbrowser.cli_entry as entry
 
-    assert entry._execute_web_search_fast_path(["openbrowser-ai", "web-search", "query"]) is False
+    _fake_search(monkeypatch)
+    monkeypatch.setattr(entry.runpy, "run_module", lambda *a, **k: pytest.fail("fell back to Click"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["openbrowser-ai", "web-search", "browser automation", "--max-results", "2"],
+    )
+    entry.cli()
+    out = capsys.readouterr().out
+    assert "OpenBrowser Docs" in out
+    assert "https://docs.example/" in out
+    assert "Search preview only." in out
+    assert "Python Docs" in out
 
 
 def test_unknown_option_falls_back_to_click():

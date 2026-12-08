@@ -250,3 +250,29 @@ def test_web_search_fast_path_skips_logging_and_browser_stack():
     )
     assert result.returncode == 0, result.stderr
     assert 'https://x.example/' in result.stdout
+
+
+def test_web_search_table_fast_path_skips_click_and_logging():
+    result = _run_python(
+        "import sys, types\n"
+        "logging_config = types.ModuleType('openbrowser.logging_config')\n"
+        "def fail_logging(*args, **kwargs): raise RuntimeError('logging config imported')\n"
+        "logging_config.setup_logging = fail_logging\n"
+        "sys.modules['openbrowser.logging_config'] = logging_config\n"
+        "search = types.ModuleType('openbrowser.web_search')\n"
+        "class WebSearchError(RuntimeError): pass\n"
+        "class Result:\n"
+        "    title = 'Table title'\n"
+        "    url = 'https://table.example/'\n"
+        "    snippet = 'Table snippet'\n"
+        "search.WebSearchError = WebSearchError\n"
+        "search.web_search = lambda *args, **kwargs: [Result()]\n"
+        "sys.modules['openbrowser.web_search'] = search\n"
+        "sys.argv = ['openbrowser-ai', 'web-search', 'query']\n"
+        "import openbrowser.cli_entry as entry\n"
+        "entry.cli()\n"
+        "assert 'openbrowser.cli' not in sys.modules, 'Click tree imported'\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'Table title' in result.stdout
+    assert 'https://table.example/' in result.stdout
