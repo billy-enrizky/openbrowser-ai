@@ -21,14 +21,22 @@ def test_normalize_shapes():
         "present": True,
         "solved": False,
         "providers": ["turnstile"],
+        "details": [],
     }
     assert normalize_captcha_result({"present": False, "solved": False})["state"] == "absent"
-    assert normalize_captcha_result(None) == {"state": "absent", "present": False, "solved": False, "providers": []}
+    assert normalize_captcha_result(None) == {
+        "state": "absent",
+        "present": False,
+        "solved": False,
+        "providers": [],
+        "details": [],
+    }
     assert normalize_captcha_result({"present": "yes", "solved": 1, "providers": "bad"}) == {
         "state": "solved",
         "present": True,
         "solved": True,
         "providers": [],
+        "details": [],
     }
 
 
@@ -92,3 +100,36 @@ def test_wait_negative_timeout_checks_once():
     result = asyncio.run(wait_for_captcha_state(detect, timeout=-5, poll=0.1))
     assert result["state"] == "needs_human"
     assert calls["n"] == 1
+
+
+def test_wait_for_present_catches_a_late_widget():
+    calls = {"n": 0}
+
+    async def detect():
+        calls["n"] += 1
+        present = calls["n"] >= 3
+        return {
+            "state": "needs_human" if present else "absent",
+            "present": present,
+            "solved": False,
+            "providers": ["turnstile"] if present else [],
+            "details": [],
+        }
+
+    result = asyncio.run(wait_for_captcha_state(detect, timeout=2, poll=0.1, wait_for_present=True))
+    assert result["state"] == "needs_human"
+    assert calls["n"] == 3
+
+
+def test_wait_for_present_times_out_absent():
+    calls = {"n": 0}
+
+    async def detect():
+        calls["n"] += 1
+        return {"state": "absent", "present": False, "solved": False, "providers": [], "details": []}
+
+    started = time.monotonic()
+    result = asyncio.run(wait_for_captcha_state(detect, timeout=0.3, poll=0.1, wait_for_present=True))
+    assert result["state"] == "absent"
+    assert calls["n"] >= 2
+    assert 0.25 <= time.monotonic() - started < 1.5

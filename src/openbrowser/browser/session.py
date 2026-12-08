@@ -5080,14 +5080,7 @@ class BrowserSession(BaseModel):
 		}
 
 	def _stealth_enabled(self) -> bool:
-		override = os.environ.get('OPENBROWSER_STEALTH', '').strip().lower()
-		if override in ('1', 'true', 'yes', 'on'):
-			return True
-		if override in ('0', 'false', 'no', 'off'):
-			return False
-		if self.browser_profile.stealth_mode is not None:
-			return bool(self.browser_profile.stealth_mode)
-		return bool(self.browser_profile.headless)
+		return self.browser_profile.stealth_enabled()
 
 	def _stealth_viewport(self) -> tuple[int, int]:
 		if self.browser_profile.viewport:

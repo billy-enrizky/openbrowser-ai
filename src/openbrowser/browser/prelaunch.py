@@ -36,6 +36,8 @@ from openbrowser.browser.chrome_args import (
     headless_disabled_feature_args,
     headless_gpu_args,
     merge_and_dedupe_chrome_args,
+    stealth_enabled,
+    with_stealth_user_agent,
 )
 from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError, ProfileLease
 
@@ -333,6 +335,7 @@ def _prepare_prelaunch_handle(
     if not any(arg.startswith("--openbrowser-instance-id=") for arg in extra_args):
         extra_args.append(ownership_marker)
 
+    stealth = stealth_enabled(profile_dict.get("stealth_mode"), headless, env)
     # In headless mode BrowserProfile.detect_display_configuration clears
     # window_size (and sets viewport via CDP instead), so no --window-size flag
     # is passed on the Chrome command line.
@@ -343,9 +346,11 @@ def _prepare_prelaunch_handle(
         f"--profile-directory={profile_directory}",
         *CHROME_HEADLESS_ARGS,
         *headless_disabled_feature_args(env),
-        *headless_gpu_args(env),
+        *headless_gpu_args(env, stealth=stealth),
         *(CHROME_MACOS_ARGS if sys.platform == "darwin" else []),
     ]
+    if stealth:
+        pre_conversion_args = with_stealth_user_agent(pre_conversion_args, executable_path)
     base_launch_args = merge_and_dedupe_chrome_args(pre_conversion_args)
 
     # Acquire the profile lease synchronously without reclaiming stale browsers;

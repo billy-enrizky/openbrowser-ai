@@ -227,10 +227,140 @@ def headless_disabled_feature_args(env: Mapping[str, str] | None = None) -> list
     return [f"--disable-features={','.join(CHROME_HEADLESS_DISABLED_FEATURES)}"]
 
 
-def headless_gpu_args(env: Mapping[str, str] | None = None) -> list[str]:
-    """Return headless GPU flags, honoring OPENBROWSER_HEADLESS_GPU=1."""
+def headless_gpu_args(env: Mapping[str, str] | None = None, *, stealth: bool = False) -> list[str]:
+    """Return headless GPU flags, honoring OPENBROWSER_HEADLESS_GPU.
+
+    Stealth mode keeps the GPU enabled on macOS, where Metal gives a real WebGL
+    fingerprint at roughly +15 to 30 MiB RSS and no startup cost. Linux stays
+    disabled unless the operator opts in, because containers often have no GPU.
+    """
+    import sys
+
     values = os.environ if env is None else env
     override = str(values.get("OPENBROWSER_HEADLESS_GPU", "")).strip().lower()
     if override in ("1", "true", "yes", "on"):
         return []
+    if override in ("0", "false", "no", "off"):
+        return ["--disable-gpu"]
+    if stealth and sys.platform == "darwin":
+        return []
     return ["--disable-gpu"]
+
+
+_VERSION_CACHE: dict[tuple[str, int], str | None] = {}
+
+
+def chrome_version_from_executable(executable_path: str) -> str | None:
+    """Return the Chrome/Chromium version without paying a subprocess cost on macOS.
+
+    macOS app bundles expose the version in Info.plist. Other installs are asked
+    for ``--version`` once per executable inode and cached. A missing or
+    unreadable executable returns None so the caller keeps the existing path.
+    """
+    import re
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    path = Path(executable_path)
+    try:
+        stat = path.stat()
+        cache_key = (str(path.resolve()), stat.st_mtime_ns)
+    except OSError:
+        cache_key = (str(path), 0)
+    if cache_key in _VERSION_CACHE:
+        return _VERSION_CACHE[cache_key]
+
+    version: str | None = None
+    if sys.platform == "darwin":
+        for parent in path.parents:
+            if parent.suffix != ".app":
+                continue
+            info = parent / "Contents" / "Info.plist"
+            if not info.is_file():
+                break
+            try:
+                import plistlib
+
+                with info.open("rb") as handle:
+                    data = plistlib.load(handle)
+                value = data.get("CFBundleShortVersionString")
+                if isinstance(value, str) and value.strip():
+                    version = value.strip()
+            except Exception:
+                pass
+            break
+
+    if version is None:
+        try:
+            proc = subprocess.run(
+                [str(path), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=2.5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            proc = None
+        if proc is not None:
+            match = re.search(
+                r"(?:Chrome|Chromium|HeadlessChrome)[ /](\d+(?:\.\d+){1,3})",
+                f"{proc.stdout}\n{proc.stderr}",
+            )
+            if match:
+                version = match.group(1)
+
+    _VERSION_CACHE[cache_key] = version
+    return version
+
+
+def stealth_user_agent(executable_path: str | None) -> str | None:
+    """Build a launch-level UA that covers SharedWorker and ServiceWorker scopes.
+
+    Per-target CDP overrides normalize the page and dedicated workers but not
+    SharedWorker or ServiceWorker globals. A launch-level --user-agent applies
+    to every renderer and worker type, so the same normalized string is used
+    everywhere. Returns None when the version cannot be read.
+    """
+    if not executable_path:
+        return None
+    version = chrome_version_from_executable(executable_path)
+    if not version:
+        return None
+    import platform
+    import sys
+
+    if sys.platform == "darwin":
+        platform_token = "Macintosh; Intel Mac OS X 10_15_7"
+    elif sys.platform.startswith("win"):
+        platform_token = "Windows NT 10.0; Win64; x64"
+    else:
+        machine = platform.machine().lower()
+        arch = "aarch64" if machine in ("arm64", "aarch64") else "x86_64"
+        platform_token = f"X11; Linux {arch}"
+    major = version.split(".", 1)[0]
+    ua_version = f"{major}.0.0.0" if major.isdigit() else version
+    return f"Mozilla/5.0 ({platform_token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{ua_version} Safari/537.36"
+
+
+def with_stealth_user_agent(args: list[str], executable_path: str | None) -> list[str]:
+    """Append one launch-level UA when stealth is enabled and none is set."""
+    if any(arg.startswith("--user-agent=") for arg in args):
+        return args
+    user_agent = stealth_user_agent(executable_path)
+    if not user_agent:
+        return args
+    return [*args, f"--user-agent={user_agent}"]
+
+
+def stealth_enabled(profile_stealth_mode: bool | None, headless: bool, env: Mapping[str, str] | None = None) -> bool:
+    """Resolve the stealth switch consistently for profile, prelaunch, and watchdog."""
+    values = os.environ if env is None else env
+    override = str(values.get("OPENBROWSER_STEALTH", "")).strip().lower()
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if override in ("0", "false", "no", "off"):
+        return False
+    if profile_stealth_mode is not None:
+        return bool(profile_stealth_mode)
+    return bool(headless)

@@ -53,7 +53,7 @@ def test_profile_exposes_the_resolved_policy_and_launch_args():
     no_render = _profile(render_mode="no-render")
     assert no_render.blocked_resource_types() == NO_RENDER_BLOCKED_RESOURCE_TYPES
 
-    no_images = _profile(block_images=True)
+    no_images = _profile(block_images=True, stealth_mode=False)
     assert no_images.blocked_resource_types() == ("Image",)
     assert "--blink-settings=imagesEnabled=false" in no_images.get_args()
     assert "--disable-gpu" in no_images.get_args()
