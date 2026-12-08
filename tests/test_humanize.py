@@ -1,5 +1,6 @@
 """Opt-in humanized pointer and typing helpers: bounds, order, and errors."""
 
+import math
 import os
 import random
 import subprocess
@@ -88,17 +89,19 @@ async def test_humanized_click_path_order_and_bounds():
 
     await humanize.humanized_click_at(session, 200, 150, rng=random.Random(2), sleep=sleep)
 
-    kinds = [call.kwargs["params"]["type"] for call in session.cdp_client.send.Input.dispatchMouseEvent.await_args_list]
-    moves = [kind for kind in kinds if kind == "mouseMoved"]
-    assert humanize.MOUSE_STEPS[0] <= len(moves) <= humanize.MOUSE_STEPS[1]
+    params = [call.kwargs["params"] for call in session.cdp_client.send.Input.dispatchMouseEvent.await_args_list]
+    kinds = [param["type"] for param in params]
+    points = [param for param in params if param["type"] == "mouseMoved"]
+    assert humanize.MOUSE_STEPS[0] <= len(points) <= humanize.MOUSE_STEPS[1]
     assert kinds[-2:] == ["mousePressed", "mouseReleased"]
-    move_delays = delays[: len(moves)]
-    tails = [value for value in move_delays if humanize.MOVE_TAIL[0] <= value <= humanize.MOVE_TAIL[1]]
-    regular = [value for value in move_delays if humanize.MOVE_DELAY[0] <= value <= humanize.MOVE_DELAY[1]]
-    assert len(regular) + len(tails) == len(move_delays)
-    assert len(tails) == len(move_delays) // humanize.MOVE_TAIL_EVERY
-    if len(move_delays) >= humanize.MOVE_TAIL_EVERY:
-        assert tails
+    move_delays = delays[: len(points)]
+    previous = (10.0, 10.0)
+    for point, delay in zip(points, move_delays, strict=True):
+        distance = math.hypot(point["x"] - previous[0], point["y"] - previous[1])
+        floor = distance / humanize.MAX_POINTER_SPEED_PX_S
+        assert delay >= floor
+        assert delay <= max(humanize.MOVE_TAIL[1], floor)
+        previous = (point["x"], point["y"])
     assert humanize.HOLD_DELAY[0] <= delays[-1] <= humanize.HOLD_DELAY[1]
 
 

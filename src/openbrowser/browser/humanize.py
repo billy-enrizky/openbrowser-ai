@@ -28,10 +28,15 @@ MOUSE_STEPS = (6, 16)
 MOVE_DELAY = (0.008, 0.045)
 MOVE_TAIL = (0.090, 0.500)
 MOVE_TAIL_EVERY = 6
+MAX_POINTER_SPEED_PX_S = 3000.0
 HOLD_DELAY = (0.05, 0.20)
 CLICK_TRAVEL_MS = (150.0, 600.0)
 CLICK_CURVE_PX = (2.0, 8.0)
-CLICK_TREMOR_PX = (0.4, 1.2)
+CLICK_TREMOR_PX = (1.2, 2.4)
+# Resting hand tremor measured from mouse cursor signals: mean 6.81 Hz,
+# median 6 Hz over 19 million searchers (npj Digital Medicine 2019,
+# https://www.nature.com/articles/s41746-019-0171-4).
+TREMOR_HZ = (6.0, 10.0)
 KEY_HOLD = (0.070, 0.140)
 CHAR_DELAY = (0.035, 0.80)
 TYPE_GAP_MS = (35.0, 300.0)
@@ -278,27 +283,47 @@ async def humanized_click_at(
     steps = max(MOUSE_STEPS[0], min(MOUSE_STEPS[1], round(travel_ms / (sample_ms * 1000.0))))
     curve = rng.uniform(*CLICK_CURVE_PX) * rng.choice((-1.0, 1.0))
     tremor = rng.uniform(*CLICK_TREMOR_PX)
+    tremor_hz = rng.uniform(*TREMOR_HZ)
     phase = rng.uniform(0.0, 2.0 * math.pi)
     if distance:
         perp_x, perp_y = -dy / distance, dx / distance
     else:
         perp_x = perp_y = 0.0
     delays = _plan_move_delays(rng, steps)
-    for index, delay in enumerate(delays, start=1):
-        t = index / steps
-        progress = 10.0 * t**3 - 15.0 * t**4 + 6.0 * t**5
-        base_x = start_x + dx * progress
-        base_y = start_y + dy * progress
-        curve_offset = math.sin(math.pi * t) * curve
-        tremor_x = math.sin(2.0 * math.pi * 10.0 * t + phase) * tremor * (1.0 - 0.5 * t)
-        tremor_y = math.cos(2.0 * math.pi * 10.0 * t + phase) * tremor * (1.0 - 0.5 * t)
-        await _dispatch_mouse(
-            session,
-            "mouseMoved",
-            base_x + perp_x * curve_offset + tremor_x,
-            base_y + perp_y * curve_offset + tremor_y,
-        )
-        await sleep(delay)
+
+    def build(gaps: list[float]) -> tuple[list[tuple[float, float]], list[float]]:
+        """Points and effective gaps, with tremor phase advanced by real time."""
+        points: list[tuple[float, float]] = []
+        effective: list[float] = []
+        elapsed = 0.0
+        previous = (start_x, start_y)
+        for index, planned in enumerate(gaps, start=1):
+            t = index / steps
+            progress = 10.0 * t**3 - 15.0 * t**4 + 6.0 * t**5
+            curve_offset = math.sin(math.pi * t) * curve
+            angle = 2.0 * math.pi * tremor_hz * elapsed + phase
+            fade = 1.0 - 0.5 * t
+            point = (
+                start_x + dx * progress + perp_x * curve_offset + math.sin(angle) * tremor * fade,
+                start_y + dy * progress + perp_y * curve_offset + math.cos(angle) * tremor * fade,
+            )
+            step_distance = math.hypot(point[0] - previous[0], point[1] - previous[1])
+            # The gap precedes this sample, so the speed bound applies to the
+            # step it introduces.
+            gap = max(planned, step_distance / MAX_POINTER_SPEED_PX_S)
+            points.append(point)
+            effective.append(gap)
+            elapsed += gap
+            previous = point
+        return points, effective
+
+    # The speed floor lengthens some gaps after the geometry is known, so a
+    # second pass advances tremor phase by the effective times, not the plan.
+    points, effective = build(delays)
+    points, effective = build(effective)
+    for point, gap in zip(points, effective, strict=True):
+        await sleep(gap)
+        await _dispatch_mouse(session, "mouseMoved", point[0], point[1])
     await _dispatch_mouse(session, "mousePressed", x, y)
     await sleep(rng.uniform(*HOLD_DELAY))
     await _dispatch_mouse(session, "mouseReleased", x, y)
