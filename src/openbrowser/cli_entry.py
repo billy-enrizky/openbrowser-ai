@@ -428,7 +428,7 @@ def _emit_text(text: str, *, err: bool = False) -> None:
 
 
 def _parse_web_search_args(args: list[str]) -> dict | None:
-    """Parse the JSON and URL-list web-search forms, or return None for Click."""
+    """Parse the documented web-search forms, or return None for Click."""
     values: dict[str, object] = {}
     query: str | None = None
     positional_only = False
@@ -467,9 +467,6 @@ def _parse_web_search_args(args: list[str]) -> dict | None:
         return None
     as_json = bool(values.get("--json"))
     urls_only = bool(values.get("--urls-only"))
-    if not as_json and not urls_only:
-        # The compact table is owned by the Click command.
-        return None
     if as_json and urls_only:
         raise ValueError("--json and --urls-only cannot be used together.")
     max_results = 5
@@ -511,7 +508,7 @@ def _parse_web_search_args(args: list[str]) -> dict | None:
 
 
 def _execute_web_search_fast_path(argv: list[str]) -> bool:
-    """Run JSON or URL-list web search without importing the Click tree."""
+    """Run web search without importing the Click tree."""
     if len(argv) < 2 or argv[1] not in {"web-search", "search"}:
         return False
     try:
@@ -558,8 +555,15 @@ def _execute_web_search_fast_path(argv: list[str]) -> bool:
 
     if parsed["as_json"]:
         rendered = json.dumps([result.as_dict() for result in results], indent=2, ensure_ascii=False)
-    else:
+    elif parsed["urls_only"]:
         rendered = "\n".join(result.url for result in results)
+    else:
+        if results:
+            from openbrowser.web_search_render import render_web_search_table
+
+            rendered = render_web_search_table(results)
+        else:
+            rendered = "No OpenBrowser web search results."
     output = parsed["output"]
     if output:
         path = Path(output)
