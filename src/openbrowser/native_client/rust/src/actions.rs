@@ -1788,6 +1788,9 @@ impl Browser {
             ^ (y as u64);
         let plan = human_click_plan(seed, self.pointer_position(), x, y);
         for (point, delay) in plan.points.iter().zip(plan.delays_ms.iter()) {
+            // The delay is the gap that precedes this sample, so the planned
+            // speed bound applies to the step it introduces.
+            tokio::time::sleep(Duration::from_millis(*delay)).await;
             self.cdp
                 .send(
                     "Input.dispatchMouseEvent",
@@ -1796,7 +1799,6 @@ impl Browser {
                 )
                 .await
                 .map_err(runtime_error)?;
-            tokio::time::sleep(Duration::from_millis(*delay)).await;
         }
         let recheck_params = json!({"selector": selector, "visibleOnly": true, "arm": false});
         let recheck_script = format!("{HUMAN_CLICK_SCRIPT}({recheck_params})");
@@ -2969,6 +2971,13 @@ const HUMAN_CLICK_STEPS: (u64, u64) = (6, 16);
 /// the detector threshold; see `humanize.py` for the measurement.
 const HUMAN_CLICK_TAIL_MS: (f64, f64) = (90.0, 500.0);
 const HUMAN_CLICK_TAIL_EVERY: u64 = 6;
+/// Upper bound on the delivered pointer speed. The Python helper applies the
+/// same bound to the planned step distance.
+const HUMAN_CLICK_MAX_SPEED_PX_S: f64 = 3000.0;
+/// Resting hand tremor measured from mouse cursor signals: mean 6.81 Hz,
+/// median 6 Hz over 19 million searchers (npj Digital Medicine 2019,
+/// https://www.nature.com/articles/s41746-019-0171-4).
+const HUMAN_CLICK_TREMOR_HZ: (f64, f64) = (5.0, 8.0);
 
 struct HumanClickPlan {
     points: Vec<(f64, f64)>,
@@ -3002,8 +3011,20 @@ fn human_click_plan(mut seed: u64, start: (f64, f64), x: f64, y: f64) -> HumanCl
         order.swap(index, pick.min(index));
     }
     let tails: HashSet<u64> = order.into_iter().take(tail_count as usize).collect();
+    let planned_ms: Vec<f64> = (1..=steps)
+        .map(|index| {
+            let (low, high) = if tails.contains(&index) {
+                HUMAN_CLICK_TAIL_MS
+            } else {
+                HUMAN_CLICK_DELAY_MS
+            };
+            human_click_unit(&mut seed, low, high)
+        })
+        .collect();
     let curve = human_click_unit(&mut seed, 2.0, 8.0) * if seed & 1 == 0 { 1.0 } else { -1.0 };
-    let tremor = human_click_unit(&mut seed, 0.4, 1.2);
+    let tremor = human_click_unit(&mut seed, 1.0, 2.0);
+    let tremor_hz = human_click_unit(&mut seed, HUMAN_CLICK_TREMOR_HZ.0, HUMAN_CLICK_TREMOR_HZ.1);
+    let tremor_cycles = tremor_hz * planned_ms.iter().sum::<f64>() / 1000.0;
     let phase = human_click_unit(&mut seed, 0.0, 2.0 * std::f64::consts::PI);
     let (perpendicular_x, perpendicular_y) = if distance > 0.0 {
         (-dy / distance, dx / distance)
@@ -3016,20 +3037,28 @@ fn human_click_plan(mut seed: u64, start: (f64, f64), x: f64, y: f64) -> HumanCl
         let t = index as f64 / steps as f64;
         let progress = 10.0 * t.powi(3) - 15.0 * t.powi(4) + 6.0 * t.powi(5);
         let curve_offset = (std::f64::consts::PI * t).sin() * curve;
-        let tremor_x =
-            (2.0 * std::f64::consts::PI * 10.0 * t + phase).sin() * tremor * (1.0 - 0.5 * t);
-        let tremor_y =
-            (2.0 * std::f64::consts::PI * 10.0 * t + phase).cos() * tremor * (1.0 - 0.5 * t);
-        points.push((
+        let tremor_x = (2.0 * std::f64::consts::PI * tremor_cycles * t + phase).sin()
+            * tremor
+            * (1.0 - 0.5 * t);
+        let tremor_y = (2.0 * std::f64::consts::PI * tremor_cycles * t + phase).cos()
+            * tremor
+            * (1.0 - 0.5 * t);
+        let point = (
             start_x + dx * progress + perpendicular_x * curve_offset + tremor_x,
             start_y + dy * progress + perpendicular_y * curve_offset + tremor_y,
-        ));
-        let (low, high) = if tails.contains(&index) {
-            HUMAN_CLICK_TAIL_MS
-        } else {
-            HUMAN_CLICK_DELAY_MS
-        };
-        delays_ms.push(human_click_unit(&mut seed, low, high).round() as u64);
+        );
+        let (previous_x, previous_y) = points.last().copied().unwrap_or((start_x, start_y));
+        let step_distance =
+            ((point.0 - previous_x).powi(2) + (point.1 - previous_y).powi(2)).sqrt();
+        let planned = planned_ms[(index - 1) as usize];
+        let speed_floor_ms = step_distance / HUMAN_CLICK_MAX_SPEED_PX_S * 1000.0;
+        // Round, then never fall below the ceiling of the speed floor.
+        let delay_ms = planned
+            .max(speed_floor_ms)
+            .round()
+            .max(speed_floor_ms.ceil());
+        delays_ms.push(delay_ms as u64);
+        points.push(point);
     }
     HumanClickPlan {
         points,
@@ -3830,6 +3859,26 @@ mod tests {
         let first = plan.points.first().copied().unwrap();
         assert!((first.0 - 400.0).abs() < 30.0, "first x {}", first.0);
         assert!((first.1 - 300.0).abs() < 30.0, "first y {}", first.1);
+    }
+
+    #[test]
+    fn human_click_plan_stays_under_the_speed_bound() {
+        for seed in 0..200_u64 {
+            for (x, y) in [(1200.0, 700.0), (50.0, 50.0), (900.0, 120.0)] {
+                let plan = human_click_plan(seed, (10.0, 10.0), x, y);
+                let mut previous = (10.0_f64, 10.0_f64);
+                for (point, delay) in plan.points.iter().zip(plan.delays_ms.iter()) {
+                    let distance =
+                        ((point.0 - previous.0).powi(2) + (point.1 - previous.1).powi(2)).sqrt();
+                    let speed = distance / (*delay as f64 / 1000.0);
+                    assert!(
+                        speed <= HUMAN_CLICK_MAX_SPEED_PX_S + 1.0,
+                        "seed {seed} target {x},{y}: {speed} px/s dist {distance} delay {delay}"
+                    );
+                    previous = *point;
+                }
+            }
+        }
     }
 
     #[test]
