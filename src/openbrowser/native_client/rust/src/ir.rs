@@ -829,7 +829,7 @@ fn validate_helper_call(
         "navigate" => &["url"],
         "click_selector" => &["timeout", "visible_only"],
         "human_click_selector" => &["timeout"],
-        "human_type" => &[],
+        "human_type" => &["typo_rate"],
         "fill_selector" => &["timeout"],
         "wait_for_selector" => &["timeout"],
         "evaluate" => &[],
