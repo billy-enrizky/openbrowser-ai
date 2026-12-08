@@ -140,6 +140,14 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
                 .helper_click(&selector, timeout_ms, visible_only, timeout_ms)
                 .await
         }
+        "human_click_selector" => {
+            let selector = str_arg(&request.args, 0)?;
+            let timeout_ms = float_kwarg(&request.kwargs, "timeout")
+                .or_else(|| int_kwarg(&request.kwargs, "timeout").map(|value| value as f64))
+                .map(|seconds| (seconds.max(0.0) * 1000.0) as u64)
+                .unwrap_or(5_000);
+            browser.helper_human_click(&selector, timeout_ms).await
+        }
         "fill_selector" => {
             let selector = str_arg(&request.args, 0)?;
             let text = str_arg(&request.args, 1)?;

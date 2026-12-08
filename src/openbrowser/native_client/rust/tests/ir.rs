@@ -120,6 +120,20 @@ await _time_step('navigate', navigate('http://127.0.0.1/tabs'))"#,
 }
 
 #[test]
+fn recognizes_human_click_selector() {
+    let source = r#"
+import asyncio
+import json as _json
+
+await navigate('http://127.0.0.1/tabs')
+await human_click_selector('#target', timeout=2)
+print(_json.dumps({}))
+"#;
+    let program = recognize_program(source).expect("human click selector program");
+    assert!(program.ir.to_string().contains("human_click_selector"));
+}
+
+#[test]
 fn rejects_unknown_helper_keywords() {
     let source = r#"
 import asyncio
