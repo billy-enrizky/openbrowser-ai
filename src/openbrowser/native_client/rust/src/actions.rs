@@ -1869,6 +1869,85 @@ impl Browser {
         ))))
     }
 
+    pub async fn helper_human_type(&mut self, text: &str) -> Result<PyValue, PyException> {
+        let character_count = text.chars().count();
+        if character_count == 0 {
+            return Err(PyException {
+                class: "ValueError",
+                message: "human_type() text must be a non-empty string".to_string(),
+            });
+        }
+        if character_count > 300 {
+            return Err(PyException {
+                class: "ValueError",
+                message:
+                    "human_type() accepts at most 300 characters; use fill_selector() for bulk text"
+                        .to_string(),
+            });
+        }
+        let target_id = self.target_id.clone();
+        self.focus_target(&target_id).await?;
+        let focused = self
+            .cdp
+            .evaluate(
+                &self.session,
+                "(() => { const el = document.activeElement; return Boolean(el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el.isContentEditable)); })()",
+            )
+            .await
+            .map_err(|error| PyException {
+                class: "EvaluateError",
+                message: error,
+            })?;
+        if focused.as_bool() != Some(true) {
+            return Err(PyException {
+                class: "LookupError",
+                message: "human_type() needs a focused input, textarea, or contenteditable element; click the field first".to_string(),
+            });
+        }
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ (character_count as u64);
+        let plan = human_type_plan(seed, text);
+        for step in plan {
+            let code = human_type_code(step.character);
+            let modifiers = if human_type_shift(step.character) {
+                8
+            } else {
+                0
+            };
+            let key = step.character.to_string();
+            let mut down = json!({
+                "type": "keyDown",
+                "text": key,
+                "key": key,
+                "code": code,
+                "modifiers": modifiers
+            });
+            if step.character.is_ascii_uppercase() {
+                down["unmodifiedText"] = json!(step.character.to_ascii_lowercase().to_string());
+            }
+            self.cdp
+                .send("Input.dispatchKeyEvent", down, Some(&self.session))
+                .await
+                .map_err(runtime_error)?;
+            tokio::time::sleep(Duration::from_millis(step.hold_ms)).await;
+            self.cdp
+                .send(
+                    "Input.dispatchKeyEvent",
+                    json!({"type": "keyUp", "key": key, "code": code, "modifiers": modifiers}),
+                    Some(&self.session),
+                )
+                .await
+                .map_err(runtime_error)?;
+            tokio::time::sleep(Duration::from_millis(step.gap_ms)).await;
+        }
+        Ok(PyValue::Str(Rc::from(format!(
+            "Typed {character_count} characters with humanized timing"
+        ))))
+    }
+
     pub async fn helper_click(
         &self,
         selector: &str,
@@ -2758,6 +2837,71 @@ fn human_click_plan(mut seed: u64, x: f64, y: f64) -> HumanClickPlan {
     }
 }
 
+struct HumanTypeStep {
+    character: char,
+    hold_ms: u64,
+    gap_ms: u64,
+}
+
+fn human_type_code(character: char) -> String {
+    if character.is_ascii_alphabetic() {
+        return format!("Key{}", character.to_ascii_uppercase());
+    }
+    if character.is_ascii_digit() {
+        return format!("Digit{character}");
+    }
+    match character {
+        ' ' => "Space",
+        '.' => "Period",
+        ',' => "Comma",
+        '-' | '_' => "Minus",
+        '/' | '?' => "Slash",
+        ';' | ':' => "Semicolon",
+        '=' | '+' => "Equal",
+        '\'' | '"' => "Quote",
+        '[' => "BracketLeft",
+        ']' => "BracketRight",
+        '\\' => "Backslash",
+        '@' => "Digit2",
+        '!' => "Digit1",
+        _ => "",
+    }
+    .to_string()
+}
+
+fn human_type_shift(character: char) -> bool {
+    character.is_ascii_uppercase() || "!@#$%^&*()_+{}|:\"<>?~".contains(character)
+}
+
+fn human_type_gap(seed: &mut u64) -> u64 {
+    let mu = (85.0_f64).ln() - 0.5 * 0.45_f64.powi(2);
+    let first = human_click_unit(seed, 1e-6, 1.0);
+    let second = human_click_unit(seed, 0.0, 1.0);
+    let normal = (-2.0 * first.ln()).sqrt() * (2.0 * std::f64::consts::PI * second).cos();
+    ((mu + 0.45 * normal).exp()).clamp(45.0, 260.0).round() as u64
+}
+
+fn human_type_plan(mut seed: u64, text: &str) -> Vec<HumanTypeStep> {
+    let hesitation_every = 12 + (seed % 9) as usize;
+    let mut steps = Vec::new();
+    for (index, character) in text.chars().enumerate() {
+        let hold_ms = 4 + seed % 9;
+        let mut gap_ms = human_type_gap(&mut seed);
+        if " .,;:!?".contains(character) {
+            gap_ms += human_click_unit(&mut seed, 40.0, 120.0).round() as u64;
+        }
+        if index > 0 && index % hesitation_every == 0 {
+            gap_ms += human_click_unit(&mut seed, 120.0, 350.0).round() as u64;
+        }
+        steps.push(HumanTypeStep {
+            character,
+            hold_ms,
+            gap_ms,
+        });
+    }
+    steps
+}
+
 const HUMAN_CLICK_SCRIPT: &str = r#"(function(params){
 let candidates;
 try { candidates = Array.from(document.querySelectorAll(params.selector)); } catch (error) { return {status:'invalid', message: error.message}; }
@@ -3337,6 +3481,20 @@ mod tests {
             assert!(first.1 >= -12.0 && first.1 <= 22.0);
             assert!((last.0 - 300.0).abs() <= 2.0);
             assert!((last.1 - 200.0).abs() <= 2.0);
+        }
+    }
+
+    #[test]
+    fn human_type_plan_preserves_text_and_bounds() {
+        let text = "Hello world.";
+        for seed in 0..1000_u64 {
+            let plan = human_type_plan(seed, text);
+            assert_eq!(plan.len(), text.chars().count());
+            let typed: String = plan.iter().map(|step| step.character).collect();
+            assert_eq!(typed, text);
+            assert!(plan.iter().all(|step| (4..=12).contains(&step.hold_ms)));
+            assert!(plan.iter().all(|step| (45..=730).contains(&step.gap_ms)));
+            assert!(plan.iter().any(|step| step.gap_ms > 45));
         }
     }
 

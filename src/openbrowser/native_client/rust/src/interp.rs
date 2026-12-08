@@ -456,6 +456,7 @@ impl Interp {
             "navigate",
             "click_selector",
             "human_click_selector",
+            "human_type",
             "fill_selector",
             "wait_for_selector",
             "evaluate",
@@ -1186,6 +1187,7 @@ impl Interp {
             "navigate",
             "click_selector",
             "human_click_selector",
+            "human_type",
             "fill_selector",
             "wait_for_selector",
             "evaluate",
@@ -1346,6 +1348,7 @@ impl Interp {
             "navigate"
             | "click_selector"
             | "human_click_selector"
+            | "human_type"
             | "fill_selector"
             | "wait_for_selector"
             | "evaluate"
