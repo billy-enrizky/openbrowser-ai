@@ -1,8 +1,10 @@
 """CAPTCHA detection state mapping and namespace exposure."""
 
+import asyncio
+import time
 from unittest.mock import MagicMock
 
-from openbrowser.browser.captcha import captcha_state, normalize_captcha_result
+from openbrowser.browser.captcha import captcha_state, normalize_captcha_result, wait_for_captcha_state
 from openbrowser.code_use.namespace import create_namespace
 
 
@@ -33,3 +35,60 @@ def test_normalize_shapes():
 def test_namespace_exposes_detect_captcha():
     namespace = create_namespace(MagicMock())
     assert callable(namespace["detect_captcha"])
+
+
+def test_wait_returns_absent_immediately():
+    calls = {"n": 0}
+
+    async def detect():
+        calls["n"] += 1
+        return {"state": "absent", "present": False, "solved": False, "providers": []}
+
+    result = asyncio.run(wait_for_captcha_state(detect, timeout=5, poll=0.1))
+    assert result["state"] == "absent"
+    assert calls["n"] == 1
+
+
+def test_wait_returns_when_solved():
+    calls = {"n": 0}
+
+    async def detect():
+        calls["n"] += 1
+        solved = calls["n"] >= 3
+        return {
+            "state": "solved" if solved else "needs_human",
+            "present": True,
+            "solved": solved,
+            "providers": ["turnstile"],
+        }
+
+    result = asyncio.run(wait_for_captcha_state(detect, timeout=2, poll=0.1))
+    assert result["state"] == "solved"
+    assert calls["n"] == 3
+
+
+def test_wait_times_out_as_needs_human():
+    calls = {"n": 0}
+
+    async def detect():
+        calls["n"] += 1
+        return {"state": "needs_human", "present": True, "solved": False, "providers": ["recaptcha"]}
+
+    started = time.monotonic()
+    result = asyncio.run(wait_for_captcha_state(detect, timeout=0.3, poll=0.1))
+    elapsed = time.monotonic() - started
+    assert result["state"] == "needs_human"
+    assert 0.25 <= elapsed < 1.5
+    assert calls["n"] >= 2
+
+
+def test_wait_negative_timeout_checks_once():
+    calls = {"n": 0}
+
+    async def detect():
+        calls["n"] += 1
+        return {"state": "needs_human", "present": True, "solved": False, "providers": []}
+
+    result = asyncio.run(wait_for_captcha_state(detect, timeout=-5, poll=0.1))
+    assert result["state"] == "needs_human"
+    assert calls["n"] == 1
