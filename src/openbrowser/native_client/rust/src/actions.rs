@@ -606,6 +606,30 @@ impl Cdp {
     }
 }
 
+#[derive(Debug, Default)]
+struct StealthState {
+    applied: bool,
+    error: Option<String>,
+    targets: HashSet<String>,
+}
+
+impl StealthState {
+    fn record(&mut self, target_id: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.targets.insert(target_id.to_string());
+            }
+            Err(error) => {
+                self.error = Some(format!("target {target_id}: {error}"));
+            }
+        }
+    }
+
+    fn receipt_applied(&self) -> bool {
+        self.applied && self.error.is_none()
+    }
+}
+
 pub struct Browser {
     spec: LaunchSpec,
     cdp: Cdp,
@@ -623,8 +647,7 @@ pub struct Browser {
     start_time: Option<f64>,
     executable_sha256: String,
     sessions: std::sync::Mutex<HashMap<String, String>>,
-    stealth_applied: bool,
-    stealth_error: Option<String>,
+    stealth: std::sync::Mutex<StealthState>,
 }
 
 impl Browser {
@@ -805,6 +828,10 @@ impl Browser {
         };
         let mut sessions = HashMap::new();
         sessions.insert(target_id.clone(), session.clone());
+        let mut stealth_targets = HashSet::new();
+        if stealth_applied {
+            stealth_targets.insert(target_id.clone());
+        }
         let pid = child.id();
         let start_time = pid.and_then(|pid| process_start_time(pid as i32));
         let browser = Browser {
@@ -824,8 +851,11 @@ impl Browser {
             start_time,
             executable_sha256,
             sessions: std::sync::Mutex::new(sessions),
-            stealth_applied,
-            stealth_error,
+            stealth: std::sync::Mutex::new(StealthState {
+                applied: stealth_applied,
+                error: stealth_error,
+                targets: stealth_targets,
+            }),
         };
         if let Some(storage_state) = &spec.storage_state {
             apply_storage_state(&browser.cdp, storage_state).await;
@@ -1850,6 +1880,29 @@ impl Browser {
         }
     }
 
+    fn stealth_target_covered(&self, target_id: &str) -> bool {
+        self.stealth
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .targets
+            .contains(target_id)
+    }
+
+    fn record_stealth_result(&self, target_id: &str, result: Result<(), String>) {
+        self.stealth
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .record(target_id, result);
+    }
+
+    async fn apply_stealth_to_target(&self, target_id: &str, session: &str) {
+        let Some(stealth) = &self.spec.stealth else {
+            return;
+        };
+        let result = apply_stealth(&self.cdp, target_id, session, stealth).await;
+        self.record_stealth_result(target_id, result);
+    }
+
     async fn focus_target(&mut self, target_id: &str) -> Result<(), PyException> {
         self.cdp
             .send(
@@ -1885,6 +1938,9 @@ impl Browser {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(target_id.to_string(), session.clone());
+        if self.spec.stealth.is_some() && !self.stealth_target_covered(target_id) {
+            self.apply_stealth_to_target(target_id, &session).await;
+        }
         self.session = session;
         self.target_id = target_id.to_string();
         Ok(())
@@ -1909,8 +1965,8 @@ impl Browser {
             .send("Runtime.enable", json!({}), Some(&session))
             .await
             .map_err(runtime_error)?;
-        if let Some(stealth) = &self.spec.stealth {
-            let _ = apply_stealth(&self.cdp, target_id, &session, stealth).await;
+        if self.spec.stealth.is_some() {
+            self.apply_stealth_to_target(target_id, &session).await;
         }
         Ok(session)
     }
@@ -2285,6 +2341,9 @@ impl Browser {
                         .cdp
                         .send("Runtime.enable", json!({}), Some(session))
                         .await;
+                    if self.spec.stealth.is_some() && !self.stealth_target_covered(&new_target) {
+                        self.apply_stealth_to_target(&new_target, session).await;
+                    }
                     native_debug(format!(
                         "popup enable took {:?} ok={}",
                         enable_started.elapsed(),
@@ -2681,6 +2740,10 @@ pub fn native_receipt(
     browser: &Browser,
     context_id: Option<&str>,
 ) -> Value {
+    let stealth_state = browser
+        .stealth
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let mut receipt = json!({
         "schema": RECEIPT_SCHEMA,
         "recognizer_version": recognizer_version,
@@ -2705,8 +2768,9 @@ pub fn native_receipt(
         },
         "stealth": {
             "requested": browser.spec.stealth.is_some(),
-            "applied": browser.stealth_applied,
-            "error": browser.stealth_error,
+            "applied": stealth_state.receipt_applied(),
+            "error": stealth_state.error.clone(),
+            "targets": stealth_state.targets.len(),
         },
     });
     if let Some(context_id) = context_id {
@@ -2984,6 +3048,28 @@ mod tests {
             user_agent_metadata: None,
             normalize_notifications: true,
         }
+    }
+
+    #[test]
+    fn stealth_state_tracks_targets_and_errors() {
+        let mut state = StealthState {
+            applied: true,
+            error: None,
+            targets: HashSet::new(),
+        };
+        state.record("initial", Ok(()));
+        assert!(state.receipt_applied());
+        assert_eq!(state.targets.len(), 1);
+        state.record("popup", Ok(()));
+        assert!(state.receipt_applied());
+        assert_eq!(state.targets.len(), 2);
+        state.record("popup-2", Err("viewport failed".to_string()));
+        assert!(!state.receipt_applied());
+        assert!(state
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("popup-2: viewport failed"));
     }
 
     #[test]
