@@ -278,10 +278,10 @@ CAPTCHA_PROBE_JS = """(() => {
   }
 
   const impervaFrame = document.querySelector(
-    'iframe[src*="incapsula"], iframe[src*="imperva"]'
+    'iframe[src*="incapsula"], iframe[src*="imperva"], iframe[src*="/_Incapsula_Resource"]'
   );
   const impervaScript = Boolean(document.querySelector(
-    'script[src*="incapsula"], script[src*="imperva"]'
+    'script[src*="incapsula"], script[src*="imperva"], script[src*="/_Incapsula_Resource"]'
   ));
   const impervaWidget = document.querySelector(
     '#incapsula-captcha, .incapsula-captcha, [data-imperva-challenge]'
