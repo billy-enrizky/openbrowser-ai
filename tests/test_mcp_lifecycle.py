@@ -1034,11 +1034,36 @@ async def test_get_status_reports_profile_resolution_sources(mcp_server, tmp_pat
 		'value': str(tmp_path / 'explicit-profile'),
 		'source': 'config',
 	}
-	assert resolution['headless'] == {'value': False, 'source': 'config'}
+	# A stored headless=False from an older session must not open a visible
+	# window. Only OPENBROWSER_HEADLESS=false opts in, matching the daemon.
+	assert resolution['headless'] == {'value': True, 'source': 'default'}
 	assert resolution['storage_state'] == {'mode': 'none', 'source': 'default'}
 	assert payload['profile']['user_data_dir'] == str(tmp_path / 'explicit-profile')
-	assert payload['profile']['headless'] is False
+	assert payload['profile']['headless'] is True
 	assert payload['profile']['storage_state'] is None
+
+
+@pytest.mark.asyncio
+async def test_get_status_reports_environment_headless_opt_in(mcp_server, tmp_path, monkeypatch):
+	monkeypatch.setenv('OPENBROWSER_HEADLESS', 'false')
+	mcp_server.config = {
+		'browser_profile': {
+			'user_data_dir': str(tmp_path / 'explicit-profile'),
+			'headless': True,
+		}
+	}
+	mcp_server._profile_summary = None
+
+	with patch.object(BrowserSession, 'start') as start:
+		mcp_server._build_browser_profile()
+		payload = json.loads(await mcp_server._handle_tool('get_status', {}))
+
+	assert start.called is False
+	assert payload['profile']['resolution']['headless'] == {
+		'value': False,
+		'source': 'environment',
+	}
+	assert payload['profile']['headless'] is False
 
 
 @pytest.mark.asyncio
