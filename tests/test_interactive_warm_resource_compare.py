@@ -1234,6 +1234,9 @@ def test_preallocated_marker_cleans_reparented_descendant(tmp_path, monkeypatch)
         def create_time(self):
             return self.info["create_time"]
 
+        def ppid(self):
+            return 1
+
         def uids(self):
             return SimpleNamespace(effective=resource_compare.os.geteuid())
 
