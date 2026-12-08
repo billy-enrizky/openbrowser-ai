@@ -24,6 +24,10 @@ from openbrowser.code_use.namespace import create_namespace
 
 namespace = create_namespace(MagicMock())
 assert callable(namespace["human_click_selector"])
+with_tools = create_namespace(MagicMock(), tools=MagicMock())
+assert callable(with_tools["human_click_selector"])
+assert callable(with_tools["human_click_text"])
+assert callable(with_tools["human_type"])
 """
     result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, env=env)
     assert result.returncode == 0, result.stderr
@@ -81,7 +85,11 @@ async def test_humanized_click_path_order_and_bounds():
 @pytest.mark.asyncio
 async def test_humanized_click_text_uses_element_center(monkeypatch):
     browser_session, _ = _session()
-    monkeypatch.setattr(humanize, "_evaluate", AsyncMock(return_value={"status": "matched", "x": 120.0, "y": 80.0}))
+    monkeypatch.setattr(
+        humanize,
+        "_evaluate",
+        AsyncMock(return_value={"status": "matched", "x": 120.0, "y": 80.0}),
+    )
     clicked = {}
 
     async def click_at(session_arg, x, y, **kwargs):
@@ -95,7 +103,9 @@ async def test_humanized_click_text_uses_element_center(monkeypatch):
 @pytest.mark.asyncio
 async def test_humanized_click_selector_uses_element_center(monkeypatch):
     browser_session, _ = _session()
-    monkeypatch.setattr(humanize, "_evaluate", AsyncMock(return_value={"status": "ok", "x": 210.0, "y": 190.0}))
+    monkeypatch.setattr(
+        humanize, "_evaluate_on_session", AsyncMock(return_value={"status": "ok", "x": 210.0, "y": 190.0})
+    )
     clicked = {}
 
     async def click_at(session_arg, x, y, **kwargs):
@@ -111,7 +121,7 @@ async def test_humanized_click_selector_invalid_raises(monkeypatch):
     browser_session, _ = _session()
     monkeypatch.setattr(
         humanize,
-        "_evaluate",
+        "_evaluate_on_session",
         AsyncMock(return_value={"status": "invalid", "message": "bad selector"}),
     )
     with pytest.raises(ValueError, match="invalid selector"):
@@ -123,7 +133,7 @@ async def test_humanized_click_selector_special_target_raises(monkeypatch):
     browser_session, _ = _session()
     monkeypatch.setattr(
         humanize,
-        "_evaluate",
+        "_evaluate_on_session",
         AsyncMock(return_value={"status": "special", "message": "use click_selector_and_wait_for_new_tab()"}),
     )
     with pytest.raises(TypeError, match=r"dedicated helper|click_selector_and_wait_for_new_tab"):
@@ -133,7 +143,7 @@ async def test_humanized_click_selector_special_target_raises(monkeypatch):
 @pytest.mark.asyncio
 async def test_humanized_click_selector_missing_times_out(monkeypatch):
     browser_session, _ = _session()
-    monkeypatch.setattr(humanize, "_evaluate", AsyncMock(return_value={"status": "missing"}))
+    monkeypatch.setattr(humanize, "_evaluate_on_session", AsyncMock(return_value={"status": "missing"}))
 
     async def no_sleep(seconds):
         return None
@@ -145,7 +155,7 @@ async def test_humanized_click_selector_missing_times_out(monkeypatch):
 @pytest.mark.asyncio
 async def test_humanized_click_text_missing_has_hint(monkeypatch):
     browser_session, _ = _session()
-    monkeypatch.setattr(humanize, "_evaluate", AsyncMock(return_value={"status": "missing"}))
+    monkeypatch.setattr(humanize, "_evaluate_on_session", AsyncMock(return_value={"status": "missing"}))
     with pytest.raises(LookupError, match="get_browser_state_summary"):
         await humanize.humanized_click_text(browser_session, "Missing")
 

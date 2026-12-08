@@ -25,23 +25,26 @@ KEY_HOLD = (0.004, 0.012)
 CHAR_DELAY = (0.09, 0.18)
 MAX_HUMAN_TYPE_CHARS = 300
 
-CLICK_SELECTOR_CENTER_JS = """(function(selector) {
+CLICK_SELECTOR_CENTER_JS = """(function(params) {
   let candidates;
-  try { candidates = Array.from(document.querySelectorAll(selector)); }
+  try { candidates = Array.from(document.querySelectorAll(params.selector)); }
   catch (error) { return {status: 'invalid', message: error.message}; }
   if (!candidates.length) return {status: 'missing'};
   const element = candidates.find(candidate => {
     if (candidate.hidden || candidate.disabled) return false;
     if (candidate.closest('[hidden], [aria-hidden="true"]')) return false;
     const style = getComputedStyle(candidate);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    const hiddenStyle =
+      style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse';
+    if (hiddenStyle) return false;
     const rect = candidate.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
   });
   if (!element) return {status: 'missing'};
-  if (element instanceof HTMLAnchorElement) {
-    const opensNewTab = element.target.trim().toLowerCase() === '_blank';
-    if (opensNewTab || element.hasAttribute('download')) {
+  const anchor = element.closest('a');
+  if (anchor) {
+    const opensNewTab = anchor.target.trim().toLowerCase() === '_blank';
+    if (opensNewTab || anchor.hasAttribute('download')) {
       return {
         status: 'special',
         message: 'use click_selector_and_wait_for_new_tab() or wait_for_download() for this target'
@@ -54,7 +57,19 @@ CLICK_SELECTOR_CENTER_JS = """(function(selector) {
   if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return {status: 'hidden'};
   const top = document.elementFromPoint(x, y);
   if (!top || (top !== element && !element.contains(top))) return {status: 'covered'};
-  return {status: 'ok', x, y};
+  const form = element.form || element.closest('form');
+  const bypassValidation = element instanceof HTMLButtonElement && element.formNoValidate;
+  const buttonSubmit = element instanceof HTMLButtonElement &&
+    (element.type || 'submit').toLowerCase() === 'submit' && !!form;
+  const inputSubmit = element instanceof HTMLInputElement &&
+    (element.type || '').toLowerCase() === 'submit' && !!form;
+  const isSubmit = (buttonSubmit || inputSubmit) &&
+    (bypassValidation || typeof form.checkValidity !== 'function' || form.checkValidity());
+  const href = anchor ? (anchor.getAttribute('href') || '').trim() : '';
+  const isNavLink = !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:');
+  const mayNavigate = isSubmit || isNavLink;
+  const navToken = mayNavigate ? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1) : null;
+  return {status: 'ok', x, y, mayNavigate, navToken};
 })"""
 
 
@@ -95,13 +110,17 @@ def _validate_text(text: Any, helper: str) -> str:
     return text
 
 
-async def _evaluate(browser_session: Any, expression: str) -> Any:
-    session = await browser_session.get_or_create_cdp_session()
+async def _evaluate_on_session(session: Any, expression: str) -> Any:
     result = await session.cdp_client.send.Runtime.evaluate(
         params={"expression": expression, "returnByValue": True},
         session_id=session.session_id,
     )
     return result.get("result", {}).get("value")
+
+
+async def _evaluate(browser_session: Any, expression: str) -> Any:
+    session = await browser_session.get_or_create_cdp_session()
+    return await _evaluate_on_session(session, expression)
 
 
 async def _dispatch_mouse(session: Any, kind: str, x: float, y: float) -> None:
@@ -201,8 +220,8 @@ async def humanized_click_selector(
     timeout: float = 5.0,  # noqa: ASYNC109 - polling owns the deadline
     rng: random.Random | None = None,
     sleep: Any = asyncio.sleep,
-) -> None:
-    """Click a CSS selector with a humanized pointer path."""
+) -> dict[str, Any]:
+    """Click a CSS selector with a humanized pointer path and return navigation state."""
     if not isinstance(selector, str) or not selector.strip():
         raise ValueError("human_click_selector() selector must be a non-empty string")
     try:
@@ -212,19 +231,22 @@ async def humanized_click_selector(
     if timeout_seconds != timeout_seconds or timeout_seconds == float("inf"):
         timeout_seconds = 5.0
     timeout_seconds = min(max(timeout_seconds, 0.0), 300.0)
-    expression = f"({CLICK_SELECTOR_CENTER_JS})({json.dumps(selector)})"
+    expression = f"({CLICK_SELECTOR_CENTER_JS})({json.dumps({'selector': selector})})"
+    session = await browser_session.get_or_create_cdp_session()
     deadline = time.monotonic() + timeout_seconds
     while True:
-        result = await _evaluate(browser_session, expression)
+        result = await _evaluate_on_session(session, expression)
         status = result.get("status") if isinstance(result, dict) else None
         if status == "ok":
             x = result.get("x")
             y = result.get("y")
             if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
                 raise RuntimeError("human_click_selector() received invalid element coordinates")
-            session = await browser_session.get_or_create_cdp_session()
             await humanized_click_at(session, float(x), float(y), rng=rng, sleep=sleep)
-            return
+            return {
+                "may_navigate": result.get("mayNavigate") is True,
+                "nav_token": result.get("navToken"),
+            }
         if status == "invalid":
             message = result.get("message") if isinstance(result, dict) else "invalid selector"
             raise ValueError(f"human_click_selector() invalid selector {selector!r}: {message}")

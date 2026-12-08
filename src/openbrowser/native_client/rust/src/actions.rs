@@ -1782,10 +1782,72 @@ impl Browser {
                 .map_err(runtime_error)?;
             tokio::time::sleep(Duration::from_millis(*delay)).await;
         }
+        let recheck_params = json!({"selector": selector, "visibleOnly": true, "arm": false});
+        let recheck_script = format!("{HUMAN_CLICK_SCRIPT}({recheck_params})");
+        let recheck = self
+            .cdp
+            .evaluate(&self.session, &recheck_script)
+            .await
+            .map_err(|error| PyException {
+                class: "EvaluateError",
+                message: error,
+            })?;
+        let (press_x, press_y) = match recheck.get("status").and_then(|item| item.as_str()) {
+            Some("ok") => (
+                recheck
+                    .get("x")
+                    .and_then(|item| item.as_f64())
+                    .ok_or_else(|| runtime_error("human_click_selector recheck x".to_string()))?,
+                recheck
+                    .get("y")
+                    .and_then(|item| item.as_f64())
+                    .ok_or_else(|| runtime_error("human_click_selector recheck y".to_string()))?,
+            ),
+            Some("invalid") => {
+                let message = recheck
+                    .get("message")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("invalid selector");
+                return Err(PyException {
+                    class: "ValueError",
+                    message: format!(
+                        "Invalid CSS selector {selector:?} for human_click_selector(): {message}"
+                    ),
+                });
+            }
+            Some("special") => {
+                let message = recheck
+                    .get("message")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("the target needs a dedicated helper");
+                return Err(PyException {
+                    class: "TypeError",
+                    message: format!("human_click_selector() cannot use {selector:?}: {message}"),
+                });
+            }
+            _ => {
+                return Err(PyException {
+                    class: "LookupError",
+                    message: format!(
+                        "human_click_selector() target {selector:?} changed before the press"
+                    ),
+                });
+            }
+        };
+        if (press_x - x).abs() > 0.5 || (press_y - y).abs() > 0.5 {
+            self.cdp
+                .send(
+                    "Input.dispatchMouseEvent",
+                    json!({"type":"mouseMoved","x":press_x,"y":press_y,"buttons":0}),
+                    Some(&self.session),
+                )
+                .await
+                .map_err(runtime_error)?;
+        }
         self.cdp
             .send(
                 "Input.dispatchMouseEvent",
-                json!({"type":"mousePressed","x":x,"y":y,"button":"left","clickCount":1,"buttons":1}),
+                json!({"type":"mousePressed","x":press_x,"y":press_y,"button":"left","clickCount":1,"buttons":1}),
                 Some(&self.session),
             )
             .await
@@ -1794,7 +1856,7 @@ impl Browser {
         self.cdp
             .send(
                 "Input.dispatchMouseEvent",
-                json!({"type":"mouseReleased","x":x,"y":y,"button":"left","clickCount":1,"buttons":0}),
+                json!({"type":"mouseReleased","x":press_x,"y":press_y,"button":"left","clickCount":1,"buttons":0}),
                 Some(&self.session),
             )
             .await
@@ -1802,7 +1864,9 @@ impl Browser {
         if may_navigate {
             self.wait_click_navigation(&token, timeout_ms).await?;
         }
-        Ok(PyValue::Bool(true))
+        Ok(PyValue::Str(Rc::from(format!(
+            "Clicked {selector:?} with a humanized pointer path"
+        ))))
     }
 
     pub async fn helper_click(
@@ -2707,7 +2771,8 @@ const element = params.visibleOnly ? candidates.find(candidate => {
   return rect.width > 0 && rect.height > 0;
 }) : candidates[0];
 if (!element) return {status:'missing'};
-if (element instanceof HTMLAnchorElement && (element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
+const anchor = element.closest('a');
+if (anchor && (anchor.target.trim().toLowerCase() === '_blank' || anchor.hasAttribute('download'))) {
   return {status:'special', message:'use click_selector_and_wait_for_new_tab() or wait_for_download() for this target'};
 }
 const rect = element.getBoundingClientRect();
@@ -2717,13 +2782,16 @@ if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return 
 const top = document.elementFromPoint(x, y);
 if (!top || (top !== element && !element.contains(top))) return {status:'covered'};
 const form = element.form || element.closest('form');
+const bypassValidation = element instanceof HTMLButtonElement && element.formNoValidate;
 const isSubmit = ((element instanceof HTMLButtonElement && (element.type || 'submit').toLowerCase() === 'submit' && !!form) ||
   (element instanceof HTMLInputElement && (element.type || '').toLowerCase() === 'submit' && !!form)) &&
-  (typeof form.checkValidity !== 'function' || form.checkValidity());
-const href = element instanceof HTMLAnchorElement ? (element.getAttribute('href') || '').trim() : '';
+  (bypassValidation || typeof form.checkValidity !== 'function' || form.checkValidity());
+const href = anchor ? (anchor.getAttribute('href') || '').trim() : '';
 const isNavLink = !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:');
 const mayNavigate = isSubmit || isNavLink;
-const navToken = mayNavigate ? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1) : null;
+const navToken = params.arm === false || !mayNavigate
+  ? null
+  : (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1);
 return {status:'ok', x, y, mayNavigate, navToken};
 })"#;
 
@@ -2740,14 +2808,16 @@ let element = params.visibleOnly ? candidates.find(candidate => {
   return rect.width > 0 && rect.height > 0;
 }) : candidates[0];
 if (!element) return {status:'missing'};
-if (element instanceof HTMLAnchorElement && (element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
-  return {status:'special', element_id: element.id || null};
+const anchor = element.closest('a');
+if (anchor && (anchor.target.trim().toLowerCase() === '_blank' || anchor.hasAttribute('download'))) {
+  return {status:'special', element_id: element.id || anchor.id || null};
 }
 const form = element.form || element.closest('form');
+const bypassValidation = element instanceof HTMLButtonElement && element.formNoValidate;
 const isSubmit = ((element instanceof HTMLButtonElement && (element.type || 'submit').toLowerCase() === 'submit' && !!form) ||
   (element instanceof HTMLInputElement && (element.type || '').toLowerCase() === 'submit' && !!form)) &&
-  (typeof form.checkValidity !== 'function' || form.checkValidity());
-const href = element instanceof HTMLAnchorElement ? (element.getAttribute('href') || '').trim() : '';
+  (bypassValidation || typeof form.checkValidity !== 'function' || form.checkValidity());
+const href = anchor ? (anchor.getAttribute('href') || '').trim() : '';
 const isNavLink = !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:');
 let mayNavigate = isSubmit || isNavLink;
 const navToken = mayNavigate ? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1) : null;
