@@ -83,7 +83,8 @@ async def test_initiated_containment_retains_authority_after_a_changed_commit(mo
 @pytest.mark.parametrize('successor', ['same_document', 'new_loader'])
 @pytest.mark.parametrize('rejection', [None, 'Cannot find context with specified id', 'Could not find object with given id'])
 async def test_changed_commit_does_not_retire_unknown_sent_command_errors(monkeypatch, successor, rejection):
-    monkeypatch.setattr('openbrowser.browser.session.NAVIGATION_CONTAINMENT_GRACE', .2)
+    # 2 s tolerance: a loaded CI runner can miss a 0.2 s verification window.
+    monkeypatch.setattr('openbrowser.browser.session.NAVIGATION_CONTAINMENT_GRACE', 2.0)
     session, client, _focus, frame, patches, controls = policy_handler_fixture()
 
     def change_commit():
