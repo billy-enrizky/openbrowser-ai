@@ -259,8 +259,9 @@ class BrowserLaunchArgs(BaseModel):
 	stealth_mode: bool | None = Field(
 		default=None,
 		description=(
-			'Normalize headless fingerprints: remove HeadlessChrome from the UA, align window, viewport, and screen, '
-			'and set a matching client-hint override. None enables it for headless and disables it for headful.'
+			'Normalize headless fingerprints: remove HeadlessChrome from the UA, keep the requested viewport inside '
+			'a plausible outer window and display, and set a matching client-hint override. None enables it for '
+			'headless and disables it for headful.'
 		),
 	)
 	args: list[CliArgStr] = Field(
