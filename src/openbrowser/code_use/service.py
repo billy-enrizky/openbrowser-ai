@@ -188,6 +188,9 @@ class CodeAgent:
 		self.dom_service: DomService | None = None
 		self._last_browser_state_text: str | None = None  # Track last browser state text
 		self._last_screenshot: str | None = None  # Track last screenshot (base64)
+		# Post-step screenshot reused by the next state read so the same frame
+		# is not captured twice with no action in between.
+		self._pending_state_screenshot: str | None = None
 		self._consecutive_errors = 0  # Track consecutive errors for auto-termination
 		self._validation_count = 0  # Track number of validator runs
 		self._last_llm_usage: Any | None = None  # Track last LLM call usage stats
@@ -851,8 +854,10 @@ class CodeAgent:
 
 				# Browser state is now only logged when fetched before LLM call (not after execution)
 
-				# Take screenshot for eval tracking
+				# Take screenshot for eval tracking, and let the next state read
+				# reuse this frame instead of capturing a duplicate.
 				screenshot_path, screenshot_base64 = await self._capture_screenshot(step + 1)
+				self._pending_state_screenshot = screenshot_base64
 
 				# Notify step callback for real-time streaming
 				if self.register_new_step_callback:
@@ -1457,16 +1462,20 @@ __code_exec_coro__ = __code_exec__()
 			return 'Browser state not available', None
 
 		try:
-			# Get full browser state including screenshot if use_vision is enabled
-			include_screenshot = True
-			state = await self.browser_session.get_browser_state_summary(include_screenshot=include_screenshot)
+			# Reuse the screenshot captured right after the previous step: no
+			# action happened since, so a second capture would duplicate it.
+			pending = self._pending_state_screenshot
+			self._pending_state_screenshot = None
+			state = await self.browser_session.get_browser_state_summary(
+				include_screenshot=pending is None
+			)
 
 			# Format browser state with namespace context
 			browser_state_text = await format_browser_state_for_llm(
 				state=state, namespace=self.namespace, browser_session=self.browser_session
 			)
 
-			screenshot = state.screenshot if include_screenshot else None
+			screenshot = pending if pending is not None else state.screenshot
 			return browser_state_text, screenshot
 
 		except Exception as e:
