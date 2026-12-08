@@ -1232,6 +1232,18 @@ def create_namespace(
 		await humanized_click_text(browser_session, text, exact=exact, role=role)
 		return f'Clicked {text!r} with a humanized pointer path'
 
+	async def human_click_selector(selector: str, *, timeout: float = 5.0) -> str:  # noqa: ASYNC109 - polling owns the deadline
+		"""Click a CSS selector with a stepped pointer path and a press hold.
+
+		Costs about 0.2 s per click. Use click_selector() when speed matters more
+		than behavioral realism.
+		"""
+		from openbrowser.browser.humanize import humanized_click_selector
+
+		validate_selector_input(selector, 'human_click_selector')
+		await humanized_click_selector(browser_session, selector, timeout=timeout)
+		return f'Clicked {selector!r} with a humanized pointer path'
+
 	async def human_type(text: str) -> str:
 		"""Type text with jittered per-character key events.
 
@@ -2983,6 +2995,7 @@ def create_namespace(
 		namespace['send_keys'] = _fast_send_keys
 		namespace['wait'] = _fast_wait
 		namespace['human_click_text'] = human_click_text
+		namespace['human_click_selector'] = human_click_selector
 		namespace['human_type'] = human_type
 		namespace['go_back'] = _fast_go_back
 		namespace['detect_captcha'] = detect_captcha

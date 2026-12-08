@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import time
 from typing import Any
 
 MOUSE_STEPS = (3, 6)
@@ -19,6 +20,30 @@ HOLD_DELAY = (0.05, 0.11)
 KEY_HOLD = (0.004, 0.012)
 CHAR_DELAY = (0.09, 0.18)
 MAX_HUMAN_TYPE_CHARS = 300
+
+CLICK_SELECTOR_CENTER_JS = """(function(selector) {
+  let candidates;
+  try { candidates = Array.from(document.querySelectorAll(selector)); }
+  catch (error) { return {status: 'invalid', message: error.message}; }
+  if (!candidates.length) return {status: 'missing'};
+  const element = candidates.find(candidate => {
+    if (candidate.hidden || candidate.disabled) return false;
+    if (candidate.closest('[hidden], [aria-hidden="true"]')) return false;
+    const style = getComputedStyle(candidate);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    const rect = candidate.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+  if (!element) return {status: 'missing'};
+  const rect = element.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return {status: 'hidden'};
+  const top = document.elementFromPoint(x, y);
+  if (!top || (top !== element && !element.contains(top))) return {status: 'covered'};
+  return {status: 'ok', x, y};
+})"""
+
 
 CLICK_TEXT_CENTER_JS = """(function(params) {
   const norm = value => String(value || '').replace(/\\s+/g, ' ').trim();
@@ -131,6 +156,45 @@ async def humanized_click_text(
         raise RuntimeError("human_click_text() received invalid element coordinates")
     session = await browser_session.get_or_create_cdp_session()
     await humanized_click_at(session, float(x), float(y), rng=rng, sleep=sleep)
+
+
+async def humanized_click_selector(
+    browser_session: Any,
+    selector: str,
+    *,
+    timeout: float = 5.0,  # noqa: ASYNC109 - polling owns the deadline
+    rng: random.Random | None = None,
+    sleep: Any = asyncio.sleep,
+) -> None:
+    """Click a CSS selector with a humanized pointer path."""
+    if not isinstance(selector, str) or not selector.strip():
+        raise ValueError("human_click_selector() selector must be a non-empty string")
+    try:
+        timeout_seconds = float(timeout)
+    except (TypeError, ValueError, OverflowError):
+        timeout_seconds = 5.0
+    if timeout_seconds != timeout_seconds or timeout_seconds == float("inf"):
+        timeout_seconds = 5.0
+    timeout_seconds = min(max(timeout_seconds, 0.0), 300.0)
+    expression = f"({CLICK_SELECTOR_CENTER_JS})({json.dumps(selector)})"
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        result = await _evaluate(browser_session, expression)
+        status = result.get("status") if isinstance(result, dict) else None
+        if status == "ok":
+            x = result.get("x")
+            y = result.get("y")
+            if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                raise RuntimeError("human_click_selector() received invalid element coordinates")
+            session = await browser_session.get_or_create_cdp_session()
+            await humanized_click_at(session, float(x), float(y), rng=rng, sleep=sleep)
+            return
+        if status == "invalid":
+            message = result.get("message") if isinstance(result, dict) else "invalid selector"
+            raise ValueError(f"human_click_selector() invalid selector {selector!r}: {message}")
+        if time.monotonic() >= deadline:
+            raise LookupError(f"No visible element matches CSS selector {selector!r} within {timeout_seconds} seconds")
+        await asyncio.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
 
 
 async def humanized_type(

@@ -8,6 +8,13 @@ import pytest
 from openbrowser.browser import humanize
 
 
+def test_namespace_exposes_human_click_selector():
+    from openbrowser.code_use.namespace import create_namespace
+
+    namespace = create_namespace(MagicMock())
+    assert callable(namespace["human_click_selector"])
+
+
 def _session():
     session = MagicMock()
     session.session_id = "session"
@@ -69,6 +76,44 @@ async def test_humanized_click_text_uses_element_center(monkeypatch):
     monkeypatch.setattr(humanize, "humanized_click_at", click_at)
     await humanize.humanized_click_text(browser_session, "Go")
     assert clicked == {"x": 120.0, "y": 80.0}
+
+
+@pytest.mark.asyncio
+async def test_humanized_click_selector_uses_element_center(monkeypatch):
+    browser_session, _ = _session()
+    monkeypatch.setattr(humanize, "_evaluate", AsyncMock(return_value={"status": "ok", "x": 210.0, "y": 190.0}))
+    clicked = {}
+
+    async def click_at(session_arg, x, y, **kwargs):
+        clicked.update({"x": x, "y": y})
+
+    monkeypatch.setattr(humanize, "humanized_click_at", click_at)
+    await humanize.humanized_click_selector(browser_session, "#target", timeout=1)
+    assert clicked == {"x": 210.0, "y": 190.0}
+
+
+@pytest.mark.asyncio
+async def test_humanized_click_selector_invalid_raises(monkeypatch):
+    browser_session, _ = _session()
+    monkeypatch.setattr(
+        humanize,
+        "_evaluate",
+        AsyncMock(return_value={"status": "invalid", "message": "bad selector"}),
+    )
+    with pytest.raises(ValueError, match="invalid selector"):
+        await humanize.humanized_click_selector(browser_session, "[")
+
+
+@pytest.mark.asyncio
+async def test_humanized_click_selector_missing_times_out(monkeypatch):
+    browser_session, _ = _session()
+    monkeypatch.setattr(humanize, "_evaluate", AsyncMock(return_value={"status": "missing"}))
+
+    async def no_sleep(seconds):
+        return None
+
+    with pytest.raises(LookupError, match="No visible element"):
+        await humanize.humanized_click_selector(browser_session, "#missing", timeout=0, sleep=no_sleep)
 
 
 @pytest.mark.asyncio
