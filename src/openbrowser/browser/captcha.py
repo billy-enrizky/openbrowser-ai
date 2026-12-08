@@ -201,6 +201,50 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
+  const dataDomeFrame = document.querySelector(
+    'iframe[src*="datadome"], iframe[src*="captcha-delivery.com"]'
+  );
+  const dataDomeScript = Boolean(document.querySelector(
+    'script[src*="js.datadome.co"], script[src*="datadome"], script[src*="captcha-delivery.com"]'
+  ));
+  const dataDomeWidget = document.querySelector(
+    '#datadome-captcha, .datadome-captcha, [data-datadome]'
+  );
+  const dataDomeToken = tokenFor(['datadome', 'dd-captcha', 'datadome-captcha']);
+  if (dataDomeWidget || dataDomeFrame || dataDomeScript || dataDomeToken) {
+    add('datadome', 'captcha', {
+      sitekey: dataDomeWidget ? (dataDomeWidget.getAttribute('data-sitekey') || null) : null,
+      token_present: dataDomeToken,
+      frame_url: dataDomeFrame ? dataDomeFrame.getAttribute('src') : null,
+    });
+  }
+
+  const perimeterFrame = document.querySelector(
+    'iframe[src*="px-captcha"], iframe[src*="perimeterx"], iframe[src*="humansecurity"]'
+  );
+  const perimeterScript = Boolean(document.querySelector(
+    'script[src*="px-captcha"], script[src*="perimeterx"], script[src*="humansecurity"]'
+  ));
+  const perimeterWidget = document.querySelector(
+    '#px-captcha, .px-captcha, [data-px-captcha], #human-captcha'
+  );
+  const perimeterToken = tokenFor(['_pxCaptcha', 'px-captcha-token', 'human-captcha-token']);
+  if (perimeterWidget || perimeterFrame || perimeterScript || perimeterToken) {
+    add('perimeterx', 'captcha', {
+      sitekey: perimeterWidget ? (perimeterWidget.getAttribute('data-sitekey') || null) : null,
+      token_present: perimeterToken,
+      frame_url: perimeterFrame ? perimeterFrame.getAttribute('src') : null,
+    });
+  }
+
+  const cloudflareChallenge = has('#cf-chl-widget') || has('#challenge-running') ||
+    (has('#challenge-stage') && has('script[src*="challenge-platform"]'));
+  if (cloudflareChallenge) {
+    add('cloudflare', 'challenge', {
+      token_present: tokenFor(['cf-challenge-response']),
+    });
+  }
+
   if (!details.length && (has('#challenge-stage') || /verify you are human/i.test(bodyText))) {
     add('challenge', 'interstitial', {});
   }
@@ -214,8 +258,12 @@ CAPTCHA_PROBE_JS = """(() => {
   if (geetestV3Token || geetestV4Token || geetestV3Script || geetestV4Script || geetestWidget) providers.add('geetest');
   if (awsWafWidget || awsWafScript || awsWafToken) providers.add('aws_waf');
   if (arkoseWidget || arkoseFrame || arkoseScript || arkoseToken) providers.add('arkose');
+  if (dataDomeWidget || dataDomeFrame || dataDomeScript || dataDomeToken) providers.add('datadome');
+  if (perimeterWidget || perimeterFrame || perimeterScript || perimeterToken) providers.add('perimeterx');
+  if (cloudflareChallenge) providers.add('cloudflare');
   const solved = token(['cf-turnstile-response']) || token(['g-recaptcha-response']) || token(['h-captcha-response']) ||
-    friendlySolved || geetestV3Token || geetestV4Token || awsWafToken || arkoseToken;
+    friendlySolved || geetestV3Token || geetestV4Token || awsWafToken || arkoseToken ||
+    dataDomeToken || perimeterToken || token(['cf-challenge-response']);
   const present = details.length > 0 || solved;
   return {present, providers: [...providers], solved, details};
 })()"""
