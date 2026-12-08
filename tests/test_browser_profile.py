@@ -370,10 +370,28 @@ class TestBrowserProfile:
         args = profile.get_args()
         assert any("--headless" in arg for arg in args)
 
-    def test_headless_full_disables_gpu_by_default(self, tmp_path, monkeypatch):
+    def test_headless_without_stealth_disables_gpu(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OPENBROWSER_HEADLESS_GPU", raising=False)
-        profile = BrowserProfile(headless=True, enable_default_extensions=False, user_data_dir=str(tmp_path / "data"))
+        profile = BrowserProfile(
+            headless=True,
+            stealth_mode=False,
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
         assert "--disable-gpu" in profile.get_args()
+
+    def test_headless_stealth_keeps_gpu_on_macos(self, tmp_path, monkeypatch):
+        import sys
+
+        monkeypatch.delenv("OPENBROWSER_HEADLESS_GPU", raising=False)
+        monkeypatch.setattr(sys, "platform", "darwin")
+        profile = BrowserProfile(
+            headless=True,
+            stealth_mode=True,
+            enable_default_extensions=False,
+            user_data_dir=str(tmp_path / "data"),
+        )
+        assert "--disable-gpu" not in profile.get_args()
 
     def test_headless_full_gpu_opt_in(self, tmp_path, monkeypatch):
         monkeypatch.setenv("OPENBROWSER_HEADLESS_GPU", "1")

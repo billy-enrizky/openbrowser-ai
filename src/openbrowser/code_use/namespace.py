@@ -1203,15 +1203,23 @@ def create_namespace(
 
 		return normalize_captcha_result(await evaluate(CAPTCHA_PROBE_JS, browser_session))
 
-	async def wait_for_captcha(timeout: float = 30.0, poll: float = 0.5) -> dict[str, Any]:  # noqa: ASYNC109 - polling owns the deadline
+	async def wait_for_captcha(
+		timeout: float = 30.0,  # noqa: ASYNC109 - polling owns the deadline
+		poll: float = 0.5,
+		wait_for_present: bool = False,
+	) -> dict[str, Any]:
 		"""Wait for a human or an external solve to clear the challenge.
 
-		Returns the last detected state. A timeout returns ``needs_human`` so the
-		caller can surface the widget instead of guessing.
+		Returns the last detected state. A timeout returns the last observed state,
+		which is ``needs_human`` for a visible challenge and ``absent`` when none was
+		found. Set ``wait_for_present=True`` when the widget can load after the
+		first probe; it returns as soon as the widget appears.
 		"""
 		from openbrowser.browser.captcha import wait_for_captcha_state
 
-		return await wait_for_captcha_state(detect_captcha, timeout=timeout, poll=poll)
+		return await wait_for_captcha_state(
+			detect_captcha, timeout=timeout, poll=poll, wait_for_present=wait_for_present
+		)
 
 	async def human_click_text(text: str, *, exact: bool = True, role: str | None = None) -> str:
 		"""Click matching text with a stepped pointer path and a press hold.
