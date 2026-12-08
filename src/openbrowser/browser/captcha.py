@@ -19,7 +19,16 @@ CAPTCHA_PROBE_JS = """(() => {
     const field = document.querySelector(`textarea[name="${name}"], input[name="${name}"]`);
     return Boolean(field && String(field.value || '').trim().length > 0);
   });
+  const allTokens = (names) => names.every((name) => {
+    const field = document.querySelector(`textarea[name="${name}"], input[name="${name}"]`);
+    return Boolean(field && String(field.value || '').trim().length > 0);
+  });
   const sitekey = (element) => element.getAttribute('data-sitekey') || element.getAttribute('data-site-key') || null;
+  const frameSitekey = (selector) => {
+    const frame = document.querySelector(selector);
+    if (!frame) return null;
+    try { return new URL(frame.src).searchParams.get('sitekey'); } catch (error) { return null; }
+  };
   const details = [];
   const add = (provider, kind, extra = {}) => details.push({provider, kind, ...extra});
   const tokenFor = (names) => token(names);
@@ -81,6 +90,84 @@ CAPTCHA_PROBE_JS = """(() => {
     add('hcaptcha', 'checkbox', {frame_url: frame ? frame.getAttribute('src') : null});
   }
 
+  const friendlyV2Script = Boolean(document.querySelector(
+    'script[src*="@friendlycaptcha/sdk"], script[src*="frcapi.com/api/v2"], script[src*="friendlycaptcha.com/api/v2"]'
+  ));
+  const friendlyV1Script = Boolean(document.querySelector(
+    'script[src*="friendly-challenge"], script[src*="api/v1/puzzle"], script[src*="friendlycaptcha.com/api/v1"]'
+  ));
+  const friendlyV2Frame = document.querySelector(
+    'iframe[src*="frcapi.com/api/v2"], iframe[src*="friendlycaptcha.com/api/v2"]'
+  );
+  const friendlyV1Frame = document.querySelector(
+    'iframe[src*="api.friendlycaptcha.com/api/v1"], iframe[src*="eu-api.friendlycaptcha.eu/api/v1"]'
+  );
+  const friendlyV2Token = tokenFor(['frc-captcha-response']);
+  const friendlyV1Token = tokenFor(['frc-captcha-solution']);
+  const friendlyElements = Array.from(document.querySelectorAll('.frc-captcha'));
+  const friendlyWidgetSitekey = frameSitekey(
+    'iframe[src*="frcapi.com/api/v2"], iframe[src*="friendlycaptcha.com/api/v2"], '
+    + 'iframe[src*="api.friendlycaptcha.com/api/v1"], iframe[src*="eu-api.friendlycaptcha.eu/api/v1"]'
+  );
+  const friendlyWidgetKind = friendlyV2Script || friendlyV2Frame
+    ? 'v2'
+    : friendlyV1Script || friendlyV1Frame
+      ? 'v1'
+      : 'widget';
+  let friendlySolved = friendlyV2Token || friendlyV1Token;
+  if (friendlyElements.length) {
+    for (const element of friendlyElements) {
+      const customField = element.getAttribute('data-solution-field-name');
+      const customToken = customField && customField !== '-' ? tokenFor([customField]) : false;
+      friendlySolved = friendlySolved || customToken;
+      add('friendlycaptcha', friendlyWidgetKind, {
+        sitekey: element.getAttribute('data-sitekey') || friendlyWidgetSitekey,
+        token_present: customToken || friendlyV2Token || friendlyV1Token,
+      });
+    }
+  } else if (friendlyV2Token || friendlyV1Token || friendlyV2Script || friendlyV1Script ||
+             friendlyV2Frame || friendlyV1Frame) {
+    const frame = friendlyV2Frame || friendlyV1Frame;
+    add('friendlycaptcha', friendlyWidgetKind, {
+      frame_url: frame ? frame.getAttribute('src') : null,
+      sitekey: friendlyWidgetSitekey,
+      token_present: friendlyV2Token || friendlyV1Token,
+    });
+  }
+
+  const geetestV4Fields = ['lot_number', 'captcha_output', 'pass_token', 'gen_time'];
+  const geetestV3Fields = ['geetest_challenge', 'geetest_validate', 'geetest_seccode'];
+  const geetestV4Token = allTokens(geetestV4Fields);
+  const geetestV3Token = allTokens(geetestV3Fields);
+  const geetestV4Script = Boolean(document.querySelector('script[src*="gt4.js"], script[src*="geetest.com/v4"]'));
+  const geetestV3Script = Boolean(document.querySelector('script[src*="gt.0.4.9.js"], script[src*="geetest.com"]'));
+  const geetestWidget = document.querySelector(
+    '.geetest_holder, .geetest_panel, .geetest_radar_btn, iframe[src*="geetest.com"]'
+  );
+  if (geetestWidget) {
+    const sitekeyElement = document.querySelector('[data-gt], [data-captcha-id]');
+    const geetestKind = geetestV4Script
+      ? 'v4'
+      : geetestV3Script
+        ? 'v3'
+        : geetestV4Token
+          ? 'v4'
+          : geetestV3Token
+            ? 'v3'
+            : 'widget';
+    add('geetest', geetestKind, {
+      sitekey: sitekeyElement
+        ? (sitekeyElement.getAttribute('data-gt') || sitekeyElement.getAttribute('data-captcha-id'))
+        : null,
+      token_present: geetestV3Token || geetestV4Token,
+      frame_url: geetestWidget.tagName === 'IFRAME' ? geetestWidget.getAttribute('src') : null,
+    });
+  } else if (geetestV3Token || geetestV4Token || geetestV3Script || geetestV4Script) {
+    add('geetest', geetestV4Token || geetestV4Script ? 'v4' : 'v3', {
+      token_present: geetestV3Token || geetestV4Token,
+    });
+  }
+
   if (!details.length && (has('#challenge-stage') || /verify you are human/i.test(bodyText))) {
     add('challenge', 'interstitial', {});
   }
@@ -89,7 +176,11 @@ CAPTCHA_PROBE_JS = """(() => {
   if (token(['cf-turnstile-response'])) providers.add('turnstile');
   if (token(['g-recaptcha-response'])) providers.add('recaptcha');
   if (token(['h-captcha-response'])) providers.add('hcaptcha');
-  const solved = token(['cf-turnstile-response']) || token(['g-recaptcha-response']) || token(['h-captcha-response']);
+  if (friendlyV2Token || friendlyV1Token || friendlyV2Script || friendlyV1Script ||
+      friendlyV2Frame || friendlyV1Frame || friendlyElements.length) providers.add('friendlycaptcha');
+  if (geetestV3Token || geetestV4Token || geetestV3Script || geetestV4Script || geetestWidget) providers.add('geetest');
+  const solved = token(['cf-turnstile-response']) || token(['g-recaptcha-response']) || token(['h-captcha-response']) ||
+    friendlySolved || geetestV3Token || geetestV4Token;
   const present = details.length > 0 || solved;
   return {present, providers: [...providers], solved, details};
 })()"""
