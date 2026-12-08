@@ -2794,14 +2794,17 @@ def create_namespace(
 		await _wait_for_click_navigation(outcome.get('nav_token'), timeout_seconds=timeout)
 		return f'Clicked {selector!r} with a humanized pointer path'
 
-	async def human_type(text: str) -> str:
+	async def human_type(text: str, *, typo_rate: float = 0.0) -> str:
 		"""Type text with jittered per-character key events.
 
-		Costs about 0.11 s per character. Use send_keys() for bulk text.
+		Costs about 0.2 s per character. Set typo_rate to 0.02 to 0.05 for
+		optional wrong-key and Backspace corrections. Typo mode verifies the
+		wrong character and the restored field before continuing. Use
+		send_keys() for bulk text.
 		"""
 		from openbrowser.browser.humanize import humanized_type
 
-		return await humanized_type(browser_session, text)
+		return await humanized_type(browser_session, text, typo_rate=typo_rate)
 
 	if tools is not None:
 		_bind_tools_into_namespace(tools)
