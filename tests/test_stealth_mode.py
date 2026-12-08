@@ -51,6 +51,25 @@ def test_stealth_viewport_prefers_profile_values():
     assert session._stealth_viewport() == (1920, 1080)
 
 
+@pytest.mark.parametrize(
+    ("viewport", "expected"),
+    [
+        ((1920, 1080), (1920, 1140, 1920, 1200)),
+        ((1280, 720), (1280, 780, 1920, 1200)),
+        ((2560, 1440), (2560, 1500, 2560, 1600)),
+    ],
+)
+def test_stealth_window_geometry_keeps_a_realistic_desktop_nesting(viewport, expected):
+    geometry = BrowserSession._stealth_window_geometry(*viewport)
+
+    assert geometry == expected
+    window_width, window_height, screen_width, screen_height = geometry
+    assert window_width >= viewport[0]
+    assert window_height > viewport[1]
+    assert screen_width >= window_width
+    assert screen_height > window_height
+
+
 @pytest.mark.asyncio
 async def test_apply_stealth_sets_ua_metadata_window_and_screen():
     session = _session(headless=True)
@@ -70,8 +89,10 @@ async def test_apply_stealth_sets_ua_metadata_window_and_screen():
     assert ua_params["userAgentMetadata"]["fullVersion"] == "158.0.8127.108"
     metrics = root.send.Emulation.setDeviceMetricsOverride.await_args.kwargs["params"]
     assert (metrics["width"], metrics["height"]) == (1920, 1080)
-    assert (metrics["screenWidth"], metrics["screenHeight"]) == (1920, 1080)
-    root.send.Browser.setWindowBounds.assert_awaited_once()
+    assert (metrics["screenWidth"], metrics["screenHeight"]) == (1920, 1200)
+    window_bounds = root.send.Browser.setWindowBounds.await_args.kwargs["params"]["bounds"]
+    assert (window_bounds["width"], window_bounds["height"]) == (1920, 1140)
+    assert window_bounds["windowState"] == "normal"
 
 
 @pytest.mark.asyncio
