@@ -91,6 +91,35 @@ jobs:
           path: ${{ runner.temp }}/selection.json
           retention-days: 1
 
+  mcp-signal-cleanup:
+    name: MCP signal cleanup
+    runs-on: ${{ vars.CI_UBUNTU_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --all-extras
+      - uses: browser-actions/setup-chrome@v1
+        id: setup-chrome
+        with:
+          chrome-version: stable
+      - name: Expose Chrome to OpenBrowser
+        run: sudo ln -sf "${{ steps.setup-chrome.outputs.chrome-path }}" /usr/local/bin/google-chrome
+      - name: Verify termination cleanup on Linux
+        run: |
+          uv run --locked pytest \
+            tests/test_mcp_lean_transport.py \
+            -k "signal_shutdown_reaps_browser or sigkill_reaps_browser_on_linux" \
+            -q --tb=short -p no:cacheprovider
+
   static:
     name: static
     runs-on: ${{ vars.CI_UBUNTU_RUNNER || 'ubuntu-latest' }}

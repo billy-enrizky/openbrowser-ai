@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import signal
 import sys
 import threading
 from contextlib import asynccontextmanager
@@ -545,3 +547,67 @@ async def test_lean_transport_keeps_stdout_private_during_execution(tmp_path):
         assert second["result"]["content"][0]["text"].strip() == "done"
         stderr = await c.finish()
         assert "NOISE" in stderr
+
+
+def _chrome_pids(pid: int) -> list[int]:
+    try:
+        children = psutil.Process(pid).children(recursive=True)
+    except psutil.Error:
+        return []
+    return [child.pid for child in children if "chrom" in child.name().lower()]
+
+
+def _kill_remaining(pids: list[int]) -> None:
+    for pid in pids:
+        with contextlib.suppress(psutil.Error):
+            process = psutil.Process(pid)
+            for child in process.children(recursive=True):
+                with contextlib.suppress(psutil.Error):
+                    child.kill()
+            process.kill()
+
+
+async def _assert_signal_reaps_browser(tmp_path: Path, signame: str) -> None:
+    async with lean_wire(tmp_path, extra_env={"OPENBROWSER_HEADLESS": "true"}) as connection:
+        await connection.request(
+            1,
+            "initialize",
+            {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "signal-test", "version": "1"},
+            },
+            modern=False,
+        )
+        result = await connection.request(
+            2,
+            "tools/call",
+            {"name": "execute_code", "arguments": {"code": "await navigate('https://example.com')"}},
+            modern=False,
+        )
+        assert result["isError"] is False, result
+        browser_pids = _chrome_pids(connection.process.pid)
+        assert browser_pids, "execute_code did not start a Chrome tree"
+        try:
+            connection.process.send_signal(getattr(signal, signame))
+            await asyncio.wait_for(connection.process.wait(), timeout=30)
+            await asyncio.sleep(3)
+            survivors = [pid for pid in browser_pids if psutil.pid_exists(pid)]
+            assert survivors == [], f"{signame} left Chrome processes: {survivors}"
+        finally:
+            _kill_remaining(browser_pids)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal delivery")
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGHUP"])
+@pytest.mark.asyncio
+async def test_lean_transport_signal_shutdown_reaps_browser(tmp_path, signame):
+    await _assert_signal_reaps_browser(tmp_path, signame)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "linux", reason="PR_SET_PDEATHSIG is Linux-only")
+@pytest.mark.asyncio
+async def test_lean_transport_sigkill_reaps_browser_on_linux(tmp_path):
+    await _assert_signal_reaps_browser(tmp_path, "SIGKILL")
