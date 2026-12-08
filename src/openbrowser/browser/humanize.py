@@ -36,7 +36,7 @@ CLICK_TREMOR_PX = (1.2, 2.4)
 # Resting hand tremor measured from mouse cursor signals: mean 6.81 Hz,
 # median 6 Hz over 19 million searchers (npj Digital Medicine 2019,
 # https://www.nature.com/articles/s41746-019-0171-4).
-TREMOR_HZ = (6.0, 10.0)
+TREMOR_HZ = (8.0, 12.0)
 KEY_HOLD = (0.070, 0.140)
 CHAR_DELAY = (0.035, 0.80)
 TYPE_GAP_MS = (35.0, 300.0)
