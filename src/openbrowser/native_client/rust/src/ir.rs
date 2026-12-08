@@ -194,6 +194,7 @@ fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
     const HELPERS: &[&str] = &[
         "navigate",
         "click_selector",
+        "human_click_selector",
         "fill_selector",
         "wait_for_selector",
         "evaluate",
@@ -826,6 +827,7 @@ fn validate_helper_call(
     let allowed_keywords: &[&str] = match name {
         "navigate" => &["url"],
         "click_selector" => &["timeout", "visible_only"],
+        "human_click_selector" => &["timeout"],
         "fill_selector" => &["timeout"],
         "wait_for_selector" => &["timeout"],
         "evaluate" => &[],
@@ -843,6 +845,7 @@ fn validate_helper_call(
     let max_positional = match name {
         "navigate" | "get_tabs" => 1,
         "click_selector"
+        | "human_click_selector"
         | "wait_for_selector"
         | "evaluate"
         | "switch"
@@ -854,6 +857,7 @@ fn validate_helper_call(
     };
     let required_positional = match name {
         "click_selector"
+        | "human_click_selector"
         | "wait_for_selector"
         | "evaluate"
         | "click_selector_and_wait_for_new_tab" => 1,
