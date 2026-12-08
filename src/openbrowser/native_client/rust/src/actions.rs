@@ -648,9 +648,24 @@ pub struct Browser {
     executable_sha256: String,
     sessions: std::sync::Mutex<HashMap<String, String>>,
     stealth: std::sync::Mutex<StealthState>,
+    pointer: std::sync::Mutex<(f64, f64)>,
 }
 
 impl Browser {
+    fn pointer_position(&self) -> (f64, f64) {
+        *self
+            .pointer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn set_pointer_position(&self, position: (f64, f64)) {
+        *self
+            .pointer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = position;
+    }
+
     pub async fn launch(spec: &LaunchSpec) -> Result<Browser, String> {
         spec.validate()?;
         std::fs::create_dir_all(&spec.profile_dir)
@@ -856,6 +871,7 @@ impl Browser {
                 error: stealth_error,
                 targets: stealth_targets,
             }),
+            pointer: std::sync::Mutex::new((10.0, 10.0)),
         };
         if let Some(storage_state) = &spec.storage_state {
             apply_storage_state(&browser.cdp, storage_state).await;
@@ -1770,7 +1786,7 @@ impl Browser {
             .unwrap_or(0)
             ^ ((x as u64) << 32)
             ^ (y as u64);
-        let plan = human_click_plan(seed, x, y);
+        let plan = human_click_plan(seed, self.pointer_position(), x, y);
         for (point, delay) in plan.points.iter().zip(plan.delays_ms.iter()) {
             self.cdp
                 .send(
@@ -1861,6 +1877,7 @@ impl Browser {
             )
             .await
             .map_err(runtime_error)?;
+        self.set_pointer_position((press_x, press_y));
         if may_navigate {
             self.wait_click_navigation(&token, timeout_ms).await?;
         }
@@ -2654,6 +2671,7 @@ impl Browser {
             "popup mouseReleased took {:?}",
             released_started.elapsed()
         ));
+        self.set_pointer_position((x, y));
         native_debug(format!(
             "popup mouse done remaining_ms={}",
             deadline
@@ -2941,6 +2959,17 @@ fn reqwest_like_split(value: &str) -> Option<(&str, &str)> {
     Some((scheme, rest))
 }
 
+/// Pointer event interval bounds in milliseconds. Sub-frame intervals of 8 to
+/// 16 ms collapse to a near-constant 16 to 17 ms once the browser delivers them
+/// to the DOM, which interval-bucketing detectors flag as robotic.
+const HUMAN_CLICK_DELAY_MS: (f64, f64) = (8.0, 45.0);
+const HUMAN_CLICK_STEPS: (u64, u64) = (6, 16);
+/// Slow gap inserted for every [`HUMAN_CLICK_TAIL_EVERY`] pointer samples. The
+/// share of uncommon 10 ms interval buckets is what keeps a long session below
+/// the detector threshold; see `humanize.py` for the measurement.
+const HUMAN_CLICK_TAIL_MS: (f64, f64) = (90.0, 500.0);
+const HUMAN_CLICK_TAIL_EVERY: u64 = 6;
+
 struct HumanClickPlan {
     points: Vec<(f64, f64)>,
     delays_ms: Vec<u64>,
@@ -2955,16 +2984,24 @@ fn human_click_unit(seed: &mut u64, minimum: f64, maximum: f64) -> f64 {
     minimum + (maximum - minimum) * unit
 }
 
-fn human_click_plan(mut seed: u64, x: f64, y: f64) -> HumanClickPlan {
-    let start_x = 10.0_f64;
-    let start_y = 10.0_f64;
+fn human_click_plan(mut seed: u64, start: (f64, f64), x: f64, y: f64) -> HumanClickPlan {
+    let (start_x, start_y) = start;
     let dx = x - start_x;
     let dy = y - start_y;
     let distance = (dx * dx + dy * dy).sqrt();
     let travel_ms =
         (150.0 + 0.7 * distance).clamp(150.0, 600.0) * human_click_unit(&mut seed, 0.9, 1.1);
-    let initial_sample_ms = human_click_unit(&mut seed, 8.0, 16.0);
-    let steps = ((travel_ms / initial_sample_ms).round() as u64).clamp(6, 40);
+    let initial_sample_ms =
+        human_click_unit(&mut seed, HUMAN_CLICK_DELAY_MS.0, HUMAN_CLICK_DELAY_MS.1);
+    let steps = ((travel_ms / initial_sample_ms).round() as u64)
+        .clamp(HUMAN_CLICK_STEPS.0, HUMAN_CLICK_STEPS.1);
+    let tail_count = steps / HUMAN_CLICK_TAIL_EVERY;
+    let mut order: Vec<u64> = (1..=steps).collect();
+    for index in (1..order.len()).rev() {
+        let pick = human_click_unit(&mut seed, 0.0, (index + 1) as f64) as usize;
+        order.swap(index, pick.min(index));
+    }
+    let tails: HashSet<u64> = order.into_iter().take(tail_count as usize).collect();
     let curve = human_click_unit(&mut seed, 2.0, 8.0) * if seed & 1 == 0 { 1.0 } else { -1.0 };
     let tremor = human_click_unit(&mut seed, 0.4, 1.2);
     let phase = human_click_unit(&mut seed, 0.0, 2.0 * std::f64::consts::PI);
@@ -2987,7 +3024,12 @@ fn human_click_plan(mut seed: u64, x: f64, y: f64) -> HumanClickPlan {
             start_x + dx * progress + perpendicular_x * curve_offset + tremor_x,
             start_y + dy * progress + perpendicular_y * curve_offset + tremor_y,
         ));
-        delays_ms.push(human_click_unit(&mut seed, 8.0, 16.0).round() as u64);
+        let (low, high) = if tails.contains(&index) {
+            HUMAN_CLICK_TAIL_MS
+        } else {
+            HUMAN_CLICK_DELAY_MS
+        };
+        delays_ms.push(human_click_unit(&mut seed, low, high).round() as u64);
     }
     HumanClickPlan {
         points,
@@ -3783,12 +3825,37 @@ mod tests {
     }
 
     #[test]
+    fn human_click_plan_starts_at_the_given_pointer() {
+        let plan = human_click_plan(42, (400.0, 300.0), 900.0, 500.0);
+        let first = plan.points.first().copied().unwrap();
+        assert!((first.0 - 400.0).abs() < 30.0, "first x {}", first.0);
+        assert!((first.1 - 300.0).abs() < 30.0, "first y {}", first.1);
+    }
+
+    #[test]
     fn human_click_plan_stays_in_bounds_and_ends_near_target() {
         for seed in 0..1000_u64 {
-            let plan = human_click_plan(seed, 300.0, 200.0);
-            assert!((6..=40).contains(&plan.points.len()));
+            let plan = human_click_plan(seed, (10.0, 10.0), 300.0, 200.0);
+            assert!(
+                (HUMAN_CLICK_STEPS.0..=HUMAN_CLICK_STEPS.1).contains(&(plan.points.len() as u64))
+            );
             assert_eq!(plan.points.len(), plan.delays_ms.len());
-            assert!(plan.delays_ms.iter().all(|delay| (8..=16).contains(delay)));
+            let mut tails = 0;
+            for delay in &plan.delays_ms {
+                let value = *delay as f64;
+                if value >= HUMAN_CLICK_TAIL_MS.0 && value <= HUMAN_CLICK_TAIL_MS.1.ceil() {
+                    tails += 1;
+                } else {
+                    assert!(
+                        value >= HUMAN_CLICK_DELAY_MS.0 && value <= HUMAN_CLICK_DELAY_MS.1.ceil(),
+                        "delay {value} outside both bounds"
+                    );
+                }
+            }
+            assert_eq!(
+                tails as u64,
+                plan.delays_ms.len() as u64 / HUMAN_CLICK_TAIL_EVERY
+            );
             assert!((50..=200).contains(&plan.hold_ms));
             for point in &plan.points {
                 assert!((-12.0..=312.0).contains(&point.0));
