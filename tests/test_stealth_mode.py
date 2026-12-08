@@ -1,0 +1,93 @@
+"""Stealth normalization: UA, window and screen alignment, and enablement."""
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from openbrowser.browser.profile import BrowserProfile
+from openbrowser.browser.session import BrowserSession
+
+
+def _session(**profile_kwargs) -> BrowserSession:
+    return BrowserSession(browser_profile=BrowserProfile(**profile_kwargs))
+
+
+def test_stealth_auto_enables_for_headless(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_STEALTH", raising=False)
+    assert _session(headless=True)._stealth_enabled() is True
+    assert _session(headless=False)._stealth_enabled() is False
+
+
+def test_stealth_explicit_mode_and_env_override(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_STEALTH", raising=False)
+    assert _session(headless=False, stealth_mode=True)._stealth_enabled() is True
+    assert _session(headless=True, stealth_mode=False)._stealth_enabled() is False
+    monkeypatch.setenv("OPENBROWSER_STEALTH", "off")
+    assert _session(headless=True, stealth_mode=True)._stealth_enabled() is False
+    monkeypatch.setenv("OPENBROWSER_STEALTH", "1")
+    assert _session(headless=False, stealth_mode=False)._stealth_enabled() is True
+
+
+def test_build_stealth_metadata_removes_headless_brand_and_matches_version():
+    ua = (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) HeadlessChrome/158.0.8127.108 Safari/537.36"
+    )
+    metadata = BrowserSession._build_stealth_metadata(ua.replace("HeadlessChrome/", "Chrome/"))
+    assert metadata is not None
+    assert metadata["fullVersion"] == "158.0.8127.108"
+    assert {"brand": "Google Chrome", "version": "158"} in metadata["brands"]
+    assert "HeadlessChrome" not in str(metadata)
+    assert metadata["mobile"] is False
+    assert metadata["bitness"] == "64"
+
+
+def test_stealth_viewport_prefers_profile_values():
+    session = _session(headless=True, viewport={"width": 1280, "height": 720})
+    assert session._stealth_viewport() == (1280, 720)
+    session = _session(headless=True, window_size={"width": 1440, "height": 900})
+    assert session._stealth_viewport() == (1440, 900)
+    session = _session(headless=True)
+    assert session._stealth_viewport() == (1920, 1080)
+
+
+@pytest.mark.asyncio
+async def test_apply_stealth_sets_ua_metadata_window_and_screen():
+    session = _session(headless=True)
+    root = MagicMock()
+    root.send.Runtime.evaluate = AsyncMock(
+        return_value={"result": {"value": "Mozilla/5.0 HeadlessChrome/158.0.8127.108 Safari/537.36"}}
+    )
+    root.send.Browser.getWindowForTarget = AsyncMock(return_value={"windowId": 7})
+    root.send.Browser.setWindowBounds = AsyncMock()
+    root.send.Emulation.setUserAgentOverride = AsyncMock()
+    root.send.Emulation.setDeviceMetricsOverride = AsyncMock()
+
+    await session._apply_stealth(root, "session-id", "target-id")
+
+    ua_params = root.send.Emulation.setUserAgentOverride.await_args.kwargs["params"]
+    assert "HeadlessChrome" not in ua_params["userAgent"]
+    assert ua_params["userAgentMetadata"]["fullVersion"] == "158.0.8127.108"
+    metrics = root.send.Emulation.setDeviceMetricsOverride.await_args.kwargs["params"]
+    assert (metrics["width"], metrics["height"]) == (1920, 1080)
+    assert (metrics["screenWidth"], metrics["screenHeight"]) == (1920, 1080)
+    root.send.Browser.setWindowBounds.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_prepare_navigation_tab_applies_stealth_to_a_new_tab(monkeypatch):
+    session = _session(headless=True)
+    cdp_client = MagicMock()
+    cdp_client.send.Emulation.setDeviceMetricsOverride = AsyncMock()
+    cdp_session = MagicMock(session_id="new-session", target_id="new-target", cdp_client=cdp_client)
+    session._cdp_client_root = cdp_session.cdp_client
+    object.__setattr__(session, "_marked_navigation", MagicMock(return_value=object()))
+    object.__setattr__(session, "_check_navigation_owner", MagicMock())
+    object.__setattr__(session, "get_or_create_cdp_session", AsyncMock(return_value=cdp_session))
+    object.__setattr__(session, "_apply_stealth", AsyncMock())
+    session._tab_registry = MagicMock()
+
+    event = MagicMock(target_id="new-target", url="about:blank")
+    await session._prepare_navigation_tab(event)
+
+    session._apply_stealth.assert_awaited_once_with(session._cdp_client_root, "new-session", "new-target")
