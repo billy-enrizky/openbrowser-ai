@@ -242,6 +242,11 @@ def _remember_pointer(session: Any, x: float, y: float) -> None:
         session._humanize_pointer = (x, y)
 
 
+def remember_pointer_position(session: Any, x: float, y: float) -> None:
+    """Record a pointer move made outside the humanized helpers."""
+    _remember_pointer(session, x, y)
+
+
 def _plan_move_delays(rng: random.Random, steps: int) -> list[float]:
     """Seconds to wait before each of ``steps`` pointer samples.
 

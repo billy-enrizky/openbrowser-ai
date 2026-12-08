@@ -150,6 +150,25 @@ async def test_humanized_click_starts_where_the_pointer_stopped():
 
 
 @pytest.mark.asyncio
+async def test_remember_pointer_position_feeds_the_next_click():
+    _, session = _session()
+
+    async def sleep(seconds):
+        return None
+
+    humanize.remember_pointer_position(session, 700, 500)
+    await humanize.humanized_click_at(session, 900, 600, rng=random.Random(5), sleep=sleep)
+
+    first = next(
+        call.kwargs["params"]
+        for call in session.cdp_client.send.Input.dispatchMouseEvent.await_args_list
+        if call.kwargs["params"]["type"] == "mouseMoved"
+    )
+    assert abs(first["x"] - 700) < 30
+    assert abs(first["y"] - 500) < 30
+
+
+@pytest.mark.asyncio
 async def test_humanized_click_text_uses_element_center(monkeypatch):
     browser_session, _ = _session()
     monkeypatch.setattr(
