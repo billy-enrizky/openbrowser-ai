@@ -126,6 +126,27 @@ def test_emit_native_spec_adds_launch_ua_and_cdp_stealth_block(tmp_path, monkeyp
     assert verify_spec_file(emitted["path"])["verified"] is True
 
 
+def test_emit_native_spec_honors_explicit_headful_stealth(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path, headless=False, stealth=True)
+    ua = (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    )
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable: ua)
+    monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda executable: "159.0.8154.6")
+
+    emitted = emit_native_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome", "OPENBROWSER_STEALTH_NOTIFICATIONS": "1"},
+        blank_page_policy="pristine",
+    )
+
+    stealth = emitted["spec"]["stealth"]
+    assert stealth["user_agent"] == ua
+    assert stealth["normalize_notifications"] is False
+
+
 def test_emit_native_spec_omits_stealth_when_disabled(tmp_path, monkeypatch):
     profile = _fake_profile(tmp_path, stealth=False)
     monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
