@@ -50,6 +50,24 @@ def test_default_mcp_servers_get_distinct_stable_profiles(isolated_mcp):
     assert first_profile.storage_state != second_profile.storage_state
 
 
+def test_stored_visible_profile_stays_headless_without_env(isolated_mcp, monkeypatch):
+    mcp_mod, _, _ = isolated_mcp
+    monkeypatch.delenv("OPENBROWSER_HEADLESS", raising=False)
+    server = mcp_mod.OpenBrowserServer()
+    server.config = {"browser_profile": {"headless": False}}
+
+    assert server._build_browser_profile().headless is True
+
+
+def test_explicit_env_can_request_a_visible_window(isolated_mcp, monkeypatch):
+    mcp_mod, _, _ = isolated_mcp
+    monkeypatch.setenv("OPENBROWSER_HEADLESS", "false")
+    server = mcp_mod.OpenBrowserServer()
+    server.config = {"browser_profile": {"headless": True}}
+
+    assert server._build_browser_profile().headless is False
+
+
 def test_default_storage_state_is_seeded_only_once(isolated_mcp):
     mcp_mod, _, _ = isolated_mcp
     server = mcp_mod.OpenBrowserServer()

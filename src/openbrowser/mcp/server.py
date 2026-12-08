@@ -948,6 +948,21 @@ def _compile_tool_definitions(definitions: dict[str, dict[str, Any]]) -> dict[st
 	return compiled
 
 
+def _resolve_headless(env_value: str) -> tuple[bool, str]:
+	"""Resolve headless mode from the environment, defaulting to headless.
+
+	A stored profile can carry headless=False from an older session. Without an
+	explicit ``OPENBROWSER_HEADLESS`` opt-in, the MCP server must never open a
+	visible window.
+	"""
+	raw = (env_value or '').strip().lower()
+	if raw in ('true', '1', 'yes'):
+		return True, 'environment'
+	if raw in ('false', '0', 'no'):
+		return False, 'environment'
+	return True, 'default'
+
+
 class _BrowserOwner:
 	"""Own the browser, namespace, profile, and lifecycle for one context."""
 
@@ -1127,13 +1142,13 @@ class _BrowserOwner:
 		):
 			provenance.record('proxy', profile_config.get('proxy'), ProfileValueSource.ENVIRONMENT)
 		profile_data = {**defaults, **profile_config}
-		env_headless = os.environ.get('OPENBROWSER_HEADLESS', '').lower()
-		if env_headless in ('true', '1', 'yes'):
-			profile_data['headless'] = True
-			provenance.record('headless', True, ProfileValueSource.ENVIRONMENT)
-		elif env_headless in ('false', '0', 'no'):
-			profile_data['headless'] = False
-			provenance.record('headless', False, ProfileValueSource.ENVIRONMENT)
+		headless, headless_source = _resolve_headless(os.environ.get('OPENBROWSER_HEADLESS', ''))
+		profile_data['headless'] = headless
+		provenance.record(
+			'headless',
+			headless,
+			ProfileValueSource.ENVIRONMENT if headless_source == 'environment' else ProfileValueSource.DEFAULT,
+		)
 
 		env_render_mode = os.environ.get('OPENBROWSER_RENDER_MODE', '').strip().lower()
 		if env_render_mode:
