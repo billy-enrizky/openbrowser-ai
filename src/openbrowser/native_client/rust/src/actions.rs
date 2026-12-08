@@ -2977,7 +2977,7 @@ const HUMAN_CLICK_MAX_SPEED_PX_S: f64 = 3000.0;
 /// Resting hand tremor measured from mouse cursor signals: mean 6.81 Hz,
 /// median 6 Hz over 19 million searchers (npj Digital Medicine 2019,
 /// https://www.nature.com/articles/s41746-019-0171-4).
-const HUMAN_CLICK_TREMOR_HZ: (f64, f64) = (6.0, 10.0);
+const HUMAN_CLICK_TREMOR_HZ: (f64, f64) = (8.0, 12.0);
 
 struct HumanClickPlan {
     points: Vec<(f64, f64)>,
