@@ -598,6 +598,7 @@ async def _assert_signal_reaps_browser(tmp_path: Path, signame: str) -> None:
             _kill_remaining(browser_pids)
 
 
+@pytest.mark.integration
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signal delivery")
 @pytest.mark.parametrize("signame", ["SIGTERM", "SIGHUP"])
 @pytest.mark.asyncio
@@ -605,6 +606,7 @@ async def test_lean_transport_signal_shutdown_reaps_browser(tmp_path, signame):
     await _assert_signal_reaps_browser(tmp_path, signame)
 
 
+@pytest.mark.integration
 @pytest.mark.skipif(sys.platform != "linux", reason="PR_SET_PDEATHSIG is Linux-only")
 @pytest.mark.asyncio
 async def test_lean_transport_sigkill_reaps_browser_on_linux(tmp_path):
