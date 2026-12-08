@@ -43,9 +43,9 @@ class LeanWire:
         self.process = process
         self.stderr_task = asyncio.create_task(process.stderr.read())
 
-    async def request(self, ident, method, params=None, *, modern=True):
+    async def request(self, ident, method, params=None, *, modern=True, wait_seconds=10):
         await self.send(ident, method, params, modern=modern)
-        return await self.receive(ident)
+        return await self.receive(ident, wait_seconds=wait_seconds)
 
     async def send(self, ident, method, params=None, *, modern=True):
         message = {"jsonrpc": "2.0", "id": ident, "method": method}
@@ -60,8 +60,8 @@ class LeanWire:
         self.process.stdin.write((json.dumps(message) + "\n").encode())
         await self.process.stdin.drain()
 
-    async def receive(self, ident):
-        raw = await asyncio.wait_for(self.process.stdout.readline(), timeout=10)
+    async def receive(self, ident, wait_seconds=10):
+        raw = await asyncio.wait_for(self.process.stdout.readline(), timeout=wait_seconds)
         assert raw, "lean MCP server closed stdout before replying"
         response = json.loads(raw)
         assert response["id"] == ident, response
@@ -584,6 +584,7 @@ async def _assert_signal_reaps_browser(tmp_path: Path, signame: str) -> None:
             "tools/call",
             {"name": "execute_code", "arguments": {"code": "await navigate('https://example.com')"}},
             modern=False,
+            wait_seconds=60,
         )
         assert result["isError"] is False, result
         browser_pids = _chrome_pids(connection.process.pid)
