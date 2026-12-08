@@ -140,7 +140,7 @@ import asyncio
 import json as _json
 
 await navigate('http://127.0.0.1/form')
-await human_type('hello world')
+await human_type('hello world', typo_rate=0.03)
 print(_json.dumps({}))
 "#;
     let program = recognize_program(source).expect("human type program");

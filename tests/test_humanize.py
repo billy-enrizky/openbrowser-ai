@@ -33,11 +33,25 @@ assert callable(with_tools["human_type"])
     assert result.returncode == 0, result.stderr
 
 
+def _typing_state(value="", start=0, end=None, tag="input"):
+    return {
+        "status": "ok",
+        "tag": tag,
+        "editable": True,
+        "read_only": False,
+        "disabled": False,
+        "value": value,
+        "selection_start": start,
+        "selection_end": start if end is None else end,
+    }
+
+
 def _session():
     session = MagicMock()
     session.session_id = "session"
     session.cdp_client.send.Input.dispatchKeyEvent = AsyncMock()
     session.cdp_client.send.Input.dispatchMouseEvent = AsyncMock()
+    session.cdp_client.send.Runtime.evaluate = AsyncMock(return_value={"result": {"value": _typing_state()}})
     browser_session = MagicMock()
     browser_session.get_or_create_cdp_session = AsyncMock(return_value=session)
     return browser_session, session
@@ -165,3 +179,141 @@ async def test_humanized_type_rejects_bulk_text():
     browser_session, _ = _session()
     with pytest.raises(ValueError, match="send_keys"):
         await humanize.humanized_type(browser_session, "x" * (humanize.MAX_HUMAN_TYPE_CHARS + 1))
+
+
+@pytest.mark.asyncio
+async def test_humanized_type_requires_editable_focus(monkeypatch):
+    browser_session, _ = _session()
+    monkeypatch.setattr(humanize, "_typing_state", AsyncMock(return_value={"status": "not_editable", "tag": "body"}))
+    with pytest.raises(LookupError, match="focused input"):
+        await humanize.humanized_type(browser_session, "hi")
+
+
+@pytest.mark.asyncio
+async def test_humanized_type_rejects_invalid_typo_rate():
+    browser_session, _ = _session()
+    for rate in (-0.1, 0.2, float("nan"), True):
+        with pytest.raises((TypeError, ValueError)):
+            await humanize.humanized_type(browser_session, "hi", typo_rate=rate)
+
+
+@pytest.mark.asyncio
+async def test_humanized_type_checked_typo_recovery(monkeypatch):
+    browser_session, session = _session()
+    states = [
+        _typing_state(""),
+        _typing_state(""),
+        _typing_state("x"),
+        _typing_state(""),
+        _typing_state("hi"),
+    ]
+    monkeypatch.setattr(humanize, "_typing_state", AsyncMock(side_effect=states))
+    monkeypatch.setattr(humanize, "_wrong_character", MagicMock(side_effect=["x", None]))
+
+    class Rng:
+        def random(self):
+            return 0.0
+
+        def uniform(self, minimum, maximum):
+            return minimum
+
+        def lognormvariate(self, mu, sigma):
+            return 95.0
+
+        def randint(self, minimum, maximum):
+            return minimum
+
+    message = await humanize.humanized_type(browser_session, "hi", typo_rate=0.1, rng=Rng(), sleep=AsyncMock())
+    assert message == "Typed 2 characters with humanized timing and corrected 1 typo(s)"
+    kinds = [call.kwargs["params"]["type"] for call in session.cdp_client.send.Input.dispatchKeyEvent.await_args_list]
+    assert kinds.count("keyDown") == 4
+    assert kinds.count("keyUp") == 4
+    backspaces = [
+        call.kwargs["params"]
+        for call in session.cdp_client.send.Input.dispatchKeyEvent.await_args_list
+        if call.kwargs["params"].get("key") == "Backspace"
+    ]
+    assert len(backspaces) == 2
+
+
+@pytest.mark.asyncio
+async def test_humanized_type_aborts_when_typo_restore_fails(monkeypatch):
+    browser_session, _ = _session()
+    states = [
+        _typing_state(""),
+        _typing_state(""),
+        _typing_state("x"),
+        _typing_state("broken"),
+    ]
+    monkeypatch.setattr(humanize, "_typing_state", AsyncMock(side_effect=states))
+    monkeypatch.setattr(humanize, "_wrong_character", MagicMock(side_effect=["x", None]))
+    monkeypatch.setattr(humanize, "_type_key", AsyncMock())
+    monkeypatch.setattr(humanize, "_press_backspace", AsyncMock())
+
+    class Rng:
+        def random(self):
+            return 0.0
+
+        def uniform(self, minimum, maximum):
+            return minimum
+
+        def lognormvariate(self, mu, sigma):
+            return 95.0
+
+        def randint(self, minimum, maximum):
+            return minimum
+
+    with pytest.raises(RuntimeError, match="could not restore"):
+        await humanize.humanized_type(browser_session, "hi", typo_rate=0.1, rng=Rng(), sleep=AsyncMock())
+
+
+@pytest.mark.asyncio
+async def test_humanized_type_skips_typo_for_non_empty_selection(monkeypatch):
+    browser_session, _ = _session()
+    monkeypatch.setattr(
+        humanize,
+        "_typing_state",
+        AsyncMock(
+            side_effect=[
+                _typing_state("abc", start=1, end=2),
+                _typing_state("abc", start=1, end=2),
+                _typing_state("aHIc", start=3, end=3),
+            ]
+        ),
+    )
+    monkeypatch.setattr(humanize, "_wrong_character", MagicMock(side_effect=["x", None]))
+    monkeypatch.setattr(humanize, "_type_key", AsyncMock())
+    backspace = AsyncMock()
+    monkeypatch.setattr(humanize, "_press_backspace", backspace)
+
+    class Rng:
+        def random(self):
+            return 0.0
+
+        def uniform(self, minimum, maximum):
+            return minimum
+
+        def lognormvariate(self, mu, sigma):
+            return 95.0
+
+        def randint(self, minimum, maximum):
+            return minimum
+
+    message = await humanize.humanized_type(browser_session, "HI", typo_rate=0.1, rng=Rng(), sleep=AsyncMock())
+    assert message == "Typed 2 characters with humanized timing"
+    backspace.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_humanized_type_typo_rate_rejects_non_ascii():
+    browser_session, _ = _session()
+    with pytest.raises(ValueError, match="ASCII"):
+        await humanize.humanized_type(browser_session, "café", typo_rate=0.1)
+
+
+@pytest.mark.asyncio
+async def test_humanized_type_typo_rate_rejects_non_ascii_field_value(monkeypatch):
+    browser_session, _ = _session()
+    monkeypatch.setattr(humanize, "_typing_state", AsyncMock(return_value=_typing_state("café", start=4, end=4)))
+    with pytest.raises(ValueError, match="ASCII field value"):
+        await humanize.humanized_type(browser_session, "hi", typo_rate=0.1)

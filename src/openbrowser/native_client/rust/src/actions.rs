@@ -1869,7 +1869,11 @@ impl Browser {
         ))))
     }
 
-    pub async fn helper_human_type(&mut self, text: &str) -> Result<PyValue, PyException> {
+    pub async fn helper_human_type(
+        &mut self,
+        text: &str,
+        typo_rate: f64,
+    ) -> Result<PyValue, PyException> {
         let character_count = text.chars().count();
         if character_count == 0 {
             return Err(PyException {
@@ -1885,67 +1889,208 @@ impl Browser {
                         .to_string(),
             });
         }
-        let target_id = self.target_id.clone();
-        self.focus_target(&target_id).await?;
-        let focused = self
-            .cdp
-            .evaluate(
-                &self.session,
-                "(() => { const el = document.activeElement; return Boolean(el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el.isContentEditable)); })()",
-            )
-            .await
-            .map_err(|error| PyException {
-                class: "EvaluateError",
-                message: error,
-            })?;
-        if focused.as_bool() != Some(true) {
+        if !typo_rate.is_finite() || !(0.0..=0.1).contains(&typo_rate) {
             return Err(PyException {
-                class: "LookupError",
-                message: "human_type() needs a focused input, textarea, or contenteditable element; click the field first".to_string(),
+                class: "ValueError",
+                message: "human_type() typo_rate must be between 0 and 0.1".to_string(),
             });
         }
+        if typo_rate > 0.0 && !text.is_ascii() {
+            return Err(PyException {
+                class: "ValueError",
+                message: "human_type() typo_rate requires ASCII text".to_string(),
+            });
+        }
+        let target_id = self.target_id.clone();
+        self.focus_target(&target_id).await?;
+        let initial = self.human_typing_state().await?;
+        human_type_require_editable(&initial, typo_rate)?;
+        if typo_rate > 0.0 && !initial.value.is_ascii() {
+            return Err(PyException {
+                class: "ValueError",
+                message: "human_type() typo_rate requires an ASCII field value".to_string(),
+            });
+        }
+        let expected_final = if typo_rate > 0.0 {
+            Some(replace_typed_selection(
+                &initial.value,
+                initial.selection_start.unwrap_or(0),
+                initial.selection_end.unwrap_or(0),
+                text,
+            ))
+        } else {
+            None
+        };
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos() as u64)
             .unwrap_or(0)
             ^ (character_count as u64);
-        let plan = human_type_plan(seed, text);
+        let plan = human_type_plan(seed, text, typo_rate);
+        let mut typo_count = 0usize;
         for step in plan {
-            let code = human_type_code(step.character);
-            let modifiers = if human_type_shift(step.character) {
-                8
-            } else {
-                0
-            };
-            let key = step.character.to_string();
-            let mut down = json!({
-                "type": "keyDown",
-                "text": key,
-                "key": key,
-                "code": code,
-                "modifiers": modifiers
-            });
-            if step.character.is_ascii_uppercase() {
-                down["unmodifiedText"] = json!(step.character.to_ascii_lowercase().to_string());
+            if let Some(wrong) = step.typo {
+                let before = self.human_typing_state().await?;
+                human_type_require_editable(&before, typo_rate)?;
+                let start = before.selection_start.unwrap_or(0);
+                let end = before.selection_end.unwrap_or(start);
+                // Backspace cannot restore a replaced non-empty selection.
+                // Skip the typo until a correct character collapses it.
+                if start == end {
+                    let expected_inserted =
+                        replace_typed_selection(&before.value, start, end, &wrong.to_string());
+                    self.send_human_type_character(wrong, step.hold_ms).await?;
+                    tokio::time::sleep(Duration::from_millis(step.typo_notice_ms)).await;
+                    let inserted = self.human_typing_state().await?;
+                    if inserted.value != expected_inserted {
+                        return Err(PyException {
+                            class: "RuntimeError",
+                            message: "human_type() could not verify the wrong character; stopped to preserve the field value".to_string(),
+                        });
+                    }
+                    self.send_human_backspace(step.hold_ms).await?;
+                    tokio::time::sleep(Duration::from_millis(step.typo_correction_ms)).await;
+                    let restored = self.human_typing_state().await?;
+                    if restored.value != before.value {
+                        return Err(PyException {
+                            class: "RuntimeError",
+                            message: "human_type() could not restore the field after a typo; stopped to preserve the field value".to_string(),
+                        });
+                    }
+                    typo_count += 1;
+                }
             }
-            self.cdp
-                .send("Input.dispatchKeyEvent", down, Some(&self.session))
-                .await
-                .map_err(runtime_error)?;
-            tokio::time::sleep(Duration::from_millis(step.hold_ms)).await;
-            self.cdp
-                .send(
-                    "Input.dispatchKeyEvent",
-                    json!({"type": "keyUp", "key": key, "code": code, "modifiers": modifiers}),
-                    Some(&self.session),
-                )
-                .await
-                .map_err(runtime_error)?;
+            self.send_human_type_character(step.character, step.hold_ms)
+                .await?;
             tokio::time::sleep(Duration::from_millis(step.gap_ms)).await;
         }
+        if let Some(expected) = expected_final {
+            let final_state = self.human_typing_state().await?;
+            if final_state.value != expected {
+                return Err(PyException {
+                    class: "RuntimeError",
+                    message: "human_type() did not produce the expected final value; stopped without retrying".to_string(),
+                });
+            }
+        }
+        let suffix = if typo_count > 0 {
+            format!(" and corrected {typo_count} typo(s)")
+        } else {
+            String::new()
+        };
         Ok(PyValue::Str(Rc::from(format!(
-            "Typed {character_count} characters with humanized timing"
+            "Typed {character_count} characters with humanized timing{suffix}"
         ))))
+    }
+
+    async fn human_typing_state(&self) -> Result<HumanTypingState, PyException> {
+        let value = self
+            .cdp
+            .evaluate(&self.session, HUMAN_TYPING_STATE_SCRIPT)
+            .await
+            .map_err(|error| PyException {
+                class: "EvaluateError",
+                message: error,
+            })?;
+        Ok(HumanTypingState {
+            tag: value
+                .get("tag")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            value: value
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            selection_start: value
+                .get("selection_start")
+                .and_then(Value::as_u64)
+                .map(|number| number as usize),
+            selection_end: value
+                .get("selection_end")
+                .and_then(Value::as_u64)
+                .map(|number| number as usize),
+            editable: value
+                .get("editable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            read_only: value
+                .get("read_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            disabled: value
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    async fn send_human_type_character(
+        &self,
+        character: char,
+        hold_ms: u64,
+    ) -> Result<(), PyException> {
+        let code = human_type_code(character);
+        let modifiers = if human_type_shift(character) { 8 } else { 0 };
+        let key = character.to_string();
+        let mut down = json!({
+            "type": "keyDown",
+            "text": key,
+            "key": key,
+            "code": code,
+            "modifiers": modifiers
+        });
+        if character.is_ascii_uppercase() {
+            down["unmodifiedText"] = json!(character.to_ascii_lowercase().to_string());
+        }
+        self.cdp
+            .send("Input.dispatchKeyEvent", down, Some(&self.session))
+            .await
+            .map_err(runtime_error)?;
+        tokio::time::sleep(Duration::from_millis(hold_ms)).await;
+        self.cdp
+            .send(
+                "Input.dispatchKeyEvent",
+                json!({"type": "keyUp", "key": key, "code": code, "modifiers": modifiers}),
+                Some(&self.session),
+            )
+            .await
+            .map_err(runtime_error)?;
+        Ok(())
+    }
+
+    async fn send_human_backspace(&self, hold_ms: u64) -> Result<(), PyException> {
+        self.cdp
+            .send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyDown",
+                    "key": "Backspace",
+                    "code": "Backspace",
+                    "windowsVirtualKeyCode": 8,
+                    "nativeVirtualKeyCode": 8
+                }),
+                Some(&self.session),
+            )
+            .await
+            .map_err(runtime_error)?;
+        tokio::time::sleep(Duration::from_millis(hold_ms)).await;
+        self.cdp
+            .send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyUp",
+                    "key": "Backspace",
+                    "code": "Backspace",
+                    "windowsVirtualKeyCode": 8,
+                    "nativeVirtualKeyCode": 8
+                }),
+                Some(&self.session),
+            )
+            .await
+            .map_err(runtime_error)?;
+        Ok(())
     }
 
     pub async fn helper_click(
@@ -2841,6 +2986,138 @@ struct HumanTypeStep {
     character: char,
     hold_ms: u64,
     gap_ms: u64,
+    typo: Option<char>,
+    typo_notice_ms: u64,
+    typo_correction_ms: u64,
+}
+
+struct HumanTypingState {
+    tag: String,
+    value: String,
+    selection_start: Option<usize>,
+    selection_end: Option<usize>,
+    editable: bool,
+    read_only: bool,
+    disabled: bool,
+}
+
+const HUMAN_TYPING_STATE_SCRIPT: &str = r#"(() => {
+  const element = document.activeElement;
+  if (!element) return {status: 'missing'};
+  const tag = element.tagName ? element.tagName.toLowerCase() : '';
+  const editable = tag === 'input' || tag === 'textarea' || element.isContentEditable === true;
+  if (!editable) return {status: 'not_editable', tag};
+  return {
+    status: 'ok', tag, editable,
+    read_only: Boolean(element.readOnly),
+    disabled: Boolean(element.disabled),
+    value: typeof element.value === 'string' ? element.value : null,
+    selection_start: typeof element.selectionStart === 'number' ? element.selectionStart : null,
+    selection_end: typeof element.selectionEnd === 'number' ? element.selectionEnd : null
+  };
+})()"#;
+
+fn human_type_require_editable(
+    state: &HumanTypingState,
+    typo_rate: f64,
+) -> Result<(), PyException> {
+    if !state.editable {
+        return Err(PyException {
+            class: "LookupError",
+            message: "human_type() needs a focused input, textarea, or contenteditable element; click the field first".to_string(),
+        });
+    }
+    if state.read_only || state.disabled {
+        return Err(PyException {
+            class: "LookupError",
+            message: "human_type() cannot type into a read-only or disabled field".to_string(),
+        });
+    }
+    if typo_rate > 0.0 {
+        if state.tag != "input" && state.tag != "textarea" {
+            return Err(PyException {
+                class: "ValueError",
+                message: "human_type() typo_rate requires a focused input or textarea".to_string(),
+            });
+        }
+        if state.selection_start.is_none() || state.selection_end.is_none() {
+            return Err(PyException {
+                class: "ValueError",
+                message: "human_type() typo_rate requires a field that exposes a text selection"
+                    .to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn replace_typed_selection(value: &str, start: usize, end: usize, text: &str) -> String {
+    let char_count = value.chars().count();
+    let start_byte = value
+        .char_indices()
+        .nth(start.min(char_count))
+        .map(|(index, _)| index)
+        .unwrap_or(value.len());
+    let end_byte = value
+        .char_indices()
+        .nth(end.min(char_count).max(start.min(char_count)))
+        .map(|(index, _)| index)
+        .unwrap_or(value.len());
+    format!("{}{}{}", &value[..start_byte], text, &value[end_byte..])
+}
+
+fn human_type_wrong(character: char, seed: &mut u64) -> Option<char> {
+    let lower = character.to_ascii_lowercase();
+    let choices = match lower {
+        'a' => "sqwz",
+        'b' => "vghn",
+        'c' => "xdfv",
+        'd' => "serfc",
+        'e' => "wsdr",
+        'f' => "drtgv",
+        'g' => "ftyhb",
+        'h' => "gyujn",
+        'i' => "ujko",
+        'j' => "huikn",
+        'k' => "jiolm",
+        'l' => "kop",
+        'm' => "njk",
+        'n' => "bhjm",
+        'o' => "iklp",
+        'p' => "ol",
+        'q' => "wa",
+        'r' => "edft",
+        's' => "awedxz",
+        't' => "rfgy",
+        'u' => "yhji",
+        'v' => "cfgb",
+        'w' => "qase",
+        'x' => "zsdc",
+        'y' => "tghu",
+        'z' => "asx",
+        ' ' => "v",
+        '.' => ",",
+        ',' => ".",
+        '-' => "=",
+        '=' => "-",
+        '/' => ";",
+        ';' => "'",
+        ':' => "'",
+        '\'' => ";",
+        '"' => "'",
+        '[' => "]",
+        ']' => "[",
+        '\\' => "/",
+        '!' => "@",
+        '@' => "!",
+        '?' => "/",
+        '+' => "=",
+        '_' => "-",
+        _ => return None,
+    };
+    let index =
+        (human_click_unit(seed, 0.0, 1.0) * choices.chars().count() as f64).floor() as usize;
+    choices.chars().nth(index.min(choices.chars().count() - 1))
 }
 
 fn human_type_code(character: char) -> String {
@@ -2874,18 +3151,18 @@ fn human_type_shift(character: char) -> bool {
 }
 
 fn human_type_gap(seed: &mut u64) -> u64 {
-    let mu = (85.0_f64).ln() - 0.5 * 0.45_f64.powi(2);
+    let mu = (95.0_f64).ln() - 0.5 * 0.50_f64.powi(2);
     let first = human_click_unit(seed, 1e-6, 1.0);
     let second = human_click_unit(seed, 0.0, 1.0);
     let normal = (-2.0 * first.ln()).sqrt() * (2.0 * std::f64::consts::PI * second).cos();
-    ((mu + 0.45 * normal).exp()).clamp(45.0, 260.0).round() as u64
+    ((mu + 0.50 * normal).exp()).clamp(35.0, 300.0).round() as u64
 }
 
-fn human_type_plan(mut seed: u64, text: &str) -> Vec<HumanTypeStep> {
+fn human_type_plan(mut seed: u64, text: &str, typo_rate: f64) -> Vec<HumanTypeStep> {
     let hesitation_every = 12 + (seed % 9) as usize;
     let mut steps = Vec::new();
     for (index, character) in text.chars().enumerate() {
-        let hold_ms = 4 + seed % 9;
+        let hold_ms = 70 + seed % 71;
         let mut gap_ms = human_type_gap(&mut seed);
         if " .,;:!?".contains(character) {
             gap_ms += human_click_unit(&mut seed, 40.0, 120.0).round() as u64;
@@ -2893,10 +3170,26 @@ fn human_type_plan(mut seed: u64, text: &str) -> Vec<HumanTypeStep> {
         if index > 0 && index % hesitation_every == 0 {
             gap_ms += human_click_unit(&mut seed, 120.0, 350.0).round() as u64;
         }
+        let typo = if typo_rate > 0.0 && human_click_unit(&mut seed, 0.0, 1.0) < typo_rate {
+            human_type_wrong(character, &mut seed)
+        } else {
+            None
+        };
         steps.push(HumanTypeStep {
             character,
             hold_ms,
             gap_ms,
+            typo,
+            typo_notice_ms: if typo.is_some() {
+                human_click_unit(&mut seed, 180.0, 400.0).round() as u64
+            } else {
+                0
+            },
+            typo_correction_ms: if typo.is_some() {
+                human_click_unit(&mut seed, 50.0, 130.0).round() as u64
+            } else {
+                0
+            },
         });
     }
     steps
@@ -3488,14 +3781,47 @@ mod tests {
     fn human_type_plan_preserves_text_and_bounds() {
         let text = "Hello world.";
         for seed in 0..1000_u64 {
-            let plan = human_type_plan(seed, text);
+            let plan = human_type_plan(seed, text, 0.0);
             assert_eq!(plan.len(), text.chars().count());
             let typed: String = plan.iter().map(|step| step.character).collect();
             assert_eq!(typed, text);
-            assert!(plan.iter().all(|step| (4..=12).contains(&step.hold_ms)));
-            assert!(plan.iter().all(|step| (45..=730).contains(&step.gap_ms)));
-            assert!(plan.iter().any(|step| step.gap_ms > 45));
+            assert!(plan.iter().all(|step| (70..=140).contains(&step.hold_ms)));
+            assert!(plan.iter().all(|step| (35..=770).contains(&step.gap_ms)));
+            assert!(plan.iter().any(|step| step.gap_ms > 35));
         }
+    }
+
+    #[test]
+    fn human_type_plan_adds_bounded_typos_when_enabled() {
+        let text = "Hello world.";
+        for seed in 0..1000_u64 {
+            let plan = human_type_plan(seed, text, 1.0);
+            assert_eq!(plan.len(), text.chars().count());
+            assert!(plan.iter().all(|step| step.typo.is_some()));
+            assert!(plan.iter().all(|step| step.typo != Some(step.character)));
+            assert!(plan
+                .iter()
+                .all(|step| (180..=400).contains(&step.typo_notice_ms)));
+            assert!(plan
+                .iter()
+                .all(|step| (50..=130).contains(&step.typo_correction_ms)));
+        }
+    }
+
+    #[test]
+    fn replace_typed_selection_is_exact_for_ascii_and_unicode() {
+        assert_eq!(replace_typed_selection("abc", 1, 2, "X"), "aXc");
+        assert_eq!(replace_typed_selection("abc", 3, 3, "X"), "abcX");
+        assert_eq!(
+            replace_typed_selection("caf\u{e9}", 3, 3, "!"),
+            "caf!\u{e9}"
+        );
+        assert_eq!(
+            replace_typed_selection("caf\u{e9}", 4, 4, "!"),
+            "caf\u{e9}!"
+        );
+        assert_eq!(replace_typed_selection("caf\u{e9}", 0, 4, "x"), "x");
+        assert_eq!(replace_typed_selection("abc", 9, 9, "X"), "abcX");
     }
 
     #[test]

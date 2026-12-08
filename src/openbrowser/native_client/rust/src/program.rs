@@ -150,7 +150,10 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
         }
         "human_type" => {
             let text = str_arg(&request.args, 0)?;
-            browser.helper_human_type(&text).await
+            let typo_rate = float_kwarg(&request.kwargs, "typo_rate")
+                .or_else(|| float_arg(&request.args, 1))
+                .unwrap_or(0.0);
+            browser.helper_human_type(&text, typo_rate).await
         }
         "fill_selector" => {
             let selector = str_arg(&request.args, 0)?;
