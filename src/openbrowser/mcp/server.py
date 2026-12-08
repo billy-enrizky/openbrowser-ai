@@ -2963,7 +2963,13 @@ async def main(session_timeout_minutes: int = 10):
 		print('MCP SDK is required. Install with: pip install mcp', file=sys.stderr)
 		sys.exit(1)
 
+	from openbrowser.mcp.signal_shutdown import install_signal_shutdown, remove_signal_shutdown
+
 	server = OpenBrowserServer(session_timeout_minutes=session_timeout_minutes)
+	current_task = asyncio.current_task()
+	installed = install_signal_shutdown(
+		lambda _signum: current_task.cancel() if current_task is not None else None
+	)
 	if server._telemetry and TELEMETRY_AVAILABLE:
 		server._telemetry.capture(
 			MCPServerTelemetryEvent(
@@ -2974,7 +2980,10 @@ async def main(session_timeout_minutes: int = 10):
 
 	try:
 		await server.run()
+	except asyncio.CancelledError:
+		pass
 	finally:
+		remove_signal_shutdown(installed)
 		if server._telemetry and TELEMETRY_AVAILABLE:
 			duration = time.time() - server._start_time
 			server._telemetry.capture(
