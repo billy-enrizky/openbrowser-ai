@@ -1042,6 +1042,9 @@ def create_namespace(
 					session_id=session_id,
 				)
 			)
+			from openbrowser.browser.humanize import remember_pointer_position
+
+			remember_pointer_position(cdp_session, x, y)
 			loop = asyncio.get_running_loop()
 			deadline = loop.time() + timeout_seconds
 			try:

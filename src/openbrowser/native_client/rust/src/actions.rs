@@ -648,10 +648,24 @@ pub struct Browser {
     executable_sha256: String,
     sessions: std::sync::Mutex<HashMap<String, String>>,
     stealth: std::sync::Mutex<StealthState>,
-    pointer: (f64, f64),
+    pointer: std::sync::Mutex<(f64, f64)>,
 }
 
 impl Browser {
+    fn pointer_position(&self) -> (f64, f64) {
+        *self
+            .pointer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn set_pointer_position(&self, position: (f64, f64)) {
+        *self
+            .pointer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = position;
+    }
+
     pub async fn launch(spec: &LaunchSpec) -> Result<Browser, String> {
         spec.validate()?;
         std::fs::create_dir_all(&spec.profile_dir)
@@ -857,7 +871,7 @@ impl Browser {
                 error: stealth_error,
                 targets: stealth_targets,
             }),
-            pointer: (10.0, 10.0),
+            pointer: std::sync::Mutex::new((10.0, 10.0)),
         };
         if let Some(storage_state) = &spec.storage_state {
             apply_storage_state(&browser.cdp, storage_state).await;
@@ -1772,7 +1786,7 @@ impl Browser {
             .unwrap_or(0)
             ^ ((x as u64) << 32)
             ^ (y as u64);
-        let plan = human_click_plan(seed, self.pointer, x, y);
+        let plan = human_click_plan(seed, self.pointer_position(), x, y);
         for (point, delay) in plan.points.iter().zip(plan.delays_ms.iter()) {
             self.cdp
                 .send(
@@ -1863,7 +1877,7 @@ impl Browser {
             )
             .await
             .map_err(runtime_error)?;
-        self.pointer = (press_x, press_y);
+        self.set_pointer_position((press_x, press_y));
         if may_navigate {
             self.wait_click_navigation(&token, timeout_ms).await?;
         }
@@ -2657,6 +2671,7 @@ impl Browser {
             "popup mouseReleased took {:?}",
             released_started.elapsed()
         ));
+        self.set_pointer_position((x, y));
         native_debug(format!(
             "popup mouse done remaining_ms={}",
             deadline
