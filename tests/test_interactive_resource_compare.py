@@ -159,11 +159,12 @@ class FakeProcess:
 
 
 class DiscoveryProcess:
-    def __init__(self, pid, command, created_at: Any = 1.0, uids_value: Any = None):
+    def __init__(self, pid, command, created_at: Any = 1.0, uids_value: Any = None, ppid_value: Any = 1):
         self.pid = pid
         self._command = command
         self._created_at = created_at
         self._uids_value = uids_value
+        self._ppid_value = ppid_value
 
     def cmdline(self):
         if callable(self._command):
@@ -174,6 +175,11 @@ class DiscoveryProcess:
         if callable(self._created_at):
             return self._created_at()
         return self._created_at
+
+    def ppid(self):
+        if callable(self._ppid_value):
+            return self._ppid_value()
+        return self._ppid_value
 
     def uids(self):
         value = self._uids_value
@@ -1114,6 +1120,87 @@ def test_discover_orphans_same_uid_cmdline_denied_is_fatal(monkeypatch):
     assert detail["effective_uid"] == os.geteuid()
     assert detail["resolution"] == "unknown"
     assert detail["resolution_source"] == "discovery_scan"
+
+
+def test_discover_orphans_skips_child_of_live_non_run_parent_before_cmdline(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+    parent = DiscoveryProcess(60, ["Google Chrome"], 1.0)
+    child = DiscoveryProcess(
+        50,
+        lambda: pytest.fail("live unrelated child cmdline must not be read"),
+        lambda: pytest.fail("live unrelated child create_time must not be read"),
+        ppid_value=60,
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [parent, child])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+    assert 50 not in sampler._marker_unverified
+
+
+def test_discover_orphans_scans_when_the_parent_is_absent_from_the_snapshot(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+
+    def fail_cmdline():
+        raise module.psutil.AccessDenied(50)
+
+    orphan = DiscoveryProcess(50, fail_cmdline, lambda: pytest.fail("create_time must not run"), ppid_value=60)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [orphan])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["read_error_details"][0]["operation"] == "cmdline"
+
+
+def test_discover_orphans_skips_known_processes_before_cmdline(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    sampler = fake_sampler(module, {10: root, 20: child}, root=10, marker=marker)
+    sampler.sample()
+    assert (20, 2.0) in sampler._known
+
+    known = DiscoveryProcess(20, lambda: pytest.fail("known process cmdline must not be read"), 2.0, ppid_value=10)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [known])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+
+
+def test_discover_orphans_ppid_denial_is_fatal(monkeypatch):
+    module = resource_module()
+    sampler = fake_sampler(module, {}, root=10, marker="/tmp/resource-owned-abcdef/runs")
+
+    def fail_ppid():
+        raise module.psutil.AccessDenied(50)
+
+    process = DiscoveryProcess(50, ["Chrome"], 1.0, ppid_value=fail_ppid)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["read_error_details"][0]["operation"] == "ppid"
 
 
 @pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
