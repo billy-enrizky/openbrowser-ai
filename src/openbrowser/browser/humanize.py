@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import random
 import time
 from typing import Any
 
-MOUSE_STEPS = (3, 6)
-MOVE_DELAY = (0.012, 0.035)
-HOLD_DELAY = (0.05, 0.11)
+MOUSE_STEPS = (6, 40)
+MOVE_DELAY = (0.008, 0.016)
+HOLD_DELAY = (0.05, 0.20)
+CLICK_TRAVEL_MS = (150.0, 600.0)
+CLICK_CURVE_PX = (2.0, 8.0)
+CLICK_TREMOR_PX = (0.4, 1.2)
 KEY_HOLD = (0.004, 0.012)
 CHAR_DELAY = (0.09, 0.18)
 MAX_HUMAN_TYPE_CHARS = 300
@@ -122,13 +126,36 @@ async def humanized_click_at(
     rng: random.Random | None = None,
     sleep: Any = asyncio.sleep,
 ) -> None:
-    """Move in a short stepped path, then press and release at the target."""
+    """Move on a minimum-jerk arc with tremor, then press and release."""
     rng = rng or random.Random()
     start_x, start_y = 10.0, 10.0
-    steps = rng.randint(*MOUSE_STEPS)
+    dx = x - start_x
+    dy = y - start_y
+    distance = math.hypot(dx, dy)
+    travel_ms = min(CLICK_TRAVEL_MS[1], max(CLICK_TRAVEL_MS[0], 150.0 + 0.7 * distance))
+    travel_ms *= rng.uniform(0.9, 1.1)
+    sample_ms = rng.uniform(*MOVE_DELAY)
+    steps = max(MOUSE_STEPS[0], min(MOUSE_STEPS[1], round(travel_ms / (sample_ms * 1000.0))))
+    curve = rng.uniform(*CLICK_CURVE_PX) * rng.choice((-1.0, 1.0))
+    tremor = rng.uniform(*CLICK_TREMOR_PX)
+    phase = rng.uniform(0.0, 2.0 * math.pi)
+    if distance:
+        perp_x, perp_y = -dy / distance, dx / distance
+    else:
+        perp_x = perp_y = 0.0
     for index in range(1, steps + 1):
+        t = index / steps
+        progress = 10.0 * t**3 - 15.0 * t**4 + 6.0 * t**5
+        base_x = start_x + dx * progress
+        base_y = start_y + dy * progress
+        curve_offset = math.sin(math.pi * t) * curve
+        tremor_x = math.sin(2.0 * math.pi * 10.0 * t + phase) * tremor * (1.0 - 0.5 * t)
+        tremor_y = math.cos(2.0 * math.pi * 10.0 * t + phase) * tremor * (1.0 - 0.5 * t)
         await _dispatch_mouse(
-            session, "mouseMoved", start_x + (x - start_x) * index / steps, start_y + (y - start_y) * index / steps
+            session,
+            "mouseMoved",
+            base_x + perp_x * curve_offset + tremor_x,
+            base_y + perp_y * curve_offset + tremor_y,
         )
         await sleep(rng.uniform(*MOVE_DELAY))
     await _dispatch_mouse(session, "mousePressed", x, y)
