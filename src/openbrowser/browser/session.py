@@ -7,6 +7,7 @@ import inspect
 import logging
 import math
 import os
+import platform as platform_module
 import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
@@ -545,6 +546,8 @@ class BrowserSession(BaseModel):
 	_navigation_task_operation: NavigationOperation | None = PrivateAttr(default=None)
 	_navigation_event_pumps: dict[asyncio.Task, EventBus] = PrivateAttr(default_factory=dict)
 	_navigation_policies: dict[str, NavigationOperation] = PrivateAttr(default_factory=dict)
+	_stealth_user_agent: str | None = PrivateAttr(default=None)
+	_stealth_metadata: dict[str, Any] | None = PrivateAttr(default=None)
 	_policy_retention_failure: _PolicyRetentionFailure | None = PrivateAttr(default=None)
 	_start_event: asyncio.Event | None = PrivateAttr(default=None)
 	_start_error: BaseException | None = PrivateAttr(default=None)
@@ -3513,6 +3516,8 @@ class BrowserSession(BaseModel):
 						)
 					)
 
+			await self._apply_stealth_to_current_target()
+
 			# Return the CDP URL for other components
 			return {'cdp_url': self.cdp_url}
 
@@ -5033,24 +5038,138 @@ class BrowserSession(BaseModel):
 			except Exception as e:
 				self.logger.warning(f'Failed to set viewport for new tab {event.target_id[-8:]}: {e}')
 
+	@staticmethod
+	def _build_stealth_metadata(user_agent: str) -> dict[str, Any] | None:
+		match = re.search(r'Chrome/(?P<full>\d+(?:\.\d+){1,3})', user_agent)
+		if not match:
+			return None
+		full_version = match.group('full')
+		major = full_version.split('.')[0]
+		system = platform_module.system()
+		if system == 'Darwin':
+			platform_name = 'macOS'
+			platform_version = platform_module.mac_ver()[0] or '15.0.0'
+			architecture = 'arm' if platform_module.machine().lower() in ('arm64', 'aarch64') else 'x86'
+		elif system == 'Windows':
+			platform_name = 'Windows'
+			platform_version = platform_module.version()
+			architecture = 'x86'
+		else:
+			platform_name = 'Linux'
+			platform_version = platform_module.release()
+			architecture = 'x86'
+		return {
+			'brands': [
+				{'brand': 'Chromium', 'version': major},
+				{'brand': 'Not.A/Brand', 'version': '24'},
+				{'brand': 'Google Chrome', 'version': major},
+			],
+			'fullVersionList': [
+				{'brand': 'Chromium', 'version': full_version},
+				{'brand': 'Not.A/Brand', 'version': '24.0.0.0'},
+				{'brand': 'Google Chrome', 'version': full_version},
+			],
+			'fullVersion': full_version,
+			'platform': platform_name,
+			'platformVersion': platform_version,
+			'architecture': architecture,
+			'model': '',
+			'mobile': False,
+			'bitness': '64',
+			'wow64': False,
+		}
+
+	def _stealth_enabled(self) -> bool:
+		override = os.environ.get('OPENBROWSER_STEALTH', '').strip().lower()
+		if override in ('1', 'true', 'yes', 'on'):
+			return True
+		if override in ('0', 'false', 'no', 'off'):
+			return False
+		if self.browser_profile.stealth_mode is not None:
+			return bool(self.browser_profile.stealth_mode)
+		return bool(self.browser_profile.headless)
+
+	def _stealth_viewport(self) -> tuple[int, int]:
+		if self.browser_profile.viewport:
+			return self.browser_profile.viewport.width, self.browser_profile.viewport.height
+		if self.browser_profile.window_size:
+			return self.browser_profile.window_size['width'], self.browser_profile.window_size['height']
+		return 1920, 1080
+
+	async def _apply_stealth(self, root: CDPClientType, session_id: str, target_id: str) -> None:
+		"""Normalize headless fingerprints. Best effort; never fails the tab."""
+		try:
+			width, height = self._stealth_viewport()
+			if self._stealth_user_agent is None:
+				ua_result = await root.send.Runtime.evaluate(
+					params={'expression': 'navigator.userAgent', 'returnByValue': True}, session_id=session_id
+				)
+				user_agent = str(ua_result.get('result', {}).get('value') or '')
+				self._stealth_user_agent = user_agent.replace('HeadlessChrome/', 'Chrome/')
+				self._stealth_metadata = self._build_stealth_metadata(self._stealth_user_agent)
+			try:
+				window = await root.send.Browser.getWindowForTarget(params={'targetId': target_id})
+				await root.send.Browser.setWindowBounds(
+					params={
+						'windowId': window['windowId'],
+						'bounds': {'width': width, 'height': height, 'windowState': 'normal'},
+					}
+				)
+			except Exception as error:
+				self.logger.debug(f'Stealth window bounds skipped: {type(error).__name__}: {error}')
+			user_agent_params: dict[str, Any] = {'userAgent': self._stealth_user_agent}
+			if self._stealth_metadata:
+				user_agent_params['userAgentMetadata'] = self._stealth_metadata
+			await root.send.Emulation.setUserAgentOverride(params=cast(Any, user_agent_params), session_id=session_id)
+			if not self.browser_profile.no_viewport:
+				await root.send.Emulation.setDeviceMetricsOverride(
+					params={
+						'width': width,
+						'height': height,
+						'deviceScaleFactor': self.browser_profile.device_scale_factor or 1.0,
+						'mobile': False,
+						'screenWidth': width,
+						'screenHeight': height,
+					},
+					session_id=session_id,
+				)
+		except Exception as error:
+			self.logger.debug(f'Stealth normalization skipped: {type(error).__name__}: {error}')
+
+	async def _apply_stealth_to_current_target(self) -> None:
+		if not self._stealth_enabled() or self._cdp_client_root is None:
+			return
+		try:
+			session = await self.get_or_create_cdp_session()
+			await self._apply_stealth(self._cdp_client_root, str(session.session_id), session.target_id)
+		except Exception as error:
+			self.logger.debug(f'Stealth initial target skipped: {type(error).__name__}: {error}')
+
 	async def _prepare_navigation_tab(self, event: TabCreatedEvent) -> None:
 		root = self._cdp_client_root
 		operation = self._marked_navigation(event, root)
-		if self.browser_profile.viewport and not self.browser_profile.no_viewport:
+		viewport = self.browser_profile.viewport
+		needs_viewport = bool(viewport and not self.browser_profile.no_viewport)
+		stealth = self._stealth_enabled()
+		if needs_viewport or stealth:
+			assert root is not None
 			session = await self.get_or_create_cdp_session(target_id=event.target_id, focus=False)
 			self._check_navigation_owner(operation, root)
 			if session.cdp_client is not root:
 				raise NavigationError('Navigation new-tab root binding changed')
 			session_id = str(session.session_id)
-			await root.send.Emulation.setDeviceMetricsOverride(
-				params={
-					'width': self.browser_profile.viewport.width,
-					'height': self.browser_profile.viewport.height,
-					'deviceScaleFactor': self.browser_profile.device_scale_factor or 1.0,
-					'mobile': False,
-				},
-				session_id=session_id,
-			)
+			if needs_viewport and viewport is not None:
+				await root.send.Emulation.setDeviceMetricsOverride(
+					params={
+						'width': viewport.width,
+						'height': viewport.height,
+						'deviceScaleFactor': self.browser_profile.device_scale_factor or 1.0,
+						'mobile': False,
+					},
+					session_id=session_id,
+				)
+			if stealth:
+				await self._apply_stealth(root, session_id, event.target_id)
 			self._check_navigation_owner(operation, root)
 			if session.session_id != session_id:
 				raise NavigationError('Navigation new-tab session binding changed')

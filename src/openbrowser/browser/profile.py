@@ -186,10 +186,10 @@ class BrowserContextArgs(BaseModel):
 	# Security options
 	# proxy: ProxySettings | None = None
 	permissions: list[str] = Field(
-		default_factory=lambda: ['clipboardReadWrite', 'notifications'],
+		default_factory=lambda: ['clipboardReadWrite'],
 		description='Browser permissions to grant (CDP Browser.grantPermissions).',
-		# clipboardReadWrite is for google sheets and pyperclip automations
-		# notifications are to avoid browser fingerprinting
+		# clipboardReadWrite is for google sheets and pyperclip automations. Do not
+		# pre-grant notifications: a fresh profile reporting "granted" is a bot signal.
 	)
 	# client_certificates: list[ClientCertificate] = Field(default_factory=list)
 	# http_credentials: HttpCredentials | None = None
@@ -253,6 +253,13 @@ class BrowserLaunchArgs(BaseModel):
 		description='Path to the chromium-based browser executable to use.',
 	)
 	headless: bool | None = Field(default=True, description='Whether to run the browser in headless or windowed mode.')
+	stealth_mode: bool | None = Field(
+		default=None,
+		description=(
+			'Normalize headless fingerprints: remove HeadlessChrome from the UA, align window, viewport, and screen, '
+			'and set a matching client-hint override. None enables it for headless and disables it for headful.'
+		),
+	)
 	args: list[CliArgStr] = Field(
 		default_factory=list, description='List of *extra* CLI args to pass to the browser when launching.'
 	)
