@@ -2645,30 +2645,52 @@ struct HumanClickPlan {
     hold_ms: u64,
 }
 
-fn human_click_plan(mut seed: u64, x: f64, y: f64) -> HumanClickPlan {
-    let steps = 3 + seed % 4;
-    let mut points = Vec::with_capacity(steps as usize);
-    let mut delays_ms = Vec::with_capacity(steps as usize);
-    let mut previous_x = 10.0_f64;
-    let mut previous_y = 10.0_f64;
-    for index in 1..=steps {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        delays_ms.push(12 + seed % 24);
-        let next_x = previous_x + (x - previous_x) * (index as f64) / (steps as f64);
-        let next_y = previous_y + (y - previous_y) * (index as f64) / (steps as f64);
-        points.push((next_x, next_y));
-        previous_x = next_x;
-        previous_y = next_y;
-    }
-    seed = seed
+fn human_click_unit(seed: &mut u64, minimum: f64, maximum: f64) -> f64 {
+    *seed = seed
         .wrapping_mul(6364136223846793005)
         .wrapping_add(1442695040888963407);
+    let unit = ((*seed >> 11) as f64) / ((1_u64 << 53) as f64);
+    minimum + (maximum - minimum) * unit
+}
+
+fn human_click_plan(mut seed: u64, x: f64, y: f64) -> HumanClickPlan {
+    let start_x = 10.0_f64;
+    let start_y = 10.0_f64;
+    let dx = x - start_x;
+    let dy = y - start_y;
+    let distance = (dx * dx + dy * dy).sqrt();
+    let travel_ms =
+        (150.0 + 0.7 * distance).clamp(150.0, 600.0) * human_click_unit(&mut seed, 0.9, 1.1);
+    let initial_sample_ms = human_click_unit(&mut seed, 8.0, 16.0);
+    let steps = ((travel_ms / initial_sample_ms).round() as u64).clamp(6, 40);
+    let curve = human_click_unit(&mut seed, 2.0, 8.0) * if seed & 1 == 0 { 1.0 } else { -1.0 };
+    let tremor = human_click_unit(&mut seed, 0.4, 1.2);
+    let phase = human_click_unit(&mut seed, 0.0, 2.0 * std::f64::consts::PI);
+    let (perpendicular_x, perpendicular_y) = if distance > 0.0 {
+        (-dy / distance, dx / distance)
+    } else {
+        (0.0, 0.0)
+    };
+    let mut points = Vec::with_capacity(steps as usize);
+    let mut delays_ms = Vec::with_capacity(steps as usize);
+    for index in 1..=steps {
+        let t = index as f64 / steps as f64;
+        let progress = 10.0 * t.powi(3) - 15.0 * t.powi(4) + 6.0 * t.powi(5);
+        let curve_offset = (std::f64::consts::PI * t).sin() * curve;
+        let tremor_x =
+            (2.0 * std::f64::consts::PI * 10.0 * t + phase).sin() * tremor * (1.0 - 0.5 * t);
+        let tremor_y =
+            (2.0 * std::f64::consts::PI * 10.0 * t + phase).cos() * tremor * (1.0 - 0.5 * t);
+        points.push((
+            start_x + dx * progress + perpendicular_x * curve_offset + tremor_x,
+            start_y + dy * progress + perpendicular_y * curve_offset + tremor_y,
+        ));
+        delays_ms.push(human_click_unit(&mut seed, 8.0, 16.0).round() as u64);
+    }
     HumanClickPlan {
         points,
         delays_ms,
-        hold_ms: 50 + seed % 61,
+        hold_ms: human_click_unit(&mut seed, 50.0, 200.0).round() as u64,
     }
 }
 
@@ -3228,22 +3250,23 @@ mod tests {
     }
 
     #[test]
-    fn human_click_plan_stays_in_bounds_and_ends_at_target() {
+    fn human_click_plan_stays_in_bounds_and_ends_near_target() {
         for seed in 0..1000_u64 {
             let plan = human_click_plan(seed, 300.0, 200.0);
-            assert!((3..=6).contains(&plan.points.len()));
+            assert!((6..=40).contains(&plan.points.len()));
             assert_eq!(plan.points.len(), plan.delays_ms.len());
-            assert!(plan.delays_ms.iter().all(|delay| (12..=35).contains(delay)));
-            assert!((50..=110).contains(&plan.hold_ms));
-            let mut previous_x = 10.0_f64;
-            let mut previous_y = 10.0_f64;
-            for (point, _) in plan.points.iter().zip(plan.delays_ms.iter()) {
-                assert!(point.0 >= previous_x && point.0 <= 300.0);
-                assert!(point.1 >= previous_y && point.1 <= 200.0);
-                previous_x = point.0;
-                previous_y = point.1;
+            assert!(plan.delays_ms.iter().all(|delay| (8..=16).contains(delay)));
+            assert!((50..=200).contains(&plan.hold_ms));
+            for point in &plan.points {
+                assert!((-12.0..=312.0).contains(&point.0));
+                assert!((-12.0..=212.0).contains(&point.1));
             }
-            assert_eq!(plan.points.last().copied(), Some((300.0, 200.0)));
+            let first = plan.points.first().copied().unwrap();
+            let last = plan.points.last().copied().unwrap();
+            assert!(first.0 >= -12.0 && first.0 <= 22.0);
+            assert!(first.1 >= -12.0 && first.1 <= 22.0);
+            assert!((last.0 - 300.0).abs() <= 2.0);
+            assert!((last.1 - 200.0).abs() <= 2.0);
         }
     }
 
