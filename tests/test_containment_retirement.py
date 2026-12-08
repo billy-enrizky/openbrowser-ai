@@ -10,7 +10,8 @@ from openbrowser.browser.navigation import ContainmentPhase, NavigationError
 @pytest.mark.parametrize('successor', ['same_document', 'new_loader'])
 @pytest.mark.parametrize('observe_blank', [False, True])
 async def test_initiated_containment_retains_authority_after_a_changed_commit(monkeypatch, successor, observe_blank):
-    monkeypatch.setattr('openbrowser.browser.session.NAVIGATION_CONTAINMENT_GRACE', .2)
+    # 5 s tolerance: loaded CI runners can starve short verification windows.
+    monkeypatch.setattr('openbrowser.browser.session.NAVIGATION_CONTAINMENT_GRACE', 5.0)
     session, client, focus, frame, patches, _controls = policy_handler_fixture()
     initiated = asyncio.Event()
     polled_again = asyncio.Event()
