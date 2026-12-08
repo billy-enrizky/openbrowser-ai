@@ -1942,19 +1942,28 @@ impl Browser {
                     self.send_human_type_character(wrong, step.hold_ms).await?;
                     tokio::time::sleep(Duration::from_millis(step.typo_notice_ms)).await;
                     let inserted = self.human_typing_state().await?;
-                    if inserted.value != expected_inserted {
+                    human_type_require_editable(&inserted, typo_rate)?;
+                    let expected_caret = Some(start + 1);
+                    if inserted.value != expected_inserted
+                        || inserted.selection_start != expected_caret
+                        || inserted.selection_end != expected_caret
+                    {
                         return Err(PyException {
                             class: "RuntimeError",
-                            message: "human_type() could not verify the wrong character; stopped to preserve the field value".to_string(),
+                            message: "human_type() could not verify the wrong character or caret; stopped to preserve the field value".to_string(),
                         });
                     }
                     self.send_human_backspace(step.hold_ms).await?;
                     tokio::time::sleep(Duration::from_millis(step.typo_correction_ms)).await;
                     let restored = self.human_typing_state().await?;
-                    if restored.value != before.value {
+                    human_type_require_editable(&restored, typo_rate)?;
+                    if restored.value != before.value
+                        || restored.selection_start != before.selection_start
+                        || restored.selection_end != before.selection_end
+                    {
                         return Err(PyException {
                             class: "RuntimeError",
-                            message: "human_type() could not restore the field after a typo; stopped to preserve the field value".to_string(),
+                            message: "human_type() could not restore the field or caret after a typo; stopped to preserve the field value".to_string(),
                         });
                     }
                     typo_count += 1;
@@ -1964,8 +1973,9 @@ impl Browser {
                 .await?;
             tokio::time::sleep(Duration::from_millis(step.gap_ms)).await;
         }
+        let final_state = self.human_typing_state().await?;
+        human_type_require_editable(&final_state, typo_rate)?;
         if let Some(expected) = expected_final {
-            let final_state = self.human_typing_state().await?;
             if final_state.value != expected {
                 return Err(PyException {
                     class: "RuntimeError",
@@ -2013,6 +2023,10 @@ impl Browser {
                 .map(|number| number as usize),
             editable: value
                 .get("editable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            focused: value
+                .get("focused")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             read_only: value
@@ -2997,18 +3011,24 @@ struct HumanTypingState {
     selection_start: Option<usize>,
     selection_end: Option<usize>,
     editable: bool,
+    focused: bool,
     read_only: bool,
     disabled: bool,
 }
 
 const HUMAN_TYPING_STATE_SCRIPT: &str = r#"(() => {
-  const element = document.activeElement;
+  let element = document.activeElement;
+  while (element && element.shadowRoot && element.shadowRoot.activeElement) {
+    element = element.shadowRoot.activeElement;
+  }
   if (!element) return {status: 'missing'};
   const tag = element.tagName ? element.tagName.toLowerCase() : '';
   const editable = tag === 'input' || tag === 'textarea' || element.isContentEditable === true;
   if (!editable) return {status: 'not_editable', tag};
+  const root = typeof element.getRootNode === 'function' ? element.getRootNode() : document;
   return {
     status: 'ok', tag, editable,
+    focused: Boolean(root && root.activeElement === element),
     read_only: Boolean(element.readOnly),
     disabled: Boolean(element.disabled),
     value: typeof element.value === 'string' ? element.value : null,
@@ -3025,6 +3045,12 @@ fn human_type_require_editable(
         return Err(PyException {
             class: "LookupError",
             message: "human_type() needs a focused input, textarea, or contenteditable element; click the field first".to_string(),
+        });
+    }
+    if !state.focused {
+        return Err(PyException {
+            class: "LookupError",
+            message: "human_type() lost focus during typing".to_string(),
         });
     }
     if state.read_only || state.disabled {

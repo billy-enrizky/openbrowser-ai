@@ -35,15 +35,20 @@ TYPO_NOTICE = (0.18, 0.40)
 TYPO_CORRECTION = (0.05, 0.13)
 
 TYPING_STATE_JS = """(() => {
-  const element = document.activeElement;
+  let element = document.activeElement;
+  while (element && element.shadowRoot && element.shadowRoot.activeElement) {
+    element = element.shadowRoot.activeElement;
+  }
   if (!element) return {status: 'missing'};
   const tag = element.tagName ? element.tagName.toLowerCase() : '';
   const editable = tag === 'input' || tag === 'textarea' || element.isContentEditable === true;
   if (!editable) return {status: 'not_editable', tag};
+  const root = typeof element.getRootNode === 'function' ? element.getRootNode() : document;
   return {
     status: 'ok',
     tag,
     editable,
+    focused: Boolean(root && root.activeElement === element),
     read_only: Boolean(element.readOnly),
     disabled: Boolean(element.disabled),
     value: typeof element.value === 'string' ? element.value : null,
@@ -391,6 +396,8 @@ def _require_editable_typing_state(state: dict[str, Any], typo_rate: float) -> N
         raise LookupError(
             "human_type() needs a focused input, textarea, or contenteditable element; click the field first"
         )
+    if state.get("focused") is not True:
+        raise LookupError("human_type() lost focus during typing")
     if state.get("read_only") or state.get("disabled"):
         raise LookupError("human_type() cannot type into a read-only or disabled field")
     if typo_rate > 0.0:
@@ -510,16 +517,29 @@ async def humanized_type(
                 await _type_key(session, wrong, rng, sleep)
                 await sleep(rng.uniform(*TYPO_NOTICE))
                 inserted = await _typing_state(session)
-                if inserted.get("value") != expected_inserted:
+                _require_editable_typing_state(inserted, rate)
+                expected_caret = before["selection_start"] + 1
+                if (
+                    inserted.get("value") != expected_inserted
+                    or inserted.get("selection_start") != expected_caret
+                    or inserted.get("selection_end") != expected_caret
+                ):
                     raise RuntimeError(
-                        "human_type() could not verify the wrong character; stopped to preserve the field value"
+                        "human_type() could not verify the wrong character or caret; "
+                        "stopped to preserve the field value"
                     )
                 await _press_backspace(session, rng, sleep)
                 await sleep(rng.uniform(*TYPO_CORRECTION))
                 restored = await _typing_state(session)
-                if restored.get("value") != before["value"]:
+                _require_editable_typing_state(restored, rate)
+                if (
+                    restored.get("value") != before["value"]
+                    or restored.get("selection_start") != before["selection_start"]
+                    or restored.get("selection_end") != before["selection_end"]
+                ):
                     raise RuntimeError(
-                        "human_type() could not restore the field after a typo; stopped to preserve the field value"
+                        "human_type() could not restore the field or caret after a typo; "
+                        "stopped to preserve the field value"
                     )
                 typo_count += 1
         await _type_key(session, char, rng, sleep)
@@ -529,10 +549,10 @@ async def humanized_type(
         if index > 0 and index % hesitation_every == 0:
             gap_ms += rng.uniform(*TYPE_HESITATION_MS)
         await sleep(gap_ms / 1000.0)
-    if expected_final is not None:
-        final_state = await _typing_state(session)
-        if final_state.get("value") != expected_final:
-            raise RuntimeError("human_type() did not produce the expected final value; stopped without retrying")
+    final_state = await _typing_state(session)
+    _require_editable_typing_state(final_state, rate)
+    if expected_final is not None and final_state.get("value") != expected_final:
+        raise RuntimeError("human_type() did not produce the expected final value; stopped without retrying")
     if typo_count:
         return f"Typed {len(text)} characters with humanized timing and corrected {typo_count} typo(s)"
     return f"Typed {len(text)} characters with humanized timing"

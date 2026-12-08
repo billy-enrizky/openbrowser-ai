@@ -150,9 +150,17 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
         }
         "human_type" => {
             let text = str_arg(&request.args, 0)?;
-            let typo_rate = float_kwarg(&request.kwargs, "typo_rate")
-                .or_else(|| float_arg(&request.args, 1))
-                .unwrap_or(0.0);
+            let typo_rate = match request.kwargs.iter().find(|(name, _)| name == "typo_rate") {
+                None => 0.0,
+                Some((_, SendValue::Float(bits))) => f64::from_bits(*bits),
+                Some((_, SendValue::Int(value))) => *value as f64,
+                Some(_) => {
+                    return Err(exception(
+                        "TypeError",
+                        "typo_rate must be a number between 0 and 0.1",
+                    ))
+                }
+            };
             browser.helper_human_type(&text, typo_rate).await
         }
         "fill_selector" => {

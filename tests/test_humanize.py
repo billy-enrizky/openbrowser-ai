@@ -38,6 +38,7 @@ def _typing_state(value="", start=0, end=None, tag="input"):
         "status": "ok",
         "tag": tag,
         "editable": True,
+        "focused": True,
         "read_only": False,
         "disabled": False,
         "value": value,
@@ -203,9 +204,9 @@ async def test_humanized_type_checked_typo_recovery(monkeypatch):
     states = [
         _typing_state(""),
         _typing_state(""),
-        _typing_state("x"),
+        _typing_state("x", start=1, end=1),
         _typing_state(""),
-        _typing_state("hi"),
+        _typing_state("hi", start=2, end=2),
     ]
     monkeypatch.setattr(humanize, "_typing_state", AsyncMock(side_effect=states))
     monkeypatch.setattr(humanize, "_wrong_character", MagicMock(side_effect=["x", None]))
@@ -242,8 +243,8 @@ async def test_humanized_type_aborts_when_typo_restore_fails(monkeypatch):
     states = [
         _typing_state(""),
         _typing_state(""),
-        _typing_state("x"),
-        _typing_state("broken"),
+        _typing_state("x", start=1, end=1),
+        _typing_state("broken", start=6, end=6),
     ]
     monkeypatch.setattr(humanize, "_typing_state", AsyncMock(side_effect=states))
     monkeypatch.setattr(humanize, "_wrong_character", MagicMock(side_effect=["x", None]))
@@ -317,3 +318,13 @@ async def test_humanized_type_typo_rate_rejects_non_ascii_field_value(monkeypatc
     monkeypatch.setattr(humanize, "_typing_state", AsyncMock(return_value=_typing_state("café", start=4, end=4)))
     with pytest.raises(ValueError, match="ASCII field value"):
         await humanize.humanized_type(browser_session, "hi", typo_rate=0.1)
+
+
+@pytest.mark.asyncio
+async def test_humanized_type_rejects_lost_focus(monkeypatch):
+    browser_session, _ = _session()
+    state = _typing_state()
+    state["focused"] = False
+    monkeypatch.setattr(humanize, "_typing_state", AsyncMock(return_value=state))
+    with pytest.raises(LookupError, match="lost focus"):
+        await humanize.humanized_type(browser_session, "hi")
