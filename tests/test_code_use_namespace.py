@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from openbrowser.code_use.namespace import (
+    ElementLookupError,
     EvaluateError,
     _strip_js_comments,
     create_namespace,
@@ -964,8 +965,21 @@ class TestInteractiveHelpers:
         ns = self._namespace(session)
         ns['evaluate'] = AsyncMock(return_value={'status': 'missing'})
 
-        with pytest.raises(LookupError, match='No visible element with text'):
+        with pytest.raises(ElementLookupError, match='Retry with click_text') as error:
             await ns['click_text']('Missing')
+        assert error.value.helper == 'click_text'
+        assert error.value.timeout_seconds == 0.0
+        assert 'get_browser_state_summary' in str(error.value)
+
+    @pytest.mark.asyncio
+    async def test_fill_by_label_missing_label_raises_typed_error(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'missing'})
+
+        with pytest.raises(ElementLookupError, match='Retry with fill_by_label') as error:
+            await ns['fill_by_label']('Missing label', 'value')
+        assert error.value.helper == 'fill_by_label'
 
     @pytest.mark.asyncio
     async def test_fill_by_label_uses_dom_without_browser_state_summary(self):
@@ -1208,10 +1222,10 @@ class TestInteractiveHelpers:
         ns = self._namespace(session)
         ns['evaluate'] = AsyncMock(return_value={'status': 'missing'})
 
-        with pytest.raises(LookupError, match='No element matches CSS selector'):
+        with pytest.raises(ElementLookupError, match='Retry with click_selector'):
             await ns['click_selector']('#missing')
 
-        with pytest.raises(LookupError, match='No element matches CSS selector'):
+        with pytest.raises(ElementLookupError, match='Retry with click_selector'):
             await ns['fill_selector']('#missing', 'text')
 
     @pytest.mark.asyncio
