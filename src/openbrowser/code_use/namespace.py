@@ -1213,6 +1213,26 @@ def create_namespace(
 
 		return await wait_for_captcha_state(detect_captcha, timeout=timeout, poll=poll)
 
+	async def human_click_text(text: str, *, exact: bool = True, role: str | None = None) -> str:
+		"""Click matching text with a stepped pointer path and a press hold.
+
+		Costs about 0.2 s per click. Use click_text() when speed matters more than
+		behavioral realism.
+		"""
+		from openbrowser.browser.humanize import humanized_click_text
+
+		await humanized_click_text(browser_session, text, exact=exact, role=role)
+		return f'Clicked {text!r} with a humanized pointer path'
+
+	async def human_type(text: str) -> str:
+		"""Type text with jittered per-character key events.
+
+		Costs about 0.11 s per character. Use send_keys() for bulk text.
+		"""
+		from openbrowser.browser.humanize import humanized_type
+
+		return await humanized_type(browser_session, text)
+
 	async def wait_for_selector(selector: str, timeout: float = 10.0) -> int:  # noqa: ASYNC109 - CSS polling owns the deadline
 		"""Wait for a CSS match and return the number of matching elements."""
 		validate_selector_input(selector, 'wait_for_selector')
@@ -2954,6 +2974,8 @@ def create_namespace(
 		namespace['close'] = _fast_close
 		namespace['send_keys'] = _fast_send_keys
 		namespace['wait'] = _fast_wait
+		namespace['human_click_text'] = human_click_text
+		namespace['human_type'] = human_type
 		namespace['go_back'] = _fast_go_back
 		namespace['detect_captcha'] = detect_captcha
 		namespace['wait_for_captcha'] = wait_for_captcha
