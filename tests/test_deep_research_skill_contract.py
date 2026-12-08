@@ -486,9 +486,10 @@ def test_ensure_daemon_writes_failure_and_force_stops(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert (run_dir / "daemon-failed").exists()
     calls = log.read_text(encoding="utf-8")
-    assert "daemon ensure" in calls
+    assert "daemon ensure" not in calls
     assert "warm" in calls
     assert "daemon force-stop" in calls
+    assert (run_dir / "daemon-started").exists()
 
 
 def test_ensure_daemon_recovers_after_a_failed_marker(tmp_path: Path) -> None:
@@ -530,7 +531,7 @@ exit 0
     assert (run_dir / "daemon-ready").exists()
     assert not (run_dir / "daemon-failed").exists()
     calls = (tmp_path / "calls.log").read_text(encoding="utf-8")
-    assert "daemon ensure" in calls
+    assert "daemon ensure" not in calls
     assert "warm" in calls
     assert "await navigate('https://example.com/')" in calls
 
@@ -761,7 +762,7 @@ exit 0
     assert result.returncode == 0, result.stderr
     calls = log.read_text(encoding="utf-8")
     assert "daemon status" in calls
-    assert "daemon ensure" in calls
+    assert "daemon ensure" not in calls
     assert "warm" in calls
     socket_path.unlink(missing_ok=True)
 
