@@ -99,7 +99,7 @@ def _resolve_profile(ctx, child_env: dict[str, str]):
 
 def _stealth_settings(profile, argv: list[str], executable: str, child_env: dict[str, str]) -> dict[str, Any] | None:
     """Describe the CDP overrides a native service must apply before navigation."""
-    if not bool(getattr(profile, "headless", False)) or not profile.stealth_enabled():
+    if not profile.stealth_enabled():
         return None
     from openbrowser.browser.chrome_args import chrome_version_from_executable, stealth_user_agent
     from openbrowser.browser.session import BrowserSession
@@ -135,7 +135,8 @@ def _stealth_settings(profile, argv: list[str], executable: str, child_env: dict
         "set_viewport": not bool(getattr(profile, "no_viewport", False)),
         "user_agent": user_agent,
         "user_agent_metadata": metadata,
-        "normalize_notifications": notification_override not in ("0", "false", "no", "off"),
+        "normalize_notifications": bool(getattr(profile, "headless", False))
+        and notification_override not in ("0", "false", "no", "off"),
     }
 
 

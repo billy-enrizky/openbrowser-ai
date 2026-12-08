@@ -2852,6 +2852,7 @@ mod tests {
 
     #[test]
     fn legacy_blank_page_maps_true_to_pristine() {
+        ensure_test_engine_pin();
         let mut spec = minimal_spec();
         spec.blank_page = Some(true);
         assert_eq!(spec.policy(), "pristine");
@@ -2931,10 +2932,21 @@ mod tests {
         assert!(spec.validate().unwrap_err().contains("require spec v2"));
     }
 
+    fn ensure_test_engine_pin() {
+        if std::env::var("CHROME_BIN").is_err() {
+            std::env::set_var("CHROME_BIN", "/usr/bin/true");
+        }
+    }
+
+    fn test_engine_path() -> String {
+        std::env::var("CHROME_BIN").unwrap_or_else(|_| "/usr/bin/true".to_string())
+    }
+
     fn minimal_spec() -> LaunchSpec {
+        let chrome_executable = test_engine_path();
         LaunchSpec {
             schema: SPEC_SCHEMA.to_string(),
-            chrome_executable: "/usr/bin/true".to_string(),
+            chrome_executable: chrome_executable.clone(),
             argv: vec![
                 "--user-data-dir=/tmp".to_string(),
                 "--use-mock-keychain".to_string(),
@@ -2943,7 +2955,7 @@ mod tests {
             downloads_dir: "/tmp/downloads".to_string(),
             config_dir: "/tmp/config".to_string(),
             cwd: "/tmp".to_string(),
-            engine_pin: [("CHROME_BIN".to_string(), "/usr/bin/true".to_string())]
+            engine_pin: [("CHROME_BIN".to_string(), chrome_executable)]
                 .into_iter()
                 .collect(),
             ownership_marker: "--openbrowser-instance-id=12345678".to_string(),
@@ -2976,6 +2988,7 @@ mod tests {
 
     #[test]
     fn stealth_spec_accepts_nested_geometry() {
+        ensure_test_engine_pin();
         let mut spec = minimal_spec();
         spec.stealth = Some(stealth_spec());
         assert!(spec.validate().is_ok());
@@ -2983,6 +2996,7 @@ mod tests {
 
     #[test]
     fn stealth_spec_rejects_flat_geometry() {
+        ensure_test_engine_pin();
         let mut spec = minimal_spec();
         let mut stealth = stealth_spec();
         stealth.window_height = stealth.viewport_height;
@@ -2992,6 +3006,7 @@ mod tests {
 
     #[test]
     fn stealth_spec_rejects_bad_scale_factor() {
+        ensure_test_engine_pin();
         let mut spec = minimal_spec();
         let mut stealth = stealth_spec();
         stealth.device_scale_factor = 0.0;
