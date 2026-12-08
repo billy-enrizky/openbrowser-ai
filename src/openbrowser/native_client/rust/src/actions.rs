@@ -40,6 +40,34 @@ const POLL: Duration = Duration::from_millis(25);
 const DOWNLOAD_POLL: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StealthSpec {
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+    pub window_width: u32,
+    pub window_height: u32,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    #[serde(default = "default_scale_factor")]
+    pub device_scale_factor: f64,
+    #[serde(default = "default_true")]
+    pub set_viewport: bool,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub user_agent_metadata: Option<Value>,
+    #[serde(default)]
+    pub normalize_notifications: bool,
+}
+
+fn default_scale_factor() -> f64 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchSpec {
     pub schema: String,
     pub chrome_executable: String,
@@ -62,6 +90,8 @@ pub struct LaunchSpec {
     pub server_version: Option<String>,
     #[serde(default)]
     pub storage_state: Option<String>,
+    #[serde(default)]
+    pub stealth: Option<StealthSpec>,
     pub spec_sha256: String,
 }
 
@@ -145,6 +175,27 @@ impl LaunchSpec {
         }
         if self.engine_pin.is_empty() {
             return Err("engine_pin is required".to_string());
+        }
+        if let Some(stealth) = &self.stealth {
+            if stealth.viewport_width == 0
+                || stealth.viewport_height == 0
+                || stealth.window_width == 0
+                || stealth.window_height == 0
+                || stealth.screen_width == 0
+                || stealth.screen_height == 0
+            {
+                return Err("stealth geometry dimensions must be positive".to_string());
+            }
+            if !stealth.device_scale_factor.is_finite() || stealth.device_scale_factor <= 0.0 {
+                return Err("stealth device_scale_factor must be positive and finite".to_string());
+            }
+            if stealth.window_height <= stealth.viewport_height
+                || stealth.screen_height <= stealth.window_height
+            {
+                return Err(
+                    "stealth geometry must nest viewport inside window inside screen".to_string(),
+                );
+            }
         }
         let marker_value = self
             .ownership_marker
@@ -555,6 +606,30 @@ impl Cdp {
     }
 }
 
+#[derive(Debug, Default)]
+struct StealthState {
+    applied: bool,
+    error: Option<String>,
+    targets: HashSet<String>,
+}
+
+impl StealthState {
+    fn record(&mut self, target_id: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.targets.insert(target_id.to_string());
+            }
+            Err(error) => {
+                self.error = Some(format!("target {target_id}: {error}"));
+            }
+        }
+    }
+
+    fn receipt_applied(&self) -> bool {
+        self.applied && self.error.is_none()
+    }
+}
+
 pub struct Browser {
     spec: LaunchSpec,
     cdp: Cdp,
@@ -572,6 +647,7 @@ pub struct Browser {
     start_time: Option<f64>,
     executable_sha256: String,
     sessions: std::sync::Mutex<HashMap<String, String>>,
+    stealth: std::sync::Mutex<StealthState>,
 }
 
 impl Browser {
@@ -743,8 +819,19 @@ impl Browser {
             events,
         };
         let (target_id, session) = attach_page(&cdp).await?;
+        let (stealth_applied, stealth_error) = match &spec.stealth {
+            Some(stealth) => match apply_stealth(&cdp, &target_id, &session, stealth).await {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error)),
+            },
+            None => (false, None),
+        };
         let mut sessions = HashMap::new();
         sessions.insert(target_id.clone(), session.clone());
+        let mut stealth_targets = HashSet::new();
+        if stealth_applied {
+            stealth_targets.insert(target_id.clone());
+        }
         let pid = child.id();
         let start_time = pid.and_then(|pid| process_start_time(pid as i32));
         let browser = Browser {
@@ -764,6 +851,11 @@ impl Browser {
             start_time,
             executable_sha256,
             sessions: std::sync::Mutex::new(sessions),
+            stealth: std::sync::Mutex::new(StealthState {
+                applied: stealth_applied,
+                error: stealth_error,
+                targets: stealth_targets,
+            }),
         };
         if let Some(storage_state) = &spec.storage_state {
             apply_storage_state(&browser.cdp, storage_state).await;
@@ -1031,6 +1123,102 @@ async fn apply_storage_state(cdp: &Cdp, path: &str) {
                     .await;
             }
         }
+    }
+}
+
+async fn apply_stealth(
+    cdp: &Cdp,
+    target_id: &str,
+    session: &str,
+    stealth: &StealthSpec,
+) -> Result<(), String> {
+    let mut errors: Vec<String> = Vec::new();
+    match cdp
+        .send(
+            "Browser.getWindowForTarget",
+            json!({"targetId": target_id}),
+            None,
+        )
+        .await
+    {
+        Ok(window) => match window.get("windowId").and_then(|item| item.as_u64()) {
+            Some(window_id) => {
+                if let Err(error) = cdp
+                    .send(
+                        "Browser.setWindowBounds",
+                        json!({
+                            "windowId": window_id,
+                            "bounds": {
+                                "width": stealth.window_width,
+                                "height": stealth.window_height,
+                                "windowState": "normal"
+                            }
+                        }),
+                        None,
+                    )
+                    .await
+                {
+                    errors.push(format!("window bounds: {error}"));
+                }
+            }
+            None => errors.push("window bounds: no windowId".to_string()),
+        },
+        Err(error) => errors.push(format!("window lookup: {error}")),
+    }
+
+    if let Some(user_agent) = &stealth.user_agent {
+        let mut params = json!({"userAgent": user_agent});
+        if let Some(metadata) = &stealth.user_agent_metadata {
+            params["userAgentMetadata"] = metadata.clone();
+        }
+        if let Err(error) = cdp
+            .send("Emulation.setUserAgentOverride", params, Some(session))
+            .await
+        {
+            errors.push(format!("user agent: {error}"));
+        }
+    }
+
+    if stealth.set_viewport {
+        if let Err(error) = cdp
+            .send(
+                "Emulation.setDeviceMetricsOverride",
+                json!({
+                    "width": stealth.viewport_width,
+                    "height": stealth.viewport_height,
+                    "deviceScaleFactor": stealth.device_scale_factor,
+                    "mobile": false,
+                    "screenWidth": stealth.screen_width,
+                    "screenHeight": stealth.screen_height
+                }),
+                Some(session),
+            )
+            .await
+        {
+            errors.push(format!("viewport: {error}"));
+        }
+    }
+
+    if stealth.normalize_notifications {
+        if let Err(error) = cdp
+            .send(
+                "Browser.setPermission",
+                json!({
+                    "permission": {"name": "notifications"},
+                    "setting": "prompt"
+                }),
+                None,
+            )
+            .await
+        {
+            errors.push(format!("notifications: {error}"));
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
 }
 
@@ -1692,6 +1880,29 @@ impl Browser {
         }
     }
 
+    fn stealth_target_covered(&self, target_id: &str) -> bool {
+        self.stealth
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .targets
+            .contains(target_id)
+    }
+
+    fn record_stealth_result(&self, target_id: &str, result: Result<(), String>) {
+        self.stealth
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .record(target_id, result);
+    }
+
+    async fn apply_stealth_to_target(&self, target_id: &str, session: &str) {
+        let Some(stealth) = &self.spec.stealth else {
+            return;
+        };
+        let result = apply_stealth(&self.cdp, target_id, session, stealth).await;
+        self.record_stealth_result(target_id, result);
+    }
+
     async fn focus_target(&mut self, target_id: &str) -> Result<(), PyException> {
         self.cdp
             .send(
@@ -1727,6 +1938,9 @@ impl Browser {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(target_id.to_string(), session.clone());
+        if self.spec.stealth.is_some() && !self.stealth_target_covered(target_id) {
+            self.apply_stealth_to_target(target_id, &session).await;
+        }
         self.session = session;
         self.target_id = target_id.to_string();
         Ok(())
@@ -1751,6 +1965,9 @@ impl Browser {
             .send("Runtime.enable", json!({}), Some(&session))
             .await
             .map_err(runtime_error)?;
+        if self.spec.stealth.is_some() {
+            self.apply_stealth_to_target(target_id, &session).await;
+        }
         Ok(session)
     }
 
@@ -2124,6 +2341,9 @@ impl Browser {
                         .cdp
                         .send("Runtime.enable", json!({}), Some(session))
                         .await;
+                    if self.spec.stealth.is_some() && !self.stealth_target_covered(&new_target) {
+                        self.apply_stealth_to_target(&new_target, session).await;
+                    }
                     native_debug(format!(
                         "popup enable took {:?} ok={}",
                         enable_started.elapsed(),
@@ -2520,6 +2740,10 @@ pub fn native_receipt(
     browser: &Browser,
     context_id: Option<&str>,
 ) -> Value {
+    let stealth_state = browser
+        .stealth
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let mut receipt = json!({
         "schema": RECEIPT_SCHEMA,
         "recognizer_version": recognizer_version,
@@ -2541,6 +2765,12 @@ pub fn native_receipt(
             "start_time": browser.start_time,
             "executable_sha256": browser.executable_sha256,
             "transport": "pipe",
+        },
+        "stealth": {
+            "requested": browser.spec.stealth.is_some(),
+            "applied": stealth_state.receipt_applied(),
+            "error": stealth_state.error.clone(),
+            "targets": stealth_state.targets.len(),
         },
     });
     if let Some(context_id) = context_id {
@@ -2686,6 +2916,7 @@ mod tests {
 
     #[test]
     fn legacy_blank_page_maps_true_to_pristine() {
+        ensure_test_engine_pin();
         let mut spec = minimal_spec();
         spec.blank_page = Some(true);
         assert_eq!(spec.policy(), "pristine");
@@ -2765,10 +2996,21 @@ mod tests {
         assert!(spec.validate().unwrap_err().contains("require spec v2"));
     }
 
+    fn ensure_test_engine_pin() {
+        if std::env::var("CHROME_BIN").is_err() {
+            std::env::set_var("CHROME_BIN", "/usr/bin/true");
+        }
+    }
+
+    fn test_engine_path() -> String {
+        std::env::var("CHROME_BIN").unwrap_or_else(|_| "/usr/bin/true".to_string())
+    }
+
     fn minimal_spec() -> LaunchSpec {
+        let chrome_executable = test_engine_path();
         LaunchSpec {
             schema: SPEC_SCHEMA.to_string(),
-            chrome_executable: "/usr/bin/true".to_string(),
+            chrome_executable: chrome_executable.clone(),
             argv: vec![
                 "--user-data-dir=/tmp".to_string(),
                 "--use-mock-keychain".to_string(),
@@ -2777,7 +3019,7 @@ mod tests {
             downloads_dir: "/tmp/downloads".to_string(),
             config_dir: "/tmp/config".to_string(),
             cwd: "/tmp".to_string(),
-            engine_pin: [("CHROME_BIN".to_string(), "/usr/bin/true".to_string())]
+            engine_pin: [("CHROME_BIN".to_string(), chrome_executable)]
                 .into_iter()
                 .collect(),
             ownership_marker: "--openbrowser-instance-id=12345678".to_string(),
@@ -2787,8 +3029,75 @@ mod tests {
             owner_id: None,
             server_version: None,
             storage_state: None,
+            stealth: None,
             spec_sha256: "0".repeat(64),
         }
+    }
+
+    fn stealth_spec() -> StealthSpec {
+        StealthSpec {
+            viewport_width: 1280,
+            viewport_height: 800,
+            window_width: 1280,
+            window_height: 860,
+            screen_width: 1920,
+            screen_height: 1200,
+            device_scale_factor: 1.0,
+            set_viewport: true,
+            user_agent: Some("Chrome/159.0.0.0".to_string()),
+            user_agent_metadata: None,
+            normalize_notifications: true,
+        }
+    }
+
+    #[test]
+    fn stealth_state_tracks_targets_and_errors() {
+        let mut state = StealthState {
+            applied: true,
+            error: None,
+            targets: HashSet::new(),
+        };
+        state.record("initial", Ok(()));
+        assert!(state.receipt_applied());
+        assert_eq!(state.targets.len(), 1);
+        state.record("popup", Ok(()));
+        assert!(state.receipt_applied());
+        assert_eq!(state.targets.len(), 2);
+        state.record("popup-2", Err("viewport failed".to_string()));
+        assert!(!state.receipt_applied());
+        assert!(state
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("popup-2: viewport failed"));
+    }
+
+    #[test]
+    fn stealth_spec_accepts_nested_geometry() {
+        ensure_test_engine_pin();
+        let mut spec = minimal_spec();
+        spec.stealth = Some(stealth_spec());
+        assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn stealth_spec_rejects_flat_geometry() {
+        ensure_test_engine_pin();
+        let mut spec = minimal_spec();
+        let mut stealth = stealth_spec();
+        stealth.window_height = stealth.viewport_height;
+        spec.stealth = Some(stealth);
+        assert!(spec.validate().unwrap_err().contains("must nest"));
+    }
+
+    #[test]
+    fn stealth_spec_rejects_bad_scale_factor() {
+        ensure_test_engine_pin();
+        let mut spec = minimal_spec();
+        let mut stealth = stealth_spec();
+        stealth.device_scale_factor = 0.0;
+        spec.stealth = Some(stealth);
+        assert!(spec.validate().unwrap_err().contains("device_scale_factor"));
     }
 
     #[test]

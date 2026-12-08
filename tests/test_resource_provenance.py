@@ -85,6 +85,14 @@ def test_application_digest_is_path_independent_and_includes_runtime_resources(p
     assert provenance.application_digest(package) != provenance.application_digest(copied)
 
 
+def test_application_digest_ignores_rust_build_targets(provenance, package):
+    before = provenance.application_digest(package)
+    target = package / "native_client" / "rust" / "target" / "release"
+    target.mkdir(parents=True)
+    (target / "openbrowser-native-client").write_bytes(b"build artifact")
+    assert provenance.application_digest(package) == before
+
+
 def test_application_digest_ignores_caches_and_external_benchmark_results(provenance, package, tmp_path):
     before = provenance.application_digest(package)
     cache = package / "__pycache__"

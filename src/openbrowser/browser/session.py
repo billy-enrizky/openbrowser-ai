@@ -95,6 +95,7 @@ from openbrowser.browser.navigation import (
 	validate_actor_wait_until,
 )
 from openbrowser.browser.profile import BrowserProfile, ProxySettings, RenderMode
+from openbrowser.browser.stealth import stealth_window_geometry
 from openbrowser.browser.render_policy import (
 	LIGHTWEIGHT_BLOCKED_RESOURCE_TYPES as LIGHTWEIGHT_BLOCKED_RESOURCE_TYPES,
 )
@@ -5111,22 +5112,8 @@ class BrowserSession(BaseModel):
 
 	@staticmethod
 	def _stealth_window_geometry(viewport_width: int, viewport_height: int) -> tuple[int, int, int, int]:
-		"""Return plausible window and display bounds for a headless viewport.
-
-		Headless Chrome reports the same size for the screen and its available work
-		area. A real desktop also has window chrome and an operating-system work
-		area, so using the viewport as every surface creates a viewport-equals-screen
-		signature. Keep the requested viewport, and make the outer window taller than
-		it and the display taller than the outer window. This uses native CDP
-		overrides only; it does not patch page JavaScript properties.
-		"""
-		viewport_width = max(int(viewport_width), 1)
-		viewport_height = max(int(viewport_height), 1)
-		screen_width = max(viewport_width, 1920)
-		screen_height = max(viewport_height + 120, screen_width * 10 // 16, 1200)
-		window_width = viewport_width
-		window_height = min(viewport_height + 60, screen_height - 60)
-		return window_width, window_height, screen_width, screen_height
+		"""Return plausible window and display bounds for a headless viewport."""
+		return stealth_window_geometry(viewport_width, viewport_height)
 
 	async def _apply_stealth(self, root: CDPClientType, session_id: str, target_id: str) -> None:
 		"""Normalize headless fingerprints. Best effort; never fails the tab."""
