@@ -119,6 +119,18 @@ async def test_humanized_click_selector_invalid_raises(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_humanized_click_selector_special_target_raises(monkeypatch):
+    browser_session, _ = _session()
+    monkeypatch.setattr(
+        humanize,
+        "_evaluate",
+        AsyncMock(return_value={"status": "special", "message": "use click_selector_and_wait_for_new_tab()"}),
+    )
+    with pytest.raises(TypeError, match=r"dedicated helper|click_selector_and_wait_for_new_tab"):
+        await humanize.humanized_click_selector(browser_session, "a[target=_blank]")
+
+
+@pytest.mark.asyncio
 async def test_humanized_click_selector_missing_times_out(monkeypatch):
     browser_session, _ = _session()
     monkeypatch.setattr(humanize, "_evaluate", AsyncMock(return_value={"status": "missing"}))

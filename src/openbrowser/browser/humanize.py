@@ -35,6 +35,15 @@ CLICK_SELECTOR_CENTER_JS = """(function(selector) {
     return rect.width > 0 && rect.height > 0;
   });
   if (!element) return {status: 'missing'};
+  if (element instanceof HTMLAnchorElement) {
+    const opensNewTab = element.target.trim().toLowerCase() === '_blank';
+    if (opensNewTab || element.hasAttribute('download')) {
+      return {
+        status: 'special',
+        message: 'use click_selector_and_wait_for_new_tab() or wait_for_download() for this target'
+      };
+    }
+  }
   const rect = element.getBoundingClientRect();
   const x = rect.left + rect.width / 2;
   const y = rect.top + rect.height / 2;
@@ -192,6 +201,9 @@ async def humanized_click_selector(
         if status == "invalid":
             message = result.get("message") if isinstance(result, dict) else "invalid selector"
             raise ValueError(f"human_click_selector() invalid selector {selector!r}: {message}")
+        if status == "special":
+            message = result.get("message") if isinstance(result, dict) else "the target needs a dedicated helper"
+            raise TypeError(f"human_click_selector() cannot use {selector!r}: {message}")
         if time.monotonic() >= deadline:
             raise LookupError(f"No visible element matches CSS selector {selector!r} within {timeout_seconds} seconds")
         await asyncio.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
