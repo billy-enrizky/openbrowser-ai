@@ -178,6 +178,22 @@ CHROME_DEFAULT_ARGS = [
     f"--disable-features={','.join(CHROME_DISABLED_COMPONENTS)}",
 ]
 
+# These are automation defaults, not normal Chrome behavior. Rebrowser detects
+# both: pages can open popups without a user gesture, and more than 200 rapid
+# history.replaceState calls are accepted inside the throttling window. Drop
+# them from the generated defaults when stealth is active, while still honoring
+# an explicit user-provided copy in BrowserProfile.args.
+CHROME_STEALTH_UNSAFE_DEFAULT_ARGS = (
+    "--disable-ipc-flooding-protection",
+    "--disable-popup-blocking",
+)
+
+
+def without_stealth_unsafe_defaults(args: list[str]) -> list[str]:
+    """Return launch defaults without the two automation-only bot signals."""
+    unsafe = set(CHROME_STEALTH_UNSAFE_DEFAULT_ARGS)
+    return [arg for arg in args if arg not in unsafe]
+
 
 def args_as_dict(args: list[str]) -> dict[str, str]:
     """Return launch CLI args as a deduplicated key->value mapping."""
