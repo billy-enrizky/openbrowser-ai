@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from openbrowser.browser import prelaunch as prelaunch_module
 from openbrowser.browser.chrome_args import (
     CHROME_DEFAULT_ARGS,
     CHROME_HEADLESS_ARGS,
@@ -17,6 +18,7 @@ from openbrowser.browser.chrome_args import (
     headless_disabled_feature_args,
     headless_gpu_args,
     merge_and_dedupe_chrome_args,
+    without_stealth_unsafe_defaults,
 )
 from openbrowser.browser.prelaunch import (
     PrelaunchedBrowser,
@@ -28,13 +30,15 @@ from openbrowser.browser.watchdogs.local_browser_watchdog import LocalBrowserWat
 from openbrowser.browser.watchdogs.profile_lease import ProfileLease
 
 
-def test_chrome_args_match_browser_profile_headless(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stealth_mode", [False, True])
+def test_chrome_args_match_browser_profile_headless(tmp_path, monkeypatch, stealth_mode):
     """Prelaunch headless Chrome args must stay identical to BrowserProfile.get_args()."""
     monkeypatch.delenv("OPENBROWSER_HEADLESS_WEBUI_OMNIBOX", raising=False)
+    monkeypatch.delenv("OPENBROWSER_STEALTH", raising=False)
     profile_dir = (tmp_path / "profile").resolve()
     profile = BrowserProfile(
         headless=True,
-        stealth_mode=False,
+        stealth_mode=stealth_mode,
         user_data_dir=str(profile_dir),
         downloads_path=str(tmp_path / "downloads"),
         args=["--use-mock-keychain", "--openbrowser-instance-id=test-id"],
@@ -42,22 +46,52 @@ def test_chrome_args_match_browser_profile_headless(tmp_path, monkeypatch):
         window_size={"width": 1280, "height": 800},
     )
     expected = set(profile.get_args())
+    default_args = CHROME_DEFAULT_ARGS if not stealth_mode else without_stealth_unsafe_defaults(CHROME_DEFAULT_ARGS)
     actual = set(
         merge_and_dedupe_chrome_args(
             [
-                *CHROME_DEFAULT_ARGS,
+                *default_args,
                 "--use-mock-keychain",
                 "--openbrowser-instance-id=test-id",
                 f"--user-data-dir={profile_dir}",
                 "--profile-directory=Default",
                 *CHROME_HEADLESS_ARGS,
                 *headless_disabled_feature_args({}),
-                *headless_gpu_args({}),
+                *headless_gpu_args({}, stealth=stealth_mode),
                 *(CHROME_MACOS_ARGS if sys.platform == "darwin" else []),
             ]
         )
     )
     assert expected == actual
+
+
+@pytest.mark.parametrize(("stealth_mode", "expect_unsafe"), [(None, False), (False, True)])
+def test_prelaunch_launch_args_follow_stealth_flag_policy(tmp_path, monkeypatch, stealth_mode, expect_unsafe):
+    from openbrowser.browser.chrome_args import CHROME_STEALTH_UNSAFE_DEFAULT_ARGS
+
+    monkeypatch.delenv("OPENBROWSER_STEALTH", raising=False)
+    fake_chrome = tmp_path / "chrome"
+    fake_chrome.write_text("#!/bin/sh\n")
+    fake_chrome.chmod(0o755)
+    prepared = prelaunch_module._prepare_prelaunch_handle(
+        {
+            "executable_path": str(fake_chrome),
+            "enable_default_extensions": False,
+            "stealth_mode": stealth_mode,
+        },
+        user_data_dir=tmp_path / "profile",
+        instance_id="test-instance",
+        headless=True,
+        env={},
+    )
+    assert prepared is not None
+    _, launch_args, base_launch_args, _, _, _, _, lease = prepared
+    try:
+        for unsafe_arg in CHROME_STEALTH_UNSAFE_DEFAULT_ARGS:
+            assert (unsafe_arg in base_launch_args) is expect_unsafe
+            assert (unsafe_arg in launch_args) is expect_unsafe
+    finally:
+        lease.release()
 
 
 @pytest.mark.asyncio
