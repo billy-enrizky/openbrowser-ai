@@ -168,6 +168,39 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
+  const awsWafWidget = document.querySelector('awswaf-captcha, #aws-waf-captcha, [data-aws-waf]');
+  const awsWafScript = Boolean(document.querySelector(
+    'script[src*="captcha-sdk.awswaf.com"], script[src*="aws-waf"], script[src$="/challenge.js"]'
+  ));
+  const awsWafToken = tokenFor(['aws-waf-token']);
+  if (awsWafWidget || awsWafScript || awsWafToken) {
+    add('aws_waf', awsWafWidget ? 'captcha' : 'challenge', {
+      sitekey: awsWafWidget ? awsWafWidget.getAttribute('data-api-key') : null,
+      token_present: awsWafToken,
+    });
+  }
+
+  const arkoseFrame = document.querySelector(
+    'iframe[src*="arkoselabs.com"], iframe[src*="funcaptcha.com"]'
+  );
+  const arkoseScript = Boolean(document.querySelector(
+    'script[src*="arkoselabs.com"], script[src*="funcaptcha.com"]'
+  ));
+  const arkoseWidget = document.querySelector('[data-pkey], #funcaptcha, .funcaptcha');
+  const arkoseToken = tokenFor(['fc-token', 'funcaptcha-token', 'arkose-token']);
+  let arkoseSitekey = arkoseWidget ? arkoseWidget.getAttribute('data-pkey') : null;
+  if (!arkoseSitekey && arkoseFrame) {
+    const match = (arkoseFrame.getAttribute('src') || '').match(/([0-9a-fA-F-]{36})/);
+    arkoseSitekey = match ? match[1] : null;
+  }
+  if (arkoseWidget || arkoseFrame || arkoseScript || arkoseToken) {
+    add('arkose', 'funcaptcha', {
+      sitekey: arkoseSitekey,
+      token_present: arkoseToken,
+      frame_url: arkoseFrame ? arkoseFrame.getAttribute('src') : null,
+    });
+  }
+
   if (!details.length && (has('#challenge-stage') || /verify you are human/i.test(bodyText))) {
     add('challenge', 'interstitial', {});
   }
@@ -179,8 +212,10 @@ CAPTCHA_PROBE_JS = """(() => {
   if (friendlyV2Token || friendlyV1Token || friendlyV2Script || friendlyV1Script ||
       friendlyV2Frame || friendlyV1Frame || friendlyElements.length) providers.add('friendlycaptcha');
   if (geetestV3Token || geetestV4Token || geetestV3Script || geetestV4Script || geetestWidget) providers.add('geetest');
+  if (awsWafWidget || awsWafScript || awsWafToken) providers.add('aws_waf');
+  if (arkoseWidget || arkoseFrame || arkoseScript || arkoseToken) providers.add('arkose');
   const solved = token(['cf-turnstile-response']) || token(['g-recaptcha-response']) || token(['h-captcha-response']) ||
-    friendlySolved || geetestV3Token || geetestV4Token;
+    friendlySolved || geetestV3Token || geetestV4Token || awsWafToken || arkoseToken;
   const present = details.length > 0 || solved;
   return {present, providers: [...providers], solved, details};
 })()"""
