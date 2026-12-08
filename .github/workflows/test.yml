@@ -107,8 +107,12 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --locked --all-extras
-      - name: Install Playwright Chromium
-        run: uv run --locked playwright install --with-deps chromium
+      - uses: browser-actions/setup-chrome@v1
+        id: setup-chrome
+        with:
+          chrome-version: stable
+      - name: Expose Chrome to OpenBrowser
+        run: sudo ln -sf "${{ steps.setup-chrome.outputs.chrome-path }}" /usr/local/bin/google-chrome
       - name: Verify termination cleanup on Linux
         run: |
           uv run --locked pytest \
