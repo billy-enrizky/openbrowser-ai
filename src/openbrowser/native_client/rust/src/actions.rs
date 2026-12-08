@@ -3826,7 +3826,7 @@ mod tests {
             );
             assert_eq!(plan.points.len(), plan.delays_ms.len());
             let mut tails = 0;
-            for (position, delay) in plan.delays_ms.iter().enumerate() {
+            for delay in &plan.delays_ms {
                 let value = *delay as f64;
                 if value >= HUMAN_CLICK_TAIL_MS.0 && value <= HUMAN_CLICK_TAIL_MS.1.ceil() {
                     tails += 1;
