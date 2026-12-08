@@ -1,22 +1,33 @@
 """Opt-in human-like pointer and keyboard input over CDP.
 
 These helpers trade speed for behavioral realism. The default fast paths are
-unchanged. Bounds are explicit: pointer paths use 6 to 40 samples at 8 to 16 ms,
-typing holds each key 70 to 140 ms with a lognormal gap, and optional typo
-recovery verifies a wrong character and its Backspace before continuing.
+unchanged. Bounds are explicit: pointer paths use 6 to 16 samples at 8 to 45 ms
+with every sixth gap drawn from a 90 to 500 ms tail, typing holds each key 70
+to 140 ms with a lognormal gap, and optional typo recovery verifies a wrong
+character and its Backspace before continuing.
+
+Detectors such as Pixelscan bucket the intervals between delivered pointer
+events and flag a session when fewer than a tenth of the intervals fall in
+distinct 10 ms buckets. A uniform sub-frame stream collapses to one or two
+buckets, and a uniform 8 to 50 ms stream still runs out of buckets once a
+session passes about fifty events. The fixed tail keeps the share of uncommon
+intervals above that threshold.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import random
 import time
 from typing import Any
 
-MOUSE_STEPS = (6, 40)
-MOVE_DELAY = (0.008, 0.016)
+MOUSE_STEPS = (6, 16)
+MOVE_DELAY = (0.008, 0.045)
+MOVE_TAIL = (0.090, 0.500)
+MOVE_TAIL_EVERY = 6
 HOLD_DELAY = (0.05, 0.20)
 CLICK_TRAVEL_MS = (150.0, 600.0)
 CLICK_CURVE_PX = (2.0, 8.0)
@@ -218,6 +229,30 @@ async def _dispatch_mouse(session: Any, kind: str, x: float, y: float) -> None:
     )
 
 
+def _pointer_origin(session: Any) -> tuple[float, float]:
+    """Last pointer position for this session, or the default origin."""
+    origin = getattr(session, "_humanize_pointer", None)
+    if isinstance(origin, tuple) and len(origin) == 2:
+        return float(origin[0]), float(origin[1])
+    return 10.0, 10.0
+
+
+def _remember_pointer(session: Any, x: float, y: float) -> None:
+    with contextlib.suppress(Exception):
+        session._humanize_pointer = (x, y)
+
+
+def _plan_move_delays(rng: random.Random, steps: int) -> list[float]:
+    """Seconds to wait before each of ``steps`` pointer samples.
+
+    Exactly ``steps // MOVE_TAIL_EVERY`` gaps are drawn from the slow tail at
+    random positions, so the share of uncommon intervals cannot fall below the
+    detector threshold as a session grows.
+    """
+    tails = set(rng.sample(range(1, steps + 1), steps // MOVE_TAIL_EVERY))
+    return [rng.uniform(*MOVE_TAIL) if index in tails else rng.uniform(*MOVE_DELAY) for index in range(1, steps + 1)]
+
+
 async def humanized_click_at(
     session: Any,
     x: float,
@@ -228,7 +263,7 @@ async def humanized_click_at(
 ) -> None:
     """Move on a minimum-jerk arc with tremor, then press and release."""
     rng = rng or random.Random()
-    start_x, start_y = 10.0, 10.0
+    start_x, start_y = _pointer_origin(session)
     dx = x - start_x
     dy = y - start_y
     distance = math.hypot(dx, dy)
@@ -243,7 +278,8 @@ async def humanized_click_at(
         perp_x, perp_y = -dy / distance, dx / distance
     else:
         perp_x = perp_y = 0.0
-    for index in range(1, steps + 1):
+    delays = _plan_move_delays(rng, steps)
+    for index, delay in enumerate(delays, start=1):
         t = index / steps
         progress = 10.0 * t**3 - 15.0 * t**4 + 6.0 * t**5
         base_x = start_x + dx * progress
@@ -257,10 +293,11 @@ async def humanized_click_at(
             base_x + perp_x * curve_offset + tremor_x,
             base_y + perp_y * curve_offset + tremor_y,
         )
-        await sleep(rng.uniform(*MOVE_DELAY))
+        await sleep(delay)
     await _dispatch_mouse(session, "mousePressed", x, y)
     await sleep(rng.uniform(*HOLD_DELAY))
     await _dispatch_mouse(session, "mouseReleased", x, y)
+    _remember_pointer(session, x, y)
 
 
 async def humanized_click_text(

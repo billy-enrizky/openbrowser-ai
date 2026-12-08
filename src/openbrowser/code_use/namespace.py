@@ -2773,7 +2773,8 @@ def create_namespace(
 	async def human_click_text(text: str, *, exact: bool = True, role: str | None = None) -> str:
 		"""Click matching text with a stepped pointer path and a press hold.
 
-		Costs about 0.2 s per click. Use click_text() when speed matters more than
+		Costs about 0.9 to 1.3 s per click because the pointer stream carries
+		human-like timing gaps. Use click_text() when speed matters more than
 		behavioral realism.
 		"""
 		from openbrowser.browser.humanize import humanized_click_text
@@ -2784,8 +2785,9 @@ def create_namespace(
 	async def human_click_selector(selector: str, *, timeout: float = 5.0) -> str:  # noqa: ASYNC109 - polling owns the deadline
 		"""Click a CSS selector with a minimum-jerk pointer path and a press hold.
 
-		Costs about 0.3 to 0.8 s per click. Use click_selector() when speed
-		matters more than behavioral realism.
+		Costs about 0.9 to 1.3 s per click because the pointer stream carries
+		human-like timing gaps. Use click_selector() when speed matters more
+		than behavioral realism.
 		"""
 		from openbrowser.browser.humanize import humanized_click_selector
 

@@ -93,8 +93,60 @@ async def test_humanized_click_path_order_and_bounds():
     assert humanize.MOUSE_STEPS[0] <= len(moves) <= humanize.MOUSE_STEPS[1]
     assert kinds[-2:] == ["mousePressed", "mouseReleased"]
     move_delays = delays[: len(moves)]
-    assert all(humanize.MOVE_DELAY[0] <= value <= humanize.MOVE_DELAY[1] for value in move_delays)
+    tails = [value for value in move_delays if humanize.MOVE_TAIL[0] <= value <= humanize.MOVE_TAIL[1]]
+    regular = [value for value in move_delays if humanize.MOVE_DELAY[0] <= value <= humanize.MOVE_DELAY[1]]
+    assert len(regular) + len(tails) == len(move_delays)
+    assert len(tails) == len(move_delays) // humanize.MOVE_TAIL_EVERY
+    if len(move_delays) >= humanize.MOVE_TAIL_EVERY:
+        assert tails
     assert humanize.HOLD_DELAY[0] <= delays[-1] <= humanize.HOLD_DELAY[1]
+
+
+def test_plan_move_delays_keeps_tail_share():
+    for seed in range(20):
+        for steps in range(humanize.MOUSE_STEPS[0], humanize.MOUSE_STEPS[1] + 1):
+            delays = humanize._plan_move_delays(random.Random(seed), steps)
+            tails = [value for value in delays if humanize.MOVE_TAIL[0] <= value <= humanize.MOVE_TAIL[1]]
+            regular = [value for value in delays if humanize.MOVE_DELAY[0] <= value <= humanize.MOVE_DELAY[1]]
+            assert len(delays) == steps
+            assert len(tails) == steps // humanize.MOVE_TAIL_EVERY
+            assert len(tails) + len(regular) == steps
+
+
+def test_planned_session_keeps_detector_bucket_share():
+    # Pixelscan counts a robotic pattern when fewer than a tenth of the pointer
+    # intervals fall in distinct 10 ms buckets. Eight clicks with the measured
+    # probe pacing must stay below that ratio for every checked seed.
+    for seed in range(20):
+        rng = random.Random(seed)
+        intervals = []
+        for _ in range(8):
+            steps = rng.randint(humanize.MOUSE_STEPS[0], humanize.MOUSE_STEPS[1])
+            intervals.extend(delay * 1000.0 for delay in humanize._plan_move_delays(rng, steps))
+            intervals.append(rng.uniform(500.0, 2500.0))
+        buckets = {10 * round(value / 10) for value in intervals}
+        assert len(buckets) >= 0.1 * len(intervals)
+
+
+@pytest.mark.asyncio
+async def test_humanized_click_starts_where_the_pointer_stopped():
+    _, session = _session()
+
+    async def sleep(seconds):
+        return None
+
+    await humanize.humanized_click_at(session, 300, 200, rng=random.Random(3), sleep=sleep)
+    session.cdp_client.send.Input.dispatchMouseEvent.reset_mock()
+    await humanize.humanized_click_at(session, 500, 300, rng=random.Random(4), sleep=sleep)
+
+    moves = [
+        call.kwargs["params"]
+        for call in session.cdp_client.send.Input.dispatchMouseEvent.await_args_list
+        if call.kwargs["params"]["type"] == "mouseMoved"
+    ]
+    first = moves[0]
+    assert abs(first["x"] - 300) < 30
+    assert abs(first["y"] - 200) < 30
 
 
 @pytest.mark.asyncio
