@@ -958,3 +958,37 @@ class TestRunCreatesBrowserSession:
                 result = await agent.run(max_steps=2)
 
         assert result is not None
+
+@pytest.mark.asyncio
+async def test_browser_state_reuses_the_pending_post_step_screenshot():
+    agent = _create_agent()
+    agent.dom_service = MagicMock()
+    agent._pending_state_screenshot = "pending-b64"
+
+    with patch(
+        "openbrowser.code_use.service.format_browser_state_for_llm",
+        new=AsyncMock(return_value="formatted state"),
+    ):
+        text, screenshot = await agent._get_browser_state()
+
+    agent.browser_session.get_browser_state_summary.assert_awaited_once_with(include_screenshot=False)
+    assert text == "formatted state"
+    assert screenshot == "pending-b64"
+    assert agent._pending_state_screenshot is None
+
+
+@pytest.mark.asyncio
+async def test_browser_state_captures_a_screenshot_without_a_pending_value():
+    agent = _create_agent()
+    agent.dom_service = MagicMock()
+    agent._pending_state_screenshot = None
+
+    with patch(
+        "openbrowser.code_use.service.format_browser_state_for_llm",
+        new=AsyncMock(return_value="formatted state"),
+    ):
+        text, screenshot = await agent._get_browser_state()
+
+    agent.browser_session.get_browser_state_summary.assert_awaited_once_with(include_screenshot=True)
+    assert text == "formatted state"
+    assert screenshot == "base64screenshot"
