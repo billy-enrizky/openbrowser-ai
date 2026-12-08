@@ -14,8 +14,8 @@ from openbrowser.mcp.protocol import MODERN_PROTOCOL_VERSION
 from openbrowser.mcp.server import OpenBrowserServer
 
 KEYLESS = "No separate OpenAI, OpenBrowser, or MCP API key is required."
-COMPACT_LENGTHS = {False: 12_139, True: 16_009}
-FULL_LENGTHS = {False: 22_980, True: 26_850}
+COMPACT_LENGTHS = {False: 12_266, True: 16_136}
+FULL_LENGTHS = {False: 23_308, True: 27_178}
 
 
 def _execute_tool(tools):

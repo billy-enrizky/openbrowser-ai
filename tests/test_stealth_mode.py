@@ -91,3 +91,53 @@ async def test_prepare_navigation_tab_applies_stealth_to_a_new_tab(monkeypatch):
     await session._prepare_navigation_tab(event)
 
     session._apply_stealth.assert_awaited_once_with(session._cdp_client_root, "new-session", "new-target")
+
+
+def test_profile_stealth_enabled_matches_session_switch(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_STEALTH", raising=False)
+    assert BrowserProfile(headless=True).stealth_enabled() is True
+    assert BrowserProfile(headless=False).stealth_enabled() is False
+    assert BrowserProfile(headless=False, stealth_mode=True).stealth_enabled() is True
+    monkeypatch.setenv("OPENBROWSER_STEALTH", "off")
+    assert BrowserProfile(headless=True, stealth_mode=True).stealth_enabled() is False
+
+
+def test_launch_user_agent_covers_worker_scopes(monkeypatch):
+    from openbrowser.browser import chrome_args
+
+    monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda path: "158.0.8127.108")
+    args = chrome_args.with_stealth_user_agent(
+        ["--headless=new"],
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    )
+    assert len(args) == 2
+    assert args[1].startswith("--user-agent=Mozilla/5.0 (")
+    assert "Chrome/158.0.0.0" in args[1]
+    assert "HeadlessChrome" not in args[1]
+
+
+def test_launch_user_agent_respects_an_explicit_value(monkeypatch):
+    from openbrowser.browser import chrome_args
+
+    monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda path: "158.0.8127.108")
+    args = ["--headless=new", "--user-agent=Custom/1"]
+    assert (
+        chrome_args.with_stealth_user_agent(
+            args,
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        )
+        == args
+    )
+
+
+def test_headless_gpu_defaults_on_macos_stealth(monkeypatch):
+    import sys
+
+    from openbrowser.browser.chrome_args import headless_gpu_args
+
+    monkeypatch.delenv("OPENBROWSER_HEADLESS_GPU", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert headless_gpu_args(stealth=True) == []
+    assert headless_gpu_args(stealth=False) == ["--disable-gpu"]
+    monkeypatch.setenv("OPENBROWSER_HEADLESS_GPU", "0")
+    assert headless_gpu_args(stealth=True) == ["--disable-gpu"]
