@@ -28,6 +28,7 @@ from openbrowser.browser.events import (
 	BrowserLaunchResult,
 	BrowserStopEvent,
 )
+from openbrowser.browser.parent_death import parent_death_preexec
 from openbrowser.browser.watchdog_base import BaseWatchdog
 from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError, ProfileLease
 from openbrowser.config import is_openbrowser_managed_profile_dir
@@ -566,6 +567,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 					*launch_args,
 					stdout=asyncio.subprocess.DEVNULL,
 					stderr=asyncio.subprocess.PIPE,
+					preexec_fn=parent_death_preexec(),
 				)
 				self._spawned_subprocess = subprocess
 				stderr_capture = self._start_stderr_capture(subprocess)
