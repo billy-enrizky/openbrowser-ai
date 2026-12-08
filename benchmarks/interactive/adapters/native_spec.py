@@ -45,6 +45,8 @@ def importlib_version(name: str) -> str:
     from importlib.metadata import version
 
     return version(name)
+
+
 MARKER_PREFIX = "--openbrowser-instance-id="
 PIN_ENV_NAMES = ("CHROME_BIN", "OPENBROWSER_BENCH_ENGINE_PIN")
 
@@ -95,6 +97,49 @@ def _resolve_profile(ctx, child_env: dict[str, str]):
     return profile
 
 
+def _stealth_settings(profile, argv: list[str], executable: str, child_env: dict[str, str]) -> dict[str, Any] | None:
+    """Describe the CDP overrides a native service must apply before navigation."""
+    if not profile.stealth_enabled():
+        return None
+    from openbrowser.browser.chrome_args import chrome_version_from_executable, stealth_user_agent
+    from openbrowser.browser.session import BrowserSession
+    from openbrowser.browser.stealth import stealth_window_geometry
+
+    viewport = getattr(profile, "viewport", None)
+    window_size = getattr(profile, "window_size", None)
+    if viewport is not None:
+        viewport_width, viewport_height = int(viewport.width), int(viewport.height)
+    elif window_size:
+        viewport_width, viewport_height = int(window_size["width"]), int(window_size["height"])
+    else:
+        viewport_width, viewport_height = 1920, 1080
+    window_width, window_height, screen_width, screen_height = stealth_window_geometry(viewport_width, viewport_height)
+    user_agent = next((argument.split("=", 1)[1] for argument in argv if argument.startswith("--user-agent=")), None)
+    if not user_agent:
+        user_agent = stealth_user_agent(executable)
+    full_version = chrome_version_from_executable(executable)
+    metadata = None
+    if user_agent:
+        metadata = BrowserSession._build_stealth_metadata(
+            user_agent, {"uaFullVersion": full_version} if full_version else None
+        )
+    notification_override = str(child_env.get("OPENBROWSER_STEALTH_NOTIFICATIONS", "")).strip().lower()
+    return {
+        "viewport_width": viewport_width,
+        "viewport_height": viewport_height,
+        "window_width": window_width,
+        "window_height": window_height,
+        "screen_width": screen_width,
+        "screen_height": screen_height,
+        "device_scale_factor": float(getattr(profile, "device_scale_factor", None) or 1.0),
+        "set_viewport": not bool(getattr(profile, "no_viewport", False)),
+        "user_agent": user_agent,
+        "user_agent_metadata": metadata,
+        "normalize_notifications": bool(getattr(profile, "headless", False))
+        and notification_override not in ("0", "false", "no", "off"),
+    }
+
+
 def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | None = None) -> dict[str, Any]:
     """Build and persist an M3 MCP launch spec (surface mcp) for one measured MCP context.
 
@@ -113,6 +158,11 @@ def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | Non
     executable = str(profile.executable_path or "")
     if not executable:
         raise NativeSpecError("profile resolution produced no executable_path for the MCP spec")
+    if profile.stealth_enabled():
+        from openbrowser.browser.chrome_args import with_stealth_user_agent
+
+        argv = with_stealth_user_agent(argv, executable)
+    stealth = _stealth_settings(profile, argv, executable, child_env)
     engine_pin = {name: child_env[name] for name in PIN_ENV_NAMES if name in child_env}
     if "CHROME_BIN" not in engine_pin:
         raise NativeSpecError("CHROME_BIN is required for a native measurement")
@@ -138,6 +188,8 @@ def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | Non
         "ownership_marker": MARKER_PREFIX + owner,
         "blank_page_policy": "pristine",
     }
+    if stealth is not None:
+        spec["stealth"] = stealth
     storage_state = _storage_state_path(profile, ctx)
     if storage_state is not None:
         spec["storage_state"] = storage_state
@@ -154,9 +206,7 @@ def spec_sha256(spec: dict[str, Any]) -> str:
     return canonical_sha256({key: value for key, value in spec.items() if key != "spec_sha256"})
 
 
-def emit_native_spec(
-    ctx, *, env: dict[str, str] | None = None, blank_page_policy: str | None = None
-) -> dict[str, Any]:
+def emit_native_spec(ctx, *, env: dict[str, str] | None = None, blank_page_policy: str | None = None) -> dict[str, Any]:
     """Build and persist the native launch spec for one sample context.
 
     Imports product modules lazily so the worker's own startup is not polluted, and requires an explicit executable
@@ -165,26 +215,7 @@ def emit_native_spec(
     from .openbrowser import _env
 
     child_env = dict(env) if env is not None else _env(ctx)
-    for name in (
-        "OPENBROWSER_CONFIG_DIR",
-        "OPENBROWSER_SOCKET",
-        "OPENBROWSER_HEADLESS",
-        "OPENBROWSER_LOGGING_LEVEL",
-        "OPENBROWSER_SETUP_LOGGING",
-    ):
-        if name in child_env:
-            os.environ[name] = child_env[name]
-    os.environ["OPENBROWSER_CONFIG_DIR"] = str(ctx.config)
-    import openbrowser.config as product_config
-
-    # The harness process is reused across samples; the product's cached env-config and legacy config
-    # objects must be rebuilt so the current sample's config dir is the one that resolves.
-    product_config.CONFIG._env_config = None
-    product_config.CONFIG._old_config = None
-    from openbrowser.daemon.server import DaemonServer
-
-    server = DaemonServer(defer_config_load=False)
-    profile = server._build_browser_profile()
+    profile = _resolve_profile(ctx, child_env)
     argv = list(profile.get_args())
     executable = str(profile.executable_path or "")
     if not executable:
@@ -202,6 +233,11 @@ def emit_native_spec(
             except ValueError:
                 detail += " config_json=invalid"
         raise NativeSpecError(f"profile resolution produced no executable_path ({detail})")
+    if profile.stealth_enabled():
+        from openbrowser.browser.chrome_args import with_stealth_user_agent
+
+        argv = with_stealth_user_agent(argv, executable)
+    stealth = _stealth_settings(profile, argv, executable, child_env)
     profile_dir = Path(str(profile.user_data_dir))
     if not profile_dir.is_absolute():
         raise NativeSpecError("resolved profile_dir is not absolute")
@@ -227,6 +263,8 @@ def emit_native_spec(
         "engine_pin": engine_pin,
         "ownership_marker": MARKER_PREFIX + uuid.uuid4().hex,
     }
+    if stealth is not None:
+        spec["stealth"] = stealth
     storage_state = _storage_state_path(profile, ctx)
     if storage_state is not None:
         spec["storage_state"] = storage_state

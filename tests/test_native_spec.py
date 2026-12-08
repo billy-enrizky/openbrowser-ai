@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from benchmarks.interactive.adapters import native_spec
 from benchmarks.interactive.adapters.native_spec import (
     NativeSpecError,
     canonical_sha256,
+    emit_mcp_spec,
+    emit_native_spec,
     spec_sha256,
     verify_spec_file,
 )
+from openbrowser.browser import chrome_args
 
 
 def test_canonical_vectors_match_the_rust_implementation() -> None:
@@ -56,3 +61,126 @@ def test_verify_spec_file_rejects_non_objects(tmp_path) -> None:
     path.write_text("[]")
     with pytest.raises(NativeSpecError):
         verify_spec_file(path)
+
+
+def _fake_profile(tmp_path, *, headless: bool = True, stealth: bool = True):
+    profile_dir = tmp_path / "profile"
+    profile_dir.mkdir(exist_ok=True)
+    profile = SimpleNamespace(
+        headless=headless,
+        user_data_dir=str(profile_dir),
+        executable_path="/fake/chrome",
+        downloads_path=None,
+        viewport=SimpleNamespace(width=1280, height=800),
+        window_size={"width": 1280, "height": 800},
+        device_scale_factor=1.0,
+        no_viewport=False,
+        storage_state=None,
+        user_agent=None,
+        stealth_enabled=lambda: stealth,
+    )
+    profile.get_args = lambda: [
+        "--headless=new",
+        f"--user-data-dir={profile.user_data_dir}",
+        "--use-mock-keychain",
+    ]
+    return profile
+
+
+def _ctx(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    return SimpleNamespace(root=tmp_path, config=config, downloads=tmp_path / "downloads")
+
+
+def test_emit_native_spec_adds_launch_ua_and_cdp_stealth_block(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path)
+    ua = (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    )
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable: ua)
+    monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda executable: "159.0.8154.6")
+
+    emitted = emit_native_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome", "OPENBROWSER_STEALTH_NOTIFICATIONS": "1"},
+        blank_page_policy="pristine",
+    )
+    spec = emitted["spec"]
+
+    assert any(argument == f"--user-agent={ua}" for argument in spec["argv"])
+    stealth = spec["stealth"]
+    assert stealth["viewport_width"] == 1280
+    assert stealth["viewport_height"] == 800
+    assert stealth["window_width"] == 1280
+    assert stealth["window_height"] == 860
+    assert stealth["screen_width"] == 1920
+    assert stealth["screen_height"] == 1200
+    assert stealth["set_viewport"] is True
+    assert stealth["normalize_notifications"] is True
+    assert stealth["user_agent"] == ua
+    assert stealth["user_agent_metadata"]["brands"][-1] == {"brand": "Google Chrome", "version": "159"}
+    assert spec["spec_sha256"] == spec_sha256(spec)
+    assert verify_spec_file(emitted["path"])["verified"] is True
+
+
+def test_emit_native_spec_honors_explicit_headful_stealth(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path, headless=False, stealth=True)
+    ua = (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    )
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable: ua)
+    monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda executable: "159.0.8154.6")
+
+    emitted = emit_native_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome", "OPENBROWSER_STEALTH_NOTIFICATIONS": "1"},
+        blank_page_policy="pristine",
+    )
+
+    stealth = emitted["spec"]["stealth"]
+    assert stealth["user_agent"] == ua
+    assert stealth["normalize_notifications"] is False
+
+
+def test_emit_native_spec_omits_stealth_when_disabled(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path, stealth=False)
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+
+    emitted = emit_native_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome"},
+        blank_page_policy="pristine",
+    )
+
+    assert "stealth" not in emitted["spec"]
+    assert not any(argument.startswith("--user-agent=") for argument in emitted["spec"]["argv"])
+
+
+def test_emit_mcp_spec_adds_stealth_block_and_managed_profile(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path)
+    ua = (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    )
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable: ua)
+    monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda executable: "159.0.8154.6")
+    monkeypatch.setattr(native_spec, "_measured_server_version", lambda binary: "0.1.81.dev34")
+
+    emitted = emit_mcp_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome", "OPENBROWSER_STEALTH_NOTIFICATIONS": "1"},
+        owner_id="a" * 12,
+    )
+    spec = emitted["spec"]
+
+    assert spec["surface"] == "mcp"
+    assert spec["profile_dir"].endswith("/profiles/mcp-" + "a" * 12)
+    assert any(argument == f"--user-agent={ua}" for argument in spec["argv"])
+    assert spec["stealth"]["user_agent_metadata"]["brands"][-1]["brand"] == "Google Chrome"
+    assert verify_spec_file(emitted["path"])["verified"] is True
