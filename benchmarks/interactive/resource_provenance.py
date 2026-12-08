@@ -131,6 +131,8 @@ def application_digest(package_dir: Path) -> str:
     digest = hashlib.sha256(b"openbrowser-application-v1\0")
     for path in sorted(package_dir.rglob("*"), key=lambda item: item.relative_to(package_dir).as_posix()):
         relative = path.relative_to(package_dir)
+        if relative.parts[:3] == ("native_client", "rust", "target"):
+            continue
         if "__pycache__" in relative.parts or path.suffix in {".pyc", ".pyo"}:
             continue
         if path.is_symlink():
