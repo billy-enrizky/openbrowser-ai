@@ -70,6 +70,33 @@ def test_stealth_window_geometry_keeps_a_realistic_desktop_nesting(viewport, exp
     assert screen_height > window_height
 
 
+def test_stealth_omits_automation_only_chrome_defaults(tmp_path, monkeypatch):
+    from openbrowser.browser.chrome_args import CHROME_STEALTH_UNSAFE_DEFAULT_ARGS
+
+    monkeypatch.delenv("OPENBROWSER_STEALTH", raising=False)
+    stealth_args = BrowserProfile(
+        headless=True,
+        user_data_dir=str(tmp_path / "stealth"),
+    ).get_args()
+    for unsafe_arg in CHROME_STEALTH_UNSAFE_DEFAULT_ARGS:
+        assert unsafe_arg not in stealth_args
+
+    explicit_non_stealth = BrowserProfile(
+        headless=True,
+        stealth_mode=False,
+        user_data_dir=str(tmp_path / "non-stealth"),
+    ).get_args()
+    for unsafe_arg in CHROME_STEALTH_UNSAFE_DEFAULT_ARGS:
+        assert unsafe_arg in explicit_non_stealth
+
+    explicit_user_arg = BrowserProfile(
+        headless=True,
+        args=["--disable-popup-blocking"],
+        user_data_dir=str(tmp_path / "explicit"),
+    ).get_args()
+    assert "--disable-popup-blocking" in explicit_user_arg
+
+
 @pytest.mark.asyncio
 async def test_apply_stealth_sets_ua_metadata_window_and_screen():
     session = _session(headless=True)
