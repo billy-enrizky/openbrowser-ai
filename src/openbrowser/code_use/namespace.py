@@ -1193,6 +1193,16 @@ def create_namespace(
 			raise RuntimeError('fill_selector() received an unexpected selector result')
 		return True
 
+	async def detect_captcha() -> dict[str, Any]:
+		"""Detect a CAPTCHA widget and return a typed challenge state.
+
+		Returns {"state": "absent" | "needs_human" | "solved", "present": bool, "solved": bool, "providers": [...]}.
+		Detection only; solving stays with a human or a provider the user chooses.
+		"""
+		from openbrowser.browser.captcha import CAPTCHA_PROBE_JS, normalize_captcha_result
+
+		return normalize_captcha_result(await evaluate(CAPTCHA_PROBE_JS, browser_session))
+
 	async def wait_for_selector(selector: str, timeout: float = 10.0) -> int:  # noqa: ASYNC109 - CSS polling owns the deadline
 		"""Wait for a CSS match and return the number of matching elements."""
 		validate_selector_input(selector, 'wait_for_selector')
@@ -2935,6 +2945,7 @@ def create_namespace(
 		namespace['send_keys'] = _fast_send_keys
 		namespace['wait'] = _fast_wait
 		namespace['go_back'] = _fast_go_back
+		namespace['detect_captcha'] = detect_captcha
 		for _lazy_name in (
 			'click',
 			'click_xy',
