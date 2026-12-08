@@ -1720,7 +1720,6 @@ dependencies = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "pillow" },
-    { name = "playwright" },
     { name = "psutil" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -1771,6 +1770,7 @@ cli = [
 ]
 dev = [
     { name = "mcp" },
+    { name = "playwright" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1841,7 +1841,7 @@ requires-dist = [
     { name = "openai", marker = "extra == 'azure'" },
     { name = "pandas", specifier = ">=2.2.0" },
     { name = "pillow", specifier = ">=11.0.0" },
-    { name = "playwright" },
+    { name = "playwright", marker = "extra == 'dev'" },
     { name = "posthog", marker = "extra == 'all'", specifier = ">=3.7.0" },
     { name = "posthog", marker = "extra == 'telemetry'", specifier = ">=3.7.0" },
     { name = "psutil", specifier = ">=7.2.0" },
