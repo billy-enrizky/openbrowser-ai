@@ -1,11 +1,13 @@
 """CAPTCHA detection state mapping and namespace exposure."""
 
 import asyncio
+import os
+import subprocess
+import sys
 import time
-from unittest.mock import MagicMock
+from pathlib import Path
 
 from openbrowser.browser.captcha import captcha_state, normalize_captcha_result, wait_for_captcha_state
-from openbrowser.code_use.namespace import create_namespace
 
 
 def test_state_mapping():
@@ -41,8 +43,20 @@ def test_normalize_shapes():
 
 
 def test_namespace_exposes_detect_captcha():
-    namespace = create_namespace(MagicMock())
-    assert callable(namespace["detect_captcha"])
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, (str(root / "src"), os.environ.get("PYTHONPATH")))),
+    }
+    program = """
+from unittest.mock import MagicMock
+from openbrowser.code_use.namespace import create_namespace
+
+namespace = create_namespace(MagicMock())
+assert callable(namespace["detect_captcha"])
+"""
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
 
 
 def test_wait_returns_absent_immediately():
