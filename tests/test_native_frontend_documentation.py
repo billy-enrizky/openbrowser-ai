@@ -29,7 +29,7 @@ def test_reference_states_exact_response_limit_and_recovery():
 
 def test_reference_covers_frontend_selection_and_source_builds():
     text = reference()
-    for token in ["0.1.77", "openbrowser-ai -c", "-c -", "--mcp", "OPENBROWSER_BUILD_NATIVE=1", "editable", "Python"]:
+    for token in ["0.1.78", "openbrowser-ai -c", "-c -", "--mcp", "OPENBROWSER_BUILD_NATIVE=1", "editable", "Python"]:
         assert token in text
     assert "Native editable builds are rejected" in text
 
