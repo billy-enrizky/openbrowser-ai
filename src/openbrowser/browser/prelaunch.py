@@ -39,6 +39,7 @@ from openbrowser.browser.chrome_args import (
     stealth_enabled,
     with_stealth_user_agent,
 )
+from openbrowser.browser.parent_death import parent_death_preexec
 from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError, ProfileLease
 
 _UNSUPPORTED_PROFILE_KEYS = frozenset(
@@ -423,6 +424,7 @@ async def _prelaunch_with_profile_data(
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            preexec_fn=parent_death_preexec(),
         )
     except BaseException:
         with contextlib.suppress(Exception):

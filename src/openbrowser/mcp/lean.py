@@ -13,6 +13,7 @@ import contextlib
 import json
 import os
 import sys
+import threading
 import time
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
@@ -70,6 +71,9 @@ class LeanStdioServer:
         self._request_ids: dict[tuple[type[Any], Any], Any] = {}
         self._protocol_version: str | None = None
         self._era: str | None = None
+        self._read_task: asyncio.Task[bytes] | None = None
+        self._line_queue: asyncio.Queue[bytes | None] | None = None
+        self._stop_requested = False
 
     @property
     def _server_info(self) -> dict[str, str]:
@@ -327,17 +331,56 @@ class LeanStdioServer:
             await self._write_result(request_id, result)
 
     async def _read_line(self) -> bytes:
-        return await asyncio.to_thread(self._reader.readline)
+        queue = self._line_queue
+        if queue is None:
+            return b""
+        line = await queue.get()
+        return line or b""
+
+    def _start_reader_thread(self) -> None:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._line_queue = queue
+
+        def _reader_loop() -> None:
+            while True:
+                try:
+                    line = self._reader.readline()
+                except Exception:
+                    line = b""
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, line or None)
+                except RuntimeError:
+                    break
+                if not line:
+                    break
+
+        threading.Thread(target=_reader_loop, name="openbrowser-mcp-stdin", daemon=True).start()
 
     def _discard_task(self, key: tuple[type[Any], Any], task: asyncio.Task[None]) -> None:
         if self._tasks.get(key) is task:
             self._tasks.pop(key, None)
             self._request_ids.pop(key, None)
 
+    def request_stop(self) -> None:
+        """Request the same shutdown path as stdin EOF from a signal handler."""
+        self._stop_requested = True
+        task = self._read_task
+        if task is not None and not task.done():
+            task.cancel()
+
     async def serve(self) -> None:
+        self._start_reader_thread()
         try:
-            while True:
-                raw = await self._read_line()
+            while not self._stop_requested:
+                read_task = asyncio.create_task(self._read_line())
+                self._read_task = read_task
+                try:
+                    raw = await read_task
+                except asyncio.CancelledError:
+                    break
+                finally:
+                    self._read_task = None
                 if not raw:
                     break
                 try:
@@ -394,8 +437,6 @@ class LeanStdioServer:
                             reason="lean MCP stopped",
                             increment_generation=True,
                         )
-            with contextlib.suppress(Exception):
-                self._reader.close()
             with contextlib.suppress(OSError):
                 os.close(self._write_fd)
             if shutdown_error is not None:
@@ -403,11 +444,18 @@ class LeanStdioServer:
 
 
 async def main() -> None:
-    """Run the lean transport until stdin reaches EOF."""
+    """Run the lean transport until stdin reaches EOF or a termination signal."""
     import logging
 
+    from .signal_shutdown import install_signal_shutdown, remove_signal_shutdown
+
     logging.disable(logging.CRITICAL)
-    await LeanStdioServer().serve()
+    server = LeanStdioServer()
+    installed = install_signal_shutdown(lambda _signum: server.request_stop())
+    try:
+        await server.serve()
+    finally:
+        remove_signal_shutdown(installed)
 
 
 if __name__ == "__main__":
