@@ -10,15 +10,68 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import random
+import time
 from typing import Any
 
-MOUSE_STEPS = (3, 6)
-MOVE_DELAY = (0.012, 0.035)
-HOLD_DELAY = (0.05, 0.11)
+MOUSE_STEPS = (6, 40)
+MOVE_DELAY = (0.008, 0.016)
+HOLD_DELAY = (0.05, 0.20)
+CLICK_TRAVEL_MS = (150.0, 600.0)
+CLICK_CURVE_PX = (2.0, 8.0)
+CLICK_TREMOR_PX = (0.4, 1.2)
 KEY_HOLD = (0.004, 0.012)
 CHAR_DELAY = (0.09, 0.18)
 MAX_HUMAN_TYPE_CHARS = 300
+
+CLICK_SELECTOR_CENTER_JS = """(function(params) {
+  let candidates;
+  try { candidates = Array.from(document.querySelectorAll(params.selector)); }
+  catch (error) { return {status: 'invalid', message: error.message}; }
+  if (!candidates.length) return {status: 'missing'};
+  const element = candidates.find(candidate => {
+    if (candidate.hidden || candidate.disabled) return false;
+    if (candidate.closest('[hidden], [aria-hidden="true"]')) return false;
+    const style = getComputedStyle(candidate);
+    const hiddenStyle =
+      style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse';
+    if (hiddenStyle) return false;
+    const rect = candidate.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+  if (!element) return {status: 'missing'};
+  const anchor = element.closest('a');
+  if (anchor) {
+    const opensNewTab = anchor.target.trim().toLowerCase() === '_blank';
+    if (opensNewTab || anchor.hasAttribute('download')) {
+      return {
+        status: 'special',
+        message: 'use click_selector_and_wait_for_new_tab() or wait_for_download() for this target'
+      };
+    }
+  }
+  const rect = element.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return {status: 'hidden'};
+  const top = document.elementFromPoint(x, y);
+  if (!top || (top !== element && !element.contains(top))) return {status: 'covered'};
+  const form = element.form || element.closest('form');
+  const bypassValidation = element instanceof HTMLButtonElement && element.formNoValidate;
+  const buttonSubmit = element instanceof HTMLButtonElement &&
+    (element.type || 'submit').toLowerCase() === 'submit' && !!form;
+  const inputSubmit = element instanceof HTMLInputElement &&
+    (element.type || '').toLowerCase() === 'submit' && !!form;
+  const isSubmit = (buttonSubmit || inputSubmit) &&
+    (bypassValidation || typeof form.checkValidity !== 'function' || form.checkValidity());
+  const href = anchor ? (anchor.getAttribute('href') || '').trim() : '';
+  const isNavLink = !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:');
+  const mayNavigate = isSubmit || isNavLink;
+  const navToken = mayNavigate ? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1) : null;
+  return {status: 'ok', x, y, mayNavigate, navToken};
+})"""
+
 
 CLICK_TEXT_CENTER_JS = """(function(params) {
   const norm = value => String(value || '').replace(/\\s+/g, ' ').trim();
@@ -57,13 +110,17 @@ def _validate_text(text: Any, helper: str) -> str:
     return text
 
 
-async def _evaluate(browser_session: Any, expression: str) -> Any:
-    session = await browser_session.get_or_create_cdp_session()
+async def _evaluate_on_session(session: Any, expression: str) -> Any:
     result = await session.cdp_client.send.Runtime.evaluate(
         params={"expression": expression, "returnByValue": True},
         session_id=session.session_id,
     )
     return result.get("result", {}).get("value")
+
+
+async def _evaluate(browser_session: Any, expression: str) -> Any:
+    session = await browser_session.get_or_create_cdp_session()
+    return await _evaluate_on_session(session, expression)
 
 
 async def _dispatch_mouse(session: Any, kind: str, x: float, y: float) -> None:
@@ -88,13 +145,36 @@ async def humanized_click_at(
     rng: random.Random | None = None,
     sleep: Any = asyncio.sleep,
 ) -> None:
-    """Move in a short stepped path, then press and release at the target."""
+    """Move on a minimum-jerk arc with tremor, then press and release."""
     rng = rng or random.Random()
     start_x, start_y = 10.0, 10.0
-    steps = rng.randint(*MOUSE_STEPS)
+    dx = x - start_x
+    dy = y - start_y
+    distance = math.hypot(dx, dy)
+    travel_ms = min(CLICK_TRAVEL_MS[1], max(CLICK_TRAVEL_MS[0], 150.0 + 0.7 * distance))
+    travel_ms *= rng.uniform(0.9, 1.1)
+    sample_ms = rng.uniform(*MOVE_DELAY)
+    steps = max(MOUSE_STEPS[0], min(MOUSE_STEPS[1], round(travel_ms / (sample_ms * 1000.0))))
+    curve = rng.uniform(*CLICK_CURVE_PX) * rng.choice((-1.0, 1.0))
+    tremor = rng.uniform(*CLICK_TREMOR_PX)
+    phase = rng.uniform(0.0, 2.0 * math.pi)
+    if distance:
+        perp_x, perp_y = -dy / distance, dx / distance
+    else:
+        perp_x = perp_y = 0.0
     for index in range(1, steps + 1):
+        t = index / steps
+        progress = 10.0 * t**3 - 15.0 * t**4 + 6.0 * t**5
+        base_x = start_x + dx * progress
+        base_y = start_y + dy * progress
+        curve_offset = math.sin(math.pi * t) * curve
+        tremor_x = math.sin(2.0 * math.pi * 10.0 * t + phase) * tremor * (1.0 - 0.5 * t)
+        tremor_y = math.cos(2.0 * math.pi * 10.0 * t + phase) * tremor * (1.0 - 0.5 * t)
         await _dispatch_mouse(
-            session, "mouseMoved", start_x + (x - start_x) * index / steps, start_y + (y - start_y) * index / steps
+            session,
+            "mouseMoved",
+            base_x + perp_x * curve_offset + tremor_x,
+            base_y + perp_y * curve_offset + tremor_y,
         )
         await sleep(rng.uniform(*MOVE_DELAY))
     await _dispatch_mouse(session, "mousePressed", x, y)
@@ -131,6 +211,51 @@ async def humanized_click_text(
         raise RuntimeError("human_click_text() received invalid element coordinates")
     session = await browser_session.get_or_create_cdp_session()
     await humanized_click_at(session, float(x), float(y), rng=rng, sleep=sleep)
+
+
+async def humanized_click_selector(
+    browser_session: Any,
+    selector: str,
+    *,
+    timeout: float = 5.0,  # noqa: ASYNC109 - polling owns the deadline
+    rng: random.Random | None = None,
+    sleep: Any = asyncio.sleep,
+) -> dict[str, Any]:
+    """Click a CSS selector with a humanized pointer path and return navigation state."""
+    if not isinstance(selector, str) or not selector.strip():
+        raise ValueError("human_click_selector() selector must be a non-empty string")
+    try:
+        timeout_seconds = float(timeout)
+    except (TypeError, ValueError, OverflowError):
+        timeout_seconds = 5.0
+    if timeout_seconds != timeout_seconds or timeout_seconds == float("inf"):
+        timeout_seconds = 5.0
+    timeout_seconds = min(max(timeout_seconds, 0.0), 300.0)
+    expression = f"({CLICK_SELECTOR_CENTER_JS})({json.dumps({'selector': selector})})"
+    session = await browser_session.get_or_create_cdp_session()
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        result = await _evaluate_on_session(session, expression)
+        status = result.get("status") if isinstance(result, dict) else None
+        if status == "ok":
+            x = result.get("x")
+            y = result.get("y")
+            if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                raise RuntimeError("human_click_selector() received invalid element coordinates")
+            await humanized_click_at(session, float(x), float(y), rng=rng, sleep=sleep)
+            return {
+                "may_navigate": result.get("mayNavigate") is True,
+                "nav_token": result.get("navToken"),
+            }
+        if status == "invalid":
+            message = result.get("message") if isinstance(result, dict) else "invalid selector"
+            raise ValueError(f"human_click_selector() invalid selector {selector!r}: {message}")
+        if status == "special":
+            message = result.get("message") if isinstance(result, dict) else "the target needs a dedicated helper"
+            raise TypeError(f"human_click_selector() cannot use {selector!r}: {message}")
+        if time.monotonic() >= deadline:
+            raise LookupError(f"No visible element matches CSS selector {selector!r} within {timeout_seconds} seconds")
+        await asyncio.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
 
 
 async def humanized_type(

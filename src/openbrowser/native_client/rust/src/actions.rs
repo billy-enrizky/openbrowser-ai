@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1694,6 +1694,181 @@ impl Browser {
         })))
     }
 
+    pub async fn helper_human_click(
+        &mut self,
+        selector: &str,
+        timeout_ms: u64,
+    ) -> Result<PyValue, PyException> {
+        let params = json!({"selector": selector, "visibleOnly": true});
+        let script = format!("{HUMAN_CLICK_SCRIPT}({params})");
+        let timeout = Duration::from_millis(timeout_ms.max(1));
+        let deadline = Instant::now() + timeout;
+        let value = loop {
+            let value = self
+                .cdp
+                .evaluate(&self.session, &script)
+                .await
+                .map_err(|error| PyException {
+                    class: "EvaluateError",
+                    message: error,
+                })?;
+            match value.get("status").and_then(|item| item.as_str()) {
+                Some("ok") => break value,
+                Some("invalid") => {
+                    let message = value
+                        .get("message")
+                        .and_then(|item| item.as_str())
+                        .unwrap_or("invalid selector");
+                    return Err(PyException {
+                        class: "ValueError",
+                        message: format!(
+                            "Invalid CSS selector {selector:?} for human_click_selector(): {message}"
+                        ),
+                    });
+                }
+                Some("special") => {
+                    let message = value
+                        .get("message")
+                        .and_then(|item| item.as_str())
+                        .unwrap_or("the selected element needs a dedicated helper");
+                    return Err(PyException {
+                        class: "TypeError",
+                        message: format!(
+                            "human_click_selector() cannot use {selector:?}: {message}"
+                        ),
+                    });
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(PyException {
+                    class: "LookupError",
+                    message: format!(
+                        "No visible element matches CSS selector {selector:?} within {} seconds",
+                        timeout_ms as f64 / 1000.0
+                    ),
+                });
+            }
+            tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
+        };
+        let x = value
+            .get("x")
+            .and_then(|item| item.as_f64())
+            .ok_or_else(|| runtime_error("human_click_selector x".to_string()))?;
+        let y = value
+            .get("y")
+            .and_then(|item| item.as_f64())
+            .ok_or_else(|| runtime_error("human_click_selector y".to_string()))?;
+        let may_navigate = value
+            .get("mayNavigate")
+            .and_then(|item| item.as_bool())
+            .unwrap_or(false);
+        let token = value.get("navToken").cloned().unwrap_or(Value::Null);
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ ((x as u64) << 32)
+            ^ (y as u64);
+        let plan = human_click_plan(seed, x, y);
+        for (point, delay) in plan.points.iter().zip(plan.delays_ms.iter()) {
+            self.cdp
+                .send(
+                    "Input.dispatchMouseEvent",
+                    json!({"type":"mouseMoved","x":point.0,"y":point.1,"buttons":0}),
+                    Some(&self.session),
+                )
+                .await
+                .map_err(runtime_error)?;
+            tokio::time::sleep(Duration::from_millis(*delay)).await;
+        }
+        let recheck_params = json!({"selector": selector, "visibleOnly": true, "arm": false});
+        let recheck_script = format!("{HUMAN_CLICK_SCRIPT}({recheck_params})");
+        let recheck = self
+            .cdp
+            .evaluate(&self.session, &recheck_script)
+            .await
+            .map_err(|error| PyException {
+                class: "EvaluateError",
+                message: error,
+            })?;
+        let (press_x, press_y) = match recheck.get("status").and_then(|item| item.as_str()) {
+            Some("ok") => (
+                recheck
+                    .get("x")
+                    .and_then(|item| item.as_f64())
+                    .ok_or_else(|| runtime_error("human_click_selector recheck x".to_string()))?,
+                recheck
+                    .get("y")
+                    .and_then(|item| item.as_f64())
+                    .ok_or_else(|| runtime_error("human_click_selector recheck y".to_string()))?,
+            ),
+            Some("invalid") => {
+                let message = recheck
+                    .get("message")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("invalid selector");
+                return Err(PyException {
+                    class: "ValueError",
+                    message: format!(
+                        "Invalid CSS selector {selector:?} for human_click_selector(): {message}"
+                    ),
+                });
+            }
+            Some("special") => {
+                let message = recheck
+                    .get("message")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("the target needs a dedicated helper");
+                return Err(PyException {
+                    class: "TypeError",
+                    message: format!("human_click_selector() cannot use {selector:?}: {message}"),
+                });
+            }
+            _ => {
+                return Err(PyException {
+                    class: "LookupError",
+                    message: format!(
+                        "human_click_selector() target {selector:?} changed before the press"
+                    ),
+                });
+            }
+        };
+        if (press_x - x).abs() > 0.5 || (press_y - y).abs() > 0.5 {
+            self.cdp
+                .send(
+                    "Input.dispatchMouseEvent",
+                    json!({"type":"mouseMoved","x":press_x,"y":press_y,"buttons":0}),
+                    Some(&self.session),
+                )
+                .await
+                .map_err(runtime_error)?;
+        }
+        self.cdp
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mousePressed","x":press_x,"y":press_y,"button":"left","clickCount":1,"buttons":1}),
+                Some(&self.session),
+            )
+            .await
+            .map_err(runtime_error)?;
+        tokio::time::sleep(Duration::from_millis(plan.hold_ms)).await;
+        self.cdp
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mouseReleased","x":press_x,"y":press_y,"button":"left","clickCount":1,"buttons":0}),
+                Some(&self.session),
+            )
+            .await
+            .map_err(runtime_error)?;
+        if may_navigate {
+            self.wait_click_navigation(&token, timeout_ms).await?;
+        }
+        Ok(PyValue::Str(Rc::from(format!(
+            "Clicked {selector:?} with a humanized pointer path"
+        ))))
+    }
+
     pub async fn helper_click(
         &self,
         selector: &str,
@@ -2528,6 +2703,98 @@ fn reqwest_like_split(value: &str) -> Option<(&str, &str)> {
     Some((scheme, rest))
 }
 
+struct HumanClickPlan {
+    points: Vec<(f64, f64)>,
+    delays_ms: Vec<u64>,
+    hold_ms: u64,
+}
+
+fn human_click_unit(seed: &mut u64, minimum: f64, maximum: f64) -> f64 {
+    *seed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let unit = ((*seed >> 11) as f64) / ((1_u64 << 53) as f64);
+    minimum + (maximum - minimum) * unit
+}
+
+fn human_click_plan(mut seed: u64, x: f64, y: f64) -> HumanClickPlan {
+    let start_x = 10.0_f64;
+    let start_y = 10.0_f64;
+    let dx = x - start_x;
+    let dy = y - start_y;
+    let distance = (dx * dx + dy * dy).sqrt();
+    let travel_ms =
+        (150.0 + 0.7 * distance).clamp(150.0, 600.0) * human_click_unit(&mut seed, 0.9, 1.1);
+    let initial_sample_ms = human_click_unit(&mut seed, 8.0, 16.0);
+    let steps = ((travel_ms / initial_sample_ms).round() as u64).clamp(6, 40);
+    let curve = human_click_unit(&mut seed, 2.0, 8.0) * if seed & 1 == 0 { 1.0 } else { -1.0 };
+    let tremor = human_click_unit(&mut seed, 0.4, 1.2);
+    let phase = human_click_unit(&mut seed, 0.0, 2.0 * std::f64::consts::PI);
+    let (perpendicular_x, perpendicular_y) = if distance > 0.0 {
+        (-dy / distance, dx / distance)
+    } else {
+        (0.0, 0.0)
+    };
+    let mut points = Vec::with_capacity(steps as usize);
+    let mut delays_ms = Vec::with_capacity(steps as usize);
+    for index in 1..=steps {
+        let t = index as f64 / steps as f64;
+        let progress = 10.0 * t.powi(3) - 15.0 * t.powi(4) + 6.0 * t.powi(5);
+        let curve_offset = (std::f64::consts::PI * t).sin() * curve;
+        let tremor_x =
+            (2.0 * std::f64::consts::PI * 10.0 * t + phase).sin() * tremor * (1.0 - 0.5 * t);
+        let tremor_y =
+            (2.0 * std::f64::consts::PI * 10.0 * t + phase).cos() * tremor * (1.0 - 0.5 * t);
+        points.push((
+            start_x + dx * progress + perpendicular_x * curve_offset + tremor_x,
+            start_y + dy * progress + perpendicular_y * curve_offset + tremor_y,
+        ));
+        delays_ms.push(human_click_unit(&mut seed, 8.0, 16.0).round() as u64);
+    }
+    HumanClickPlan {
+        points,
+        delays_ms,
+        hold_ms: human_click_unit(&mut seed, 50.0, 200.0).round() as u64,
+    }
+}
+
+const HUMAN_CLICK_SCRIPT: &str = r#"(function(params){
+let candidates;
+try { candidates = Array.from(document.querySelectorAll(params.selector)); } catch (error) { return {status:'invalid', message: error.message}; }
+if (!candidates.length) return {status:'missing'};
+const element = params.visibleOnly ? candidates.find(candidate => {
+  if (candidate.hidden || candidate.disabled) return false;
+  if (candidate.closest('[hidden], [aria-hidden="true"]')) return false;
+  const style = getComputedStyle(candidate);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+  const rect = candidate.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}) : candidates[0];
+if (!element) return {status:'missing'};
+const anchor = element.closest('a');
+if (anchor && (anchor.target.trim().toLowerCase() === '_blank' || anchor.hasAttribute('download'))) {
+  return {status:'special', message:'use click_selector_and_wait_for_new_tab() or wait_for_download() for this target'};
+}
+const rect = element.getBoundingClientRect();
+const x = rect.left + rect.width / 2;
+const y = rect.top + rect.height / 2;
+if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return {status:'hidden'};
+const top = document.elementFromPoint(x, y);
+if (!top || (top !== element && !element.contains(top))) return {status:'covered'};
+const form = element.form || element.closest('form');
+const bypassValidation = element instanceof HTMLButtonElement && element.formNoValidate;
+const isSubmit = ((element instanceof HTMLButtonElement && (element.type || 'submit').toLowerCase() === 'submit' && !!form) ||
+  (element instanceof HTMLInputElement && (element.type || '').toLowerCase() === 'submit' && !!form)) &&
+  (bypassValidation || typeof form.checkValidity !== 'function' || form.checkValidity());
+const href = anchor ? (anchor.getAttribute('href') || '').trim() : '';
+const isNavLink = !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:');
+const mayNavigate = isSubmit || isNavLink;
+const navToken = params.arm === false || !mayNavigate
+  ? null
+  : (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1);
+return {status:'ok', x, y, mayNavigate, navToken};
+})"#;
+
 const CLICK_SYNTHETIC_SCRIPT: &str = r#"(function(params){
 let candidates;
 try { candidates = Array.from(document.querySelectorAll(params.selector)); } catch (error) { return {status:'invalid', message: error.message}; }
@@ -2541,14 +2808,16 @@ let element = params.visibleOnly ? candidates.find(candidate => {
   return rect.width > 0 && rect.height > 0;
 }) : candidates[0];
 if (!element) return {status:'missing'};
-if (element instanceof HTMLAnchorElement && (element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
-  return {status:'special', element_id: element.id || null};
+const anchor = element.closest('a');
+if (anchor && (anchor.target.trim().toLowerCase() === '_blank' || anchor.hasAttribute('download'))) {
+  return {status:'special', element_id: element.id || anchor.id || null};
 }
 const form = element.form || element.closest('form');
+const bypassValidation = element instanceof HTMLButtonElement && element.formNoValidate;
 const isSubmit = ((element instanceof HTMLButtonElement && (element.type || 'submit').toLowerCase() === 'submit' && !!form) ||
   (element instanceof HTMLInputElement && (element.type || '').toLowerCase() === 'submit' && !!form)) &&
-  (typeof form.checkValidity !== 'function' || form.checkValidity());
-const href = element instanceof HTMLAnchorElement ? (element.getAttribute('href') || '').trim() : '';
+  (bypassValidation || typeof form.checkValidity !== 'function' || form.checkValidity());
+const href = anchor ? (anchor.getAttribute('href') || '').trim() : '';
 const isNavLink = !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:');
 let mayNavigate = isSubmit || isNavLink;
 const navToken = mayNavigate ? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1) : null;
@@ -3047,6 +3316,27 @@ mod tests {
             user_agent: Some("Chrome/159.0.0.0".to_string()),
             user_agent_metadata: None,
             normalize_notifications: true,
+        }
+    }
+
+    #[test]
+    fn human_click_plan_stays_in_bounds_and_ends_near_target() {
+        for seed in 0..1000_u64 {
+            let plan = human_click_plan(seed, 300.0, 200.0);
+            assert!((6..=40).contains(&plan.points.len()));
+            assert_eq!(plan.points.len(), plan.delays_ms.len());
+            assert!(plan.delays_ms.iter().all(|delay| (8..=16).contains(delay)));
+            assert!((50..=200).contains(&plan.hold_ms));
+            for point in &plan.points {
+                assert!((-12.0..=312.0).contains(&point.0));
+                assert!((-12.0..=212.0).contains(&point.1));
+            }
+            let first = plan.points.first().copied().unwrap();
+            let last = plan.points.last().copied().unwrap();
+            assert!(first.0 >= -12.0 && first.0 <= 22.0);
+            assert!(first.1 >= -12.0 && first.1 <= 22.0);
+            assert!((last.0 - 300.0).abs() <= 2.0);
+            assert!((last.1 - 200.0).abs() <= 2.0);
         }
     }
 
