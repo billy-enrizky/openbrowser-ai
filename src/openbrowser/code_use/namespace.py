@@ -268,6 +268,20 @@ class EvaluateError(Exception):
 	pass
 
 
+class ElementLookupError(LookupError):
+	"""A DOM helper could not find a visible element within its timeout."""
+
+	def __init__(self, helper: str, target: str, timeout_seconds: float) -> None:
+		self.helper = helper
+		self.target = target
+		self.timeout_seconds = timeout_seconds
+		hint = (
+			f'Retry with {helper}(..., timeout=5.0) to poll for dynamic elements, '
+			'or call get_browser_state_summary(include_screenshot=False) to inspect the page.'
+		)
+		super().__init__(f'{target} within {timeout_seconds:g} seconds. {hint}')
+
+
 async def validate_task_completion(
 	task: str,
 	output: str | None,
@@ -738,7 +752,11 @@ def create_namespace(
 
 		if helper_name == 'wait_for_selector':
 			raise TimeoutError(f'No element matches CSS selector {selector!r} within {timeout:g} seconds')
-		raise LookupError(f'No element matches CSS selector {selector!r} within {timeout:g} seconds')
+		raise ElementLookupError(
+			'click_selector',
+			f'No element matches CSS selector {selector!r}',
+			timeout_seconds=timeout,
+		)
 
 	async def _wait_for_click_navigation(nav_token: Any, timeout_seconds: float = 5.0) -> None:
 		"""Wait briefly for a non-prevented form submit or link navigation to commit and load."""
@@ -1326,7 +1344,11 @@ def create_namespace(
 			if remaining <= 0:
 				break
 			await asyncio.sleep(min(0.025, remaining))
-		raise LookupError(f'No visible element with text {text!r} within {timeout_seconds:g} seconds')
+		raise ElementLookupError(
+			'click_text',
+			f'No visible element with text {text!r}',
+			timeout_seconds=timeout_seconds,
+		)
 
 	async def fill_by_label(
 		label: str,
@@ -1432,7 +1454,11 @@ def create_namespace(
 			if remaining <= 0:
 				break
 			await asyncio.sleep(min(0.025, remaining))
-		raise LookupError(f'No visible labeled input {label!r} within {timeout_seconds:g} seconds')
+		raise ElementLookupError(
+			'fill_by_label',
+			f'No visible labeled input {label!r}',
+			timeout_seconds=timeout_seconds,
+		)
 
 	namespace['click_selector'] = click_selector
 	namespace['click_selector_and_wait_for_new_tab'] = click_selector_and_wait_for_new_tab
