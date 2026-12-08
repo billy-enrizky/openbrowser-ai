@@ -32,7 +32,6 @@ LEAN_BASE_DEPENDENCIES = {
     "numpy",
     "pandas",
     "pillow",
-    "playwright",
     "psutil",
     "pydantic",
     "pydantic-settings",
@@ -102,6 +101,8 @@ def test_agent_and_llm_dependencies_are_optional() -> None:
     assert AGENT_LLM_DEPENDENCIES.isdisjoint(base)
     assert extras["agent"] == AGENT_LLM_DEPENDENCIES
     assert "posthog" not in base
+    assert "playwright" not in base
+    assert "playwright" in extras["dev"]
     assert "posthog" in extras["telemetry"]
 
 

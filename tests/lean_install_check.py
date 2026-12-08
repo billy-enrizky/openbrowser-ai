@@ -41,7 +41,6 @@ REQUIRED_CORE_PACKAGES = {
     "cdp-use",
     "click",
     "ddgs",
-    "playwright",
     "pydantic",
     "python-dotenv",
     "selectolax",
