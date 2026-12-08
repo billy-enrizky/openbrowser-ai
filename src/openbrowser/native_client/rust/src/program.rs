@@ -148,6 +148,10 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
                 .unwrap_or(5_000);
             browser.helper_human_click(&selector, timeout_ms).await
         }
+        "human_type" => {
+            let text = str_arg(&request.args, 0)?;
+            browser.helper_human_type(&text).await
+        }
         "fill_selector" => {
             let selector = str_arg(&request.args, 0)?;
             let text = str_arg(&request.args, 1)?;

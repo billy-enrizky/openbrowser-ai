@@ -195,6 +195,7 @@ fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
         "navigate",
         "click_selector",
         "human_click_selector",
+        "human_type",
         "fill_selector",
         "wait_for_selector",
         "evaluate",
@@ -828,6 +829,7 @@ fn validate_helper_call(
         "navigate" => &["url"],
         "click_selector" => &["timeout", "visible_only"],
         "human_click_selector" => &["timeout"],
+        "human_type" => &[],
         "fill_selector" => &["timeout"],
         "wait_for_selector" => &["timeout"],
         "evaluate" => &[],
@@ -846,6 +848,7 @@ fn validate_helper_call(
         "navigate" | "get_tabs" => 1,
         "click_selector"
         | "human_click_selector"
+        | "human_type"
         | "wait_for_selector"
         | "evaluate"
         | "switch"
@@ -858,6 +861,7 @@ fn validate_helper_call(
     let required_positional = match name {
         "click_selector"
         | "human_click_selector"
+        | "human_type"
         | "wait_for_selector"
         | "evaluate"
         | "click_selector_and_wait_for_new_tab" => 1,

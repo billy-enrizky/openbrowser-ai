@@ -22,7 +22,13 @@ CLICK_TRAVEL_MS = (150.0, 600.0)
 CLICK_CURVE_PX = (2.0, 8.0)
 CLICK_TREMOR_PX = (0.4, 1.2)
 KEY_HOLD = (0.004, 0.012)
-CHAR_DELAY = (0.09, 0.18)
+CHAR_DELAY = (0.045, 0.75)
+TYPE_GAP_MS = (45.0, 260.0)
+TYPE_PAUSE_MS = (40.0, 120.0)
+TYPE_HESITATION_MS = (120.0, 350.0)
+TYPE_HESITATION_EVERY = (12, 20)
+TYPE_MEAN_MS = 85.0
+TYPE_SIGMA = 0.45
 MAX_HUMAN_TYPE_CHARS = 300
 
 CLICK_SELECTOR_CENTER_JS = """(function(params) {
@@ -273,7 +279,9 @@ async def humanized_type(
         )
     rng = rng or random.Random()
     session = await browser_session.get_or_create_cdp_session()
-    for char in text:
+    mu = math.log(TYPE_MEAN_MS) - 0.5 * TYPE_SIGMA**2
+    hesitation_every = rng.randint(*TYPE_HESITATION_EVERY)
+    for index, char in enumerate(text):
         code = f"Key{char.upper()}" if char.isalpha() else ""
         await session.cdp_client.send.Input.dispatchKeyEvent(
             params={"type": "keyDown", "text": char, "key": char, "code": code},
@@ -284,5 +292,10 @@ async def humanized_type(
             params={"type": "keyUp", "key": char, "code": code},
             session_id=session.session_id,
         )
-        await sleep(rng.uniform(*CHAR_DELAY))
+        gap_ms = min(TYPE_GAP_MS[1], max(TYPE_GAP_MS[0], rng.lognormvariate(mu, TYPE_SIGMA)))
+        if char in " .,;:!?":
+            gap_ms += rng.uniform(*TYPE_PAUSE_MS)
+        if index > 0 and index % hesitation_every == 0:
+            gap_ms += rng.uniform(*TYPE_HESITATION_MS)
+        await sleep(gap_ms / 1000.0)
     return f"Typed {len(text)} characters with humanized timing"

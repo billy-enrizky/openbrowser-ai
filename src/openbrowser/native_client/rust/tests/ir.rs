@@ -134,6 +134,20 @@ print(_json.dumps({}))
 }
 
 #[test]
+fn recognizes_human_type() {
+    let source = r#"
+import asyncio
+import json as _json
+
+await navigate('http://127.0.0.1/form')
+await human_type('hello world')
+print(_json.dumps({}))
+"#;
+    let program = recognize_program(source).expect("human type program");
+    assert!(program.ir.to_string().contains("human_type"));
+}
+
+#[test]
 fn rejects_unknown_helper_keywords() {
     let source = r#"
 import asyncio
