@@ -3837,7 +3837,10 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(tails as u64, plan.delays_ms.len() as u64 / HUMAN_CLICK_TAIL_EVERY);
+            assert_eq!(
+                tails as u64,
+                plan.delays_ms.len() as u64 / HUMAN_CLICK_TAIL_EVERY
+            );
             assert!((50..=200).contains(&plan.hold_ms));
             for point in &plan.points {
                 assert!((-12.0..=312.0).contains(&point.0));
