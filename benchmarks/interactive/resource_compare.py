@@ -1477,7 +1477,15 @@ class ProcessTreeSampler:
         self._discovery_unverified = False
         self._discovery_uid_stats = dict.fromkeys(_DISCOVERY_UID_STAT_KEYS, 0)
         try:
-            processes = psutil.process_iter(["pid"])
+            processes = list(psutil.process_iter(["pid"]))
+            by_pid: dict[int, Any] = {}
+            for candidate in processes:
+                try:
+                    candidate_pid = candidate.pid
+                except Exception:
+                    continue
+                if type(candidate_pid) is int and candidate_pid > 0:
+                    by_pid[candidate_pid] = candidate
             for process in processes:
                 try:
                     pid = process.pid
@@ -1517,6 +1525,28 @@ class ProcessTreeSampler:
                         continue
                 else:
                     self._discovery_uid_stats["unfiltered"] += 1
+                known_pids = {known_pid for known_pid, _ in self._known}
+                if _valid_pid(pid) and pid in known_pids:
+                    continue
+                if _valid_pid(pid):
+                    operation = "ppid"
+                    try:
+                        parent_pid = process.ppid()
+                    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                        continue
+                    except (psutil.Error, OSError) as error:
+                        self._note_discovery_error(error, operation=operation, identity=(pid, None))
+                        continue
+                    if type(parent_pid) is not int or parent_pid < 0:
+                        self._note_discovery_error(
+                            ValueError("process parent id is invalid"), operation=operation, identity=(pid, None)
+                        )
+                        continue
+                    if parent_pid not in (0, 1) and parent_pid not in known_pids and parent_pid in by_pid:
+                        # A live same-UID process under another live parent is not an orphan of this run.
+                        # Run-owned descendants remain visible through the known ancestry walk; only PID 1
+                        # (or a dead parent) can enter the marker-based orphan path.
+                        continue
                 before_identity = self._probe_identity(pid)
                 if (
                     (pid, before_identity.ctime) in self._excluded_identities
