@@ -36,6 +36,9 @@ from openbrowser.browser.chrome_args import (
 from openbrowser.browser.chrome_args import (
 	CHROME_LIGHTWEIGHT_ARGS as CHROME_LIGHTWEIGHT_ARGS,
 )
+from openbrowser.browser.chrome_args import (
+	stealth_enabled as resolve_stealth_enabled,
+)
 from openbrowser.config import CONFIG, is_running_in_docker
 from openbrowser.utils import _log_pretty_path, logger
 
@@ -751,6 +754,10 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			and self.prefers_headless_shell()
 		)
 
+	def stealth_enabled(self) -> bool:
+		"""Return whether stealth normalization is active for this profile."""
+		return resolve_stealth_enabled(self.stealth_mode, bool(self.headless))
+
 	def prefers_headless_shell(self) -> bool:
 		"""Return whether to launch the Playwright headless shell.
 
@@ -877,7 +884,7 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			*(CHROME_DETERMINISTIC_RENDERING_ARGS if self.deterministic_rendering else []),
 			*self._render_launch_args(),
 			*(
-				headless_gpu_args()
+				headless_gpu_args(stealth=self.stealth_enabled())
 				if self.headless and self.effective_render_mode is RenderMode.FULL
 				else []
 			),

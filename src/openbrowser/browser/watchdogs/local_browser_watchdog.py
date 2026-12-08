@@ -544,6 +544,12 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				if not browser_path:
 					raise RuntimeError('No local Chrome/Chromium install found, and failed to install with playwright')
 
+				stealth_switch = getattr(profile, 'stealth_enabled', None)
+				if callable(stealth_switch) and stealth_switch():
+					from openbrowser.browser.chrome_args import with_stealth_user_agent
+
+					launch_args = with_stealth_user_agent(launch_args, str(browser_path))
+
 				if self._should_start_on_blank_page(profile.user_data_dir, launch_args):
 					launch_args.append('about:blank')
 

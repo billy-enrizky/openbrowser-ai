@@ -34,6 +34,7 @@ def test_chrome_args_match_browser_profile_headless(tmp_path, monkeypatch):
     profile_dir = (tmp_path / "profile").resolve()
     profile = BrowserProfile(
         headless=True,
+        stealth_mode=False,
         user_data_dir=str(profile_dir),
         downloads_path=str(tmp_path / "downloads"),
         args=["--use-mock-keychain", "--openbrowser-instance-id=test-id"],
