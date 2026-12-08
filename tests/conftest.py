@@ -184,3 +184,22 @@ def real_mcp_profile_guard():
         f"tests created real MCP profiles under {profiles}: {created}. "
         "Add isolated_config_path to the fixture that builds the server."
     )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def force_headless_browser_in_tests():
+    """Never open a visible browser from the suite, even when it reads the real config.
+
+    The environment override feeds the config layer, so any MCP server or daemon
+    built during a test starts headless. Tests that set their own headless value
+    through an isolated config path can still override it.
+    """
+    previous = os.environ.get("OPENBROWSER_HEADLESS")
+    os.environ["OPENBROWSER_HEADLESS"] = "true"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("OPENBROWSER_HEADLESS", None)
+        else:
+            os.environ["OPENBROWSER_HEADLESS"] = previous
