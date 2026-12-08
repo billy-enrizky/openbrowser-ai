@@ -5039,43 +5039,63 @@ class BrowserSession(BaseModel):
 				self.logger.warning(f'Failed to set viewport for new tab {event.target_id[-8:]}: {e}')
 
 	@staticmethod
-	def _build_stealth_metadata(user_agent: str) -> dict[str, Any] | None:
+	def _build_stealth_metadata(
+		user_agent: str, high_entropy: dict[str, Any] | None = None
+	) -> dict[str, Any] | None:
 		match = re.search(r'Chrome/(?P<full>\d+(?:\.\d+){1,3})', user_agent)
 		if not match:
 			return None
-		full_version = match.group('full')
-		major = full_version.split('.')[0]
+		high_entropy = high_entropy or {}
+		full_version = high_entropy.get('uaFullVersion')
+		if not isinstance(full_version, str) or not re.fullmatch(r'\d+(?:\.\d+){1,3}', full_version):
+			full_version = match.group('full')
+		major = match.group('full').split('.')[0]
 		system = platform_module.system()
 		if system == 'Darwin':
 			platform_name = 'macOS'
-			platform_version = platform_module.mac_ver()[0] or '15.0.0'
-			architecture = 'arm' if platform_module.machine().lower() in ('arm64', 'aarch64') else 'x86'
+			default_platform_version = platform_module.mac_ver()[0] or '15.0.0'
+			default_architecture = 'arm' if platform_module.machine().lower() in ('arm64', 'aarch64') else 'x86'
 		elif system == 'Windows':
 			platform_name = 'Windows'
-			platform_version = platform_module.version()
-			architecture = 'x86'
+			default_platform_version = platform_module.version()
+			default_architecture = 'x86'
 		else:
 			platform_name = 'Linux'
-			platform_version = platform_module.release()
-			architecture = 'x86'
+			default_platform_version = platform_module.release()
+			default_architecture = 'x86'
+		platform_version = high_entropy.get('platformVersion')
+		if not isinstance(platform_version, str) or not platform_version:
+			platform_version = default_platform_version
+		architecture = high_entropy.get('architecture')
+		if not isinstance(architecture, str) or not architecture:
+			architecture = default_architecture
+		bitness = high_entropy.get('bitness')
+		if not isinstance(bitness, str) or not bitness:
+			bitness = '64'
+		model = high_entropy.get('model')
+		if not isinstance(model, str):
+			model = ''
+		full_version_list = high_entropy.get('fullVersionList')
+		if not isinstance(full_version_list, list) or not full_version_list:
+			full_version_list = [
+				{'brand': 'Chromium', 'version': full_version},
+				{'brand': 'Not.A/Brand', 'version': '24.0.0.0'},
+				{'brand': 'Google Chrome', 'version': full_version},
+			]
 		return {
 			'brands': [
 				{'brand': 'Chromium', 'version': major},
 				{'brand': 'Not.A/Brand', 'version': '24'},
 				{'brand': 'Google Chrome', 'version': major},
 			],
-			'fullVersionList': [
-				{'brand': 'Chromium', 'version': full_version},
-				{'brand': 'Not.A/Brand', 'version': '24.0.0.0'},
-				{'brand': 'Google Chrome', 'version': full_version},
-			],
+			'fullVersionList': full_version_list,
 			'fullVersion': full_version,
 			'platform': platform_name,
 			'platformVersion': platform_version,
 			'architecture': architecture,
-			'model': '',
+			'model': model,
 			'mobile': False,
-			'bitness': '64',
+			'bitness': bitness,
 			'wow64': False,
 		}
 
@@ -5099,7 +5119,43 @@ class BrowserSession(BaseModel):
 				)
 				user_agent = str(ua_result.get('result', {}).get('value') or '')
 				self._stealth_user_agent = user_agent.replace('HeadlessChrome/', 'Chrome/')
-				self._stealth_metadata = self._build_stealth_metadata(self._stealth_user_agent)
+				high_entropy: dict[str, Any] | None = None
+				try:
+					high_result = await root.send.Runtime.evaluate(
+						params={
+							'expression': (
+								"navigator.userAgentData ? navigator.userAgentData.getHighEntropyValues("
+								"['uaFullVersion', 'fullVersionList', 'platformVersion', 'architecture', 'bitness', 'model']) : null"
+							),
+							'returnByValue': True,
+							'awaitPromise': True,
+						},
+						session_id=session_id,
+					)
+					value = high_result.get('result', {}).get('value')
+					if isinstance(value, dict):
+						high_entropy = value
+				except Exception as error:
+					self.logger.debug(f'Stealth high-entropy probe skipped: {type(error).__name__}: {error}')
+				try:
+					version_result = await root.send.Browser.getVersion()
+					product = str(version_result.get('product') or '')
+					version_match = re.search(r'Chrome/(\d+(?:\.\d+){1,3})', product)
+					if version_match:
+						real_version = version_match.group(1)
+						high_entropy = high_entropy or {}
+						high_entropy['uaFullVersion'] = real_version
+						full_list = high_entropy.get('fullVersionList')
+						if isinstance(full_list, list):
+							high_entropy['fullVersionList'] = [
+								{**item, 'version': real_version}
+								if isinstance(item, dict) and item.get('brand') in ('Chromium', 'Google Chrome')
+								else item
+								for item in full_list
+							]
+				except Exception as error:
+					self.logger.debug(f'Stealth browser version probe skipped: {type(error).__name__}: {error}')
+				self._stealth_metadata = self._build_stealth_metadata(self._stealth_user_agent, high_entropy)
 			try:
 				window = await root.send.Browser.getWindowForTarget(params={'targetId': target_id})
 				await root.send.Browser.setWindowBounds(

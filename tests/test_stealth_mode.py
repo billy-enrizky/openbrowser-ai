@@ -141,3 +141,65 @@ def test_headless_gpu_defaults_on_macos_stealth(monkeypatch):
     assert headless_gpu_args(stealth=False) == ["--disable-gpu"]
     monkeypatch.setenv("OPENBROWSER_HEADLESS_GPU", "0")
     assert headless_gpu_args(stealth=True) == ["--disable-gpu"]
+
+
+def test_build_stealth_metadata_preserves_high_entropy_full_version():
+    high = {
+        "uaFullVersion": "158.0.8127.108",
+        "fullVersionList": [
+            {"brand": "Chromium", "version": "158.0.8127.108"},
+            {"brand": "Not.A/Brand", "version": "24.0.0.0"},
+            {"brand": "Google Chrome", "version": "158.0.8127.108"},
+        ],
+        "platformVersion": "26.6.0",
+        "architecture": "arm",
+        "bitness": "64",
+    }
+    metadata = BrowserSession._build_stealth_metadata(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+        high,
+    )
+    assert metadata is not None
+    assert metadata["fullVersion"] == "158.0.8127.108"
+    assert metadata["fullVersionList"][0]["version"] == "158.0.8127.108"
+    assert metadata["platformVersion"] == "26.6.0"
+    assert metadata["architecture"] == "arm"
+
+
+@pytest.mark.asyncio
+async def test_apply_stealth_preserves_high_entropy_full_version():
+    session = _session(headless=True)
+    root = MagicMock()
+    root.send.Runtime.evaluate = AsyncMock(
+        side_effect=[
+            {"result": {"value": "Mozilla/5.0 HeadlessChrome/158.0.8127.108 Safari/537.36"}},
+            {
+                "result": {
+                    "value": {
+                        "uaFullVersion": "158.0.8127.108",
+                        "fullVersionList": [
+                            {"brand": "Chromium", "version": "158.0.8127.108"},
+                            {"brand": "Not.A/Brand", "version": "24.0.0.0"},
+                            {"brand": "Google Chrome", "version": "158.0.8127.108"},
+                        ],
+                        "platformVersion": "26.6.0",
+                        "architecture": "arm",
+                        "bitness": "64",
+                    }
+                }
+            },
+        ]
+    )
+    root.send.Browser.getVersion = AsyncMock(return_value={"product": "Chrome/158.0.8127.108"})
+    root.send.Browser.getWindowForTarget = AsyncMock(return_value={"windowId": 7})
+    root.send.Browser.setWindowBounds = AsyncMock()
+    root.send.Emulation.setUserAgentOverride = AsyncMock()
+    root.send.Emulation.setDeviceMetricsOverride = AsyncMock()
+
+    await session._apply_stealth(root, "session-id", "target-id")
+
+    metadata = root.send.Emulation.setUserAgentOverride.await_args.kwargs["params"]["userAgentMetadata"]
+    assert metadata["fullVersion"] == "158.0.8127.108"
+    assert metadata["fullVersionList"][0]["version"] == "158.0.8127.108"
+    assert metadata["platformVersion"] == "26.6.0"
