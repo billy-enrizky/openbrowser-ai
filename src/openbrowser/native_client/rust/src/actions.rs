@@ -40,6 +40,34 @@ const POLL: Duration = Duration::from_millis(25);
 const DOWNLOAD_POLL: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StealthSpec {
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+    pub window_width: u32,
+    pub window_height: u32,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    #[serde(default = "default_scale_factor")]
+    pub device_scale_factor: f64,
+    #[serde(default = "default_true")]
+    pub set_viewport: bool,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub user_agent_metadata: Option<Value>,
+    #[serde(default)]
+    pub normalize_notifications: bool,
+}
+
+fn default_scale_factor() -> f64 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchSpec {
     pub schema: String,
     pub chrome_executable: String,
@@ -62,6 +90,8 @@ pub struct LaunchSpec {
     pub server_version: Option<String>,
     #[serde(default)]
     pub storage_state: Option<String>,
+    #[serde(default)]
+    pub stealth: Option<StealthSpec>,
     pub spec_sha256: String,
 }
 
@@ -145,6 +175,27 @@ impl LaunchSpec {
         }
         if self.engine_pin.is_empty() {
             return Err("engine_pin is required".to_string());
+        }
+        if let Some(stealth) = &self.stealth {
+            if stealth.viewport_width == 0
+                || stealth.viewport_height == 0
+                || stealth.window_width == 0
+                || stealth.window_height == 0
+                || stealth.screen_width == 0
+                || stealth.screen_height == 0
+            {
+                return Err("stealth geometry dimensions must be positive".to_string());
+            }
+            if !stealth.device_scale_factor.is_finite() || stealth.device_scale_factor <= 0.0 {
+                return Err("stealth device_scale_factor must be positive and finite".to_string());
+            }
+            if stealth.window_height <= stealth.viewport_height
+                || stealth.screen_height <= stealth.window_height
+            {
+                return Err(
+                    "stealth geometry must nest viewport inside window inside screen".to_string(),
+                );
+            }
         }
         let marker_value = self
             .ownership_marker
@@ -572,6 +623,8 @@ pub struct Browser {
     start_time: Option<f64>,
     executable_sha256: String,
     sessions: std::sync::Mutex<HashMap<String, String>>,
+    stealth_applied: bool,
+    stealth_error: Option<String>,
 }
 
 impl Browser {
@@ -743,6 +796,13 @@ impl Browser {
             events,
         };
         let (target_id, session) = attach_page(&cdp).await?;
+        let (stealth_applied, stealth_error) = match &spec.stealth {
+            Some(stealth) => match apply_stealth(&cdp, &target_id, &session, stealth).await {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error)),
+            },
+            None => (false, None),
+        };
         let mut sessions = HashMap::new();
         sessions.insert(target_id.clone(), session.clone());
         let pid = child.id();
@@ -764,6 +824,8 @@ impl Browser {
             start_time,
             executable_sha256,
             sessions: std::sync::Mutex::new(sessions),
+            stealth_applied,
+            stealth_error,
         };
         if let Some(storage_state) = &spec.storage_state {
             apply_storage_state(&browser.cdp, storage_state).await;
@@ -1031,6 +1093,102 @@ async fn apply_storage_state(cdp: &Cdp, path: &str) {
                     .await;
             }
         }
+    }
+}
+
+async fn apply_stealth(
+    cdp: &Cdp,
+    target_id: &str,
+    session: &str,
+    stealth: &StealthSpec,
+) -> Result<(), String> {
+    let mut errors: Vec<String> = Vec::new();
+    match cdp
+        .send(
+            "Browser.getWindowForTarget",
+            json!({"targetId": target_id}),
+            None,
+        )
+        .await
+    {
+        Ok(window) => match window.get("windowId").and_then(|item| item.as_u64()) {
+            Some(window_id) => {
+                if let Err(error) = cdp
+                    .send(
+                        "Browser.setWindowBounds",
+                        json!({
+                            "windowId": window_id,
+                            "bounds": {
+                                "width": stealth.window_width,
+                                "height": stealth.window_height,
+                                "windowState": "normal"
+                            }
+                        }),
+                        None,
+                    )
+                    .await
+                {
+                    errors.push(format!("window bounds: {error}"));
+                }
+            }
+            None => errors.push("window bounds: no windowId".to_string()),
+        },
+        Err(error) => errors.push(format!("window lookup: {error}")),
+    }
+
+    if let Some(user_agent) = &stealth.user_agent {
+        let mut params = json!({"userAgent": user_agent});
+        if let Some(metadata) = &stealth.user_agent_metadata {
+            params["userAgentMetadata"] = metadata.clone();
+        }
+        if let Err(error) = cdp
+            .send("Emulation.setUserAgentOverride", params, Some(session))
+            .await
+        {
+            errors.push(format!("user agent: {error}"));
+        }
+    }
+
+    if stealth.set_viewport {
+        if let Err(error) = cdp
+            .send(
+                "Emulation.setDeviceMetricsOverride",
+                json!({
+                    "width": stealth.viewport_width,
+                    "height": stealth.viewport_height,
+                    "deviceScaleFactor": stealth.device_scale_factor,
+                    "mobile": false,
+                    "screenWidth": stealth.screen_width,
+                    "screenHeight": stealth.screen_height
+                }),
+                Some(session),
+            )
+            .await
+        {
+            errors.push(format!("viewport: {error}"));
+        }
+    }
+
+    if stealth.normalize_notifications {
+        if let Err(error) = cdp
+            .send(
+                "Browser.setPermission",
+                json!({
+                    "permission": {"name": "notifications"},
+                    "setting": "prompt"
+                }),
+                None,
+            )
+            .await
+        {
+            errors.push(format!("notifications: {error}"));
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
 }
 
@@ -1751,6 +1909,9 @@ impl Browser {
             .send("Runtime.enable", json!({}), Some(&session))
             .await
             .map_err(runtime_error)?;
+        if let Some(stealth) = &self.spec.stealth {
+            let _ = apply_stealth(&self.cdp, target_id, &session, stealth).await;
+        }
         Ok(session)
     }
 
@@ -2542,6 +2703,11 @@ pub fn native_receipt(
             "executable_sha256": browser.executable_sha256,
             "transport": "pipe",
         },
+        "stealth": {
+            "requested": browser.spec.stealth.is_some(),
+            "applied": browser.stealth_applied,
+            "error": browser.stealth_error,
+        },
     });
     if let Some(context_id) = context_id {
         receipt["schema"] = json!(RECEIPT_SCHEMA_V3);
@@ -2787,8 +2953,50 @@ mod tests {
             owner_id: None,
             server_version: None,
             storage_state: None,
+            stealth: None,
             spec_sha256: "0".repeat(64),
         }
+    }
+
+    fn stealth_spec() -> StealthSpec {
+        StealthSpec {
+            viewport_width: 1280,
+            viewport_height: 800,
+            window_width: 1280,
+            window_height: 860,
+            screen_width: 1920,
+            screen_height: 1200,
+            device_scale_factor: 1.0,
+            set_viewport: true,
+            user_agent: Some("Chrome/159.0.0.0".to_string()),
+            user_agent_metadata: None,
+            normalize_notifications: true,
+        }
+    }
+
+    #[test]
+    fn stealth_spec_accepts_nested_geometry() {
+        let mut spec = minimal_spec();
+        spec.stealth = Some(stealth_spec());
+        assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn stealth_spec_rejects_flat_geometry() {
+        let mut spec = minimal_spec();
+        let mut stealth = stealth_spec();
+        stealth.window_height = stealth.viewport_height;
+        spec.stealth = Some(stealth);
+        assert!(spec.validate().unwrap_err().contains("must nest"));
+    }
+
+    #[test]
+    fn stealth_spec_rejects_bad_scale_factor() {
+        let mut spec = minimal_spec();
+        let mut stealth = stealth_spec();
+        stealth.device_scale_factor = 0.0;
+        spec.stealth = Some(stealth);
+        assert!(spec.validate().unwrap_err().contains("device_scale_factor"));
     }
 
     #[test]
