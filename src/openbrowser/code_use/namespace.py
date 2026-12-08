@@ -1203,6 +1203,16 @@ def create_namespace(
 
 		return normalize_captcha_result(await evaluate(CAPTCHA_PROBE_JS, browser_session))
 
+	async def wait_for_captcha(timeout: float = 30.0, poll: float = 0.5) -> dict[str, Any]:  # noqa: ASYNC109 - polling owns the deadline
+		"""Wait for a human or an external solve to clear the challenge.
+
+		Returns the last detected state. A timeout returns ``needs_human`` so the
+		caller can surface the widget instead of guessing.
+		"""
+		from openbrowser.browser.captcha import wait_for_captcha_state
+
+		return await wait_for_captcha_state(detect_captcha, timeout=timeout, poll=poll)
+
 	async def wait_for_selector(selector: str, timeout: float = 10.0) -> int:  # noqa: ASYNC109 - CSS polling owns the deadline
 		"""Wait for a CSS match and return the number of matching elements."""
 		validate_selector_input(selector, 'wait_for_selector')
@@ -2946,6 +2956,7 @@ def create_namespace(
 		namespace['wait'] = _fast_wait
 		namespace['go_back'] = _fast_go_back
 		namespace['detect_captcha'] = detect_captcha
+		namespace['wait_for_captcha'] = wait_for_captcha
 		for _lazy_name in (
 			'click',
 			'click_xy',
