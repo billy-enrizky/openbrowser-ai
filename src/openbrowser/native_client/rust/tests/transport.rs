@@ -539,7 +539,18 @@ fn make_fake_venv(temp: &Path) -> PathBuf {
         let site = String::from_utf8_lossy(&supported.stdout)
             .trim()
             .to_string();
-        if !site.starts_with(&venv.to_string_lossy().to_string()) {
+        let probe = PathBuf::from(&site).join("openbrowser_probe.py");
+        if fs::write(&probe, "").is_err() {
+            continue;
+        }
+        let imported = Command::new(&interpreter)
+            .args(["-P", "-c", "import openbrowser_probe"])
+            .output();
+        let _ = fs::remove_file(&probe);
+        if !imported
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+        {
             continue;
         }
         let package = PathBuf::from(site).join("openbrowser");
