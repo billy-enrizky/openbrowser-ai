@@ -429,6 +429,7 @@ def test_sync_scrape_404_matches_async(owned_client_server, monkeypatch):
     url = f"{owned_client_server}/missing"
     with pytest.raises(RuntimeError, match="HTTP scrape failed") as sync_error:
         http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
+    monkeypatch.setattr(http_module, "_sync_scrape_http", lambda *args, **kwargs: http_module._SYNC_FALLBACK)
     with pytest.raises(RuntimeError, match="HTTP scrape failed") as async_error:
         http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
     assert str(sync_error.value) == str(async_error.value)
@@ -499,3 +500,9 @@ def test_unsupported_sync_fetch_falls_back_to_async(owned_client_server, monkeyp
     result = http_module.run_http_scrape_sync(**_sync_kwargs(f"{owned_client_server}/article", "markdown"))
     assert result == expected
     fake.assert_awaited_once()
+
+
+def test_sync_fetch_falls_back_for_a_non_ascii_url():
+    from openbrowser.scrape import http as http_module
+
+    assert http_module._sync_fetch("http://127.0.0.1:9/caf\u00e9?q=na\u00efve", 1.0) is http_module._SYNC_FALLBACK

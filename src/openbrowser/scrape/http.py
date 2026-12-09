@@ -297,7 +297,7 @@ def _sync_fetch(url: str, timeout: float) -> _SyncResponse | _SyncFallback:
         response = urlopen(request, timeout=timeout)
     except HTTPError as error:
         response = error
-    except (URLError, TimeoutError, OSError):
+    except (URLError, TimeoutError, OSError, UnicodeError):
         return _SYNC_FALLBACK
     try:
         body = response.read()

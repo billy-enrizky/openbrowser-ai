@@ -15,14 +15,15 @@ CAPTCHA_STATES = frozenset({"absent", "needs_human", "solved"})
 CAPTCHA_PROBE_JS = """(() => {
   const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 20000);
   const has = (selector) => Boolean(document.querySelector(selector));
-  const token = (names) => names.some((name) => {
-    const field = document.querySelector(`textarea[name="${name}"], input[name="${name}"]`);
-    return Boolean(field && String(field.value || '').trim().length > 0);
-  });
-  const allTokens = (names) => names.every((name) => {
-    const field = document.querySelector(`textarea[name="${name}"], input[name="${name}"]`);
-    return Boolean(field && String(field.value || '').trim().length > 0);
-  });
+  const fieldsByName = (name) => Array.from(
+    document.querySelectorAll('textarea[name], input[name]')
+  ).filter((field) => field.getAttribute('name') === name);
+  const token = (names) => names.some((name) => fieldsByName(name).some(
+    (field) => String(field.value || '').trim().length > 0
+  ));
+  const allTokens = (names) => names.every((name) => fieldsByName(name).some(
+    (field) => String(field.value || '').trim().length > 0
+  ));
   const sitekey = (element) => element.getAttribute('data-sitekey') || element.getAttribute('data-site-key') || null;
   const frameSitekey = (selector) => {
     const frame = document.querySelector(selector);
