@@ -477,32 +477,89 @@ fn connection_lost_after_write_is_terminal_and_never_falls_back() {
     assert_eq!(peer.count.load(Ordering::SeqCst), 1);
 }
 
+fn python_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(python) = std::env::var_os("OPENBROWSER_TEST_PYTHON") {
+        candidates.push(PathBuf::from(python));
+    }
+    if let Some(venv) = std::env::var_os("VIRTUAL_ENV") {
+        candidates.push(PathBuf::from(venv).join("bin").join("python"));
+    }
+    if let Ok(output) = Command::new("uv").args(["python", "dir"]).output() {
+        if output.status.success() {
+            let root = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            if let Ok(entries) = fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with("cpython-3.12") {
+                        candidates.push(entry.path().join("bin").join("python3.12"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4) {
+        candidates.push(root.join(".venv").join("bin").join("python"));
+    }
+    for candidate in ["python3.12", "python3.11", "python3"] {
+        candidates.push(PathBuf::from(candidate));
+    }
+    candidates
+}
+
 fn make_fake_venv(temp: &Path) -> PathBuf {
-    let venv = temp.join("venv");
-    let python =
-        std::env::var_os("OPENBROWSER_TEST_PYTHON").unwrap_or_else(|| OsString::from("python3"));
-    let status = Command::new(python)
-        .arg("-m")
-        .arg("venv")
-        .arg("--without-pip")
-        .arg(&venv)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let interpreter = venv.join("bin").join("python3");
-    let output = Command::new(&interpreter)
-        .args(["-c", "import site; print(site.getsitepackages()[0])"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let site_packages = String::from_utf8(output.stdout).unwrap();
-    let package = PathBuf::from(site_packages.trim()).join("openbrowser");
-    fs::create_dir_all(package.join("daemon")).unwrap();
-    fs::write(package.join("__init__.py"), "").unwrap();
-    fs::write(package.join("daemon").join("__init__.py"), "").unwrap();
-    fs::write(
-        package.join("daemon").join("server.py"),
-        r#"import json, os, socket
+    for python in python_candidates() {
+        let venv = temp.join("venv");
+        let _ = fs::remove_dir_all(&venv);
+        let output = Command::new(&python)
+            .arg("-m")
+            .arg("venv")
+            .arg("--without-pip")
+            .arg(&venv)
+            .output();
+        let Ok(output) = output else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let interpreter = venv.join("bin").join("python3");
+        let supported = Command::new(&interpreter)
+            .args([
+                "-c",
+                "import site, sys; print(site.getsitepackages()[0]); raise SystemExit(0 if sys.version_info >= (3, 11) else 1)",
+            ])
+            .output();
+        let Ok(supported) = supported else {
+            continue;
+        };
+        if !supported.status.success() {
+            continue;
+        }
+        let site = String::from_utf8_lossy(&supported.stdout)
+            .trim()
+            .to_string();
+        let probe = PathBuf::from(&site).join("openbrowser_probe.py");
+        if fs::write(&probe, "").is_err() {
+            continue;
+        }
+        let imported = Command::new(&interpreter)
+            .args(["-P", "-c", "import openbrowser_probe"])
+            .output();
+        let _ = fs::remove_file(&probe);
+        if !imported
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let package = PathBuf::from(site).join("openbrowser");
+        fs::create_dir_all(package.join("daemon")).unwrap();
+        fs::write(package.join("__init__.py"), "").unwrap();
+        fs::write(package.join("daemon").join("__init__.py"), "").unwrap();
+        fs::write(
+            package.join("daemon").join("server.py"),
+            r#"import json, os, socket
 path = os.environ["OPENBROWSER_SOCKET"]
 try:
     os.unlink(path)
@@ -526,9 +583,13 @@ conn.sendall(json.dumps({"id": 1, "success": True, "output": "bootstrapped"}).en
 conn.close()
 server.close()
 "#,
-    )
-    .unwrap();
-    interpreter
+        )
+        .unwrap();
+        return interpreter;
+    }
+    panic!(
+        "no working Python >=3.11 found for the native bootstrap test; set OPENBROWSER_TEST_PYTHON"
+    );
 }
 
 fn write_venv_backend(dir: &Path, interpreter: &Path, marker: &Path) {
