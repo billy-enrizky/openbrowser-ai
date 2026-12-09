@@ -1224,6 +1224,59 @@ def create_namespace(
 			detect_captcha, timeout=timeout, poll=poll, wait_for_present=wait_for_present
 		)
 
+	async def solve_captcha(
+		provider: str | None = None,
+		timeout: float = 120.0,  # noqa: ASYNC109 - bounded polling owns the deadline
+		poll: float = 2.0,
+		action: str | None = None,
+		return_token: bool = False,
+	) -> dict[str, Any]:
+		"""Solve a detected CAPTCHA through an explicitly configured provider.
+
+		Uses OPENBROWSER_CAPTCHA_PROVIDER (2captcha or capsolver) and
+		OPENBROWSER_CAPTCHA_API_KEY. It creates at most one provider task per
+		call and injects the returned token into the page response field.
+		Without a provider or key it returns a typed
+		captcha_solver_not_configured error and sends no network request.
+		"""
+		from openbrowser.browser.captcha_solver import (
+			CaptchaPageChangedError,
+			inject_token_script,
+			solve_captcha_state,
+		)
+
+		page_url = str(await evaluate('location.href', browser_session))
+
+		async def inject(token: str, fields: tuple[str, ...], detail: dict[str, Any]) -> list[str]:
+			sitekey = detail.get('sitekey')
+			result = await evaluate(
+				inject_token_script(
+					token,
+					fields,
+					page_url=page_url,
+					widget=str(detail.get('provider') or ''),
+					sitekey=str(sitekey) if sitekey else None,
+				),
+				browser_session,
+			)
+			if isinstance(result, dict) and result.get('page_changed'):
+				raise CaptchaPageChangedError(
+					f'focused page changed to {result.get("current_url")} before token injection'
+				)
+			injected = result.get('injected') if isinstance(result, dict) else None
+			return [str(value) for value in injected] if isinstance(injected, list) else []
+
+		return await solve_captcha_state(
+			detect_captcha,
+			inject,
+			page_url=page_url,
+			provider=provider,
+			timeout=timeout,
+			poll=poll,
+			action=action,
+			return_token=return_token,
+		)
+
 	async def wait_for_selector(selector: str, timeout: float = 10.0) -> int:  # noqa: ASYNC109 - CSS polling owns the deadline
 		"""Wait for a CSS match and return the number of matching elements."""
 		validate_selector_input(selector, 'wait_for_selector')
@@ -3007,8 +3060,6 @@ def create_namespace(
 		namespace['human_click_selector'] = human_click_selector
 		namespace['human_type'] = human_type
 		namespace['go_back'] = _fast_go_back
-		namespace['detect_captcha'] = detect_captcha
-		namespace['wait_for_captcha'] = wait_for_captcha
 		for _lazy_name in (
 			'click',
 			'click_xy',
@@ -3026,6 +3077,9 @@ def create_namespace(
 	namespace['human_click_text'] = human_click_text
 	namespace['human_click_selector'] = human_click_selector
 	namespace['human_type'] = human_type
+	namespace['detect_captcha'] = detect_captcha
+	namespace['wait_for_captcha'] = wait_for_captcha
+	namespace['solve_captcha'] = solve_captcha
 
 	return namespace
 
