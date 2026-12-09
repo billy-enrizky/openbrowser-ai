@@ -79,6 +79,20 @@ class TestCodeExecutor:
         assert 'test error' in result.output
 
     @pytest.mark.asyncio
+    async def test_execute_stop_iteration_gets_a_clear_hint(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = mock_namespace
+
+        result = await executor.execute('next(iter([]))')
+
+        assert result.success is False
+        assert 'StopIteration was raised by the executed code' in result.output
+        assert 'next(iterable, None)' in result.output
+        assert 'StopIteration' in result.output
+
+    @pytest.mark.asyncio
     async def test_execute_no_output(self, mock_namespace):
         from openbrowser.code_use.executor import CodeExecutor
 
