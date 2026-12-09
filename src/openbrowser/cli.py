@@ -7,7 +7,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, cast
 
-from openbrowser.cli_modes import CliMode, select_cli_mode
+from openbrowser.cli_modes import CliMode, classify_warm_args, select_cli_mode
 
 
 def parse_daemon_reset_prewarm(args: list[str]) -> bool:
@@ -224,6 +224,18 @@ if _mode is CliMode.CONFIG:
 
 # Check for daemon and warm subcommands early
 if _mode in (CliMode.DAEMON, CliMode.WARM):
+	if _mode is CliMode.WARM:
+		warm_action = classify_warm_args(sys.argv[2:])
+		if warm_action == 'help':
+			print('Usage: openbrowser-ai warm')
+			print()
+			print('Start the daemon and browser, then print the current URL as JSON.')
+			sys.exit(0)
+		if warm_action == 'error':
+			print('Error: warm accepts no arguments: ' + ' '.join(sys.argv[2:]), file=sys.stderr)
+			print('Usage: openbrowser-ai warm', file=sys.stderr)
+			sys.exit(2)
+
 	import os
 	os.environ['OPENBROWSER_SETUP_LOGGING'] = 'false'
 	try:
