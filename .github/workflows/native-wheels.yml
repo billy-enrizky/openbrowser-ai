@@ -103,6 +103,8 @@ jobs:
           musl-gcc --version
       - name: Verify Rust core
         shell: bash
+        env:
+          OPENBROWSER_TEST_PYTHON: ${{ env.pythonLocation }}/bin/python
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/native-core-tests"
