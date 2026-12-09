@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from click.testing import CliRunner
 
 from openbrowser.cli import main
@@ -66,7 +67,11 @@ def _invoke(
             return_value=http_batch_result,
         ),
     ):
-        outcome = CliRunner().invoke(main, ["scrape", *args])
+        outcome = CliRunner().invoke(
+            main,
+            ["scrape", *args],
+            env={"OPENBROWSER_SYNC_HTTP_SCRAPE": "0"},
+        )
     return outcome, session, profile_cls, namespace
 
 
@@ -117,6 +122,26 @@ def test_scrape_failure_exits_one():
     session.kill.assert_awaited_once()
 
 
+def test_dotenv_is_not_imported_when_no_env_file(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    from openbrowser.cli_entry import _load_dotenv_if_present
+
+    fake = types.ModuleType("dotenv")
+
+    def boom(*args, **kwargs):
+        raise AssertionError("dotenv imported")
+
+    fake.load_dotenv = boom
+    monkeypatch.setitem(sys.modules, "dotenv", fake)
+    monkeypatch.chdir(tmp_path)
+    _load_dotenv_if_present()
+    (tmp_path / ".env").write_text("EXAMPLE=1\n")
+    with pytest.raises(AssertionError, match="dotenv imported"):
+        _load_dotenv_if_present()
+
+
 def test_scrape_http_path_skips_browser():
     http_result = {
         "url": "https://example.com",
@@ -139,6 +164,8 @@ def test_scrape_http_path_skips_browser():
 
 def test_http_only_cli_does_not_import_the_browser_stack():
     source = """
+import os
+os.environ['OPENBROWSER_SYNC_HTTP_SCRAPE'] = '0'
 import sys, types
 fake = types.ModuleType('openbrowser.browser')
 class Boom:

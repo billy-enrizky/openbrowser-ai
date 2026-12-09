@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import gzip
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -96,6 +98,20 @@ class _OwnedClientHandler(BaseHTTPRequestHandler):
                 "<body><p>Static page one with enough text for the static probe.</p></body></html>"
             )
             self._send(200, body.encode())
+            return
+        if self.path == "/thin":
+            body = (
+                "<html><head><title>Thin</title></head>"
+                '<body><div id="app"></div><script>window.x = 1;</script></body></html>'
+            )
+            self._send(200, body.encode())
+            return
+        if self.path == "/gzip":
+            body = (
+                b"<html><head><title>Gzip</title></head>"
+                b"<body><p>Compressed static page with enough text for the static probe.</p></body></html>"
+            )
+            self._send(200, gzip.compress(body), extra=[("content-encoding", "gzip")])
             return
         if self.path.startswith("/page/"):
             page = self.path.rsplit("/", 1)[-1]
@@ -336,3 +352,163 @@ async def test_include_and_exclude_tags_control_the_root(boilerplate_server):
     assert "NAV LINK" not in included["content"]
     assert "BUY NOW" not in excluded["content"]
     assert "Article body text." in excluded["content"]
+
+
+def _sync_kwargs(url: str, fmt: str, *, engine: str = "http", max_chars: int | None = None):
+    return {
+        "url_list": [url],
+        "batch_mode": False,
+        "output_format": fmt,
+        "selector": None,
+        "extract_links": False,
+        "timeout_ms": 5000,
+        "max_chars": max_chars,
+        "concurrency": 4,
+        "engine": engine,
+    }
+
+
+@pytest.mark.parametrize("fmt", ["markdown", "text", "html", "links", "json"])
+def test_sync_scrape_matches_async_for_formats(owned_client_server, monkeypatch, fmt):
+    from openbrowser.scrape import http as http_module
+
+    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
+    url = f"{owned_client_server}/article"
+    async_result = asyncio.run(
+        http_module.scrape_http(
+            url,
+            format=fmt,
+            selector=None,
+            extract_links=False,
+            timeout_ms=5000,
+            engine="http",
+        )
+    )
+    sync_result = http_module.run_http_scrape_sync(**_sync_kwargs(url, fmt))
+    assert sync_result == async_result
+
+
+def test_sync_scrape_redirect_and_cookie_match_async(owned_client_server, monkeypatch):
+    from openbrowser.scrape import http as http_module
+
+    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
+    redirect_url = f"{owned_client_server}/redirect"
+    sync_redirect = http_module.run_http_scrape_sync(**_sync_kwargs(redirect_url, "markdown"))
+    async_redirect = asyncio.run(
+        http_module.scrape_http(
+            redirect_url,
+            format="markdown",
+            selector=None,
+            extract_links=False,
+            timeout_ms=5000,
+            engine="http",
+        )
+    )
+    assert sync_redirect == async_redirect
+    assert sync_redirect is not None
+    assert sync_redirect["url"].endswith("/article")
+
+    cookie_url = f"{owned_client_server}/cookie"
+    sync_cookie = http_module.run_http_scrape_sync(**_sync_kwargs(cookie_url, "markdown"))
+    async_cookie = asyncio.run(
+        http_module.scrape_http(
+            cookie_url,
+            format="markdown",
+            selector=None,
+            extract_links=False,
+            timeout_ms=5000,
+            engine="http",
+        )
+    )
+    assert sync_cookie == async_cookie
+    assert sync_cookie is not None
+    assert "cookie=None" in sync_cookie["content"]
+
+
+def test_sync_scrape_404_matches_async(owned_client_server, monkeypatch):
+    from openbrowser.scrape import http as http_module
+
+    url = f"{owned_client_server}/missing"
+    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
+    with pytest.raises(RuntimeError, match="HTTP scrape failed") as sync_error:
+        http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
+    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "0")
+    with pytest.raises(RuntimeError, match="HTTP scrape failed") as async_error:
+        http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
+    assert str(sync_error.value) == str(async_error.value)
+
+
+def test_sync_scrape_auto_thin_returns_none(owned_client_server, monkeypatch):
+    from openbrowser.scrape import http as http_module
+
+    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
+    url = f"{owned_client_server}/thin"
+    assert http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown", engine="auto")) is None
+    assert (
+        asyncio.run(
+            http_module.scrape_http(
+                url,
+                format="markdown",
+                selector=None,
+                extract_links=False,
+                timeout_ms=5000,
+                engine="auto",
+            )
+        )
+        is None
+    )
+
+
+def test_sync_scrape_gzip_matches_async(owned_client_server, monkeypatch):
+    from openbrowser.scrape import http as http_module
+
+    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
+    url = f"{owned_client_server}/gzip"
+    sync_result = http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
+    async_result = asyncio.run(
+        http_module.scrape_http(
+            url,
+            format="markdown",
+            selector=None,
+            extract_links=False,
+            timeout_ms=5000,
+            engine="http",
+        )
+    )
+    assert sync_result == async_result
+
+
+def test_sync_user_agent_matches_httpx():
+    import httpx
+
+    from openbrowser.scrape import http as http_module
+
+    assert f"python-httpx/{httpx.__version__}" == http_module._SYNC_USER_AGENT
+
+
+def test_flag_zero_uses_async_path(owned_client_server, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from openbrowser.scrape import http as http_module
+
+    expected = {
+        "url": f"{owned_client_server}/article",
+        "title": "Async",
+        "format": "markdown",
+        "content_type": "text/markdown",
+        "content": "async",
+        "stats": {},
+    }
+    fake = AsyncMock(return_value=expected)
+    monkeypatch.setattr(http_module, "scrape_http", fake)
+    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "0")
+    result = http_module.run_http_scrape_sync(**_sync_kwargs(f"{owned_client_server}/article", "markdown"))
+    assert result == expected
+    fake.assert_awaited_once()
+
+    fake.reset_mock()
+    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
+    sync_result = http_module.run_http_scrape_sync(**_sync_kwargs(f"{owned_client_server}/article", "markdown"))
+    fake.assert_not_awaited()
+    assert sync_result is not None
+    assert sync_result["content"] != "async"

@@ -412,14 +412,27 @@ _SCRAPE_WAIT_UNTIL = {"load", "domcontentloaded", "networkidle", "commit"}
 _SCRAPE_RENDER_MODES = {"full", "lightweight", "no-render"}
 
 
-def _load_dotenv_if_present() -> None:
-    """Load a local .env without importing the package configuration stack."""
-    try:
-        from dotenv import find_dotenv, load_dotenv
+def _find_dotenv_path() -> str | None:
+    """Find a .env in the working directory or its parents without importing dotenv."""
+    from pathlib import Path
 
-        path = find_dotenv(usecwd=True)
-        if path:
-            load_dotenv(dotenv_path=path, override=False)
+    cwd = Path.cwd()
+    for directory in (cwd, *cwd.parents):
+        candidate = directory / ".env"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _load_dotenv_if_present() -> None:
+    """Load a local .env without importing dotenv when no file exists."""
+    path = _find_dotenv_path()
+    if path is None:
+        return
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(dotenv_path=path, override=False)
     except ImportError:
         pass
 
