@@ -56,6 +56,11 @@ def _run_python(source: str, *, timeout: int = 30) -> subprocess.CompletedProces
         (['--prompt=init'], None),
         (['--prompt', '--template'], None),
         (['--version'], CliMode.VERSION),
+        (['--help'], CliMode.HELP),
+        (['-h'], CliMode.HELP),
+        (['-c', '--help'], CliMode.EXECUTE_CODE),
+        (['-p', '--help'], None),
+        (['web-search', '--help'], CliMode.WEB_SEARCH),
         ([], None),
     ],
 )
@@ -76,6 +81,32 @@ def test_select_cli_mode_is_explicit(args, expected):
 )
 def test_classify_warm_args_is_explicit(args, expected):
     assert classify_warm_args(args) == expected
+
+
+def test_top_level_help_skips_logging_setup():
+    from openbrowser import _should_setup_logging
+
+    assert _should_setup_logging(['openbrowser-ai', '--help'], {}) is False
+    assert _should_setup_logging(['openbrowser-ai', '-h'], {}) is False
+    assert _should_setup_logging(['openbrowser-ai', '-c', '--help'], {}) is False
+    assert _should_setup_logging(['openbrowser-ai', '--version'], {}) is False
+    assert _should_setup_logging(['python', 'script.py'], {}) is True
+
+
+def test_top_level_help_does_not_import_logging_config():
+    result = _run_python(
+        "import os, sys, tempfile\n"
+        "os.environ['XDG_CACHE_HOME'] = tempfile.mkdtemp()\n"
+        "sys.argv = ['openbrowser-ai', '--help']\n"
+        "import openbrowser.cli_entry as entry\n"
+        "try:\n"
+        "    entry.cli()\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "print('logging_config' in sys.modules)\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == 'False'
 
 
 def test_import_with_mcp_argv_is_side_effect_free():
