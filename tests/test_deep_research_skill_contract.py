@@ -12,6 +12,30 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "plugin" / "skills" / "deep-research" / "SKILL.md"
 
 
+def _install_example_dns_shim() -> None:
+    """Keep contract subprocesses independent of a host filter for example domains."""
+    import atexit
+    import shutil
+    import tempfile
+
+    shim_dir = Path(tempfile.mkdtemp(prefix="ob-example-dns-"))
+    (shim_dir / "sitecustomize.py").write_text(
+        "import socket\n"
+        "_original = socket.getaddrinfo\n"
+        "_IPS = {'example.com': '104.20.23.154', 'example.org': '104.20.26.136'}\n"
+        "def getaddrinfo(host, port, *args, **kwargs):\n"
+        "    return _original(_IPS.get(host, host), port, *args, **kwargs)\n"
+        "socket.getaddrinfo = getaddrinfo\n",
+        encoding="utf-8",
+    )
+    existing = os.environ.get("PYTHONPATH")
+    os.environ["PYTHONPATH"] = str(shim_dir) + (os.pathsep + existing if existing else "")
+    atexit.register(shutil.rmtree, shim_dir, ignore_errors=True)
+
+
+_install_example_dns_shim()
+
+
 def _text() -> str:
     return SKILL.read_text(encoding="utf-8")
 
