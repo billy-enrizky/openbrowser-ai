@@ -71,11 +71,11 @@ def run_solve(
         current["state"] = "solved" if state["solved"] else current["state"]
         return current
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
         if inject_calls is not None:
             inject_calls.append((token, fields))
         state["solved"] = True
-        return ["cf-turnstile-response"]
+        return {"injected": ["cf-turnstile-response"], "callback_invoked": False}
 
     clock = clock or FakeClock()
 
@@ -164,7 +164,7 @@ def test_missing_key_sends_no_request(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
         raise AssertionError("must not inject")
 
     result = asyncio.run(
@@ -293,6 +293,10 @@ def test_inject_script_scopes_to_the_selected_widget_and_checks_the_page():
     assert "querySelectorAll('input, textarea')" in script
     assert "new Event('input'" in script
     assert "new Event('change'" in script
+    assert "params.callback" in script
+    assert "typeof target === 'function'" in script
+    assert "target(params.token)" in script
+    assert "callback_invoked" in script
     assert 'tok\\"en' in script
 
 
@@ -338,9 +342,9 @@ def test_real_http_provider_shape(monkeypatch):
             current = solved_detection() if state["solved"] else detection()
             return current
 
-        async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
+        async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
             state["solved"] = True
-            return list(fields)
+            return {"injected": list(fields), "callback_invoked": False}
 
         result = asyncio.run(
             solver.solve_captcha_state(
@@ -383,8 +387,8 @@ def test_empty_injection_returns_a_typed_error(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
-        return []
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+        return {"injected": [], "callback_invoked": False}
 
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "test-key")
@@ -429,7 +433,7 @@ def test_page_change_returns_a_typed_error(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
         raise solver.CaptchaPageChangedError("focused page changed")
 
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
@@ -445,3 +449,62 @@ def test_page_change_returns_a_typed_error(monkeypatch):
     )
     assert result["error"]["code"] == "captcha_page_changed"
     assert result["state"] == "needs_human"
+
+
+def test_callback_invocation_succeeds_without_a_response_field(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "task-cb"},
+            {"errorId": 0, "status": "ready", "solution": {"token": "callback-token"}},
+        ]
+    )
+
+    async def detect():
+        return detection()
+
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+        return {"injected": [], "callback_invoked": True}
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "test-key")
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://example.test/",
+            provider="2captcha",
+            post_json=post,
+        )
+    )
+    assert result["callback_invoked"] is True
+    assert result["state"] == "needs_human"
+    assert "error" not in result
+
+
+def test_callback_failure_returns_a_typed_error(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "task-cb-fail"},
+            {"errorId": 0, "status": "ready", "solution": {"token": "callback-token"}},
+        ]
+    )
+
+    async def detect():
+        return detection()
+
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+        return {"injected": [], "callback_invoked": False, "callback_error": "callback exploded"}
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "test-key")
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://example.test/",
+            provider="2captcha",
+            post_json=post,
+        )
+    )
+    assert result["error"]["code"] == "captcha_callback_failed"
+    assert "callback exploded" in result["error"]["message"]
