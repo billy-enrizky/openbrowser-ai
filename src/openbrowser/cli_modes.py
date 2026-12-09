@@ -21,6 +21,15 @@ class CliMode(StrEnum):
     TEMPLATE = "template"
 
 
+def classify_warm_args(args: list[str]) -> str:
+    """Classify the tail after ``warm`` as ``run``, ``help``, or ``error``."""
+    if not args:
+        return "run"
+    if any(token in ("-h", "--help") for token in args):
+        return "help"
+    return "error"
+
+
 def _is_explicit_http_scrape(args: list[str]) -> bool:
     """Return True when a scrape command asks for the HTTP-only path."""
     if any(arg == "--no-browser" for arg in args):
