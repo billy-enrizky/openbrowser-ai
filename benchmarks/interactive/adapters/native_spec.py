@@ -268,6 +268,8 @@ def emit_native_spec(ctx, *, env: dict[str, str] | None = None, blank_page_polic
     storage_state = _storage_state_path(profile, ctx)
     if storage_state is not None:
         spec["storage_state"] = storage_state
+    if getattr(profile, "block_private_networks", False):
+        spec["block_private_networks"] = True
     if blank_page_policy is None:
         spec["blank_page"] = blank_page
     else:
