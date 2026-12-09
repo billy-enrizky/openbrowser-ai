@@ -104,7 +104,7 @@ jobs:
       - name: Verify Rust core
         shell: bash
         env:
-          OPENBROWSER_TEST_PYTHON: ${{ env.pythonLocation }}/bin/python
+          OPENBROWSER_TEST_PYTHON: ${{ env.pythonLocation }}/bin/python3
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/native-core-tests"
