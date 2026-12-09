@@ -4,6 +4,7 @@
 # ruff: noqa: ASYNC240
 
 import asyncio
+import os
 import tempfile
 import threading
 import time
@@ -33,6 +34,42 @@ MINIMAL_PDF = (
     b"trailer<</Size 4/Root 1 0 R>>\n"
     b"startxref\n212\n%%EOF\n"
 )
+
+
+def _full_chrome_path() -> str | None:
+    """Return a full Chrome or Chromium executable for PDF download tests.
+
+    The headless shell used for light scraping has no PDF download path. These
+    tests need the full browser, so pin one explicitly and skip only when the
+    host has no full browser at all.
+    """
+    for name in ("OPENBROWSER_TEST_CHROME", "CHROME_BIN"):
+        value = os.environ.get(name)
+        if value and Path(value).is_file():
+            return value
+    candidates = [
+        Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        Path("/usr/bin/google-chrome"),
+        Path("/usr/bin/chromium"),
+        Path.home()
+        / ".cache/openbrowser-interactive-bench/chrome-for-testing-1255/chrome-mac-arm64"
+        / "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        return None
+    try:
+        with sync_playwright() as playwright:
+            executable = Path(playwright.chromium.executable_path)
+            if executable.is_file():
+                return str(executable)
+    except Exception:
+        return None
+    return None
 
 
 class _PdfHandler(BaseHTTPRequestHandler):
@@ -82,6 +119,9 @@ class _PdfHandler(BaseHTTPRequestHandler):
 
 @pytest.mark.parametrize("pdf_path", ["/report.pdf", "/export?format=pdf"])
 async def test_real_pdf_navigation_detects_and_saves_validated_bytes(pdf_path):
+    chrome = _full_chrome_path()
+    if chrome is None:
+        pytest.skip("a full Chrome or Chromium executable is required for PDF download")
     server = ThreadingHTTPServer(("127.0.0.1", 0), _PdfHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -91,6 +131,8 @@ async def test_real_pdf_navigation_detects_and_saves_validated_bytes(pdf_path):
         browser = BrowserSession(
             browser_profile=BrowserProfile(
                 headless=True,
+                executable_path=chrome,
+                use_headless_shell=False,
                 user_data_dir=str(tmp_path / "profile"),
                 downloads_path=str(tmp_path / "downloads"),
                 auto_download_pdfs=True,
