@@ -34,6 +34,12 @@ class ExecutionResult:
     error: str | None = None  # raw exception message (not truncated), for callers to inspect
 
 
+STOP_ITERATION_HINT = (
+    "StopIteration was raised by the executed code; an iterator or generator was exhausted. "
+    "Check next()/iter() calls, or pass a default: next(iterable, None)."
+)
+
+
 class CodeExecutor:
     """Execute Python code in a persistent namespace.
 
@@ -92,6 +98,8 @@ class CodeExecutor:
                 '    __ob_result__ = None\n'
                 '    try:\n'
                 f'{indented}\n'
+                '    except StopIteration as __ob_stop__:\n'
+                f'        raise RuntimeError({STOP_ITERATION_HINT!r}) from __ob_stop__\n'
                 '    finally:\n'
                 '        __ns__.update({k: v for k, v in locals().items() if not k.startswith("__")})\n'
                 '    return __ob_result__\n'
