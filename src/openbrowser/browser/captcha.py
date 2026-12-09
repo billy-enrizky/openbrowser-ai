@@ -295,6 +295,72 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
+  const altchaWidget = document.querySelector('altcha-widget');
+  const altchaScript = Boolean(document.querySelector('script[src*="altcha"]'));
+  const altchaName = altchaWidget ? (altchaWidget.getAttribute('name') || 'altcha') : 'altcha';
+  const altchaToken = tokenFor([altchaName]);
+  if (altchaWidget || altchaScript || altchaToken) {
+    add('altcha', altchaWidget ? 'widget' : 'script', {
+      sitekey: null,
+      solution_field: altchaName,
+      token_present: altchaToken,
+    });
+  }
+
+  const mtcaptchaWidget = document.querySelector('.mtcaptcha, #mtcaptcha');
+  const mtcaptchaScript = Boolean(document.querySelector('script[src*="mtcaptcha"]'));
+  const mtcaptchaToken = tokenFor(['mtcaptcha-verifiedtoken']);
+  if (mtcaptchaWidget || mtcaptchaScript || mtcaptchaToken) {
+    const mtConfig = typeof mtcaptchaConfig !== 'undefined' ? mtcaptchaConfig : null;
+    add('mtcaptcha', 'widget', {
+      sitekey: mtConfig && mtConfig.sitekey ? mtConfig.sitekey : null,
+      solution_field: 'mtcaptcha-verifiedtoken',
+      token_present: mtcaptchaToken,
+    });
+  }
+
+  const captchaFoxWidget = document.querySelector('.captchafox, [data-captchafox]');
+  const captchaFoxScript = Boolean(document.querySelector('script[src*="captchafox"]'));
+  const captchaFoxToken = tokenFor(['cf-captcha-response']);
+  if (captchaFoxWidget || captchaFoxScript || captchaFoxToken) {
+    add('captchafox', 'widget', {
+      sitekey: captchaFoxWidget ? captchaFoxWidget.getAttribute('data-sitekey') : null,
+      solution_field: 'cf-captcha-response',
+      token_present: captchaFoxToken,
+    });
+  }
+
+  const prosopoWidget = document.querySelector('.procaptcha, #procaptcha-container');
+  const prosopoScript = Boolean(document.querySelector('script[src*="prosopo"]'));
+  const prosopoToken = tokenFor(['procaptcha-response']);
+  if (prosopoWidget || prosopoScript || prosopoToken) {
+    add('prosopo', 'widget', {
+      sitekey: prosopoWidget ? prosopoWidget.getAttribute('data-sitekey') : null,
+      solution_field: 'procaptcha-response',
+      token_present: prosopoToken,
+    });
+  }
+
+  const tencentScript = Boolean(document.querySelector(
+    'script[src*="turing.captcha.qcloud.com"], script[src*="TCaptcha.js"], script[src*="TJNCaptcha"]'
+  ));
+  const tencentFrame = document.querySelector(
+    'iframe[src*="turing.captcha.qcloud.com"], iframe[src*="captcha.qcloud.com"]'
+  );
+  const tencentContainer = document.querySelector('#tcaptcha, #tcaptcha_iframe, [data-tcaptcha]');
+  const tencentTicket = tokenFor(['tcaptcha-ticket']);
+  const tencentRandstr = tokenFor(['tcaptcha-randstr']);
+  const tencentToken = tencentTicket && tencentRandstr;
+  if (tencentScript || tencentFrame || tencentContainer) {
+    const html = document.documentElement ? document.documentElement.innerHTML : '';
+    const match = html.match(/new\\s+TencentCaptcha\\(\\s*['"]([0-9]+)['"]/);
+    add('tencent', tencentContainer ? 'widget' : 'script', {
+      sitekey: match ? match[1] : null,
+      solution_field: null,
+      token_present: tencentToken,
+    });
+  }
+
   if (!details.length && (has('#challenge-stage') || /verify you are human/i.test(bodyText))) {
     add('challenge', 'interstitial', {});
   }
@@ -314,10 +380,16 @@ CAPTCHA_PROBE_JS = """(() => {
   if (akamaiWidget || akamaiFrame || akamaiScript || akamaiToken) providers.add('akamai');
   if (kasadaWidget || kasadaFrame || kasadaScript || kasadaToken) providers.add('kasada');
   if (impervaWidget || impervaFrame || impervaScript || impervaToken) providers.add('imperva');
+  if (altchaWidget || altchaScript || altchaToken) providers.add('altcha');
+  if (mtcaptchaWidget || mtcaptchaScript || mtcaptchaToken) providers.add('mtcaptcha');
+  if (captchaFoxWidget || captchaFoxScript || captchaFoxToken) providers.add('captchafox');
+  if (prosopoWidget || prosopoScript || prosopoToken) providers.add('prosopo');
+  if (tencentScript || tencentFrame || tencentContainer || tencentToken) providers.add('tencent');
   const solved = token(['cf-turnstile-response']) || token(['g-recaptcha-response']) || token(['h-captcha-response']) ||
     friendlySolved || geetestV3Token || geetestV4Token || awsWafToken || arkoseToken ||
     dataDomeToken || perimeterToken || token(['cf-challenge-response']) ||
-    akamaiToken || kasadaToken || impervaToken;
+    akamaiToken || kasadaToken || impervaToken || altchaToken || mtcaptchaToken ||
+    captchaFoxToken || prosopoToken || tencentToken;
   const present = details.length > 0 || solved;
   return {present, providers: [...providers], solved, details};
 })()"""
