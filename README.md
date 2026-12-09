@@ -674,6 +674,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 | `OPENBROWSER_HEADLESS` | Run browser without GUI | `true` |
 | `OPENBROWSER_ALLOWED_DOMAINS` | Comma-separated domain whitelist | (none) |
 | `OPENBROWSER_ALLOW_PRIVATE_SCRAPE` | Set to `true` to let `scrape_web` fetch loopback, private, link-local, multicast, or reserved addresses. Off by default | `false` |
+| `OPENBROWSER_BLOCK_PRIVATE_NETWORKS` | Set to `true` to resolve navigation hostnames and block private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations before any browser connection. Rechecked on redirects and new tabs. Off by default for local automation | `false` |
 | `OPENBROWSER_USER_DATA_DIR` | Optional explicit Chrome profile directory. Omit it for one managed profile per context. The lease rejects concurrent owners | (auto: `~/.config/openbrowser/profiles/mcp-<owner-id>`) |
 | `OPENBROWSER_STORAGE_STATE` | Optional JSON file used as a one-time seed for cookies plus localStorage in managed MCP profiles | (auto: per-context copy, seeded from `profiles/default`) |
 | `OPENBROWSER_COMPACT_DESCRIPTION` | Set to `0` to keep the full tool descriptions. Compact descriptions are the default | (compact) |

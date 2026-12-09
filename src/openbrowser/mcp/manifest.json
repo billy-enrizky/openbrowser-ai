@@ -42,7 +42,8 @@
         "OPENBROWSER_ALLOW_NO_SANDBOX": "${user_config.allow_no_sandbox}",
         "OPENBROWSER_MCP_PROFILE_PERSISTENCE": "${user_config.profile_persistence}",
         "OPENBROWSER_PROFILES_DIR": "${user_config.profiles_directory}",
-        "OPENBROWSER_ALLOW_PRIVATE_SCRAPE": "${user_config.allow_private_scrape}"
+        "OPENBROWSER_ALLOW_PRIVATE_SCRAPE": "${user_config.allow_private_scrape}",
+        "OPENBROWSER_BLOCK_PRIVATE_NETWORKS": "${user_config.block_private_networks}"
       }
     }
   },
@@ -201,6 +202,13 @@
       "type": "boolean",
       "title": "Allow Private Scrape Targets",
       "description": "Allow scrape_web to fetch loopback, private, link-local, multicast, or reserved addresses. Off by default.",
+      "default": false,
+      "required": false
+    },
+    "block_private_networks": {
+      "type": "boolean",
+      "title": "Block Private Navigation Targets",
+      "description": "Resolve navigation hostnames and block private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations before any browser connection. Rechecked on redirects and new tabs. Off by default for local automation.",
       "default": false,
       "required": false
     }

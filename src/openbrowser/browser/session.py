@@ -4325,7 +4325,7 @@ class BrowserSession(BaseModel):
 				from openbrowser.browser.watchdogs.security_watchdog import SecurityWatchdog
 
 				policy = self._security_watchdog or SecurityWatchdog(event_bus=event_bus, browser_session=self)
-				if not policy._is_url_allowed(event.url):
+				if await self._policy_blocks_url(policy, event.url):
 					raise NavigationBlockedError(security_policy_blocked_message(event.url))
 
 				target_id = None
@@ -4565,7 +4565,7 @@ class BrowserSession(BaseModel):
 					)
 
 					policy = SecurityWatchdog(event_bus=event_bus, browser_session=self)
-				if not policy._is_url_allowed(requested_url):
+				if await self._policy_blocks_url(policy, requested_url):
 					raise NavigationBlockedError(f'Navigation to {requested_url} blocked by security policy')
 				operation = NavigationOperation(
 					navigation_id or uuid7str(),
@@ -7167,6 +7167,25 @@ class BrowserSession(BaseModel):
 			return target_info.get('title', 'Unknown page title')
 		return 'Unknown page title'
 
+	async def _policy_blocks_url(self, policy: Any, url: str) -> bool:
+		"""Return True when the policy rejects a URL before navigation."""
+		if not policy._is_url_allowed(url):
+			return True
+		private_check = getattr(policy, '_private_network_blocked', None)
+		if private_check is None:
+			return False
+		return await private_check(url)
+
+	async def _ensure_navigation_policy_allows(self, url: str) -> None:
+		"""Reject a navigation before the browser opens any connection."""
+		from openbrowser.browser.watchdogs.security_watchdog import SecurityWatchdog
+
+		policy = self._security_watchdog
+		if policy is None:
+			policy = SecurityWatchdog(event_bus=self.event_bus, browser_session=self)
+		if await self._policy_blocks_url(policy, url):
+			raise NavigationBlockedError(security_policy_blocked_message(url))
+
 	async def navigate_to(
 		self, url: str, new_tab: bool = False, *, wait_until: WaitUntil = 'load', timeout_ms: int | None = None
 	) -> None:
@@ -7176,6 +7195,7 @@ class BrowserSession(BaseModel):
                 url: URL to navigate to
                 new_tab: Whether to open in a new tab
 		"""
+		await self._ensure_navigation_policy_allows(url)
 		event = NavigateToUrlEvent(url=url, new_tab=new_tab, wait_until=wait_until, timeout_ms=timeout_ms)
 		operation = event.get_navigation_operation(self._lifecycle.generation)
 		event_bus = self.event_bus
