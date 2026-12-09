@@ -6,10 +6,13 @@ Performance optimizations:
 """
 
 import asyncio
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, Union
 
 from cdp_use.client import logger
 from typing_extensions import TypedDict
+
+from openbrowser.actor.screenshot_io import write_screenshot_data
 
 if TYPE_CHECKING:
 	from cdp_use.cdp.dom.commands import (
@@ -712,7 +715,9 @@ class Element:
 		except Exception:
 			return None
 
-	async def screenshot(self, format: str = 'jpeg', quality: int | None = None) -> str:
+	async def screenshot(
+		self, format: str = 'jpeg', quality: int | None = None, path: str | Path | None = None
+	) -> str:
 		"""Take a screenshot of this element and return base64 encoded image.
 
 		Args:
@@ -738,6 +743,7 @@ class Element:
 
 		# Take screenshot
 		result = await self._client.send.Page.captureScreenshot(params, session_id=self._session_id)
+		write_screenshot_data(result['data'], path)
 
 		return result['data']
 

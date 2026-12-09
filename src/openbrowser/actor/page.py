@@ -2,10 +2,12 @@
 
 import asyncio
 from collections.abc import Awaitable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel
 
+from openbrowser.actor.screenshot_io import write_screenshot_data
 from openbrowser.actor.utils import get_key_info
 from openbrowser.browser.navigation import (
     DocumentSnapshot,
@@ -317,15 +319,18 @@ class Page:
 
 		return js_code
 
-	async def screenshot(self, format: str = 'jpeg', quality: int | None = None) -> str:
+	async def screenshot(
+		self, format: str = 'jpeg', quality: int | None = None, path: str | Path | None = None
+	) -> str:
 		"""Take a screenshot and return base64 encoded image.
 
 		Args:
-		    format: Image format ('jpeg', 'png', 'webp')
-		    quality: Quality 0-100 for JPEG format
+			format: Image format ('jpeg', 'png', 'webp')
+			quality: Quality 0-100 for JPEG format
+			path: Optional file path; the decoded image is written there
 
 		Returns:
-		    Base64-encoded image data
+			Base64-encoded image data
 		"""
 		session_id = await self._ensure_session()
 
@@ -335,6 +340,7 @@ class Page:
 			params['quality'] = quality
 
 		result = await self._client.send.Page.captureScreenshot(params, session_id=session_id)
+		write_screenshot_data(result['data'], path)
 
 		return result['data']
 
