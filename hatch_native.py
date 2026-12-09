@@ -144,6 +144,7 @@ class CustomBuildHook(BuildHookInterface):
             if env.get("RUSTFLAGS") or env.get("CARGO_ENCODED_RUSTFLAGS"):
                 raise ValueError("Native builds require an unset Rust flags environment")
             env["CARGO_TARGET_DIR"] = str(Path(scratch.name) / "target")
+            env["OPENBROWSER_BUILD_VERSION"] = self.metadata.version
             registry = Path.home() / ".cargo"
             env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
                 (f"--remap-path-prefix={root}=/openbrowser-source", f"--remap-path-prefix={registry}=/cargo-registry")
