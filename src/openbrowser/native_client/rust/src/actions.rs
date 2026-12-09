@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -67,6 +68,92 @@ fn default_true() -> bool {
     true
 }
 
+fn host_from_url(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    if let Some(inner) = authority.strip_prefix('[') {
+        let end = inner.find(']')?;
+        return Some(inner[..end].to_string());
+    }
+    let host = authority.split(':').next()?;
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+fn ipv4_is_public(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let [a, b, c, _d] = octets;
+    if a == 0 || a == 10 || a == 127 {
+        return false;
+    }
+    if a == 169 && b == 254 {
+        return false;
+    }
+    if a == 172 && (16..=31).contains(&b) {
+        return false;
+    }
+    if a == 192 && b == 168 {
+        return false;
+    }
+    if a == 100 && (64..=127).contains(&b) {
+        return false;
+    }
+    if a >= 224 {
+        return false;
+    }
+    if a == 192 && b == 0 && (c == 0 || c == 2) {
+        return false;
+    }
+    if a == 198 && (b == 18 || b == 19) {
+        return false;
+    }
+    if a == 198 && b == 51 && c == 100 {
+        return false;
+    }
+    if a == 203 && b == 0 && c == 113 {
+        return false;
+    }
+    true
+}
+
+fn ipv6_is_public(ip: Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return ipv4_is_public(mapped);
+    }
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    let segments = ip.segments();
+    if (segments[0] & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    if (segments[0] & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    if segments[0] == 0x2001 && segments[1] == 0x0db8 {
+        return false;
+    }
+    true
+}
+
+fn ip_is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(value) => ipv4_is_public(value),
+        IpAddr::V6(value) => ipv6_is_public(value),
+    }
+}
+
+fn private_network_policy_error(url: &str) -> String {
+    format!("Navigation to {url} blocked by private network policy")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchSpec {
     pub schema: String,
@@ -92,6 +179,8 @@ pub struct LaunchSpec {
     pub storage_state: Option<String>,
     #[serde(default)]
     pub stealth: Option<StealthSpec>,
+    #[serde(default)]
+    pub block_private_networks: bool,
     pub spec_sha256: String,
 }
 
@@ -903,7 +992,42 @@ impl Browser {
         self.child.as_ref().and_then(|child| child.id())
     }
 
+    async fn ensure_navigation_allowed(&self, url: &str) -> Result<(), String> {
+        if !self.spec.block_private_networks {
+            return Ok(());
+        }
+        let Some(host) = host_from_url(url) else {
+            return Ok(());
+        };
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return if ip_is_public(ip) {
+                Ok(())
+            } else {
+                Err(private_network_policy_error(url))
+            };
+        }
+        let lookup_host = host.clone();
+        let lookup = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::task::spawn_blocking(move || {
+                (lookup_host.as_str(), 0u16)
+                    .to_socket_addrs()
+                    .map(|items| items.map(|address| address.ip()).collect::<Vec<_>>())
+            }),
+        )
+        .await;
+        match lookup {
+            Ok(Ok(Ok(addresses)))
+                if !addresses.is_empty() && addresses.iter().all(|ip| ip_is_public(*ip)) =>
+            {
+                Ok(())
+            }
+            _ => Err(private_network_policy_error(url)),
+        }
+    }
+
     async fn navigate(&self, url: &str) -> Result<(), String> {
+        self.ensure_navigation_allowed(url).await?;
         let mut events = self.cdp.subscribe();
         let result = self
             .cdp
@@ -1420,6 +1544,12 @@ impl Browser {
         match wait_until {
             "load" => self.helper_navigate(url).await,
             "commit" => {
+                self.ensure_navigation_allowed(url)
+                    .await
+                    .map_err(|error| PyException {
+                        class: "RuntimeError",
+                        message: error,
+                    })?;
                 let result = self
                     .cdp
                     .send("Page.navigate", json!({"url": url}), Some(&self.session))
@@ -1442,6 +1572,12 @@ impl Browser {
                 Ok(PyValue::Str(Rc::from("navigated")))
             }
             _ => {
+                self.ensure_navigation_allowed(url)
+                    .await
+                    .map_err(|error| PyException {
+                        class: "RuntimeError",
+                        message: error,
+                    })?;
                 let result = self
                     .cdp
                     .send("Page.navigate", json!({"url": url}), Some(&self.session))
@@ -3868,6 +4004,7 @@ mod tests {
             server_version: None,
             storage_state: None,
             stealth: None,
+            block_private_networks: false,
             spec_sha256: "0".repeat(64),
         }
     }
@@ -3885,6 +4022,43 @@ mod tests {
             user_agent: Some("Chrome/159.0.0.0".to_string()),
             user_agent_metadata: None,
             normalize_notifications: true,
+        }
+    }
+
+    #[test]
+    fn private_policy_extracts_hosts() {
+        assert_eq!(
+            host_from_url("http://127.0.0.1:8000/x").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            host_from_url("https://user:pass@example.com/x").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(host_from_url("http://[::1]:8000/").as_deref(), Some("::1"));
+        assert_eq!(host_from_url("about:blank"), None);
+        assert_eq!(host_from_url("file:///tmp/x"), None);
+    }
+
+    #[test]
+    fn private_policy_classifies_addresses() {
+        for value in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+        ] {
+            assert!(!ip_is_public(value.parse().unwrap()), "{value}");
+        }
+        for value in ["8.8.8.8", "93.184.216.34", "2001:4860:4860::8888"] {
+            assert!(ip_is_public(value.parse().unwrap()), "{value}");
+        }
+        for value in ["::1", "fc00::1", "fe80::1", "::", "::ffff:127.0.0.1"] {
+            assert!(!ip_is_public(value.parse().unwrap()), "{value}");
         }
     }
 
