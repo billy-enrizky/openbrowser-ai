@@ -359,3 +359,32 @@ def test_real_http_provider_shape(monkeypatch):
         },
     )
     assert calls[1] == ("/getTaskResult", {"clientKey": "http-key", "taskId": "http-task"})
+
+
+def test_empty_injection_returns_a_typed_error(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "task-4"},
+            {"errorId": 0, "status": "ready", "solution": {"token": "tok"}},
+        ]
+    )
+
+    async def detect():
+        return detection()
+
+    async def inject(token: str, fields: tuple[str, ...]) -> list[str]:
+        return []
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "test-key")
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://example.test/",
+            provider="2captcha",
+            post_json=post,
+        )
+    )
+    assert result["error"]["code"] == "captcha_injection_failed"
+    assert result["state"] == "needs_human"
