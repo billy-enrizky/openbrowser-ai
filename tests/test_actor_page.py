@@ -318,6 +318,20 @@ class TestPageScreenshot:
         result = await page.screenshot()
         assert result == 'imgdata'
 
+    async def test_screenshot_writes_a_file_when_path_is_given(self, tmp_path):
+        import base64
+
+        session, client = _make_mock_browser_session()
+        encoded = base64.b64encode(b'jpeg-bytes').decode()
+        client.send.Page.captureScreenshot.return_value = {'data': encoded}
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+        destination = tmp_path / 'shot.jpg'
+
+        result = await page.screenshot(path=destination)
+
+        assert result == encoded
+        assert destination.read_bytes() == b'jpeg-bytes'
+
     async def test_screenshot_jpeg_with_quality(self):
         session, client = _make_mock_browser_session()
         client.send.Page.captureScreenshot.return_value = {'data': 'imgdata'}
