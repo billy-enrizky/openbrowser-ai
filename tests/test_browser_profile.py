@@ -476,6 +476,12 @@ class TestBrowserProfile:
         monkeypatch.setenv('OPENBROWSER_BLOCK_PRIVATE_NETWORKS', 'true')
         assert BrowserProfile().block_private_networks is True
 
+    def test_block_private_network_requests_requires_navigation_policy(self):
+        with pytest.raises(ValueError, match='block_private_network_requests requires'):
+            BrowserProfile(block_private_network_requests=True)
+        profile = BrowserProfile(block_private_networks=True, block_private_network_requests=True)
+        assert profile.block_private_network_requests is True
+
     def test_highlight_conflict_resolved(self):
         """When both highlight_elements and dom_highlight_elements are True,
         highlight_elements should be set to False."""
