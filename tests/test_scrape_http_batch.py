@@ -372,7 +372,6 @@ def _sync_kwargs(url: str, fmt: str, *, engine: str = "http", max_chars: int | N
 def test_sync_scrape_matches_async_for_formats(owned_client_server, monkeypatch, fmt):
     from openbrowser.scrape import http as http_module
 
-    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
     url = f"{owned_client_server}/article"
     async_result = asyncio.run(
         http_module.scrape_http(
@@ -391,7 +390,6 @@ def test_sync_scrape_matches_async_for_formats(owned_client_server, monkeypatch,
 def test_sync_scrape_redirect_and_cookie_match_async(owned_client_server, monkeypatch):
     from openbrowser.scrape import http as http_module
 
-    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
     redirect_url = f"{owned_client_server}/redirect"
     sync_redirect = http_module.run_http_scrape_sync(**_sync_kwargs(redirect_url, "markdown"))
     async_redirect = asyncio.run(
@@ -429,10 +427,9 @@ def test_sync_scrape_404_matches_async(owned_client_server, monkeypatch):
     from openbrowser.scrape import http as http_module
 
     url = f"{owned_client_server}/missing"
-    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
     with pytest.raises(RuntimeError, match="HTTP scrape failed") as sync_error:
         http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
-    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "0")
+    monkeypatch.setattr(http_module, "_sync_scrape_http", lambda *args, **kwargs: http_module._SYNC_FALLBACK)
     with pytest.raises(RuntimeError, match="HTTP scrape failed") as async_error:
         http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
     assert str(sync_error.value) == str(async_error.value)
@@ -441,7 +438,6 @@ def test_sync_scrape_404_matches_async(owned_client_server, monkeypatch):
 def test_sync_scrape_auto_thin_returns_none(owned_client_server, monkeypatch):
     from openbrowser.scrape import http as http_module
 
-    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
     url = f"{owned_client_server}/thin"
     assert http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown", engine="auto")) is None
     assert (
@@ -462,7 +458,6 @@ def test_sync_scrape_auto_thin_returns_none(owned_client_server, monkeypatch):
 def test_sync_scrape_gzip_matches_async(owned_client_server, monkeypatch):
     from openbrowser.scrape import http as http_module
 
-    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
     url = f"{owned_client_server}/gzip"
     sync_result = http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
     async_result = asyncio.run(
@@ -486,7 +481,7 @@ def test_sync_user_agent_matches_httpx():
     assert f"python-httpx/{httpx.__version__}" == http_module._SYNC_USER_AGENT
 
 
-def test_flag_zero_uses_async_path(owned_client_server, monkeypatch):
+def test_unsupported_sync_fetch_falls_back_to_async(owned_client_server, monkeypatch):
     from unittest.mock import AsyncMock
 
     from openbrowser.scrape import http as http_module
@@ -501,14 +496,13 @@ def test_flag_zero_uses_async_path(owned_client_server, monkeypatch):
     }
     fake = AsyncMock(return_value=expected)
     monkeypatch.setattr(http_module, "scrape_http", fake)
-    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "0")
+    monkeypatch.setattr(http_module, "_sync_scrape_http", lambda *args, **kwargs: http_module._SYNC_FALLBACK)
     result = http_module.run_http_scrape_sync(**_sync_kwargs(f"{owned_client_server}/article", "markdown"))
     assert result == expected
     fake.assert_awaited_once()
 
-    fake.reset_mock()
-    monkeypatch.setenv("OPENBROWSER_SYNC_HTTP_SCRAPE", "1")
-    sync_result = http_module.run_http_scrape_sync(**_sync_kwargs(f"{owned_client_server}/article", "markdown"))
-    fake.assert_not_awaited()
-    assert sync_result is not None
-    assert sync_result["content"] != "async"
+
+def test_sync_fetch_falls_back_for_a_non_ascii_url():
+    from openbrowser.scrape import http as http_module
+
+    assert http_module._sync_fetch("http://127.0.0.1:9/caf\u00e9?q=na\u00efve", 1.0) is http_module._SYNC_FALLBACK
