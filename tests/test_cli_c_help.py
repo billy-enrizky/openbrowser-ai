@@ -102,6 +102,19 @@ class TestCliCHelp:
         finally:
             _run_cli('daemon', 'stop', env=env)
 
+    def test_c_help_flag_prints_reference(self):
+        """`-c --help` asks for the reference instead of executing a flag as code."""
+        result = _run_cli('-c', '--help')
+        assert result.returncode == 0, result.stderr
+        assert 'Execute Python code' in result.stdout
+        assert 'Traceback' not in result.stderr
+
+    def test_c_short_help_flag_prints_reference(self):
+        result = _run_cli('-c', '-h')
+        assert result.returncode == 0, result.stderr
+        assert 'Execute Python code' in result.stdout
+        assert 'Traceback' not in result.stderr
+
     def test_c_with_code_still_works(self):
         """openbrowser-ai -c 'print(1+1)' should execute code via a mock daemon."""
         from openbrowser.code_use.executor import CodeExecutor
