@@ -925,12 +925,21 @@ The backend is a FastAPI application in `backend/` with a Dockerfile at `backend
 - Kiosk security: Openbox window manager, Chromium enterprise policies, X11 key grabber daemon
 - Health check at `/health`
 
+> Security note: the `backend/` tree in this public snapshot predates the
+> fail-closed authentication fix shipped in the production backend. This
+> snapshot defaults to `AUTH_ENABLED=false`, and the API exposes browser
+> automation and VNC when reachable. Keep every published port on
+> `127.0.0.1`. Do not deploy this snapshot on a reachable host. For a remote
+> deployment, use the production backend with Cognito auth enabled.
+
 ```bash
 # Build the backend image
 docker build -f backend/Dockerfile -t openbrowser-backend .
 
-# Run standalone
-docker run -p 8000:8000 -p 6080:6080 \
+# Run standalone for local single-user use only.
+# Ports are published on 127.0.0.1 so the unauthenticated stack is not
+# reachable from the network.
+docker run -p 127.0.0.1:8000:8000 -p 127.0.0.1:6080:6080 \
   --env-file backend/.env \
   -e VNC_ENABLED=true \
   -e AUTH_ENABLED=false \
@@ -961,7 +970,7 @@ Key environment variables for the backend (see `backend/env.example` for the ful
 |----------|-------------|---------|
 | `GOOGLE_API_KEY` | Google/Gemini API key | (required) |
 | `DEFAULT_LLM_MODEL` | Default model for agents | `gemini-3-flash-preview` |
-| `AUTH_ENABLED` | Enable Cognito JWT auth | `false` |
+| `AUTH_ENABLED` | Enable Cognito JWT auth. The public snapshot defaults to false; keep the API on loopback. | `false` |
 | `VNC_ENABLED` | Enable VNC browser viewing | `true` |
 | `DATABASE_URL` | PostgreSQL connection string | (optional) |
 | `POSTGRES_PASSWORD` | PostgreSQL password (root `.env`) | (required for compose) |
