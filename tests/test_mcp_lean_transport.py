@@ -599,7 +599,14 @@ async def _assert_signal_reaps_browser(tmp_path: Path, signame: str) -> None:
 
 
 async def _run_signal_reap(tmp_path: Path, signame: str, url: str) -> None:
-    async with lean_wire(tmp_path, extra_env={"OPENBROWSER_HEADLESS": "true"}) as connection:
+    async with lean_wire(
+        tmp_path,
+        extra_env={
+            "OPENBROWSER_HEADLESS": "true",
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+        },
+    ) as connection:
         await connection.request(
             1,
             "initialize",
