@@ -572,6 +572,7 @@ class BrowserSession(BaseModel):
 	_storage_state_warnings: list[str] = PrivateAttr(default_factory=list)
 	_fetch_handled_requests: dict[tuple[str | None, str], None] = PrivateAttr(default_factory=dict)
 	_fetch_interceptor_tasks: set[asyncio.Task[Any]] = PrivateAttr(default_factory=set)
+	_private_network_host_cache: dict[str, tuple[bool, float]] = PrivateAttr(default_factory=dict)
 	_lifecycle_enabled_sessions: set[tuple[int, str]] = PrivateAttr(default_factory=set)
 
 	# Watchdogs
@@ -6818,6 +6819,27 @@ class BrowserSession(BaseModel):
 			self._cdp_health.mark_cleanup_success()
 		return cleanup_error
 
+	async def _private_network_request_blocked(self, url: str) -> bool:
+		"""Return True when a request URL resolves to a non-public destination."""
+		if not self.browser_profile.block_private_network_requests:
+			return False
+		from urllib.parse import urlsplit
+
+		from openbrowser.browser.watchdogs.security_watchdog import _host_resolves_public
+
+		host = urlsplit(url).hostname
+		if not host:
+			return False
+		now = time.monotonic()
+		cached = self._private_network_host_cache.get(host)
+		if cached is not None and now - cached[1] < 60.0:
+			return not cached[0]
+		is_public = await _host_resolves_public(host)
+		self._private_network_host_cache[host] = (is_public, now)
+		while len(self._private_network_host_cache) > 256:
+			self._private_network_host_cache.pop(next(iter(self._private_network_host_cache)))
+		return not is_public
+
 	async def _setup_proxy_auth(self) -> None:
 		"""Install the CDP Fetch interceptor for render policy and proxy auth.
 
@@ -6845,17 +6867,18 @@ class BrowserSession(BaseModel):
 			handle_auth = bool(username and password)
 			blocked_types = self.browser_profile.blocked_resource_types()
 			blocked_set = frozenset(blocked_types)
-			if not handle_auth and not blocked_set:
-				self.logger.debug('Fetch interception skipped: full render mode and no proxy credentials')
+			private_policy = bool(self.browser_profile.block_private_network_requests)
+			if not handle_auth and not blocked_set and not private_policy:
+				self.logger.debug('Fetch interception skipped: full render mode, no proxy credentials, no private network policy')
 				return
 
 			root = self._cdp_client_root
 			effective_types = list(blocked_types)
 
 			def _fetch_patterns() -> list[dict[str, str]]:
-				if handle_auth:
-					# Pause every request so proxy challenges on documents and
-					# subresources are answered through Fetch.authRequired.
+				if handle_auth or private_policy:
+					# Pause every request so proxy challenges and the private
+					# network policy see documents and subresources before network.
 					return [{'urlPattern': '*', 'requestStage': 'Request'}]
 				return [
 					{'urlPattern': '*', 'resourceType': resource_type, 'requestStage': 'Request'}
@@ -6925,7 +6948,8 @@ class BrowserSession(BaseModel):
 
 			def _on_request_paused(event: RequestPausedEvent, session_id: SessionID | None = None):
 				# Single decision point for every paused request. Blocked resource
-				# types fail before network; everything else continues untouched.
+				# types and private network destinations fail before network;
+				# everything else continues untouched.
 				request_id = event.get('requestId') or event.get('request_id')
 				if not request_id:
 					return
@@ -6933,15 +6957,20 @@ class BrowserSession(BaseModel):
 					return
 
 				resource_type = str(event.get('resourceType') or event.get('resource_type') or '')
-				if resource_type in blocked_set:
+				request = event.get('request') or {}
+				request_url = str(request.get('url') or '')
 
-					async def _block():
+				async def _decide():
+					blocked_type = resource_type in blocked_set
+					blocked_private = await self._private_network_request_blocked(request_url)
+					if blocked_type or blocked_private:
 						try:
 							await root.send.Fetch.failRequest(
 								params={'requestId': request_id, 'errorReason': 'BlockedByClient'},
 								session_id=session_id,
 							)
-							self.logger.debug(f'Blocked {resource_type} request {request_id} ({sorted(blocked_set)})')
+							reason = 'resource type' if blocked_type else 'private network'
+							self.logger.debug(f'Blocked {resource_type} request {request_id} ({reason})')
 						except Exception as e:
 							self.logger.debug(f'Fetch.failRequest failed for {request_id}: {type(e).__name__}: {e}')
 							try:
@@ -6951,11 +6980,7 @@ class BrowserSession(BaseModel):
 								)
 							except Exception:
 								pass
-
-					_spawn(_block())
-					return
-
-				async def _continue():
+						return
 					try:
 						await root.send.Fetch.continueRequest(
 							params={'requestId': request_id},
@@ -6964,7 +6989,7 @@ class BrowserSession(BaseModel):
 					except Exception:
 						pass
 
-				_spawn(_continue())
+				_spawn(_decide())
 
 			try:
 				root.register.Fetch.requestPaused(_on_request_paused)
@@ -6978,7 +7003,8 @@ class BrowserSession(BaseModel):
 					if focused_client is not None and focused_client is not root:
 						focused_client.register.Fetch.authRequired(_on_auth_required)
 				self.logger.debug(
-					f'Registered Fetch interception handlers (blocked={sorted(blocked_set)}, auth={handle_auth})'
+					f'Registered Fetch interception handlers '
+					f'(blocked={sorted(blocked_set)}, auth={handle_auth}, private={private_policy})'
 				)
 			except Exception as e:
 				self.logger.debug(f'Failed to register Fetch handlers: {type(e).__name__}: {e}')
