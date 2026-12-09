@@ -93,6 +93,33 @@ class TestCodeExecutor:
         assert 'StopIteration' in result.output
 
     @pytest.mark.asyncio
+    async def test_stop_iteration_hint_survives_shadowed_builtins(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = mock_namespace
+
+        result = await executor.execute("StopIteration = 1\nRuntimeError = 1\nnext(iter([]))")
+
+        assert result.success is False
+        assert 'StopIteration was raised by the executed code' in result.output
+        assert 'TypeError' not in result.output
+
+    @pytest.mark.asyncio
+    async def test_stop_iteration_hint_survives_shadowing_from_a_previous_run(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = mock_namespace
+        await executor.execute('StopIteration = 1\nRuntimeError = 1')
+
+        result = await executor.execute('next(iter([]))')
+
+        assert result.success is False
+        assert 'StopIteration was raised by the executed code' in result.output
+        assert 'TypeError' not in result.output
+
+    @pytest.mark.asyncio
     async def test_execute_no_output(self, mock_namespace):
         from openbrowser.code_use.executor import CodeExecutor
 
