@@ -26,7 +26,7 @@ The daemon owns the browser, code execution, and persistent variables. The front
 
 On a supported native wheel, the exact form `openbrowser-ai -c CODE` can send a warm code call directly to the existing daemon. A connection failure hands startup to the Python backend before the request is sent.
 
-Most other command forms use the Python backend. These include `-c -`, options before `-c`, `--mcp`, `--version`, `--help`, `scrape`, `web-search`, prompt runs, and most daemon commands. The native frontend handles `-c CODE --reset-before`, `daemon stop`, `daemon force-stop`, and `daemon reset`. MCP continues to use the Python server and its selected stdio transport.
+Most other command forms use the Python backend. These include `-c -`, options before `-c`, `--mcp`, `--help`, `scrape`, `web-search`, prompt runs, and most daemon commands. Starting with the next release, a platform wheel built with a package version handles `--version` in the native binary without starting the Python backend. Source builds and binaries built without a package version delegate `--version` to Python. The native frontend handles `-c CODE --reset-before`, `daemon stop`, `daemon force-stop`, and `daemon reset`. MCP continues to use the Python server and its selected stdio transport.
 
 ```bash
 # Start the daemon and browser.
