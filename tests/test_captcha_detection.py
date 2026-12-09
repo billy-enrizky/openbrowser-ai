@@ -168,3 +168,21 @@ def test_normalize_preserves_friendly_solution_field():
         }
     )
     assert result["details"][0]["solution_field"] == "my-field"
+
+
+def test_namespace_exposes_captcha_functions_with_supplied_tools():
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, (str(root / "src"), os.environ.get("PYTHONPATH")))),
+    }
+    program = """
+from unittest.mock import MagicMock
+from openbrowser.code_use.namespace import create_namespace
+
+namespace = create_namespace(MagicMock(), tools=MagicMock())
+for name in ("detect_captcha", "wait_for_captcha", "solve_captcha"):
+    assert callable(namespace[name]), name
+"""
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr

@@ -73,6 +73,10 @@ SUPPORTED_CHALLENGES = (
 )
 
 
+class CaptchaPageChangedError(Exception):
+    """The focused document changed before the token could be injected."""
+
+
 class CaptchaProviderError(Exception):
     """A typed provider failure that is safe to return to the caller."""
 
@@ -246,7 +250,7 @@ def create_task(
     *,
     timeout: float = 20.0,
     post_json: Callable[[str, dict[str, Any], float], dict[str, Any]] = _post_json,
-) -> str:
+) -> str | int:
     """Create exactly one provider task and return its id."""
     response = post_json(
         f"{api_base}/createTask",
@@ -255,19 +259,31 @@ def create_task(
     )
     _check_error(response, api_key)
     task_id = response.get("taskId")
-    if not isinstance(task_id, str) or not task_id.strip():
+    if isinstance(task_id, bool) or not isinstance(task_id, (str, int)):
         raise CaptchaProviderError(
             "captcha_provider_invalid_response",
             "provider response did not include a taskId",
         )
-    return task_id.strip()
+    if isinstance(task_id, str):
+        if not task_id.strip():
+            raise CaptchaProviderError(
+                "captcha_provider_invalid_response",
+                "provider response did not include a taskId",
+            )
+        return task_id.strip()
+    if task_id <= 0:
+        raise CaptchaProviderError(
+            "captcha_provider_invalid_response",
+            "provider returned a non-positive taskId",
+        )
+    return task_id
 
 
 def get_task_result(
     provider: str,
     api_base: str,
     api_key: str,
-    task_id: str,
+    task_id: str | int,
     *,
     timeout: float = 20.0,
     post_json: Callable[[str, dict[str, Any], float], dict[str, Any]] = _post_json,
@@ -286,7 +302,7 @@ async def _wait_for_solution(
     provider: str,
     api_base: str,
     api_key: str,
-    task_id: str,
+    task_id: str | int,
     *,
     timeout: float,  # noqa: ASYNC109 - bounded polling owns the deadline
     poll: float,
@@ -316,13 +332,19 @@ async def _wait_for_solution(
                 f"provider did not finish within {timeout:g} seconds",
             )
         await sleep(min(poll, remaining))
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise CaptchaProviderError(
+                "captcha_provider_timeout",
+                f"provider did not finish within {timeout:g} seconds",
+            )
         response = await asyncio.to_thread(
             get_task_result,
             provider,
             api_base,
             api_key,
             task_id,
-            timeout=min(20.0, max(1.0, remaining)),
+            timeout=min(20.0, max(0.1, remaining)),
             post_json=post_json,
         )
 
@@ -334,7 +356,7 @@ def _error_result(
     *,
     provider: str | None = None,
     provider_code: str | None = None,
-    task_id: str | None = None,
+    task_id: str | int | None = None,
 ) -> dict[str, Any]:
     result = dict(detected)
     error: dict[str, Any] = {"code": code, "message": message}
@@ -349,7 +371,7 @@ def _error_result(
 
 async def solve_captcha_state(
     detect: Callable[[], Awaitable[dict[str, Any]]],
-    inject: Callable[[str, tuple[str, ...]], Awaitable[list[str]]],
+    inject: Callable[[str, tuple[str, ...], dict[str, Any]], Awaitable[list[str]]],
     *,
     page_url: str,
     provider: str | None = None,
@@ -416,7 +438,7 @@ async def solve_captcha_state(
             provider=provider_name,
         )
     api_base = resolve_api_base(provider_name)
-    task_id: str | None = None
+    task_id: str | int | None = None
 
     try:
         task_id = await asyncio.to_thread(
@@ -463,7 +485,17 @@ async def solve_captcha_state(
         )
 
     fields = token_fields(selected)
-    injected = await inject(token, fields)
+    try:
+        injected = await inject(token, fields, selected)
+    except CaptchaPageChangedError as error:
+        LOGGER.info("captcha page changed provider=%s widget=%s", provider_name, selected.get("provider"))
+        return _error_result(
+            detected,
+            "captcha_page_changed",
+            str(error) or "the focused document changed before token injection",
+            provider=provider_name,
+            task_id=task_id,
+        )
     if not injected:
         LOGGER.info(
             "captcha injection failed provider=%s widget=%s kind=%s",
@@ -509,25 +541,70 @@ async def solve_captcha_state(
     return result
 
 
-def inject_token_script(token: str, fields: tuple[str, ...]) -> str:
-    """Return one IIFE that sets every matching response field and fires events."""
-    params = json.dumps({"token": token, "fields": list(fields)})
+def inject_token_script(
+    token: str,
+    fields: tuple[str, ...],
+    *,
+    page_url: str,
+    widget: str,
+    sitekey: str | None,
+) -> str:
+    """Return one IIFE that writes the token into the selected widget's fields.
+
+    It refuses to write when the focused document no longer matches ``page_url``
+    and, when the widget type is known, scopes the write to the form that holds
+    the widget with the selected sitekey.
+    """
+    params = json.dumps(
+        {
+            "token": token,
+            "fields": list(fields),
+            "pageUrl": page_url,
+            "widget": widget,
+            "sitekey": sitekey or None,
+        }
+    )
     return f"""(function() {{
   const params = {params};
+  const current = new URL(location.href).href;
+  if (params.pageUrl && current !== params.pageUrl) {{
+    return {{injected: [], page_changed: true, current_url: current}};
+  }}
+  const selector = params.widget === 'turnstile'
+    ? '.cf-turnstile'
+    : params.widget === 'recaptcha'
+      ? '.g-recaptcha'
+      : params.widget === 'friendlycaptcha'
+        ? '.frc-captcha'
+        : null;
+  let roots = [document];
+  if (selector) {{
+    const widgets = Array.from(document.querySelectorAll(selector)).filter(
+      (element) => !params.sitekey || element.getAttribute('data-sitekey') === params.sitekey
+    );
+    const containers = widgets
+      .map((element) => element.closest('form') || element.parentElement)
+      .filter(Boolean);
+    if (containers.length) roots = containers;
+  }}
   const injected = [];
-  for (const name of params.fields) {{
-    const nodes = document.getElementsByName(name);
-    for (const element of nodes) {{
-      const proto = element instanceof HTMLTextAreaElement
-        ? HTMLTextAreaElement.prototype
-        : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(element, params.token);
-      else element.value = params.token;
-      element.dispatchEvent(new Event('input', {{bubbles: true}}));
-      element.dispatchEvent(new Event('change', {{bubbles: true}}));
-      injected.push(name);
+  for (const root of roots) {{
+    for (const name of params.fields) {{
+      const nodes = Array.from(root.querySelectorAll('input, textarea')).filter(
+        (element) => element.getAttribute('name') === name
+      );
+      for (const element of nodes) {{
+        const proto = element instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(element, params.token);
+        else element.value = params.token;
+        element.dispatchEvent(new Event('input', {{bubbles: true}}));
+        element.dispatchEvent(new Event('change', {{bubbles: true}}));
+        injected.push(name);
+      }}
     }}
   }}
-  return {{injected: Array.from(new Set(injected))}};
+  return {{injected: Array.from(new Set(injected)), page_changed: false}};
 }})()"""

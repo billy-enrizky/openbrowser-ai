@@ -1239,12 +1239,30 @@ def create_namespace(
 		Without a provider or key it returns a typed
 		captcha_solver_not_configured error and sends no network request.
 		"""
-		from openbrowser.browser.captcha_solver import inject_token_script, solve_captcha_state
+		from openbrowser.browser.captcha_solver import (
+			CaptchaPageChangedError,
+			inject_token_script,
+			solve_captcha_state,
+		)
 
 		page_url = str(await evaluate('location.href', browser_session))
 
-		async def inject(token: str, fields: tuple[str, ...]) -> list[str]:
-			result = await evaluate(inject_token_script(token, fields), browser_session)
+		async def inject(token: str, fields: tuple[str, ...], detail: dict[str, Any]) -> list[str]:
+			sitekey = detail.get('sitekey')
+			result = await evaluate(
+				inject_token_script(
+					token,
+					fields,
+					page_url=page_url,
+					widget=str(detail.get('provider') or ''),
+					sitekey=str(sitekey) if sitekey else None,
+				),
+				browser_session,
+			)
+			if isinstance(result, dict) and result.get('page_changed'):
+				raise CaptchaPageChangedError(
+					f'focused page changed to {result.get("current_url")} before token injection'
+				)
 			injected = result.get('injected') if isinstance(result, dict) else None
 			return [str(value) for value in injected] if isinstance(injected, list) else []
 
@@ -3042,9 +3060,6 @@ def create_namespace(
 		namespace['human_click_selector'] = human_click_selector
 		namespace['human_type'] = human_type
 		namespace['go_back'] = _fast_go_back
-		namespace['detect_captcha'] = detect_captcha
-		namespace['wait_for_captcha'] = wait_for_captcha
-		namespace['solve_captcha'] = solve_captcha
 		for _lazy_name in (
 			'click',
 			'click_xy',
@@ -3062,6 +3077,9 @@ def create_namespace(
 	namespace['human_click_text'] = human_click_text
 	namespace['human_click_selector'] = human_click_selector
 	namespace['human_type'] = human_type
+	namespace['detect_captcha'] = detect_captcha
+	namespace['wait_for_captcha'] = wait_for_captcha
+	namespace['solve_captcha'] = solve_captcha
 
 	return namespace
 

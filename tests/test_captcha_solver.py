@@ -71,7 +71,7 @@ def run_solve(
         current["state"] = "solved" if state["solved"] else current["state"]
         return current
 
-    async def inject(token: str, fields: tuple[str, ...]) -> list[str]:
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
         if inject_calls is not None:
             inject_calls.append((token, fields))
         state["solved"] = True
@@ -164,7 +164,7 @@ def test_missing_key_sends_no_request(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...]) -> list[str]:
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
         raise AssertionError("must not inject")
 
     result = asyncio.run(
@@ -266,7 +266,7 @@ def test_timeout_is_bounded_and_never_injects(monkeypatch):
     assert result["error"]["code"] == "captcha_provider_timeout"
     assert inject_calls == []
     assert sum(1 for url, _, _ in post.calls if url.endswith("/createTask")) == 1
-    assert sum(1 for url, _, _ in post.calls if url.endswith("/getTaskResult")) == 4
+    assert sum(1 for url, _, _ in post.calls if url.endswith("/getTaskResult")) == 3
 
 
 def test_extract_token_variants():
@@ -277,9 +277,20 @@ def test_extract_token_variants():
     assert solver.extract_token("bad") is None
 
 
-def test_inject_script_uses_name_lookup_and_events():
-    script = solver.inject_token_script('tok"en', ("g-recaptcha-response",))
-    assert "document.getElementsByName(name)" in script
+def test_inject_script_scopes_to_the_selected_widget_and_checks_the_page():
+    script = solver.inject_token_script(
+        'tok"en',
+        ("g-recaptcha-response",),
+        page_url="https://example.test/",
+        widget="recaptcha",
+        sitekey="rc-key",
+    )
+    assert "new URL(location.href).href" in script
+    assert "page_changed: true" in script
+    assert ".g-recaptcha" in script
+    assert "data-sitekey" in script
+    assert "closest('form')" in script
+    assert "querySelectorAll('input, textarea')" in script
     assert "new Event('input'" in script
     assert "new Event('change'" in script
     assert 'tok\\"en' in script
@@ -327,7 +338,7 @@ def test_real_http_provider_shape(monkeypatch):
             current = solved_detection() if state["solved"] else detection()
             return current
 
-        async def inject(token: str, fields: tuple[str, ...]) -> list[str]:
+        async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
             state["solved"] = True
             return list(fields)
 
@@ -372,7 +383,7 @@ def test_empty_injection_returns_a_typed_error(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...]) -> list[str]:
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
         return []
 
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
@@ -387,4 +398,50 @@ def test_empty_injection_returns_a_typed_error(monkeypatch):
         )
     )
     assert result["error"]["code"] == "captcha_injection_failed"
+    assert result["state"] == "needs_human"
+
+
+def test_numeric_task_id_is_preserved(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": 12345},
+            {"errorId": 0, "status": "ready", "solution": {"token": "numeric-token"}},
+        ]
+    )
+    result = run_solve(
+        detected=detection(),
+        post=post,
+        monkeypatch=monkeypatch,
+        after_inject=solved_detection(),
+    )
+    assert result["task_id"] == 12345
+    assert post.calls[1][1] == {"clientKey": "test-key", "taskId": 12345}
+
+
+def test_page_change_returns_a_typed_error(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "task-5"},
+            {"errorId": 0, "status": "ready", "solution": {"token": "tok"}},
+        ]
+    )
+
+    async def detect():
+        return detection()
+
+    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> list[str]:
+        raise solver.CaptchaPageChangedError("focused page changed")
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "test-key")
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://example.test/",
+            provider="2captcha",
+            post_json=post,
+        )
+    )
+    assert result["error"]["code"] == "captcha_page_changed"
     assert result["state"] == "needs_human"
