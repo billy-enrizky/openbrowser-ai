@@ -464,6 +464,20 @@ async def solve_captcha_state(
 
     fields = token_fields(selected)
     injected = await inject(token, fields)
+    if not injected:
+        LOGGER.info(
+            "captcha injection failed provider=%s widget=%s kind=%s",
+            provider_name,
+            selected.get("provider"),
+            selected.get("kind"),
+        )
+        return _error_result(
+            detected,
+            "captcha_injection_failed",
+            "no response field matched " + ", ".join(fields),
+            provider=provider_name,
+            task_id=task_id,
+        )
     solved = await detect()
     elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
     LOGGER.info(
