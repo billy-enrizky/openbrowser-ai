@@ -19,7 +19,10 @@ MAX_WEB_SEARCH_RESULTS = 20
 MAX_QUERY_LENGTH = 2048
 _MAX_OPTION_LENGTH = 256
 _RETRY_BACKOFF_SECONDS = (0.2, 0.4)
-_AUTO_BACKENDS = ("yahoo", "google", "duckduckgo")
+# Preferred text backends for the fast chain, in order. The provider's
+# installed engine set decides which names are usable; a name it does not know
+# silently falls back to the slow auto route.
+_FAST_BACKEND_PREFERENCE = ("yahoo", "startpage", "brave", "duckduckgo")
 _NO_RESULTS_MESSAGE = "No results found."
 
 
@@ -114,6 +117,7 @@ def _make_request(
     backend_names = [name.strip() for name in backend.split(",")]
     if any(not name for name in backend_names):
         raise ValueError("backend must contain one or more backend names")
+    _validate_backend_names(backend_names)
     backend = ",".join(backend_names)
     region = _text_option("region", region, 32)
     safe_search = _text_option("safe_search", safe_search, 16).lower()
@@ -143,6 +147,37 @@ def _text_option(name: str, value: str, max_length: int) -> str:
     return value
 
 
+def _validate_backend_names(names: list[str]) -> None:
+    """Reject backend names the installed provider does not expose."""
+    if names == ["auto"]:
+        return
+    supported = _supported_text_backends()
+    unknown = [name for name in names if name not in supported]
+    if unknown:
+        raise ValueError(
+            "backend " + ", ".join(unknown) + " is not available; choose from auto, " + ", ".join(sorted(supported))
+        )
+
+
+def _supported_text_backends() -> frozenset[str]:
+    """Return the text backends the installed provider actually exposes."""
+    try:
+        from ddgs.engines import ENGINES
+    except Exception:
+        return frozenset()
+    try:
+        return frozenset(ENGINES.get("text", {}))
+    except Exception:
+        return frozenset()
+
+
+def _fast_backends() -> tuple[str, ...]:
+    supported = _supported_text_backends()
+    if not supported:
+        return _FAST_BACKEND_PREFERENCE
+    return tuple(name for name in _FAST_BACKEND_PREFERENCE if name in supported)
+
+
 def _web_search_sync(request: _WebSearchRequest) -> list[WebSearchResult]:
     if request.backend == "auto":
         fast = _fast_backend_chain(request)
@@ -158,7 +193,7 @@ def _fast_backend_chain(request: _WebSearchRequest) -> list[WebSearchResult]:
     return nothing. This chain stops at the first useful answer and leaves the
     slower auto route as the fallback.
     """
-    for backend in _AUTO_BACKENDS:
+    for backend in _fast_backends():
         try:
             rows = _search_one_backend(request, backend)
         except Exception:

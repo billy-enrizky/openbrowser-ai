@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from openbrowser import web_search as module
 from openbrowser.web_search import WebSearchResult
 
@@ -22,14 +24,14 @@ def test_chain_returns_first_non_empty_backend(monkeypatch):
 
     def fake(request, backend):
         calls.append(backend)
-        if backend == "google":
+        if backend == "startpage":
             return [WebSearchResult("G", "https://example.com/g", "snippet")]
         return []
 
     monkeypatch.setattr(module, "_search_one_backend", fake)
     rows = module._fast_backend_chain(_request())
     assert [row.title for row in rows] == ["G"]
-    assert calls == ["yahoo", "google"]
+    assert calls == ["yahoo", "startpage"]
 
 
 def test_chain_skips_provider_errors(monkeypatch):
@@ -67,5 +69,30 @@ def test_explicit_backend_skips_the_chain(monkeypatch):
         "_web_search_attempts",
         lambda request: [WebSearchResult("E", "https://example.com/e", "s")],
     )
-    rows = module._web_search_sync(_request("google"))
+    rows = module._web_search_sync(_request("brave"))
     assert [row.title for row in rows] == ["E"]
+
+
+def test_chain_uses_only_backends_the_provider_exposes(monkeypatch):
+    monkeypatch.setattr(module, "_supported_text_backends", lambda: frozenset({"yahoo", "duckduckgo"}))
+    calls = []
+
+    def fake(request, backend):
+        calls.append(backend)
+        return []
+
+    monkeypatch.setattr(module, "_search_one_backend", fake)
+    assert module._fast_backend_chain(_request()) == []
+    assert calls == ["yahoo", "duckduckgo"]
+
+
+def test_unsupported_backend_lists_the_available_names(monkeypatch):
+    monkeypatch.setattr(module, "_supported_text_backends", lambda: frozenset({"yahoo", "brave"}))
+
+    with pytest.raises(ValueError) as error:
+        module.web_search("query", backend="google")
+
+    message = str(error.value)
+    assert "google" in message
+    assert "brave" in message
+    assert "auto" in message
