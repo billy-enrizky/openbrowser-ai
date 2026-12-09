@@ -25,6 +25,7 @@ CAPTCHA_PROBE_JS = """(() => {
     (field) => String(field.value || '').trim().length > 0
   ));
   const sitekey = (element) => element.getAttribute('data-sitekey') || element.getAttribute('data-site-key') || null;
+  const callbackName = (element) => element ? (element.getAttribute('data-callback') || null) : null;
   const frameSitekey = (selector) => {
     const frame = document.querySelector(selector);
     if (!frame) return null;
@@ -39,6 +40,7 @@ CAPTCHA_PROBE_JS = """(() => {
     for (const element of turnstileElements) {
       add('turnstile', element.getAttribute('data-size') === 'invisible' ? 'invisible' : 'managed', {
         sitekey: sitekey(element),
+        callback: callbackName(element),
         token_present: tokenFor(['cf-turnstile-response']),
       });
     }
@@ -57,6 +59,7 @@ CAPTCHA_PROBE_JS = """(() => {
     for (const element of recaptchaV2) {
       add('recaptcha', element.getAttribute('data-size') === 'invisible' ? 'v2_invisible' : 'v2_checkbox', {
         sitekey: sitekey(element),
+        callback: callbackName(element),
         token_present: tokenFor(['g-recaptcha-response']),
       });
     }
@@ -83,6 +86,7 @@ CAPTCHA_PROBE_JS = """(() => {
     for (const element of hcaptchaElements) {
       add('hcaptcha', element.getAttribute('data-size') === 'invisible' ? 'invisible' : 'checkbox', {
         sitekey: sitekey(element),
+        callback: callbackName(element),
         token_present: tokenFor(['h-captcha-response']),
       });
     }
@@ -124,6 +128,7 @@ CAPTCHA_PROBE_JS = """(() => {
       add('friendlycaptcha', friendlyWidgetKind, {
         sitekey: element.getAttribute('data-sitekey') || friendlyWidgetSitekey,
         solution_field: customField && customField !== '-' ? customField : null,
+        callback: callbackName(element),
         token_present: customToken || friendlyV2Token || friendlyV1Token,
       });
     }
@@ -327,6 +332,7 @@ CAPTCHA_PROBE_JS = """(() => {
     add('captchafox', 'widget', {
       sitekey: captchaFoxWidget ? captchaFoxWidget.getAttribute('data-sitekey') : null,
       solution_field: 'cf-captcha-response',
+      callback: callbackName(captchaFoxWidget),
       token_present: captchaFoxToken,
     });
   }
