@@ -94,12 +94,12 @@ class CodeExecutor:
             # contains an early ``return``.
             indented = '\n'.join(f'        {line}' for line in code.split('\n'))
             wrapped = (
-                'async def __ob_exec__(__ns__):\n'
+                'async def __ob_exec__(__ns__, __ob_stop_cls__, __ob_runtime_cls__):\n'
                 '    __ob_result__ = None\n'
                 '    try:\n'
                 f'{indented}\n'
-                '    except StopIteration as __ob_stop__:\n'
-                f'        raise RuntimeError({STOP_ITERATION_HINT!r}) from __ob_stop__\n'
+                '    except __ob_stop_cls__ as __ob_stop__:\n'
+                f'        raise __ob_runtime_cls__({STOP_ITERATION_HINT!r}) from __ob_stop__\n'
                 '    finally:\n'
                 '        __ns__.update({k: v for k, v in locals().items() if not k.startswith("__")})\n'
                 '    return __ob_result__\n'
@@ -112,7 +112,9 @@ class CodeExecutor:
                 exec(compiled, namespace)
 
                 with contextlib.redirect_stdout(stdout_capture):
-                    result = await namespace['__ob_exec__'](namespace)
+                    # Pass the builtins as arguments: user code runs in the
+                    # same globals and could otherwise shadow these names.
+                    result = await namespace['__ob_exec__'](namespace, StopIteration, RuntimeError)
 
                 output = stdout_capture.getvalue()
 
