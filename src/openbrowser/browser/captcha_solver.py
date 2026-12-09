@@ -50,12 +50,16 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("capsolver", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
+    ("capsolver", "mtcaptcha", "widget"): "MtCaptchaTaskProxyLess",
+    ("2captcha", "prosopo", "widget"): "ProsopoTaskProxyless",
 }
 
 _TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
     "turnstile": ("cf-turnstile-response", "g-recaptcha-response"),
     "recaptcha": ("g-recaptcha-response",),
     "friendlycaptcha": ("frc-captcha-solution", "frc-captcha-response"),
+    "mtcaptcha": ("mtcaptcha-verifiedtoken",),
+    "prosopo": ("procaptcha-response",),
 }
 
 _PROVIDER_ALIASES = {
@@ -70,6 +74,8 @@ SUPPORTED_CHALLENGES = (
     "Turnstile (managed or invisible)",
     "reCAPTCHA v2 (checkbox or invisible)",
     "Friendly Captcha (v1 or v2)",
+    "MTCaptcha (CapSolver)",
+    "Prosopo Procaptcha (2Captcha)",
 )
 
 

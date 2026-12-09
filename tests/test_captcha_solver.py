@@ -143,6 +143,27 @@ def test_build_task_recaptcha_and_friendly():
     }
 
 
+def test_build_task_mtcaptcha_and_prosopo():
+    assert solver.build_task(
+        "capsolver",
+        {"provider": "mtcaptcha", "kind": "widget", "sitekey": "MTKEY"},
+        page_url="https://example.test/",
+    ) == {
+        "type": "MtCaptchaTaskProxyLess",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "MTKEY",
+    }
+    assert solver.build_task(
+        "2captcha",
+        {"provider": "prosopo", "kind": "widget", "sitekey": "PSKEY"},
+        page_url="https://example.test/",
+    ) == {
+        "type": "ProsopoTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "PSKEY",
+    }
+
+
 def test_unsupported_challenge_sends_no_request(monkeypatch):
     post = FakePost([])
     result = run_solve(
