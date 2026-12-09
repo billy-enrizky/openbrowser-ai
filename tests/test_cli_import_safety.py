@@ -13,6 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from openbrowser.cli import CliMode, main, select_cli_mode
+from openbrowser.cli_modes import classify_warm_args
 
 ROOT = Path(__file__).parents[1]
 
@@ -58,6 +59,21 @@ def _run_python(source: str, *, timeout: int = 30) -> subprocess.CompletedProces
 )
 def test_select_cli_mode_is_explicit(args, expected):
     assert select_cli_mode(args) is expected
+
+
+@pytest.mark.parametrize(
+    ('args', 'expected'),
+    [
+        ([], 'run'),
+        (['--help'], 'help'),
+        (['-h'], 'help'),
+        (['--help', 'extra'], 'help'),
+        (['--headless'], 'error'),
+        (['extra'], 'error'),
+    ],
+)
+def test_classify_warm_args_is_explicit(args, expected):
+    assert classify_warm_args(args) == expected
 
 
 def test_import_with_mcp_argv_is_side_effect_free():

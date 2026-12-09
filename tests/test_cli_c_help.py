@@ -184,6 +184,34 @@ class TestCliCHelp:
 
 
 class TestCliWarm:
+    def test_warm_help_prints_usage_without_starting_a_daemon(self, tmp_path):
+        sock = tmp_path / 'd.sock'
+        result = subprocess.run(
+            [sys.executable, '-m', 'openbrowser.cli', 'warm', '--help'],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, 'OPENBROWSER_SOCKET': str(sock), 'OPENBROWSER_HEADLESS': 'true'},
+        )
+        assert result.returncode == 0, f'stderr: {result.stderr}'
+        assert 'Usage: openbrowser-ai warm' in result.stdout
+        assert 'Start the daemon and browser' in result.stdout
+        assert not sock.exists()
+
+    def test_warm_rejects_extra_arguments_without_starting_a_daemon(self, tmp_path):
+        sock = tmp_path / 'd.sock'
+        result = subprocess.run(
+            [sys.executable, '-m', 'openbrowser.cli', 'warm', '--headless'],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, 'OPENBROWSER_SOCKET': str(sock), 'OPENBROWSER_HEADLESS': 'true'},
+        )
+        assert result.returncode == 2
+        assert 'warm accepts no arguments' in result.stderr
+        assert 'Usage: openbrowser-ai warm' in result.stderr
+        assert not sock.exists()
+
     def test_warm_starts_the_browser_and_reports_the_url(self):
         from openbrowser.code_use.executor import CodeExecutor
         from openbrowser.daemon.server import DaemonServer
