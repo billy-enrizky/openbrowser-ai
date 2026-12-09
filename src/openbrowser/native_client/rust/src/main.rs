@@ -88,9 +88,24 @@ fn version_output(arguments: &[OsString], version: Option<&str>) -> Option<Strin
     version.filter(|value| !value.is_empty()).map(str::to_owned)
 }
 
+fn version_fast_path_output(
+    arguments: &[OsString],
+    version: Option<&str>,
+    pythonpath: Option<&OsStr>,
+) -> Option<String> {
+    if pythonpath.is_some() {
+        return None;
+    }
+    version_output(arguments, version)
+}
+
 fn main() {
     let arguments: Vec<OsString> = env::args_os().collect();
-    if let Some(version) = version_output(&arguments, option_env!("OPENBROWSER_BUILD_VERSION")) {
+    if let Some(version) = version_fast_path_output(
+        &arguments,
+        option_env!("OPENBROWSER_BUILD_VERSION"),
+        env::var_os("PYTHONPATH").as_deref(),
+    ) {
         println!("{version}");
         return;
     }
@@ -1705,6 +1720,19 @@ mod prewarm_tests {
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn version_fast_path_defers_when_pythonpath_is_set() {
+        let bare = args(&["openbrowser-ai", "--version"]);
+        assert_eq!(
+            version_fast_path_output(&bare, Some("1.2.3"), Some(OsStr::new("/tmp/other"))),
+            None
+        );
+        assert_eq!(
+            version_fast_path_output(&bare, Some("1.2.3"), None),
+            Some("1.2.3".to_string())
+        );
     }
 
     #[test]
