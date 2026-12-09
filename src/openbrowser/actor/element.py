@@ -743,7 +743,8 @@ class Element:
 
 		# Take screenshot
 		result = await self._client.send.Page.captureScreenshot(params, session_id=self._session_id)
-		write_screenshot_data(result['data'], path)
+		if path is not None:
+			await asyncio.to_thread(write_screenshot_data, result['data'], path)
 
 		return result['data']
 
