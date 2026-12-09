@@ -77,3 +77,37 @@ def test_subcommand_help_is_cached_separately(tmp_path):
     assert first.stdout == second.stdout
     cache_files = list((tmp_path / "openbrowser" / "help").glob("*.txt"))
     assert len(cache_files) == 1
+
+
+def test_execute_code_reference_is_never_cached(tmp_path, monkeypatch):
+    from openbrowser import cli_entry
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    assert cli_entry._help_cache_path(["openbrowser-ai", "-c", "--help"]) is None
+    assert cli_entry._help_cache_path(["openbrowser-ai", "-c", "-h"]) is None
+
+
+def test_cache_key_preserves_argument_boundaries(tmp_path, monkeypatch):
+    from openbrowser import cli_entry
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    split = cli_entry._help_cache_path(["openbrowser-ai", "web-search", "--help"])
+    joined = cli_entry._help_cache_path(["openbrowser-ai", "web-search --help", "--help"])
+    assert split is not None and joined is not None
+    assert split != joined
+
+
+def test_failed_help_is_not_cached(tmp_path):
+    env = {"XDG_CACHE_HOME": str(tmp_path)}
+    result = _run_cli("not-a-command", "--help", env=env)
+    assert result.returncode != 0
+    assert not (tmp_path / "openbrowser" / "help").exists()
+
+
+def test_successful_help_write_leaves_no_temporary_file(tmp_path):
+    env = {"XDG_CACHE_HOME": str(tmp_path)}
+    result = _run_cli("--help", env=env)
+    assert result.returncode == 0, result.stderr
+    help_dir = tmp_path / "openbrowser" / "help"
+    assert list(help_dir.glob("*.txt"))
+    assert not list(help_dir.glob("*.tmp"))
