@@ -222,6 +222,7 @@ Useful MCP environment variables:
 | `OPENBROWSER_HEADLESS` | Run without a visible window | `true` |
 | `OPENBROWSER_ALLOWED_DOMAINS` | Comma-separated domain whitelist | none |
 | `OPENBROWSER_BLOCK_PRIVATE_NETWORKS` | Block private, loopback, link-local, metadata, reserved, multicast, and unspecified navigation destinations before connection | `false` |
+| `OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS` | Intercept documents and subresources and block private network destinations before the network. Requires the navigation policy | `false` |
 | `OPENBROWSER_RENDER_MODE` | Asset policy for new contexts: `full`, `lightweight`, or `no-render` | `full` |
 | `OPENBROWSER_TEXT_ONLY` | Set to `1` to block external CSS, images, fonts, media, and text tracks while keeping scripts and screenshots | `false` |
 | `OPENBROWSER_BLOCK_RESOURCES` | Comma-separated groups to block: `css`, `images`, `fonts`, `media`, `scripts` | none |

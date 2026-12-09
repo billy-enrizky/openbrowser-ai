@@ -43,7 +43,8 @@
         "OPENBROWSER_MCP_PROFILE_PERSISTENCE": "${user_config.profile_persistence}",
         "OPENBROWSER_PROFILES_DIR": "${user_config.profiles_directory}",
         "OPENBROWSER_ALLOW_PRIVATE_SCRAPE": "${user_config.allow_private_scrape}",
-        "OPENBROWSER_BLOCK_PRIVATE_NETWORKS": "${user_config.block_private_networks}"
+        "OPENBROWSER_BLOCK_PRIVATE_NETWORKS": "${user_config.block_private_networks}",
+        "OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS": "${user_config.block_private_network_requests}"
       }
     }
   },
@@ -209,6 +210,14 @@
       "type": "boolean",
       "title": "Block Private Navigation Targets",
       "description": "Resolve navigation hostnames and block private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations before any browser connection. Rechecked on redirects and new tabs. Off by default for local automation.",
+      "default": false,
+      "required": false
+    }
+,
+    "block_private_network_requests": {
+      "type": "boolean",
+      "title": "Block Private Network Requests",
+      "description": "Intercept every document and subresource request and block private network destinations before the network. Requires block_private_networks=true. Measured at about 38 ms and 15.4 percent p50 on a 20-image synthetic page, so it is off by default.",
       "default": false,
       "required": false
     }

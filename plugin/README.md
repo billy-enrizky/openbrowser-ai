@@ -342,6 +342,7 @@ Optional environment variables:
 | `OPENBROWSER_ALLOWED_DOMAINS` | Comma-separated domain whitelist |
 | `OPENBROWSER_ALLOW_PRIVATE_SCRAPE` | Set to `true` to let `scrape_web` fetch loopback, private, link-local, multicast, or reserved addresses. Off by default |
 | `OPENBROWSER_BLOCK_PRIVATE_NETWORKS` | Set to `true` to resolve navigation hostnames and block private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations before any browser connection. Rechecked on redirects and new tabs. Off by default for local automation |
+| `OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS` | Set to `true` to intercept every document and subresource request and block private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations before the network. Requires `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true`. Measured at 38 ms and 15.4 percent p50 on a 20-image synthetic page, so it is off by default | `false` |
 | `OPENBROWSER_USER_DATA_DIR` | Optional explicit Chrome profile directory. Omit it for one managed profile per context. The lease rejects concurrent owners |
 | `OPENBROWSER_STORAGE_STATE` | Optional JSON file used as a one-time seed for cookies plus localStorage in managed MCP profiles |
 | `OPENBROWSER_COMPACT_DESCRIPTION` | Set to `0` to keep the full tool descriptions. Compact descriptions are the default |
