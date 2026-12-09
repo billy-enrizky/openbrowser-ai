@@ -161,6 +161,21 @@ def test_emit_native_spec_omits_stealth_when_disabled(tmp_path, monkeypatch):
     assert not any(argument.startswith("--user-agent=") for argument in emitted["spec"]["argv"])
 
 
+def test_emit_native_spec_carries_private_network_policy(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path, stealth=False)
+    profile.block_private_networks = True
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+
+    emitted = emit_native_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome"},
+        blank_page_policy="pristine",
+    )
+
+    assert emitted["spec"]["block_private_networks"] is True
+    assert verify_spec_file(emitted["path"])["verified"] is True
+
+
 def test_emit_mcp_spec_adds_stealth_block_and_managed_profile(tmp_path, monkeypatch):
     profile = _fake_profile(tmp_path)
     ua = (
