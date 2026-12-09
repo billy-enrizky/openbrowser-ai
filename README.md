@@ -933,6 +933,8 @@ The backend is a FastAPI application in `backend/` with a Dockerfile at `backend
 > automation and VNC when reachable. Keep every published port on
 > `127.0.0.1`. Do not deploy this snapshot on a reachable host. For a remote
 > deployment, use the production backend with Cognito auth enabled.
+>
+> See [SECURITY.md](SECURITY.md) for the reporting process, supported versions, and security defaults.
 
 ```bash
 # Build the backend image
