@@ -122,6 +122,7 @@ CAPTCHA_PROBE_JS = """(() => {
       friendlySolved = friendlySolved || customToken;
       add('friendlycaptcha', friendlyWidgetKind, {
         sitekey: element.getAttribute('data-sitekey') || friendlyWidgetSitekey,
+        solution_field: customField && customField !== '-' ? customField : null,
         token_present: customToken || friendlyV2Token || friendlyV1Token,
       });
     }
