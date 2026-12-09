@@ -1,6 +1,10 @@
 """Security watchdog for enforcing URL access policies."""
 
+import asyncio
+import ipaddress
+import socket
 from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import urlsplit
 
 from bubus import BaseEvent
 
@@ -19,6 +23,46 @@ if TYPE_CHECKING:
 # Track if we've shown the glob warning
 _GLOB_WARNING_SHOWN = False
 
+# Bound the DNS lookup so a slow resolver cannot stall navigation.
+_PRIVATE_NETWORK_LOOKUP_TIMEOUT_SECONDS = 3.0
+
+
+def _ip_is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+	"""Return True only for globally routable addresses."""
+	return ip.is_global and not ip.is_multicast
+
+
+async def _host_resolves_public(host: str) -> bool:
+	"""Return True when every resolved address for host is globally routable.
+
+	A hostname that resolves to any private, loopback, link-local, metadata,
+	reserved, multicast, or unspecified address is rejected. Resolution errors
+	are rejected as well, because the policy must fail closed.
+	"""
+	try:
+		literal = ipaddress.ip_address(host)
+	except ValueError:
+		literal = None
+	if literal is not None:
+		return _ip_is_public(literal)
+	try:
+		infos = await asyncio.wait_for(
+			asyncio.to_thread(socket.getaddrinfo, host, None, type=socket.SOCK_STREAM),
+			timeout=_PRIVATE_NETWORK_LOOKUP_TIMEOUT_SECONDS,
+		)
+	except (OSError, TimeoutError):
+		return False
+	addresses = {info[4][0] for info in infos if info[4]}
+	if not addresses:
+		return False
+	for address in addresses:
+		try:
+			if not _ip_is_public(ipaddress.ip_address(address)):
+				return False
+		except ValueError:
+			return False
+	return True
+
 
 class SecurityWatchdog(BaseWatchdog):
 	"""Monitors and enforces security policies for URL access."""
@@ -33,16 +77,28 @@ class SecurityWatchdog(BaseWatchdog):
 		BrowserErrorEvent,
 	]
 
+	async def _private_network_blocked(self, url: str) -> bool:
+		"""Return True when the URL resolves to a non-public destination."""
+		if getattr(self.browser_session.browser_profile, 'block_private_networks', False) is not True:
+			return False
+		host = urlsplit(url).hostname
+		if not host:
+			return False
+		return not await _host_resolves_public(host)
+
 	async def on_NavigateToUrlEvent(self, event: NavigateToUrlEvent) -> None:
 		"""Check if navigation URL is allowed before navigation starts."""
 		# Security check BEFORE navigation
-		if not self._is_url_allowed(event.url):
+		domain_allowed = self._is_url_allowed(event.url)
+		private_blocked = domain_allowed and await self._private_network_blocked(event.url)
+		if not domain_allowed or private_blocked:
+			reason = 'private_network' if private_blocked else 'not_in_allowed_domains'
 			self.logger.warning(f'⛔️ Blocking navigation to disallowed URL: {event.url}')
 			self.event_bus.dispatch(
 				BrowserErrorEvent(
 					error_type='NavigationBlocked',
 					message=f'Navigation blocked to disallowed URL: {event.url}',
-					details={'url': event.url, 'reason': 'not_in_allowed_domains'},
+					details={'url': event.url, 'reason': reason},
 				)
 			)
 			# Stop event propagation by raising exception
@@ -51,7 +107,10 @@ class SecurityWatchdog(BaseWatchdog):
 	async def on_NavigationCompleteEvent(self, event: NavigationCompleteEvent) -> None:
 		"""Check if navigated URL is allowed (catches redirects to blocked domains)."""
 		# Check if the navigated URL is allowed (in case of redirects)
-		if not self._is_url_allowed(event.url):
+		domain_allowed = self._is_url_allowed(event.url)
+		private_blocked = domain_allowed and await self._private_network_blocked(event.url)
+		if not domain_allowed or private_blocked:
+			reason = 'private_network' if private_blocked else 'not_in_allowed_domains'
 			self.logger.warning(f'⛔️ Navigation to non-allowed URL detected: {event.url}')
 
 			# Dispatch browser error
@@ -59,7 +118,7 @@ class SecurityWatchdog(BaseWatchdog):
 				BrowserErrorEvent(
 					error_type='NavigationBlocked',
 					message=f'Navigation blocked to non-allowed URL: {event.url} - redirecting to about:blank',
-					details={'url': event.url, 'target_id': event.target_id},
+					details={'url': event.url, 'target_id': event.target_id, 'reason': reason},
 				)
 			)
 			# Navigate to about:blank to keep session alive
@@ -76,7 +135,10 @@ class SecurityWatchdog(BaseWatchdog):
 
 	async def on_TabCreatedEvent(self, event: TabCreatedEvent) -> None:
 		"""Check if new tab URL is allowed."""
-		if not self._is_url_allowed(event.url):
+		domain_allowed = self._is_url_allowed(event.url)
+		private_blocked = domain_allowed and await self._private_network_blocked(event.url)
+		if not domain_allowed or private_blocked:
+			reason = 'private_network' if private_blocked else 'not_in_allowed_domains'
 			self.logger.warning(f'⛔️ New tab created with disallowed URL: {event.url}')
 
 			# Dispatch error and try to close the tab
@@ -84,7 +146,7 @@ class SecurityWatchdog(BaseWatchdog):
 				BrowserErrorEvent(
 					error_type='TabCreationBlocked',
 					message=f'Tab created with non-allowed URL: {event.url}',
-					details={'url': event.url, 'target_id': event.target_id},
+					details={'url': event.url, 'target_id': event.target_id, 'reason': reason},
 				)
 			)
 

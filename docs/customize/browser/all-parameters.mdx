@@ -94,6 +94,7 @@ If sent authority remains unconfirmed, the runtime stays failed and refuses repl
 
 - `headers`: Additional HTTP headers for connect requests (remote browsers only)
 - `block_ip_addresses` (default: `False`): Block navigation to URLs whose host is a literal IPv4 or IPv6 address. Hostnames such as `localhost` are not resolved, so this flag does not block them by itself.
+- `block_private_networks` (default: `False`): Resolve navigation hostnames and block private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations before any browser connection. Rechecked on redirects and new tabs. Set `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true` for multi-user or remote deployments. DNS that resolves to any non-public address is rejected; an egress firewall is still recommended against DNS rebinding and subresource requests.
 
 ## 7. Browser Launch
 
