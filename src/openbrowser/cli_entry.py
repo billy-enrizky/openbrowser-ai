@@ -183,8 +183,11 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
         code_index = argv.index("-c")
     except ValueError:
         return False
+    from openbrowser.cli_arguments import wants_execute_code_reference
+
     code = argv[code_index + 1] if code_index + 1 < len(argv) else None
-    if code is None:
+    if code is None or wants_execute_code_reference(code):
+        # No code, or a help flag asking for the execute-code reference.
         return False
     if "--reset-before" in argv[1:code_index]:
         sys.stderr.write("Error: --reset-before must follow -c CODE\n")
