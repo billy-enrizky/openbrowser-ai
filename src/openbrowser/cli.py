@@ -126,6 +126,11 @@ if _mode is CliMode.EXECUTE_CODE:
 
 	c_idx = sys.argv.index('-c')
 	code = sys.argv[c_idx + 1] if c_idx + 1 < len(sys.argv) else None
+	from openbrowser.cli_arguments import wants_execute_code_reference
+
+	if wants_execute_code_reference(code):
+		# `-c --help` asks for the execute-code reference, not a Python expression.
+		code = None
 	trailing = sys.argv[c_idx + 2 :]
 	if '--reset-before' in sys.argv[1:c_idx]:
 		sys.stderr.write('Error: --reset-before must follow -c CODE\n')
