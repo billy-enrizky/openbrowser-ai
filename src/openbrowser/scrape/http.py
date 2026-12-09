@@ -7,7 +7,6 @@ functions own their client and can run without importing the browser stack.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from http.cookiejar import CookieJar
@@ -504,24 +503,24 @@ def run_http_scrape_sync(
             )
         )
     # The stdlib sync fetch is the default for single explicit HTTP scrapes.
-    # OPENBROWSER_SYNC_HTTP_SCRAPE=0 keeps the httpx/asyncio path for one release.
-    if os.environ.get("OPENBROWSER_SYNC_HTTP_SCRAPE", "1") == "1":
-        sync_result = _sync_scrape_http(
-            url_list[0],
-            format=output_format,
-            selector=selector,
-            timeout_ms=timeout_ms,
-            engine=engine,
-            only_main_content=only_main_content,
-            include_tags=include_tags,
-            exclude_tags=exclude_tags,
-        )
-        if not isinstance(sync_result, _SyncFallback):
-            if sync_result is None:
-                if engine == "auto":
-                    return None
-                raise RuntimeError(f"HTTP scrape failed for {url_list[0]}")
-            return _truncate_scrape_result(sync_result, max_chars)
+    # A fetch feature the stdlib path does not support falls through to the
+    # async httpx path with the same result contract.
+    sync_result = _sync_scrape_http(
+        url_list[0],
+        format=output_format,
+        selector=selector,
+        timeout_ms=timeout_ms,
+        engine=engine,
+        only_main_content=only_main_content,
+        include_tags=include_tags,
+        exclude_tags=exclude_tags,
+    )
+    if not isinstance(sync_result, _SyncFallback):
+        if sync_result is None:
+            if engine == "auto":
+                return None
+            raise RuntimeError(f"HTTP scrape failed for {url_list[0]}")
+        return _truncate_scrape_result(sync_result, max_chars)
     import asyncio
 
     result = asyncio.run(
