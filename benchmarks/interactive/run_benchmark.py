@@ -342,6 +342,16 @@ def print_table(rows: list[dict]) -> None:
             print(f"    error: {error[:160]}")
 
 
+def warmup_warning(warmups: int) -> str | None:
+    """Explain why an unwarmed run overstates the first sample of each arm."""
+    if warmups >= 1:
+        return None
+    return (
+        "warning: --warmups 0 includes first-run cache effects for each arm; "
+        "use --warmups 1 or more when comparing tails"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -447,6 +457,9 @@ def main() -> int:
     parser.add_argument("--native-spec-sha256", help="Pin the launch spec hash for native rows")
     parser.add_argument("--native-binary-sha256", help="Pin the installed native entry hash for native rows")
     args = parser.parse_args()
+    warning = warmup_warning(args.warmups)
+    if warning:
+        print(warning, file=sys.stderr)
 
     from .resource_compare import (
         apply_native_gate,
