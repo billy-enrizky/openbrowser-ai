@@ -83,6 +83,7 @@ def crate(tmp_path):
     (rust / "src").mkdir(parents=True)
     (rust / "Cargo.toml").write_text('[package]\nname="openbrowser-ai"\nversion="0.1.0"\n')
     (rust / "Cargo.lock").write_text("version = 4\n")
+    (rust / "build.rs").write_text("fn main() {}\n")
     (rust / "src/main.rs").write_text("fn main() {}\n")
     return root, rust
 
@@ -159,11 +160,12 @@ def test_native_build_pins_artifacts_sources_and_platform(hooks, crate, monkeypa
     assert manifest["backend_name"] == "openbrowser-ai-py"
     assert manifest["package_version"] == "0.1.61"
     assert manifest["target"] == "aarch64-apple-darwin"
-    assert set(manifest["source_files"]) == {"Cargo.toml", "Cargo.lock", "src/main.rs"}
+    assert set(manifest["source_files"]) == {"Cargo.toml", "Cargo.lock", "build.rs", "src/main.rs"}
     assert len(manifest["entry_sha256"]) == 64
     assert str(root) not in json.dumps(manifest)
     cargo = next(kwargs for command, kwargs in calls if command[0] == "cargo")
     assert not Path(cargo["env"]["CARGO_TARGET_DIR"]).is_relative_to(root)
+    assert cargo["env"]["OPENBROWSER_BUILD_VERSION"] == "0.1.61"
     hook.finalize("standard", data, str(root / "fixture.whl"))
     assert all(not source.exists() for source in [*scripts.values(), *extra.values()])
 
