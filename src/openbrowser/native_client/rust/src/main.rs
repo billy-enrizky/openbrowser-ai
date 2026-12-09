@@ -656,7 +656,7 @@ fn try_native(code: &str, reset_before: bool) -> Dispatch {
                 "Run `openbrowser-ai daemon force-stop` and retry.",
             );
         }
-        if connect(&socket, 0.2).is_ok() {
+        if connect(&socket, connect_timeout_seconds()).is_ok() {
             // A Python daemon owns this session; keep the session Python.
             return Dispatch::NotAttempted;
         }
@@ -1558,6 +1558,13 @@ fn parse_timeout(name: &str, default: f64) -> TimeoutSpec {
         return TimeoutSpec::Value(MIN_TIMEOUT);
     }
     TimeoutSpec::Value(value)
+}
+
+fn connect_timeout_seconds() -> f64 {
+    match parse_timeout("OPENBROWSER_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT) {
+        TimeoutSpec::Delegate => DEFAULT_CONNECT_TIMEOUT,
+        TimeoutSpec::Value(value) => value,
+    }
 }
 
 fn socket_path() -> Result<PathBuf, ()> {

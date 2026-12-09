@@ -345,7 +345,7 @@ fn python_daemon_socket_keeps_the_session_python() {
         &spec,
         &service.socket,
         &download_program(),
-        &[],
+        &[("OPENBROWSER_CONNECT_TIMEOUT", "2.0")],
     );
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("completed"));
