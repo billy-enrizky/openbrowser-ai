@@ -71,7 +71,6 @@ struct FakeService {
     marker: PathBuf,
     count: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
-    ready: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -170,7 +169,6 @@ impl FakeService {
             marker,
             count,
             stop,
-            ready,
             handle: Some(handle),
         }
     }
