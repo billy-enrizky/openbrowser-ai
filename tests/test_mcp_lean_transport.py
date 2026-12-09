@@ -567,7 +567,38 @@ def _kill_remaining(pids: list[int]) -> None:
             process.kill()
 
 
+def _start_signal_page() -> tuple[ThreadingHTTPServer, threading.Thread, str]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):
+            body = b"<html><body><h1>signal test</h1></body></html>"
+            self.send_response(200)
+            self.send_header("content-type", "text/html")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread, f"http://127.0.0.1:{server.server_address[1]}/"
+
+
 async def _assert_signal_reaps_browser(tmp_path: Path, signame: str) -> None:
+    server, server_thread, url = _start_signal_page()
+    try:
+        await _run_signal_reap(tmp_path, signame, url)
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=5)
+
+
+async def _run_signal_reap(tmp_path: Path, signame: str, url: str) -> None:
     async with lean_wire(tmp_path, extra_env={"OPENBROWSER_HEADLESS": "true"}) as connection:
         await connection.request(
             1,
@@ -582,7 +613,10 @@ async def _assert_signal_reaps_browser(tmp_path: Path, signame: str) -> None:
         result = await connection.request(
             2,
             "tools/call",
-            {"name": "execute_code", "arguments": {"code": "await navigate('data:text/html,<h1>signal test</h1>')"}},
+            {
+                "name": "execute_code",
+                "arguments": {"code": f"await navigate({url!r})"},
+            },
             modern=False,
         )
         assert result["isError"] is False, result
