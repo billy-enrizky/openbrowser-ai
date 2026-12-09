@@ -39,6 +39,8 @@ def _run_python(source: str, *, timeout: int = 30) -> subprocess.CompletedProces
         (['daemon', 'status'], CliMode.DAEMON),
         (['daemon', 'warm'], CliMode.DAEMON),
         (['warm'], CliMode.WARM),
+        (['--proxy-url', 'http://127.0.0.1:9', 'warm'], None),
+        (['--headless', 'warm'], None),
         (['web-search', 'query'], CliMode.WEB_SEARCH),
         (['search', 'query'], CliMode.WEB_SEARCH),
         (['scrape', 'https://a.example', '--no-browser'], CliMode.SCRAPE),

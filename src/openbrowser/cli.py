@@ -61,6 +61,123 @@ INIT_TEMPLATES = {
 	},
 }
 
+_WARM_ENV_OPTIONS = {
+	'proxy_url': 'OPENBROWSER_PROXY_URL',
+	'no_proxy': 'OPENBROWSER_NO_PROXY',
+	'proxy_username': 'OPENBROWSER_PROXY_USERNAME',
+	'proxy_password': 'OPENBROWSER_PROXY_PASSWORD',
+	'user_data_dir': 'OPENBROWSER_USER_DATA_DIR',
+}
+_WARM_IGNORED_OPTIONS = {'template', 'output', 'force'}
+
+
+def _warm_env_overrides(params: dict[str, Any]) -> dict[str, str]:
+	overrides = {}
+	for key, env_name in _WARM_ENV_OPTIONS.items():
+		value = params.get(key)
+		if value:
+			overrides[env_name] = str(value)
+	if params.get('headless') is True:
+		overrides['OPENBROWSER_HEADLESS'] = 'true'
+	return overrides
+
+
+def _option_present(value: Any) -> bool:
+	return value is not None and value is not False and value != ''
+
+
+def _unsupported_warm_options(params: dict[str, Any]) -> list[str]:
+	supported = set(_WARM_ENV_OPTIONS) | {'headless', 'debug'} | _WARM_IGNORED_OPTIONS
+	return sorted(name for name, value in params.items() if _option_present(value) and name not in supported)
+
+
+def _print_daemon_error(resp) -> None:
+	print(resp.output or resp.error, file=sys.stderr)
+	if resp.error_code:
+		print(f'Error code: {resp.error_code}', file=sys.stderr)
+	if resp.hint:
+		print(f'Hint: {resp.hint}', file=sys.stderr)
+
+
+def _requested_headless() -> bool | None:
+	import os
+
+	raw = os.environ.get('OPENBROWSER_HEADLESS')
+	if raw is None:
+		return None
+	return raw.lower() not in ('false', '0', 'no')
+
+
+def _status_matches_request(resp) -> bool:
+	import hashlib
+	import json
+	import os
+	from pathlib import Path
+
+	from openbrowser.daemon import get_socket_path
+
+	if not resp.success:
+		return False
+	try:
+		payload = json.loads(resp.output)
+	except (TypeError, json.JSONDecodeError):
+		return True
+	if not isinstance(payload, dict):
+		return True
+	profile = payload.get('profile') or {}
+	requested_headless = _requested_headless()
+	if requested_headless is not None and profile.get('headless') != requested_headless:
+		return False
+	requested_profile = os.environ.get('OPENBROWSER_USER_DATA_DIR') or os.environ.get('OPENBROWSER_DAEMON_PROFILE_DIR')
+	if requested_profile:
+		current_profile = profile.get('user_data_dir')
+		if not current_profile:
+			return False
+		try:
+			if Path(current_profile).expanduser().resolve() != Path(requested_profile).expanduser().resolve():
+				return False
+		except OSError:
+			return False
+	custom_socket = os.environ.get('OPENBROWSER_SOCKET')
+	isolate = os.environ.get('OPENBROWSER_DAEMON_PROFILE_ISOLATION', '').lower() in ('true', '1', 'yes')
+	if not requested_profile and custom_socket and isolate:
+		current_profile = profile.get('user_data_dir')
+		if not current_profile:
+			return False
+		expected_name = f'daemon-{hashlib.sha256(str(get_socket_path()).encode("utf-8")).hexdigest()[:12]}'
+		if Path(current_profile).name != expected_name:
+			return False
+	return True
+
+
+async def _warm_daemon(*, force_restart: bool = False) -> None:
+	import json
+	import time
+
+	from openbrowser.daemon.client import DaemonClient, execute_code_via_daemon
+
+	client = DaemonClient()
+	status = await client.status()
+	if status.success and (force_restart or not _status_matches_request(status)):
+		stop = await client.force_stop()
+		if not stop.success:
+			_print_daemon_error(stop)
+			raise SystemExit(1)
+	started = time.monotonic()
+	resp = await execute_code_via_daemon(
+		'from openbrowser.browser.events import prebuild_warm_event_schemas; '
+		'prebuild_warm_event_schemas(); '
+		'summary = await browser.get_browser_state_summary(include_screenshot=False); print(summary.url)'
+	)
+	elapsed_ms = (time.monotonic() - started) * 1000.0
+	if not resp.success:
+		_print_daemon_error(resp)
+		raise SystemExit(1)
+	output = (resp.output or '').strip()
+	url = output.splitlines()[-1].strip() if output else ''
+	print(json.dumps({'ok': True, 'elapsed_ms': round(elapsed_ms, 1), 'url': url}, indent=2))
+
+
 _RUN_FAST_PATHS = __name__ in {'__main__', '__test__'}
 _mode = select_cli_mode(sys.argv[1:]) if _RUN_FAST_PATHS else None
 
@@ -256,56 +373,6 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 	sub = 'warm' if _mode is CliMode.WARM else (sys.argv[2] if len(sys.argv) > 2 else 'status')
 	client = DaemonClient()
 
-	def _print_daemon_error(resp) -> None:
-		print(resp.output or resp.error, file=sys.stderr)
-		if resp.error_code:
-			print(f'Error code: {resp.error_code}', file=sys.stderr)
-		if resp.hint:
-			print(f'Hint: {resp.hint}', file=sys.stderr)
-
-	def _requested_headless() -> bool | None:
-		raw = os.environ.get('OPENBROWSER_HEADLESS')
-		if raw is None:
-			return None
-		# Mirror the daemon: only explicit false values disable headless mode.
-		return raw.lower() not in ('false', '0', 'no')
-
-	def _status_matches_request(resp) -> bool:
-		if not resp.success:
-			return False
-		try:
-			payload = json.loads(resp.output)
-		except (TypeError, json.JSONDecodeError):
-			return True
-		if not isinstance(payload, dict):
-			return True
-		profile = payload.get('profile') or {}
-		requested_headless = _requested_headless()
-		if requested_headless is not None and profile.get('headless') != requested_headless:
-			return False
-		requested_profile = os.environ.get('OPENBROWSER_USER_DATA_DIR') or os.environ.get('OPENBROWSER_DAEMON_PROFILE_DIR')
-		if requested_profile:
-			current_profile = profile.get('user_data_dir')
-			if not current_profile:
-				return False
-			try:
-				if Path(current_profile).expanduser().resolve() != Path(requested_profile).expanduser().resolve():
-					return False
-			except OSError:
-				return False
-		custom_socket = os.environ.get('OPENBROWSER_SOCKET')
-		isolate = os.environ.get('OPENBROWSER_DAEMON_PROFILE_ISOLATION', '').lower() in ('true', '1', 'yes')
-		if not requested_profile and custom_socket and isolate:
-			current_profile = profile.get('user_data_dir')
-			if not current_profile:
-				return False
-			import hashlib
-
-			expected_name = f'daemon-{hashlib.sha256(str(get_socket_path()).encode("utf-8")).hexdigest()[:12]}'
-			if Path(current_profile).name != expected_name:
-				return False
-		return True
-
 	if sub == 'start':
 		async def _start():
 			status = await client.status()
@@ -345,27 +412,7 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 			print('Daemon started')
 		asyncio.run(_ensure())
 	elif sub == 'warm':
-		async def _warm():
-			status = await client.status()
-			if status.success and not _status_matches_request(status):
-				stop = await client.force_stop()
-				if not stop.success:
-					_print_daemon_error(stop)
-					sys.exit(1)
-			started = time.monotonic()
-			resp = await execute_code_via_daemon(
-				'from openbrowser.browser.events import prebuild_warm_event_schemas; '
-				'prebuild_warm_event_schemas(); '
-				'summary = await browser.get_browser_state_summary(include_screenshot=False); print(summary.url)'
-			)
-			elapsed_ms = (time.monotonic() - started) * 1000.0
-			if not resp.success:
-				_print_daemon_error(resp)
-				sys.exit(1)
-			output = (resp.output or '').strip()
-			url = output.splitlines()[-1].strip() if output else ''
-			print(json.dumps({'ok': True, 'elapsed_ms': round(elapsed_ms, 1), 'url': url}, indent=2))
-		asyncio.run(_warm())
+		asyncio.run(_warm_daemon())
 	elif sub == 'stop':
 		resp = asyncio.run(client.stop())
 		if not resp.success:
@@ -1165,6 +1212,26 @@ def run_main_interface(ctx: click.Context, debug: bool = False, **kwargs):
 
 	# No specific mode requested -- show help
 	click.echo(ctx.get_help())
+
+
+@main.command('warm')
+@click.pass_context
+def warm_command(ctx: click.Context) -> None:
+	"""Start the daemon and browser, then print the current URL as JSON."""
+	import asyncio
+	import os
+
+	params = ctx.parent.params if ctx.parent is not None else {}
+	unsupported = _unsupported_warm_options(params)
+	if unsupported:
+		raise click.UsageError(
+			'warm does not support these global options: '
+			+ ', '.join(unsupported)
+			+ '. Set the matching OPENBROWSER_* environment variable or use the Python API.'
+		)
+	overrides = _warm_env_overrides(params)
+	os.environ.update(overrides)
+	asyncio.run(_warm_daemon(force_restart=bool(overrides)))
 
 
 @main.command()
