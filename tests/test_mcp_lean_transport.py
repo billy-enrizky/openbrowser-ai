@@ -582,7 +582,7 @@ async def _assert_signal_reaps_browser(tmp_path: Path, signame: str) -> None:
         result = await connection.request(
             2,
             "tools/call",
-            {"name": "execute_code", "arguments": {"code": "await navigate('https://iana.org')"}},
+            {"name": "execute_code", "arguments": {"code": "await navigate('data:text/html,<h1>signal test</h1>')"}},
             modern=False,
         )
         assert result["isError"] is False, result
