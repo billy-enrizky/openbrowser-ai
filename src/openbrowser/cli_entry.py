@@ -6,10 +6,15 @@ scrapes, and daemon commands do not load the agent stack. This wrapper executes
 normal library import of `openbrowser.cli` execute a command.
 """
 
+from __future__ import annotations
+
 import sys
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
 
 from openbrowser.cli_modes import CliMode, select_cli_mode
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class _LazyRunpy:
@@ -581,6 +586,49 @@ def _execute_web_search_fast_path(argv: list[str]) -> bool:
     return True
 
 
+def _help_cache_path(argv: list[str]) -> Path | None:
+    """Cache path for a help invocation, keyed by argv, width, and cli.py bytes."""
+    if not any(arg in ("--help", "-h") for arg in argv[1:]):
+        return None
+    try:
+        import hashlib
+        import os
+        import shutil
+        from pathlib import Path
+
+        cli_file = Path(__file__).with_name("cli.py")
+        digest = hashlib.sha256(cli_file.read_bytes()).hexdigest()[:16]
+        width = shutil.get_terminal_size(fallback=(80, 24)).columns
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        material = "|".join(
+            [
+                argv[0],
+                " ".join(argv[1:]),
+                str(width),
+                digest,
+                os.environ.get("FORCE_COLOR", ""),
+                os.environ.get("NO_COLOR", ""),
+            ]
+        )
+        key = hashlib.sha256(material.encode()).hexdigest()[:24]
+        return cache_root / "openbrowser" / "help" / f"{key}.txt"
+    except OSError:
+        return None
+
+
+def _help_cache_fast_path(argv: list[str]) -> bool:
+    """Print cached Click help without importing the Click tree."""
+    path = _help_cache_path(argv)
+    if path is None or not path.is_file():
+        return False
+    try:
+        sys.stdout.write(path.read_text(encoding="utf-8"))
+        sys.stdout.flush()
+    except OSError:
+        return False
+    return True
+
+
 def cli() -> None:
     if sys.argv:
         program = sys.argv[0]
@@ -599,6 +647,34 @@ def cli() -> None:
     if _execute_code_fast_path(sys.argv):
         return
     if _execute_scrape_fast_path(sys.argv[1:]):
+        return
+    if _help_cache_fast_path(sys.argv):
+        return
+    help_path = _help_cache_path(sys.argv)
+    if help_path is not None:
+        import contextlib
+        import io
+
+        buffer = io.StringIO()
+        exit_code = 0
+        try:
+            with contextlib.redirect_stdout(buffer):
+                runpy.run_module("openbrowser.cli", run_name="__main__", alter_sys=False)
+        except SystemExit as error:
+            exit_code = int(error.code or 0)
+            raise
+        finally:
+            output = buffer.getvalue()
+            if output:
+                try:
+                    help_path.parent.mkdir(parents=True, exist_ok=True)
+                    help_path.write_text(output, encoding="utf-8")
+                except OSError:
+                    pass
+                sys.stdout.write(output)
+                sys.stdout.flush()
+        if exit_code:
+            raise SystemExit(exit_code)
         return
     runpy.run_module("openbrowser.cli", run_name="__main__", alter_sys=False)
 
