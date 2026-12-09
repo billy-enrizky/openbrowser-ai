@@ -13,6 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from openbrowser.cli import main
+from openbrowser.scrape.http import _SYNC_FALLBACK
 
 
 def _invoke(
@@ -56,6 +57,7 @@ def _invoke(
             new_callable=AsyncMock,
             return_value=http_result,
         ),
+        patch("openbrowser.scrape.http._sync_scrape_http", return_value=_SYNC_FALLBACK),
         patch(
             "openbrowser.scrape.http.scrape_http",
             new_callable=AsyncMock,
@@ -70,7 +72,6 @@ def _invoke(
         outcome = CliRunner().invoke(
             main,
             ["scrape", *args],
-            env={"OPENBROWSER_SYNC_HTTP_SCRAPE": "0"},
         )
     return outcome, session, profile_cls, namespace
 
@@ -164,8 +165,6 @@ def test_scrape_http_path_skips_browser():
 
 def test_http_only_cli_does_not_import_the_browser_stack():
     source = """
-import os
-os.environ['OPENBROWSER_SYNC_HTTP_SCRAPE'] = '0'
 import sys, types
 fake = types.ModuleType('openbrowser.browser')
 class Boom:
@@ -176,6 +175,7 @@ fake.BrowserProfile = Boom
 sys.modules['openbrowser.browser'] = fake
 
 import openbrowser.scrape.http as http
+http._sync_scrape_http = lambda *args, **kwargs: http._SYNC_FALLBACK
 async def fake_scrape_http(*args, **kwargs):
     return {
         'url': 'https://example.com',
