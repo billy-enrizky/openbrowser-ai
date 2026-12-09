@@ -43,6 +43,20 @@ async def test_sdk_main_routes_sigterm_into_shutdown(monkeypatch):
     assert task.cancelled() is False
 
 
+def _status_or_gone(pid: int) -> str:
+    """Return the process status, treating an exited process as gone without a race."""
+    try:
+        return psutil.Process(pid).status()
+    except psutil.NoSuchProcess:
+        return "gone"
+
+
+def test_status_or_gone_reports_an_exited_process():
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait(timeout=10)
+    assert _status_or_gone(process.pid) == "gone"
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="PR_SET_PDEATHSIG is Linux-only")
 def test_parent_death_preexec_kills_child_when_parent_dies(tmp_path):
     script = """
@@ -72,12 +86,11 @@ time.sleep(60)
         parent.kill()
         parent.wait(timeout=10)
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and psutil.pid_exists(child_pid):
-            status = psutil.Process(child_pid).status() if psutil.pid_exists(child_pid) else "gone"
-            if status == psutil.STATUS_ZOMBIE:
+        while time.monotonic() < deadline and _status_or_gone(child_pid) != "gone":
+            if _status_or_gone(child_pid) == psutil.STATUS_ZOMBIE:
                 break
             time.sleep(0.1)
-        assert not psutil.pid_exists(child_pid) or psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
+        assert _status_or_gone(child_pid) in ("gone", psutil.STATUS_ZOMBIE)
     finally:
         if parent.poll() is None:
             parent.kill()
