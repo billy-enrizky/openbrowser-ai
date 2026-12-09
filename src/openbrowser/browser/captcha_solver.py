@@ -1,0 +1,519 @@
+"""Authorized CAPTCHA solving through a configured provider.
+
+Detection stays local in ``openbrowser.browser.captcha``. This module sends a
+provider task only when the caller explicitly invokes ``solve_captcha`` and
+configures a provider key. It creates at most one task per call, never retries a
+failed create, never logs the key or token, and injects the returned token into
+the page response field.
+
+Supported provider task types are pinned from the published docs:
+
+- 2Captcha: ``TurnstileTaskProxyless``, ``RecaptchaV2TaskProxyless``,
+  ``FriendlyCaptchaTaskProxyless``.
+- CapSolver: ``AntiTurnstileTaskProxyLess``, ``ReCaptchaV2TaskProxyLess``,
+  ``FriendlyCaptchaTaskProxyless``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+LOGGER = logging.getLogger(__name__)
+
+CAPTCHA_SOLVE_PROVIDERS = ("2captcha", "capsolver")
+
+DEFAULT_API_BASES = {
+    "2captcha": "https://api.2captcha.com",
+    "capsolver": "https://api.capsolver.com",
+}
+
+_TASK_TYPES: dict[tuple[str, str, str], str] = {
+    ("2captcha", "turnstile", "managed"): "TurnstileTaskProxyless",
+    ("2captcha", "turnstile", "invisible"): "TurnstileTaskProxyless",
+    ("2captcha", "recaptcha", "v2_checkbox"): "RecaptchaV2TaskProxyless",
+    ("2captcha", "recaptcha", "v2_invisible"): "RecaptchaV2TaskProxyless",
+    ("2captcha", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
+    ("2captcha", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
+    ("2captcha", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
+    ("capsolver", "turnstile", "managed"): "AntiTurnstileTaskProxyLess",
+    ("capsolver", "turnstile", "invisible"): "AntiTurnstileTaskProxyLess",
+    ("capsolver", "recaptcha", "v2_checkbox"): "ReCaptchaV2TaskProxyLess",
+    ("capsolver", "recaptcha", "v2_invisible"): "ReCaptchaV2TaskProxyLess",
+    ("capsolver", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
+    ("capsolver", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
+    ("capsolver", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
+}
+
+_TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
+    "turnstile": ("cf-turnstile-response", "g-recaptcha-response"),
+    "recaptcha": ("g-recaptcha-response",),
+    "friendlycaptcha": ("frc-captcha-solution", "frc-captcha-response"),
+}
+
+_PROVIDER_ALIASES = {
+    "2captcha": "2captcha",
+    "twocaptcha": "2captcha",
+    "two-captcha": "2captcha",
+    "capsolver": "capsolver",
+    "cap-solver": "capsolver",
+}
+
+SUPPORTED_CHALLENGES = (
+    "Turnstile (managed or invisible)",
+    "reCAPTCHA v2 (checkbox or invisible)",
+    "Friendly Captcha (v1 or v2)",
+)
+
+
+class CaptchaProviderError(Exception):
+    """A typed provider failure that is safe to return to the caller."""
+
+    def __init__(self, code: str, message: str, *, provider_code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.provider_code = provider_code
+
+
+def resolve_provider(provider: str | None = None) -> str | None:
+    """Return the configured provider name, or None when unset or unknown."""
+    raw = provider if provider is not None else os.environ.get("OPENBROWSER_CAPTCHA_PROVIDER", "")
+    name = str(raw).strip().lower()
+    return _PROVIDER_ALIASES.get(name)
+
+
+def resolve_api_key() -> str | None:
+    """Return the configured provider key without logging it."""
+    key = os.environ.get("OPENBROWSER_CAPTCHA_API_KEY", "").strip()
+    return key or None
+
+
+def resolve_api_base(provider: str) -> str:
+    """Return the provider API base, allowing a local test base override."""
+    override = os.environ.get("OPENBROWSER_CAPTCHA_API_BASE", "").strip()
+    return (override or DEFAULT_API_BASES[provider]).rstrip("/")
+
+
+def redact(value: str, secret: str | None) -> str:
+    """Remove a configured secret from a message before returning or logging it."""
+    if secret and secret in value:
+        return value.replace(secret, "[redacted]")
+    return value
+
+
+def build_task(
+    provider: str,
+    detail: dict[str, Any],
+    *,
+    page_url: str,
+    action: str | None = None,
+) -> dict[str, Any] | None:
+    """Build one provider task from a detected widget detail.
+
+    Returns None when the widget kind is not supported for this provider.
+    """
+    widget = str(detail.get("provider") or "")
+    kind = str(detail.get("kind") or "")
+    sitekey = detail.get("sitekey")
+    task_type = _TASK_TYPES.get((provider, widget, kind))
+    if task_type is None or not isinstance(sitekey, str) or not sitekey.strip():
+        return None
+    task: dict[str, Any] = {
+        "type": task_type,
+        "websiteURL": page_url,
+        "websiteKey": sitekey.strip(),
+    }
+    if widget == "turnstile" and action:
+        if provider == "capsolver":
+            task["metadata"] = {"action": action}
+        else:
+            task["action"] = action
+    elif widget == "recaptcha" and kind == "v2_invisible" and provider == "2captcha":
+        task["isInvisible"] = True
+    elif widget == "friendlycaptcha":
+        version = kind if kind in ("v1", "v2") else None
+        if version:
+            task["version"] = version
+    return task
+
+
+def token_fields(detail: dict[str, Any]) -> tuple[str, ...]:
+    """Return the page response fields for a detected widget."""
+    widget = str(detail.get("provider") or "")
+    fields = list(_TOKEN_FIELDS.get(widget, ()))
+    solution_field = detail.get("solution_field")
+    if isinstance(solution_field, str) and solution_field and solution_field not in fields:
+        fields.insert(0, solution_field)
+    return tuple(fields)
+
+
+def extract_token(solution: Any) -> str | None:
+    """Return the first provider token-like value in a solution object."""
+    if not isinstance(solution, dict):
+        return None
+    for name in (
+        "token",
+        "gRecaptchaResponse",
+        "frc-captcha-solution",
+        "frc-captcha-response",
+        "respKey",
+        "value",
+    ):
+        value = solution.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _post_json(url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """POST one JSON document with stdlib urllib and return the JSON response."""
+    body = json.dumps(payload).encode("utf-8")
+    request = Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "openbrowser-captcha-solver/1",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+    except HTTPError as error:
+        raw = error.read().decode("utf-8", errors="replace")
+        parsed = _parse_json(raw)
+        if parsed is None:
+            raise CaptchaProviderError(
+                "captcha_provider_error",
+                f"provider HTTP {error.code}",
+                provider_code=str(error.code),
+            ) from None
+        return parsed
+    except (URLError, TimeoutError, OSError) as error:
+        raise CaptchaProviderError(
+            "captcha_provider_unreachable",
+            f"provider request failed: {type(error).__name__}",
+        ) from None
+    parsed = _parse_json(raw)
+    if parsed is None:
+        raise CaptchaProviderError(
+            "captcha_provider_invalid_response",
+            "provider returned a non-JSON response",
+        )
+    return parsed
+
+
+def _parse_json(raw: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _check_error(response: dict[str, Any], api_key: str | None) -> None:
+    """Raise a typed provider error when the response reports one."""
+    try:
+        error_id = int(response.get("errorId", 0))
+    except (TypeError, ValueError):
+        error_id = 0
+    if not error_id:
+        return
+    provider_code = str(response.get("errorCode") or error_id)
+    description = str(response.get("errorDescription") or "provider rejected the task")
+    raise CaptchaProviderError(
+        "captcha_provider_error",
+        redact(description, api_key),
+        provider_code=provider_code,
+    )
+
+
+def create_task(
+    provider: str,
+    api_base: str,
+    api_key: str,
+    task: dict[str, Any],
+    *,
+    timeout: float = 20.0,
+    post_json: Callable[[str, dict[str, Any], float], dict[str, Any]] = _post_json,
+) -> str:
+    """Create exactly one provider task and return its id."""
+    response = post_json(
+        f"{api_base}/createTask",
+        {"clientKey": api_key, "task": task},
+        timeout,
+    )
+    _check_error(response, api_key)
+    task_id = response.get("taskId")
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise CaptchaProviderError(
+            "captcha_provider_invalid_response",
+            "provider response did not include a taskId",
+        )
+    return task_id.strip()
+
+
+def get_task_result(
+    provider: str,
+    api_base: str,
+    api_key: str,
+    task_id: str,
+    *,
+    timeout: float = 20.0,
+    post_json: Callable[[str, dict[str, Any], float], dict[str, Any]] = _post_json,
+) -> dict[str, Any]:
+    """Poll one provider task exactly once."""
+    response = post_json(
+        f"{api_base}/getTaskResult",
+        {"clientKey": api_key, "taskId": task_id},
+        timeout,
+    )
+    _check_error(response, api_key)
+    return response
+
+
+async def _wait_for_solution(
+    provider: str,
+    api_base: str,
+    api_key: str,
+    task_id: str,
+    *,
+    timeout: float,  # noqa: ASYNC109 - bounded polling owns the deadline
+    poll: float,
+    post_json: Callable[[str, dict[str, Any], float], dict[str, Any]],
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Poll until ready or the deadline, then return the last response."""
+    deadline = clock() + timeout
+    response = await asyncio.to_thread(
+        get_task_result,
+        provider,
+        api_base,
+        api_key,
+        task_id,
+        timeout=min(20.0, max(1.0, timeout)),
+        post_json=post_json,
+    )
+    while True:
+        status = str(response.get("status") or "").lower()
+        if status == "ready":
+            return response
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise CaptchaProviderError(
+                "captcha_provider_timeout",
+                f"provider did not finish within {timeout:g} seconds",
+            )
+        await sleep(min(poll, remaining))
+        response = await asyncio.to_thread(
+            get_task_result,
+            provider,
+            api_base,
+            api_key,
+            task_id,
+            timeout=min(20.0, max(1.0, remaining)),
+            post_json=post_json,
+        )
+
+
+def _error_result(
+    detected: dict[str, Any],
+    code: str,
+    message: str,
+    *,
+    provider: str | None = None,
+    provider_code: str | None = None,
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    result = dict(detected)
+    error: dict[str, Any] = {"code": code, "message": message}
+    if provider_code is not None:
+        error["provider_code"] = provider_code
+    result["error"] = error
+    result["provider"] = provider
+    if task_id is not None:
+        result["task_id"] = task_id
+    return result
+
+
+async def solve_captcha_state(
+    detect: Callable[[], Awaitable[dict[str, Any]]],
+    inject: Callable[[str, tuple[str, ...]], Awaitable[list[str]]],
+    *,
+    page_url: str,
+    provider: str | None = None,
+    timeout: float = 120.0,  # noqa: ASYNC109 - bounded polling owns the deadline
+    poll: float = 2.0,
+    action: str | None = None,
+    return_token: bool = False,
+    post_json: Callable[[str, dict[str, Any], float], dict[str, Any]] = _post_json,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Detect, solve through one authorized provider task, and inject the token.
+
+    The function is a no-op with a typed error when no provider or key is
+    configured. It creates at most one provider task per call.
+    """
+    started = time.perf_counter()
+    detected = await detect()
+    if detected.get("state") != "needs_human":
+        return detected
+
+    raw_details = detected.get("details")
+    details: list[Any] = raw_details if isinstance(raw_details, list) else []
+    selected: dict[str, Any] | None = None
+    selected_task: dict[str, Any] | None = None
+    provider_name = resolve_provider(provider)
+    if provider_name is not None:
+        for detail in details:
+            if not isinstance(detail, dict):
+                continue
+            task = build_task(provider_name, detail, page_url=page_url, action=action)
+            if task is not None:
+                selected = detail
+                selected_task = task
+                break
+
+    if provider_name is None:
+        return _error_result(
+            detected,
+            "captcha_solver_not_configured",
+            "set OPENBROWSER_CAPTCHA_PROVIDER to 2captcha or capsolver and "
+            "OPENBROWSER_CAPTCHA_API_KEY to an authorized key",
+        )
+    if selected_task is None or selected is None:
+        found = (
+            ", ".join(
+                f"{detail.get('provider')}/{detail.get('kind')}" for detail in details if isinstance(detail, dict)
+            )
+            or "no widget detail"
+        )
+        return _error_result(
+            detected,
+            "captcha_challenge_unsupported",
+            f"{provider_name} adapter supports {', '.join(SUPPORTED_CHALLENGES)}; detected {found}",
+            provider=provider_name,
+        )
+
+    api_key = resolve_api_key()
+    if api_key is None:
+        return _error_result(
+            detected,
+            "captcha_solver_not_configured",
+            "set OPENBROWSER_CAPTCHA_API_KEY to an authorized provider key",
+            provider=provider_name,
+        )
+    api_base = resolve_api_base(provider_name)
+    task_id: str | None = None
+
+    try:
+        task_id = await asyncio.to_thread(
+            create_task,
+            provider_name,
+            api_base,
+            api_key,
+            selected_task,
+            timeout=min(20.0, max(1.0, timeout)),
+            post_json=post_json,
+        )
+        response = await _wait_for_solution(
+            provider_name,
+            api_base,
+            api_key,
+            task_id,
+            timeout=timeout,
+            poll=poll,
+            post_json=post_json,
+            sleep=sleep,
+            clock=clock,
+        )
+        token = extract_token(response.get("solution"))
+        if token is None:
+            raise CaptchaProviderError(
+                "captcha_token_missing",
+                "provider returned ready without a token",
+            )
+    except CaptchaProviderError as error:
+        LOGGER.info(
+            "captcha solve failed provider=%s widget=%s kind=%s code=%s",
+            provider_name,
+            selected.get("provider"),
+            selected.get("kind"),
+            error.code,
+        )
+        return _error_result(
+            detected,
+            error.code,
+            redact(error.message, api_key),
+            provider=provider_name,
+            provider_code=error.provider_code,
+            task_id=task_id,
+        )
+
+    fields = token_fields(selected)
+    injected = await inject(token, fields)
+    solved = await detect()
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+    LOGGER.info(
+        "captcha solved provider=%s widget=%s kind=%s fields=%s elapsed_ms=%s",
+        provider_name,
+        selected.get("provider"),
+        selected.get("kind"),
+        len(injected),
+        elapsed_ms,
+    )
+    result = dict(solved)
+    result.update(
+        {
+            "provider": provider_name,
+            "widget": selected.get("provider"),
+            "kind": selected.get("kind"),
+            "task_id": task_id,
+            "solve_ms": elapsed_ms,
+            "injected_fields": injected,
+        }
+    )
+    cost = response.get("cost")
+    if cost is not None:
+        result["cost"] = str(cost)
+    if return_token:
+        result["token"] = token
+    else:
+        result["token_present"] = True
+    return result
+
+
+def inject_token_script(token: str, fields: tuple[str, ...]) -> str:
+    """Return one IIFE that sets every matching response field and fires events."""
+    params = json.dumps({"token": token, "fields": list(fields)})
+    return f"""(function() {{
+  const params = {params};
+  const injected = [];
+  for (const name of params.fields) {{
+    const nodes = document.getElementsByName(name);
+    for (const element of nodes) {{
+      const proto = element instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(element, params.token);
+      else element.value = params.token;
+      element.dispatchEvent(new Event('input', {{bubbles: true}}));
+      element.dispatchEvent(new Event('change', {{bubbles: true}}));
+      injected.push(name);
+    }}
+  }}
+  return {{injected: Array.from(new Set(injected))}};
+}})()"""

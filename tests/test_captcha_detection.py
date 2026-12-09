@@ -54,6 +54,7 @@ from openbrowser.code_use.namespace import create_namespace
 
 namespace = create_namespace(MagicMock())
 assert callable(namespace["detect_captcha"])
+assert callable(namespace["solve_captcha"])
 """
     result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, env=env)
     assert result.returncode == 0, result.stderr
@@ -147,3 +148,23 @@ def test_wait_for_present_times_out_absent():
     assert result["state"] == "absent"
     assert calls["n"] >= 2
     assert 0.25 <= time.monotonic() - started < 1.5
+
+
+def test_normalize_preserves_friendly_solution_field():
+    result = normalize_captcha_result(
+        {
+            "present": True,
+            "solved": False,
+            "providers": ["friendlycaptcha"],
+            "details": [
+                {
+                    "provider": "friendlycaptcha",
+                    "kind": "v2",
+                    "sitekey": "FC123",
+                    "solution_field": "my-field",
+                    "token_present": False,
+                }
+            ],
+        }
+    )
+    assert result["details"][0]["solution_field"] == "my-field"

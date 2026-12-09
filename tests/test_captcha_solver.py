@@ -1,0 +1,361 @@
+"""Exact-oracle tests for the authorized CAPTCHA solver adapter."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from openbrowser.browser import captcha_solver as solver
+
+
+def detection(provider: str = "turnstile", kind: str = "managed", sitekey: str = "site-key") -> dict:
+    return {
+        "state": "needs_human",
+        "present": True,
+        "solved": False,
+        "providers": [provider],
+        "details": [{"provider": provider, "kind": kind, "sitekey": sitekey}],
+    }
+
+
+def solved_detection(provider: str = "turnstile", kind: str = "managed", sitekey: str = "site-key") -> dict:
+    return {
+        "state": "solved",
+        "present": True,
+        "solved": True,
+        "providers": [provider],
+        "details": [{"provider": provider, "kind": kind, "sitekey": sitekey, "token_present": True}],
+    }
+
+
+class FakePost:
+    def __init__(self, responses: list[dict]) -> None:
+        self.responses = list(responses)
+        self.calls: list[tuple[str, dict, float]] = []
+
+    def __call__(self, url: str, payload: dict, timeout: float) -> dict:
+        self.calls.append((url, payload, timeout))
+        if not self.responses:
+            raise AssertionError("unexpected extra provider call")
+        return self.responses.pop(0)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def run_solve(
+    *,
+    detected: dict,
+    post: FakePost,
+    inject_calls: list[tuple[str, tuple[str, ...]]] | None = None,
+    monkeypatch,
+    provider: str | None = "2captcha",
+    timeout: float = 30.0,
+    poll: float = 1.0,
+    return_token: bool = False,
+    clock: FakeClock | None = None,
+    after_inject: dict | None = None,
+):
+    state = {"solved": False}
+
+    async def detect():
+        current = dict(after_inject) if state["solved"] and after_inject else dict(detected)
+        current["solved"] = state["solved"]
+        current["state"] = "solved" if state["solved"] else current["state"]
+        return current
+
+    async def inject(token: str, fields: tuple[str, ...]) -> list[str]:
+        if inject_calls is not None:
+            inject_calls.append((token, fields))
+        state["solved"] = True
+        return ["cf-turnstile-response"]
+
+    clock = clock or FakeClock()
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "test-key")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
+    if provider is None:
+        monkeypatch.delenv("OPENBROWSER_CAPTCHA_PROVIDER", raising=False)
+    else:
+        monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", provider)
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_API_BASE", raising=False)
+    return asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://example.test/login",
+            provider=provider,
+            timeout=timeout,
+            poll=poll,
+            return_token=return_token,
+            post_json=post,
+            sleep=sleep,
+            clock=clock,
+        )
+    )
+
+
+def test_build_task_turnstile_for_both_providers():
+    detail = {"provider": "turnstile", "kind": "managed", "sitekey": "turn-key"}
+    assert solver.build_task("2captcha", detail, page_url="https://example.test/") == {
+        "type": "TurnstileTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "turn-key",
+    }
+    assert solver.build_task("capsolver", detail, page_url="https://example.test/", action="login") == {
+        "type": "AntiTurnstileTaskProxyLess",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "turn-key",
+        "metadata": {"action": "login"},
+    }
+
+
+def test_build_task_recaptcha_and_friendly():
+    assert solver.build_task(
+        "2captcha",
+        {"provider": "recaptcha", "kind": "v2_invisible", "sitekey": "rc-key"},
+        page_url="https://example.test/",
+    ) == {
+        "type": "RecaptchaV2TaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "rc-key",
+        "isInvisible": True,
+    }
+    assert solver.build_task(
+        "capsolver",
+        {"provider": "friendlycaptcha", "kind": "v2", "sitekey": "fc-key"},
+        page_url="https://example.test/",
+    ) == {
+        "type": "FriendlyCaptchaTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "fc-key",
+        "version": "v2",
+    }
+
+
+def test_unsupported_challenge_sends_no_request(monkeypatch):
+    post = FakePost([])
+    result = run_solve(
+        detected=detection("recaptcha", "v3_score"),
+        post=post,
+        monkeypatch=monkeypatch,
+        provider="capsolver",
+    )
+    assert result["state"] == "needs_human"
+    assert result["error"]["code"] == "captcha_challenge_unsupported"
+    assert "reCAPTCHA v2" in result["error"]["message"]
+    assert post.calls == []
+
+
+def test_missing_key_sends_no_request(monkeypatch):
+    post = FakePost([])
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_API_KEY", raising=False)
+
+    async def detect():
+        return detection()
+
+    async def inject(token: str, fields: tuple[str, ...]) -> list[str]:
+        raise AssertionError("must not inject")
+
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://example.test/",
+            provider="2captcha",
+            post_json=post,
+        )
+    )
+    assert result["error"]["code"] == "captcha_solver_not_configured"
+    assert post.calls == []
+
+
+def test_success_flow_creates_one_task_and_injects(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "task-1"},
+            {"errorId": 0, "status": "processing"},
+            {"errorId": 0, "status": "ready", "solution": {"token": "solved-token"}, "cost": "0.00145"},
+        ]
+    )
+    inject_calls: list[tuple[str, tuple[str, ...]]] = []
+    result = run_solve(
+        detected=detection(),
+        post=post,
+        inject_calls=inject_calls,
+        monkeypatch=monkeypatch,
+        after_inject=solved_detection(),
+    )
+    assert result["state"] == "solved"
+    assert result["solved"] is True
+    assert result["provider"] == "2captcha"
+    assert result["widget"] == "turnstile"
+    assert result["task_id"] == "task-1"
+    assert result["injected_fields"] == ["cf-turnstile-response"]
+    assert result["token_present"] is True
+    assert "token" not in result
+    assert result["cost"] == "0.00145"
+    assert [call[0] for call in post.calls] == [
+        "https://api.2captcha.com/createTask",
+        "https://api.2captcha.com/getTaskResult",
+        "https://api.2captcha.com/getTaskResult",
+    ]
+    assert post.calls[0][1] == {
+        "clientKey": "test-key",
+        "task": {
+            "type": "TurnstileTaskProxyless",
+            "websiteURL": "https://example.test/login",
+            "websiteKey": "site-key",
+        },
+    }
+    assert post.calls[1][1] == {"clientKey": "test-key", "taskId": "task-1"}
+    assert inject_calls == [("solved-token", ("cf-turnstile-response", "g-recaptcha-response"))]
+
+
+def test_return_token_is_opt_in(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "task-2"},
+            {"errorId": 0, "status": "ready", "solution": {"token": "secret-token"}},
+        ]
+    )
+    result = run_solve(
+        detected=detection(),
+        post=post,
+        monkeypatch=monkeypatch,
+        return_token=True,
+        after_inject=solved_detection(),
+    )
+    assert result["token"] == "secret-token"
+
+
+def test_provider_error_redacts_key(monkeypatch):
+    key = "test-key"
+    post = FakePost([{"errorId": 1, "errorCode": "ERROR_KEY_DENIED", "errorDescription": f"bad key {key}"}])
+    result = run_solve(detected=detection(), post=post, monkeypatch=monkeypatch)
+    assert result["error"]["code"] == "captcha_provider_error"
+    assert result["error"]["provider_code"] == "ERROR_KEY_DENIED"
+    assert key not in json.dumps(result)
+    assert "[redacted]" in result["error"]["message"]
+
+
+def test_timeout_is_bounded_and_never_injects(monkeypatch):
+    responses = [{"errorId": 0, "taskId": "task-3"}] + [{"errorId": 0, "status": "processing"} for _ in range(20)]
+    post = FakePost(responses)
+    clock = FakeClock()
+    inject_calls: list[tuple[str, tuple[str, ...]]] = []
+    result = run_solve(
+        detected=detection(),
+        post=post,
+        inject_calls=inject_calls,
+        monkeypatch=monkeypatch,
+        timeout=3.0,
+        poll=1.0,
+        clock=clock,
+    )
+    assert result["error"]["code"] == "captcha_provider_timeout"
+    assert inject_calls == []
+    assert sum(1 for url, _, _ in post.calls if url.endswith("/createTask")) == 1
+    assert sum(1 for url, _, _ in post.calls if url.endswith("/getTaskResult")) == 4
+
+
+def test_extract_token_variants():
+    assert solver.extract_token({"token": "a"}) == "a"
+    assert solver.extract_token({"gRecaptchaResponse": "b"}) == "b"
+    assert solver.extract_token({"frc-captcha-solution": "c"}) == "c"
+    assert solver.extract_token({"value": "  "}) is None
+    assert solver.extract_token("bad") is None
+
+
+def test_inject_script_uses_name_lookup_and_events():
+    script = solver.inject_token_script('tok"en', ("g-recaptcha-response",))
+    assert "document.getElementsByName(name)" in script
+    assert "new Event('input'" in script
+    assert "new Event('change'" in script
+    assert 'tok\\"en' in script
+
+
+def test_real_http_provider_shape(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("content-length", "0"))
+            payload = json.loads(self.rfile.read(length))
+            calls.append((self.path, payload))
+            if self.path == "/createTask":
+                response = {"errorId": 0, "taskId": "http-task"}
+            else:
+                response = {
+                    "errorId": 0,
+                    "status": "ready",
+                    "solution": {"token": "http-token"},
+                    "cost": "0.001",
+                }
+            body = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "capsolver")
+        monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "http-key")
+        monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_BASE", f"http://127.0.0.1:{server.server_address[1]}")
+        state = {"solved": False}
+
+        async def detect():
+            current = solved_detection() if state["solved"] else detection()
+            return current
+
+        async def inject(token: str, fields: tuple[str, ...]) -> list[str]:
+            state["solved"] = True
+            return list(fields)
+
+        result = asyncio.run(
+            solver.solve_captcha_state(
+                detect,
+                inject,
+                page_url="https://example.test/",
+                timeout=10.0,
+                poll=0.05,
+            )
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert result["state"] == "solved"
+    assert result["provider"] == "capsolver"
+    assert calls[0] == (
+        "/createTask",
+        {
+            "clientKey": "http-key",
+            "task": {
+                "type": "AntiTurnstileTaskProxyLess",
+                "websiteURL": "https://example.test/",
+                "websiteKey": "site-key",
+            },
+        },
+    )
+    assert calls[1] == ("/getTaskResult", {"clientKey": "http-key", "taskId": "http-task"})
