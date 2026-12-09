@@ -1,3 +1,4 @@
+import os
 import sys
 import tempfile
 from collections.abc import Iterable
@@ -519,6 +520,16 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 	block_ip_addresses: bool = Field(
 		default=False,
 		description='Block navigation to URLs containing IP addresses (both IPv4 and IPv6). When True, blocks all IP-based URLs including localhost and private networks.',
+	)
+	block_private_networks: bool = Field(
+		default_factory=lambda: os.environ.get('OPENBROWSER_BLOCK_PRIVATE_NETWORKS', '').strip().lower()
+		in {'1', 'true', 'yes', 'on'},
+		description=(
+			'Resolve navigation hostnames and block private, loopback, link-local, metadata, '
+			'reserved, multicast, and unspecified destinations. Rechecked on redirects and new tabs. '
+			'Default is off for local automation; set OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true for '
+			'multi-user or remote deployments.'
+		),
 	)
 	keep_alive: bool | None = Field(default=None, description='Keep browser alive after agent run.')
 

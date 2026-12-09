@@ -9,6 +9,7 @@
 
 import asyncio
 import logging
+import socket
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 import pytest
@@ -49,6 +50,7 @@ def _make_mock_browser_session():
     session.browser_profile.allowed_domains = None
     session.browser_profile.prohibited_domains = None
     session.browser_profile.block_ip_addresses = False
+    session.browser_profile.block_private_networks = False
     session.browser_profile.viewport = {'width': 1280, 'height': 720}
     session.browser_profile.highlight_elements = False
     session.browser_profile.dom_highlight_elements = False
@@ -425,13 +427,14 @@ class TestAboutBlankWatchdog:
 class TestSecurityWatchdog:
     """Tests for SecurityWatchdog."""
 
-    def _make_watchdog(self, allowed_domains=None, prohibited_domains=None, block_ip=False):
+    def _make_watchdog(self, allowed_domains=None, prohibited_domains=None, block_ip=False, block_private=False):
         from openbrowser.browser.watchdogs.security_watchdog import SecurityWatchdog
 
         session = _make_mock_browser_session()
         session.browser_profile.allowed_domains = allowed_domains
         session.browser_profile.prohibited_domains = prohibited_domains
         session.browser_profile.block_ip_addresses = block_ip
+        session.browser_profile.block_private_networks = block_private
 
         event_bus = EventBus()
         return SecurityWatchdog(event_bus=event_bus, browser_session=session)
@@ -537,6 +540,47 @@ class TestSecurityWatchdog:
         event.url = 'https://evil.com'
 
         with pytest.raises(ValueError, match='blocked by security policy'):
+            await watchdog.on_NavigateToUrlEvent(event)
+
+    @pytest.mark.asyncio
+    async def test_private_network_policy_blocks_literal_ranges(self):
+        watchdog = self._make_watchdog(block_private=True)
+        assert await watchdog._private_network_blocked('http://169.254.169.254/latest/meta-data') is True
+        assert await watchdog._private_network_blocked('http://127.0.0.1:8000/') is True
+        assert await watchdog._private_network_blocked('http://10.0.0.5/') is True
+        assert await watchdog._private_network_blocked('http://[::1]/') is True
+        assert await watchdog._private_network_blocked('https://8.8.8.8/') is False
+        assert await watchdog._private_network_blocked('https://example.com/') is False
+
+    @pytest.mark.asyncio
+    async def test_private_network_policy_resolves_hostnames(self):
+        watchdog = self._make_watchdog(block_private=True)
+        public = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 0))]
+        private = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('10.0.0.5', 0))]
+        mixed = public + private
+        with patch('socket.getaddrinfo', return_value=public):
+            assert await watchdog._private_network_blocked('https://example.com/') is False
+        with patch('socket.getaddrinfo', return_value=private):
+            assert await watchdog._private_network_blocked('https://internal.example/') is True
+        with patch('socket.getaddrinfo', return_value=mixed):
+            assert await watchdog._private_network_blocked('https://mixed.example/') is True
+        with patch('socket.getaddrinfo', side_effect=OSError('dns failure')):
+            assert await watchdog._private_network_blocked('https://unresolved.example/') is True
+
+    @pytest.mark.asyncio
+    async def test_private_network_policy_is_off_by_default(self):
+        watchdog = self._make_watchdog(block_private=False)
+        assert await watchdog._private_network_blocked('http://169.254.169.254/') is False
+
+    @pytest.mark.asyncio
+    async def test_navigation_event_blocks_private_network(self):
+        from openbrowser.browser.navigation import NavigationBlockedError
+
+        watchdog = self._make_watchdog(block_private=True)
+        watchdog.event_bus = MagicMock()
+        event = MagicMock()
+        event.url = 'http://169.254.169.254/latest/meta-data'
+        with pytest.raises(NavigationBlockedError, match='blocked by security policy'):
             await watchdog.on_NavigateToUrlEvent(event)
 
     @pytest.mark.asyncio
