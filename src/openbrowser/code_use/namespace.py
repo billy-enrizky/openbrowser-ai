@@ -1247,8 +1247,9 @@ def create_namespace(
 
 		page_url = str(await evaluate('location.href', browser_session))
 
-		async def inject(token: str, fields: tuple[str, ...], detail: dict[str, Any]) -> list[str]:
+		async def inject(token: str, fields: tuple[str, ...], detail: dict[str, Any]) -> dict[str, Any]:
 			sitekey = detail.get('sitekey')
+			callback = detail.get('callback')
 			result = await evaluate(
 				inject_token_script(
 					token,
@@ -1256,6 +1257,7 @@ def create_namespace(
 					page_url=page_url,
 					widget=str(detail.get('provider') or ''),
 					sitekey=str(sitekey) if sitekey else None,
+					callback=str(callback) if callback else None,
 				),
 				browser_session,
 			)
@@ -1263,8 +1265,14 @@ def create_namespace(
 				raise CaptchaPageChangedError(
 					f'focused page changed to {result.get("current_url")} before token injection'
 				)
-			injected = result.get('injected') if isinstance(result, dict) else None
-			return [str(value) for value in injected] if isinstance(injected, list) else []
+			if not isinstance(result, dict):
+				return {'injected': [], 'callback_invoked': False}
+			injected = result.get('injected')
+			return {
+				'injected': [str(value) for value in injected] if isinstance(injected, list) else [],
+				'callback_invoked': bool(result.get('callback_invoked')),
+				'callback_error': result.get('callback_error'),
+			}
 
 		return await solve_captcha_state(
 			detect_captcha,
