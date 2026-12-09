@@ -7,7 +7,7 @@ functions own their client and can run without importing the browser stack.
 
 from __future__ import annotations
 
-import asyncio
+import os
 import threading
 import time
 from http.cookiejar import CookieJar
@@ -45,10 +45,14 @@ class _OwnedSyncClient:
 
     async def get(self, url: str, **kwargs: Any) -> Any:
         """Fetch ``url`` on the worker thread and return the response."""
+        import asyncio
+
         return await asyncio.to_thread(self._client.get, url, **kwargs)
 
     async def aclose(self) -> None:
         """Close the underlying client without blocking the event loop."""
+        import asyncio
+
         await asyncio.to_thread(self._client.close)
 
 
@@ -246,6 +250,106 @@ async def scrape_http(
     )
 
 
+_SYNC_USER_AGENT = "python-httpx/0.28.1"
+
+
+class _SyncFallback:
+    __slots__ = ()
+
+
+_SYNC_FALLBACK = _SyncFallback()
+
+
+class _SyncResponse:
+    """The subset of an HTTP response used by the HTTP scrape result builder."""
+
+    __slots__ = ("headers", "is_redirect", "status_code", "text", "url")
+
+    def __init__(self, *, url: str, status_code: int, headers: Any, text: str) -> None:
+        self.url = url
+        self.status_code = status_code
+        self.headers = headers
+        self.text = text
+        self.is_redirect = 300 <= status_code < 400 and bool(headers.get("location"))
+
+    def json(self) -> Any:
+        import json
+
+        return json.loads(self.text)
+
+
+def _sync_fetch(url: str, timeout: float) -> _SyncResponse | _SyncFallback:
+    """Fetch a URL with stdlib urllib, or return the async fallback sentinel."""
+    import gzip
+    import zlib
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    request = Request(
+        url,
+        headers={
+            "User-Agent": _SYNC_USER_AGENT,
+            "Accept": "*/*",
+            "Accept-Encoding": "gzip, deflate",
+            "Connection": "close",
+        },
+    )
+    try:
+        response = urlopen(request, timeout=timeout)
+    except HTTPError as error:
+        response = error
+    except (URLError, TimeoutError, OSError):
+        return _SYNC_FALLBACK
+    try:
+        body = response.read()
+        encoding = (response.headers.get("content-encoding") or "").strip().lower()
+        if encoding in ("gzip", "x-gzip"):
+            body = gzip.decompress(body)
+        elif encoding == "deflate":
+            body = zlib.decompress(body)
+        elif encoding and encoding != "identity":
+            return _SYNC_FALLBACK
+        charset = response.headers.get_content_charset() or "utf-8"
+        status_code = int(getattr(response, "status", getattr(response, "code", 0)))
+        return _SyncResponse(
+            url=str(response.geturl()),
+            status_code=status_code,
+            headers=response.headers,
+            text=body.decode(charset, errors="replace"),
+        )
+    except Exception:
+        return _SYNC_FALLBACK
+    finally:
+        response.close()
+
+
+def _sync_scrape_http(
+    url: str,
+    *,
+    format: str,
+    selector: str | None,
+    timeout_ms: int | None,
+    engine: str,
+    only_main_content: bool,
+    include_tags: list[str] | None,
+    exclude_tags: list[str] | None,
+) -> dict[str, Any] | _SyncFallback | None:
+    """Fetch and parse one URL without httpx or asyncio, or request fallback."""
+    timeout = (timeout_ms / 1000) if timeout_ms else 30.0
+    response = _sync_fetch(url, timeout)
+    if response is _SYNC_FALLBACK:
+        return _SYNC_FALLBACK
+    return _http_result_from_response(
+        response,
+        format=format,
+        selector=selector,
+        engine=engine,
+        only_main_content=only_main_content,
+        include_tags=include_tags,
+        exclude_tags=exclude_tags,
+    )
+
+
 def _truncate_scrape_result(result: dict[str, Any], max_chars: int | None) -> dict[str, Any]:
     """Apply the optional output cap to a scrape result."""
     if max_chars is not None:
@@ -279,6 +383,8 @@ async def scrape_http_batch(
     function has no browser fallback. Use ``scrape_pages()`` when a fallback is
     required.
     """
+    import asyncio
+
     allowed_formats = {"markdown", "text", "html", "links", "json"}
     if format not in allowed_formats:
         raise ValueError(f"format must be one of {sorted(allowed_formats)}, got {format!r}")
@@ -380,6 +486,8 @@ def run_http_scrape_sync(
     if batch_mode:
         if engine != "http":
             raise ValueError("batch scraping over HTTP requires engine='http'")
+        import asyncio
+
         return asyncio.run(
             scrape_http_batch(
                 url_list,
@@ -395,6 +503,27 @@ def run_http_scrape_sync(
                 exclude_tags=exclude_tags,
             )
         )
+    # The stdlib sync fetch is the default for single explicit HTTP scrapes.
+    # OPENBROWSER_SYNC_HTTP_SCRAPE=0 keeps the httpx/asyncio path for one release.
+    if os.environ.get("OPENBROWSER_SYNC_HTTP_SCRAPE", "1") == "1":
+        sync_result = _sync_scrape_http(
+            url_list[0],
+            format=output_format,
+            selector=selector,
+            timeout_ms=timeout_ms,
+            engine=engine,
+            only_main_content=only_main_content,
+            include_tags=include_tags,
+            exclude_tags=exclude_tags,
+        )
+        if not isinstance(sync_result, _SyncFallback):
+            if sync_result is None:
+                if engine == "auto":
+                    return None
+                raise RuntimeError(f"HTTP scrape failed for {url_list[0]}")
+            return _truncate_scrape_result(sync_result, max_chars)
+    import asyncio
+
     result = asyncio.run(
         scrape_http(
             url_list[0],
