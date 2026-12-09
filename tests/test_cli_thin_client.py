@@ -325,6 +325,13 @@ def test_execute_code_fast_path_starts_a_cold_daemon_without_loading_the_cli(mon
     assert cli_entry._execute_code_fast_path(["openbrowser-ai", "-c", "print(1)", "--reset-before"]) is True
 
 
+def test_execute_code_fast_path_declines_help_flags():
+    from openbrowser import cli_entry
+
+    assert cli_entry._execute_code_fast_path(["openbrowser-ai", "-c", "--help"]) is False
+    assert cli_entry._execute_code_fast_path(["openbrowser-ai", "-c", "-h"]) is False
+
+
 def test_cli_entry_runs_the_full_cli_when_the_fast_path_declines(monkeypatch):
     import sys
 
