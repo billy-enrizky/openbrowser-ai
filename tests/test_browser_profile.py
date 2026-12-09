@@ -470,6 +470,12 @@ class TestBrowserProfile:
         profile = BrowserProfile(block_ip_addresses=True)
         assert profile.block_ip_addresses is True
 
+    def test_block_private_networks_default_and_env(self, monkeypatch):
+        monkeypatch.delenv('OPENBROWSER_BLOCK_PRIVATE_NETWORKS', raising=False)
+        assert BrowserProfile().block_private_networks is False
+        monkeypatch.setenv('OPENBROWSER_BLOCK_PRIVATE_NETWORKS', 'true')
+        assert BrowserProfile().block_private_networks is True
+
     def test_highlight_conflict_resolved(self):
         """When both highlight_elements and dom_highlight_elements are True,
         highlight_elements should be set to False."""
