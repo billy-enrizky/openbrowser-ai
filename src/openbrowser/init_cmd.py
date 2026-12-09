@@ -8,14 +8,24 @@ openbrowser templates without requiring heavy TUI dependencies.
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib import request
 from urllib.error import URLError
 
 import click
-from InquirerPy.base.control import Choice
-from InquirerPy.prompts.list import ListPrompt
-from InquirerPy.utils import InquirerPyStyle
+
+try:
+	from InquirerPy.base.control import Choice
+	from InquirerPy.prompts.list import ListPrompt
+	from InquirerPy.utils import InquirerPyStyle
+
+	_INQUIRER_AVAILABLE = True
+except ImportError:  # pragma: no cover - exercised when the optional TUI is absent
+	Choice = cast(Any, None)
+	ListPrompt = cast(Any, None)
+	InquirerPyStyle = cast(Any, None)
+	_INQUIRER_AVAILABLE = False
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
@@ -101,14 +111,18 @@ def _get_template_content(file_path: str) -> str:
 
 
 # InquirerPy style for template selection (openbrowser theme)
-inquirer_style = InquirerPyStyle(
-	{
-		'pointer': '#fe750e bold',
-		'highlighted': '#fe750e bold',
-		'question': 'bold',
-		'answer': '#fe750e bold',
-		'questionmark': '#fe750e bold',
-	}
+inquirer_style = (
+	InquirerPyStyle(
+		{
+			'pointer': '#fe750e bold',
+			'highlighted': '#fe750e bold',
+			'question': 'bold',
+			'answer': '#fe750e bold',
+			'questionmark': '#fe750e bold',
+		}
+	)
+	if _INQUIRER_AVAILABLE
+	else None
 )
 
 
@@ -205,46 +219,59 @@ def main(
 
 	# Interactive template selection if not provided
 	if not template:
-		# Create choices with numbered display
 		template_list = list(INIT_TEMPLATES.keys())
-		choices = [
-			Choice(
-				name=f'{i}. {name:12} - {info["description"]}',
-				value=name,
+		if _INQUIRER_AVAILABLE:
+			# Create choices with numbered display
+			choices = [
+				Choice(
+					name=f'{i}. {name:12} - {info["description"]}',
+					value=name,
+				)
+				for i, (name, info) in enumerate(INIT_TEMPLATES.items(), 1)
+			]
+
+			# Create the prompt
+			prompt = ListPrompt(
+				message='Select a template:',
+				choices=choices,
+				default='default',
+				style=inquirer_style,
 			)
-			for i, (name, info) in enumerate(INIT_TEMPLATES.items(), 1)
-		]
 
-		# Create the prompt
-		prompt = ListPrompt(
-			message='Select a template:',
-			choices=choices,
-			default='default',
-			style=inquirer_style,
-		)
+			# Register custom keybindings for instant selection with number keys
+			@prompt.register_kb('1')
+			def _(event):
+				event.app.exit(result=template_list[0])
 
-		# Register custom keybindings for instant selection with number keys
-		@prompt.register_kb('1')
-		def _(event):
-			event.app.exit(result=template_list[0])
+			@prompt.register_kb('2')
+			def _(event):
+				event.app.exit(result=template_list[1])
 
-		@prompt.register_kb('2')
-		def _(event):
-			event.app.exit(result=template_list[1])
+			@prompt.register_kb('3')
+			def _(event):
+				event.app.exit(result=template_list[2])
 
-		@prompt.register_kb('3')
-		def _(event):
-			event.app.exit(result=template_list[2])
+			@prompt.register_kb('4')
+			def _(event):
+				event.app.exit(result=template_list[3])
 
-		@prompt.register_kb('4')
-		def _(event):
-			event.app.exit(result=template_list[3])
+			@prompt.register_kb('5')
+			def _(event):
+				event.app.exit(result=template_list[4])
 
-		@prompt.register_kb('5')
-		def _(event):
-			event.app.exit(result=template_list[4])
-
-		template = prompt.execute()
+			template = prompt.execute()
+		else:
+			# Plain prompt when the optional InquirerPy TUI is not installed.
+			console.print('\n[bold]Available templates:[/bold]\n')
+			for i, (name, info) in enumerate(INIT_TEMPLATES.items(), 1):
+				console.print(f'  [#fe750e]{i}. {name:12}[/#fe750e] - {info["description"]}')
+			console.print()
+			selection = click.prompt(
+				'Select a template number',
+				type=click.IntRange(1, len(template_list)),
+				default=1,
+			)
+			template = template_list[selection - 1]
 
 		# Handle user cancellation (Ctrl+C)
 		if template is None:
