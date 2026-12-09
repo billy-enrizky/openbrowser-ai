@@ -587,8 +587,12 @@ def _execute_web_search_fast_path(argv: list[str]) -> bool:
 
 
 def _help_cache_path(argv: list[str]) -> Path | None:
-    """Cache path for a help invocation, keyed by argv, width, and cli.py bytes."""
-    if not any(arg in ("--help", "-h") for arg in argv[1:]):
+    """Cache path for a static help invocation, or None when it is stateful."""
+    args = argv[1:]
+    if not any(arg in ("--help", "-h") for arg in args):
+        return None
+    if "-c" in args:
+        # The execute-code reference depends on daemon state and can start a daemon.
         return None
     try:
         import hashlib
@@ -596,14 +600,16 @@ def _help_cache_path(argv: list[str]) -> Path | None:
         import shutil
         from pathlib import Path
 
-        cli_file = Path(__file__).with_name("cli.py")
-        digest = hashlib.sha256(cli_file.read_bytes()).hexdigest()[:16]
+        sources = [Path(__file__).with_name("cli.py"), Path(__file__).with_name("init_cmd.py")]
+        digest = hashlib.sha256(
+            b"".join(hashlib.sha256(source.read_bytes()).digest() for source in sources if source.is_file())
+        ).hexdigest()[:16]
         width = shutil.get_terminal_size(fallback=(80, 24)).columns
         cache_root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
         material = "|".join(
             [
                 argv[0],
-                " ".join(argv[1:]),
+                repr(args),
                 str(width),
                 digest,
                 os.environ.get("FORCE_COLOR", ""),
@@ -614,6 +620,21 @@ def _help_cache_path(argv: list[str]) -> Path | None:
         return cache_root / "openbrowser" / "help" / f"{key}.txt"
     except OSError:
         return None
+
+
+def _store_help_output(path: Path, output: str) -> None:
+    """Publish help text atomically so a reader never sees a partial file."""
+    import contextlib
+    import os
+
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(output, encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
 
 
 def _help_cache_fast_path(argv: list[str]) -> bool:
@@ -656,25 +677,21 @@ def cli() -> None:
         import io
 
         buffer = io.StringIO()
-        exit_code = 0
+        success = False
         try:
             with contextlib.redirect_stdout(buffer):
                 runpy.run_module("openbrowser.cli", run_name="__main__", alter_sys=False)
+            success = True
         except SystemExit as error:
-            exit_code = int(error.code or 0)
+            success = int(error.code or 0) == 0
             raise
         finally:
             output = buffer.getvalue()
             if output:
-                try:
-                    help_path.parent.mkdir(parents=True, exist_ok=True)
-                    help_path.write_text(output, encoding="utf-8")
-                except OSError:
-                    pass
+                if success:
+                    _store_help_output(help_path, output)
                 sys.stdout.write(output)
                 sys.stdout.flush()
-        if exit_code:
-            raise SystemExit(exit_code)
         return
     runpy.run_module("openbrowser.cli", run_name="__main__", alter_sys=False)
 
