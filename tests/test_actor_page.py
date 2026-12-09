@@ -332,6 +332,30 @@ class TestPageScreenshot:
         assert result == encoded
         assert destination.read_bytes() == b'jpeg-bytes'
 
+    async def test_screenshot_write_runs_off_the_event_loop(self, tmp_path, monkeypatch):
+        import asyncio as asyncio_module
+        import base64
+
+        session, client = _make_mock_browser_session()
+        encoded = base64.b64encode(b'jpeg-bytes').decode()
+        client.send.Page.captureScreenshot.return_value = {'data': encoded}
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+        calls = []
+        original = asyncio_module.to_thread
+
+        async def tracking(func, *args, **kwargs):
+            calls.append(func.__name__)
+            return await original(func, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio_module, 'to_thread', tracking)
+        destination = tmp_path / 'shot.jpg'
+
+        await page.screenshot(path=destination)
+        await page.screenshot()
+
+        assert calls == ['write_screenshot_data']
+        assert destination.read_bytes() == b'jpeg-bytes'
+
     async def test_screenshot_jpeg_with_quality(self):
         session, client = _make_mock_browser_session()
         client.send.Page.captureScreenshot.return_value = {'data': 'imgdata'}
