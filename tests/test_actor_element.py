@@ -273,6 +273,24 @@ class TestElementScreenshot:
         result = await elem.screenshot()
         assert result == 'base64imagedata'
 
+    async def test_screenshot_writes_a_file_when_path_is_given(self, tmp_path):
+        import base64
+
+        session, client = _make_mock_browser_session()
+        client.send.DOM.pushNodesByBackendIdsToFrontend.return_value = {'nodeIds': [10]}
+        client.send.DOM.getBoxModel.return_value = {
+            'model': {'content': [0, 0, 100, 0, 100, 50, 0, 50]}
+        }
+        encoded = base64.b64encode(b'element-bytes').decode()
+        client.send.Page.captureScreenshot.return_value = {'data': encoded}
+        elem = Element(session, backend_node_id=42, session_id='sid-abc')
+        destination = tmp_path / 'element.png'
+
+        result = await elem.screenshot(format='png', path=destination)
+
+        assert result == encoded
+        assert destination.read_bytes() == b'element-bytes'
+
     async def test_screenshot_with_quality(self):
         session, client = _make_mock_browser_session()
         client.send.DOM.pushNodesByBackendIdsToFrontend.return_value = {'nodeIds': [10]}
