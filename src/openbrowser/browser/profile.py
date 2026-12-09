@@ -531,6 +531,16 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			'multi-user or remote deployments.'
 		),
 	)
+	block_private_network_requests: bool = Field(
+		default_factory=lambda: os.environ.get('OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS', '').strip().lower()
+		in {'1', 'true', 'yes', 'on'},
+		description=(
+			'Intercept every document and subresource request and block private, loopback, link-local, '
+			'metadata, reserved, multicast, and unspecified destinations. Extends block_private_networks '
+			'to subresources and pre-request redirects. Adds a measured per-request cost, so it is off by '
+			'default. Requires block_private_networks=True.'
+		),
+	)
 	keep_alive: bool | None = Field(default=None, description='Keep browser alive after agent run.')
 
 	# --- Proxy settings ---
@@ -722,6 +732,13 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 		"""Ensure proxy configuration is consistent."""
 		if self.proxy and (self.proxy.bypass and not self.proxy.server):
 			logger.warning('BrowserProfile.proxy.bypass provided but proxy has no server; bypass will be ignored.')
+		return self
+
+	@model_validator(mode='after')
+	def validate_private_network_request_policy(self) -> Self:
+		"""Require the navigation policy before enabling per-request interception."""
+		if self.block_private_network_requests and not self.block_private_networks:
+			raise ValueError('block_private_network_requests requires block_private_networks=True')
 		return self
 
 	@model_validator(mode='after')
