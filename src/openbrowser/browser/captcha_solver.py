@@ -371,7 +371,7 @@ def _error_result(
 
 async def solve_captcha_state(
     detect: Callable[[], Awaitable[dict[str, Any]]],
-    inject: Callable[[str, tuple[str, ...], dict[str, Any]], Awaitable[list[str]]],
+    inject: Callable[[str, tuple[str, ...], dict[str, Any]], Awaitable[dict[str, Any]]],
     *,
     page_url: str,
     provider: str | None = None,
@@ -486,7 +486,7 @@ async def solve_captcha_state(
 
     fields = token_fields(selected)
     try:
-        injected = await inject(token, fields, selected)
+        injection = await inject(token, fields, selected)
     except CaptchaPageChangedError as error:
         LOGGER.info("captcha page changed provider=%s widget=%s", provider_name, selected.get("provider"))
         return _error_result(
@@ -496,7 +496,18 @@ async def solve_captcha_state(
             provider=provider_name,
             task_id=task_id,
         )
-    if not injected:
+    injected = [str(value) for value in injection.get("injected", [])] if isinstance(injection, dict) else []
+    callback_invoked = bool(injection.get("callback_invoked")) if isinstance(injection, dict) else False
+    callback_error = injection.get("callback_error") if isinstance(injection, dict) else None
+    if not injected and not callback_invoked:
+        if callback_error:
+            return _error_result(
+                detected,
+                "captcha_callback_failed",
+                redact(str(callback_error), api_key),
+                provider=provider_name,
+                task_id=task_id,
+            )
         LOGGER.info(
             "captcha injection failed provider=%s widget=%s kind=%s",
             provider_name,
@@ -506,18 +517,19 @@ async def solve_captcha_state(
         return _error_result(
             detected,
             "captcha_injection_failed",
-            "no response field matched " + ", ".join(fields),
+            "no response field or callback matched " + ", ".join(fields),
             provider=provider_name,
             task_id=task_id,
         )
     solved = await detect()
     elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
     LOGGER.info(
-        "captcha solved provider=%s widget=%s kind=%s fields=%s elapsed_ms=%s",
+        "captcha solved provider=%s widget=%s kind=%s fields=%s callback=%s elapsed_ms=%s",
         provider_name,
         selected.get("provider"),
         selected.get("kind"),
         len(injected),
+        callback_invoked,
         elapsed_ms,
     )
     result = dict(solved)
@@ -529,6 +541,7 @@ async def solve_captcha_state(
             "task_id": task_id,
             "solve_ms": elapsed_ms,
             "injected_fields": injected,
+            "callback_invoked": callback_invoked,
         }
     )
     cost = response.get("cost")
@@ -548,12 +561,13 @@ def inject_token_script(
     page_url: str,
     widget: str,
     sitekey: str | None,
+    callback: str | None = None,
 ) -> str:
-    """Return one IIFE that writes the token into the selected widget's fields.
+    """Return one IIFE that delivers the token to the selected widget.
 
-    It refuses to write when the focused document no longer matches ``page_url``
-    and, when the widget type is known, scopes the write to the form that holds
-    the widget with the selected sitekey.
+    It writes the token into the selected widget's response fields and invokes
+    the widget's ``data-callback`` function when one is present. It refuses to
+    act when the focused document no longer matches ``page_url``.
     """
     params = json.dumps(
         {
@@ -562,6 +576,7 @@ def inject_token_script(
             "pageUrl": page_url,
             "widget": widget,
             "sitekey": sitekey or None,
+            "callback": callback or None,
         }
     )
     return f"""(function() {{
@@ -606,5 +621,32 @@ def inject_token_script(
       }}
     }}
   }}
-  return {{injected: Array.from(new Set(injected)), page_changed: false}};
+  let callbackInvoked = false;
+  let callbackError = null;
+  if (params.callback) {{
+    let target = window;
+    for (const part of String(params.callback).split('.')) {{
+      if (!part || part === '__proto__' || part === 'prototype' || part === 'constructor') {{
+        target = null;
+        break;
+      }}
+      target = target ? target[part] : null;
+    }}
+    if (typeof target === 'function') {{
+      try {{
+        target(params.token);
+        callbackInvoked = true;
+      }} catch (error) {{
+        callbackError = String(error && error.message ? error.message : error);
+      }}
+    }} else {{
+      callbackError = 'callback is not a function';
+    }}
+  }}
+  return {{
+    injected: Array.from(new Set(injected)),
+    callback_invoked: callbackInvoked,
+    callback_error: callbackError,
+    page_changed: false,
+  }};
 }})()"""
