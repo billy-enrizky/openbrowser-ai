@@ -19,6 +19,7 @@ class CliMode(StrEnum):
     INSTALL = "install"
     INIT = "init"
     TEMPLATE = "template"
+    HELP = "help"
 
 
 def classify_warm_args(args: list[str]) -> str:
@@ -82,4 +83,6 @@ def select_cli_mode(args: list[str]) -> CliMode | None:
         return CliMode.INIT
     if has_flag("--template"):
         return CliMode.TEMPLATE
+    if has_flag("--help") or has_flag("-h"):
+        return CliMode.HELP
     return None
