@@ -198,6 +198,47 @@ class TestCliWarm:
         assert 'Start the daemon and browser' in result.stdout
         assert not sock.exists()
 
+    def test_proxy_before_warm_help_exits_zero(self, tmp_path):
+        sock = tmp_path / 'd.sock'
+        result = subprocess.run(
+            [
+                sys.executable,
+                '-m',
+                'openbrowser.cli',
+                '--proxy-url',
+                'http://127.0.0.1:9',
+                'warm',
+                '--help',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, 'OPENBROWSER_SOCKET': str(sock), 'OPENBROWSER_HEADLESS': 'true'},
+        )
+        assert result.returncode == 0, f'stderr: {result.stderr}'
+        assert 'Start the daemon and browser' in result.stdout
+        assert not sock.exists()
+
+    def test_headless_before_warm_help_exits_zero(self, tmp_path):
+        sock = tmp_path / 'd.sock'
+        result = subprocess.run(
+            [
+                sys.executable,
+                '-m',
+                'openbrowser.cli',
+                '--headless',
+                'warm',
+                '--help',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, 'OPENBROWSER_SOCKET': str(sock), 'OPENBROWSER_HEADLESS': 'true'},
+        )
+        assert result.returncode == 0, f'stderr: {result.stderr}'
+        assert 'Start the daemon and browser' in result.stdout
+        assert not sock.exists()
+
     def test_warm_rejects_extra_arguments_without_starting_a_daemon(self, tmp_path):
         sock = tmp_path / 'd.sock'
         result = subprocess.run(
