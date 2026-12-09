@@ -12,7 +12,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_openbrowser-ai"))
@@ -71,6 +71,7 @@ struct FakeService {
     marker: PathBuf,
     count: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -81,6 +82,8 @@ impl FakeService {
         let listener = UnixListener::bind(&socket).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
+        let ready = Arc::new(AtomicBool::new(false));
+        let ready_flag = ready.clone();
         let nonce = "test-nonce-0123456789".to_string();
         let pid = std::process::id();
         let started = process_start_time(pid as i32).unwrap_or(0.0);
@@ -108,6 +111,7 @@ impl FakeService {
         let spec_sha = spec_sha.to_string();
         let handle = thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
+            ready_flag.store(true, Ordering::SeqCst);
             while !stopping.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
@@ -158,11 +162,15 @@ impl FakeService {
             }
             let _ = fs::remove_file(&socket_path);
         });
+        while !ready.load(Ordering::SeqCst) {
+            thread::yield_now();
+        }
         Self {
             socket,
             marker,
             count,
             stop,
+            ready,
             handle: Some(handle),
         }
     }
@@ -373,10 +381,20 @@ fn late_response_fails_once_without_python_replay() {
         &[("OPENBROWSER_READ_TIMEOUT", "0.5")],
     );
     assert!(!output.status.success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while service.count.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(
         service.count.load(Ordering::SeqCst),
         1,
         "exactly one execution"
+    );
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        service.count.load(Ordering::SeqCst),
+        1,
+        "no duplicate execution"
     );
     assert!(
         !backend_marker.exists(),
