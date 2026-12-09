@@ -116,3 +116,14 @@ def test_process_table_skips_a_process_that_vanishes(monkeypatch):
 
     monkeypatch.setattr("benchmarks.interactive.adapters.base.psutil.process_iter", lambda _fields: [Vanishing()])
     assert _process_table() == []
+
+
+def test_unwarmed_runs_emit_a_tail_warning() -> None:
+    from benchmarks.interactive.run_benchmark import warmup_warning
+
+    warning = warmup_warning(0)
+    assert warning is not None
+    assert "first-run cache effects" in warning
+    assert "--warmups 1" in warning
+    assert warmup_warning(1) is None
+    assert warmup_warning(2) is None
