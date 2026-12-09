@@ -43,9 +43,9 @@ class LeanWire:
         self.process = process
         self.stderr_task = asyncio.create_task(process.stderr.read())
 
-    async def request(self, ident, method, params=None, *, modern=True, wait_seconds=10):
+    async def request(self, ident, method, params=None, *, modern=True):
         await self.send(ident, method, params, modern=modern)
-        return await self.receive(ident, wait_seconds=wait_seconds)
+        return await self.receive(ident)
 
     async def send(self, ident, method, params=None, *, modern=True):
         message = {"jsonrpc": "2.0", "id": ident, "method": method}
@@ -60,8 +60,8 @@ class LeanWire:
         self.process.stdin.write((json.dumps(message) + "\n").encode())
         await self.process.stdin.drain()
 
-    async def receive(self, ident, wait_seconds=10):
-        raw = await asyncio.wait_for(self.process.stdout.readline(), timeout=wait_seconds)
+    async def receive(self, ident):
+        raw = await asyncio.wait_for(self.process.stdout.readline(), timeout=10)
         assert raw, "lean MCP server closed stdout before replying"
         response = json.loads(raw)
         assert response["id"] == ident, response
@@ -582,9 +582,8 @@ async def _assert_signal_reaps_browser(tmp_path: Path, signame: str) -> None:
         result = await connection.request(
             2,
             "tools/call",
-            {"name": "execute_code", "arguments": {"code": "await navigate('https://example.com')"}},
+            {"name": "execute_code", "arguments": {"code": "await navigate('https://iana.org')"}},
             modern=False,
-            wait_seconds=60,
         )
         assert result["isError"] is False, result
         browser_pids = _chrome_pids(connection.process.pid)
@@ -599,7 +598,6 @@ async def _assert_signal_reaps_browser(tmp_path: Path, signame: str) -> None:
             _kill_remaining(browser_pids)
 
 
-@pytest.mark.integration
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signal delivery")
 @pytest.mark.parametrize("signame", ["SIGTERM", "SIGHUP"])
 @pytest.mark.asyncio
@@ -607,7 +605,6 @@ async def test_lean_transport_signal_shutdown_reaps_browser(tmp_path, signame):
     await _assert_signal_reaps_browser(tmp_path, signame)
 
 
-@pytest.mark.integration
 @pytest.mark.skipif(sys.platform != "linux", reason="PR_SET_PDEATHSIG is Linux-only")
 @pytest.mark.asyncio
 async def test_lean_transport_sigkill_reaps_browser_on_linux(tmp_path):
