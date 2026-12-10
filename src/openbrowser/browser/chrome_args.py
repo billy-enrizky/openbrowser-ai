@@ -6,8 +6,11 @@ and ``BrowserProfile.get_args()`` share the exact same flag definitions.
 
 from __future__ import annotations
 
+import json
 import os
+import stat
 from collections.abc import Mapping
+from pathlib import Path
 
 CHROME_DEBUG_PORT = 9242  # use a non-default port to avoid conflicts with other tools / devs using 9222
 DOMAIN_OPTIMIZATION_THRESHOLD = 100  # Convert domain lists to sets for O(1) lookup when >= this size
@@ -390,3 +393,41 @@ def stealth_enabled(profile_stealth_mode: bool | None, headless: bool, env: Mapp
     if profile_stealth_mode is not None:
         return bool(profile_stealth_mode)
     return bool(headless)
+
+
+def startup_preferences_allow_blank_page(
+    user_data_dir: str | Path,
+    profile_directory: str = "Default",
+) -> bool:
+    """Return True when a non-pristine profile cannot restore startup tabs.
+
+    Chrome opens the positional ``about:blank`` instead of ``chrome://newtab``,
+    which saves roughly 90 ms of WebUI startup and avoids the cross-process
+    swap. That is only safe while the profile does not ask Chrome to restore a
+    previous session or a startup URL list.
+    """
+    profile_root = Path(user_data_dir)
+    if profile_root.is_symlink():
+        return False
+    preferences = profile_root / (profile_directory or "Default") / "Preferences"
+    try:
+        info = preferences.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
+        return False
+    try:
+        data = json.loads(preferences.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    session = data.get("session") if isinstance(data, dict) else None
+    if not isinstance(session, dict):
+        return True
+    if session.get("startup_urls"):
+        return False
+    restore = session.get("restore_on_startup")
+    # 0/default and 5 both open the new tab page. 1 restores the last session
+    # and 4 opens a configured URL list. Unknown values stay conservative.
+    return restore is None or restore in (0, 5)
