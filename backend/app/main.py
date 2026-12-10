@@ -8,8 +8,8 @@ from fastapi import Depends, FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import chats, projects, stream, tasks, vnc
-from app.core.auth import get_current_user
-from app.core.config import settings
+from app.core.auth import _ensure_auth_configured, get_current_user
+from app.core.config import settings, validate_security_posture
 from app.db.init_db import init_database
 from app.models.schemas import AvailableModelsResponse, LLMModel
 from app.websocket.handler import handle_websocket
@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan handler."""
+    validate_security_posture()
+    _ensure_auth_configured()
     logger.info("Starting OpenBrowser Backend API")
     await init_database()
     yield

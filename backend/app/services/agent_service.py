@@ -50,9 +50,11 @@ class AgentSession:
         on_error_callback: Callable[[str], None] | None = None,
         on_log_callback: Callable[[str, str, str | None, int | None], None] | None = None,
         on_vnc_info_callback: Callable[[dict[str, Any]], None] | None = None,
+        owner: str = "anonymous-local-user",
     ):
         self.task_id = task_id
         self.task = task
+        self.owner = owner
         self.agent_type = agent_type
         self.max_steps = max_steps
         self.use_vision = use_vision
@@ -933,6 +935,7 @@ class AgentManager:
         llm_model: str | None = None,
         enable_vnc: bool = True,
         use_current_browser: bool = False,
+        owner: str = "anonymous-local-user",
         **callbacks,
     ) -> AgentSession:
         """Create a new agent session."""
@@ -946,6 +949,7 @@ class AgentManager:
             llm_model=llm_model,
             enable_vnc=enable_vnc,
             use_current_browser=use_current_browser,
+            owner=owner,
             **callbacks,
         )
 
@@ -966,6 +970,7 @@ class AgentManager:
         on_error_callback: Callable[[str], None] | None = None,
         on_log_callback: Callable[[str, str, str | None, int | None], None] | None = None,
         on_vnc_info_callback: Callable[[dict[str, Any]], None] | None = None,
+        owner: str = "anonymous-local-user",
     ) -> AgentSession:
         """Create a new agent session with a specific task ID."""
         async with self._lock:
@@ -988,6 +993,7 @@ class AgentManager:
                 on_error_callback=on_error_callback,
                 on_log_callback=on_log_callback,
                 on_vnc_info_callback=on_vnc_info_callback,
+                owner=owner,
             )
             self.sessions[task_id] = session
             return session

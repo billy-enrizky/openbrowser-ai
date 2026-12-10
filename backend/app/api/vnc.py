@@ -19,6 +19,7 @@ import websockets
 
 from app.core.auth import verify_token_string
 from app.core.config import settings
+from app.services.agent_service import agent_manager
 from app.services.vnc_service import vnc_service
 
 logger = logging.getLogger(__name__)
@@ -39,12 +40,13 @@ async def vnc_websocket_proxy(
         token: JWT auth token (required when AUTH_ENABLED=true).
     """
     # 1. Authenticate
+    principal = None
     if settings.AUTH_ENABLED:
         if not token:
             await websocket.close(code=4001, reason="Missing auth token")
             return
         try:
-            await verify_token_string(token)
+            principal = await verify_token_string(token)
         except Exception:
             await websocket.close(code=4001, reason="Invalid or expired token")
             return
@@ -55,6 +57,16 @@ async def vnc_websocket_proxy(
         await websocket.accept()
         await websocket.close(code=4004, reason=f"No VNC session for task {task_id}")
         return
+
+    # 2b. Authorize the caller for this task. A VNC session without a live
+    # task session is stale; do not proxy it.
+    task_session = await agent_manager.get_session(task_id)
+    if settings.AUTH_ENABLED:
+        owner = getattr(task_session, "owner", "anonymous-local-user") if task_session else None
+        if principal is None or owner != principal.subject:
+            await websocket.accept()
+            await websocket.close(code=4003, reason="Not authorized for this task")
+            return
 
     # 3. Accept the frontend WebSocket.
     # Only echo the "binary" subprotocol if the client requested it;
