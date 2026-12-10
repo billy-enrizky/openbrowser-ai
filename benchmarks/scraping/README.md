@@ -163,6 +163,12 @@ Raw files:
 two `results-scraping-resources-all-arms-*-scoreboard-2026-12-10.json`
 scoreboards.
 
+**0.1.105 repeat.** The five tasks and seven arms were rerun with the published
+0.1.105 wheel. Both scoreboards again report 180 of 180 wins, with 0 losses and
+0 unknowns. Per-sample medians: static_article 7.6 ms against Firecrawl 9.1,
+pagination 10.0 against 13.0, table 8.2 against 10.3, js_list 9.9 against
+Playwright MCP 33.0, and asset_heavy 8.5 against Playwright MCP 38.0.
+
 ## 3. Arms
 
 | Arm | Resource-lane engine | Render mode |
