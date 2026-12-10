@@ -17,7 +17,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Chromium dependencies for Debian 12 from the Playwright registry, plus the
 # VNC stack. Builder-only tools are never installed here.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
     ca-certificates \
     xdg-utils \
     fonts-liberation \
