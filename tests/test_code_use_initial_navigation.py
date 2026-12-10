@@ -171,7 +171,7 @@ async def test_initial_navigation_error_cell_preserves_model_continuation(initia
         case.client.send.Page.navigate = AsyncMock(
             return_value={"frameId": "frame", "errorText": "net::ERR_NAME_NOT_RESOLVED"}
         )
-        expected = "site unavailable"
+        expected = "host name could not be resolved"
     else:
         async def failing_observer(event: NavigationCompleteEvent):
             raise ValueError("completion observer failed")

@@ -27,6 +27,7 @@ from openbrowser.browser.events import (
 	UploadFileEvent,
 )
 from openbrowser.browser.focus import FocusTargetCode, FocusTargetError, FocusTransitionBudget
+from openbrowser.browser.navigation_errors import navigation_failure_message
 from openbrowser.browser.tabs import TabError, TabRegistry
 from openbrowser.browser.views import BrowserError
 from openbrowser.dom.service import EnhancedDOMTreeNode
@@ -215,19 +216,9 @@ class Tools(Generic[Context]):
 				elif 'ERR_CERT_' in error_msg:
 					return ActionResult(error=f'The browser rejected the TLS certificate for {params.url} ({error_msg})')
 				# Check for network-related errors
-				elif any(
-					err in error_msg
-					for err in [
-						'ERR_NAME_NOT_RESOLVED',
-						'ERR_INTERNET_DISCONNECTED',
-						'ERR_CONNECTION_REFUSED',
-						'ERR_TIMED_OUT',
-						'net::',
-					]
-				):
-					site_unavailable_msg = f'Navigation failed - site unavailable: {params.url}'
-					browser_session.logger.warning(f'⚠️ {site_unavailable_msg} - {error_msg}')
-					return ActionResult(error=site_unavailable_msg)
+				elif (failure := navigation_failure_message(params.url, error_msg)) is not None:
+					browser_session.logger.warning(f'⚠️ {failure} - {error_msg}')
+					return ActionResult(error=failure)
 				else:
 					# Return error in ActionResult instead of re-raising
 					return ActionResult(error=f'Navigation failed: {str(e)}')
