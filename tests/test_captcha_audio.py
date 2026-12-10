@@ -263,6 +263,88 @@ async def test_solves_one_audio_round():
 
 
 @pytest.mark.asyncio
+async def test_retry_requests_a_new_audio_source():
+    driver = FakeDriver(
+        [
+            probe(),
+            True,
+            probe("https://example.test/one.mp3"),
+            audio_payload(b"one"),
+            True,
+            probe("https://example.test/one.mp3"),
+            True,
+            probe("https://example.test/two.mp3"),
+            audio_payload(b"two"),
+            True,
+        ]
+    )
+
+    class TwoTexts:
+        def __init__(self):
+            self.calls = 0
+            self.last_confidence = None
+
+        async def transcribe(self, audio, *, language=None):
+            self.calls += 1
+            return "one" if self.calls == 1 else "two"
+
+    async def detect():
+        answers = sum("input.value =" in expression for expression in driver.expressions)
+        return SOLVED if answers >= 2 else NEEDS_HUMAN
+
+    result = await solve_recaptcha_audio(
+        detect,
+        driver=driver,
+        transcriber=TwoTexts(),
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    answers = [expression for expression in driver.expressions if "input.value =" in expression]
+    assert result["state"] == "solved"
+    assert result["rounds"] == 2
+    assert len(answers) == 2
+    assert '"one"' in answers[0]
+    assert '"two"' in answers[1]
+
+
+@pytest.mark.asyncio
+async def test_stale_clip_without_a_button_is_reused():
+    driver = FakeDriver(
+        [
+            probe(),
+            True,
+            probe("https://example.test/one.mp3"),
+            audio_payload(b"one"),
+            True,
+            probe("https://example.test/one.mp3", button=False),
+            audio_payload(b"one"),
+            True,
+        ]
+    )
+
+    async def detect():
+        answers = sum("input.value =" in expression for expression in driver.expressions)
+        return SOLVED if answers >= 2 else NEEDS_HUMAN
+
+    result = await solve_recaptcha_audio(
+        detect,
+        driver=driver,
+        transcriber=FakeTranscriber("one"),
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    answers = [expression for expression in driver.expressions if "input.value =" in expression]
+    assert result["state"] == "solved"
+    assert len(answers) == 2
+
+
+@pytest.mark.asyncio
 async def test_empty_transcript_never_submits_an_answer():
     driver = FakeDriver(one_round_responses()[:4])
     transcriber = FakeTranscriber(" ,.! ")
