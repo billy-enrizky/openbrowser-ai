@@ -1,0 +1,18 @@
+{
+  "generated_at": "2026-12-10T06:10:26Z",
+  "openbrowser": {
+    "version": "0.1.102",
+    "binary": "/Users/billy/.cache/openbrowser-interactive-bench/native-venv-0.1.102/bin/openbrowser-ai",
+    "sha256": "9ee86124d55fa1fe03b186fe09660e5fb6b79cb37e6f0541ada645e544c87f8a"
+  },
+  "chrome": "Google Chrome for Testing 159.0.8154.6",
+  "chrome_revision": "1255",
+  "agent_browser": "0.45.0",
+  "browser_use": "1.0.12",
+  "chrome_devtools_mcp": "1.16.0",
+  "playwright_mcp": "0.0.86",
+  "playwright_cli": "0.1.25",
+  "firecrawl_local": "0.1.1",
+  "lightpanda": "1.0.7",
+  "note": "Interactive lanes use the listed npm and PyPI versions. Scraping comparator pins are unchanged from the 2026-12-06 cohort."
+}
