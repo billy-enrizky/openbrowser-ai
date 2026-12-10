@@ -333,7 +333,7 @@ def chrome_version_from_executable(executable_path: str) -> str | None:
             proc = None
         if proc is not None:
             match = re.search(
-                r"(?:Chrome|Chromium|HeadlessChrome)[ /](\d+(?:\.\d+){1,3})",
+                r"(?:Chrome|Chromium|HeadlessChrome)(?: for Testing)?[ /](\d+(?:\.\d+){1,3})",
                 f"{proc.stdout}\n{proc.stderr}",
             )
             if match:
