@@ -1,0 +1,503 @@
+"""Tests for the reCAPTCHA v2 audio challenge solver."""
+
+from __future__ import annotations
+
+import base64
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from openbrowser.browser.captcha_audio import (
+    CaptchaAudioError,
+    CdpChallengeDriver,
+    _answer_expression,
+    is_audio_provider,
+    normalize_transcript,
+    solve_recaptcha_audio,
+)
+
+NEEDS_HUMAN = {"state": "needs_human", "details": [{"provider": "recaptcha", "kind": "v2_checkbox"}]}
+SOLVED = {"state": "solved", "details": [{"provider": "recaptcha", "kind": "v2_checkbox", "token_present": True}]}
+
+
+class FakeDriver:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.expressions = []
+
+    async def evaluate(self, expression):
+        self.expressions.append(expression)
+        if not self.responses:
+            raise AssertionError("FakeDriver ran out of scripted responses")
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+class FakeTranscriber:
+    def __init__(self, text):
+        self.text = text
+        self.calls = 0
+        self.audio = None
+
+    async def transcribe(self, audio, *, language=None):
+        self.calls += 1
+        self.audio = audio
+        return self.text
+
+
+def detect_sequence(states):
+    remaining = list(states)
+
+    async def detect():
+        if len(remaining) > 1:
+            return remaining.pop(0)
+        return remaining[0]
+
+    return detect
+
+
+def probe(audio_src=None, *, button=True, response=True, verify=True, body=""):
+    return json.dumps(
+        {
+            "audio_src": audio_src,
+            "has_audio_button": button,
+            "has_response": response,
+            "has_verify": verify,
+            "body": body,
+        }
+    )
+
+
+def audio_payload(data=b"mp3"):
+    return json.dumps({"base64": base64.b64encode(data).decode(), "bytes": len(data)})
+
+
+def one_round_responses():
+    return [probe(), True, probe("https://example.test/audio.mp3"), audio_payload(), True]
+
+
+def advancing_clock():
+    now = [0.0]
+
+    def clock():
+        now[0] += 1.0
+        return now[0]
+
+    return clock
+
+
+async def no_sleep(_seconds):
+    return None
+
+
+@pytest.mark.asyncio
+async def test_already_solved_returns_without_touching_the_driver():
+    driver = FakeDriver([])
+
+    result = await solve_recaptcha_audio(detect_sequence([SOLVED]), driver=driver)
+
+    assert result["state"] == "solved"
+    assert result["provider"] == "audio"
+    assert result["rounds"] == 0
+    assert result["phase"] == "already_solved"
+    assert driver.expressions == []
+
+
+@pytest.mark.asyncio
+async def test_already_absent_returns_uniform_fields():
+    result = await solve_recaptcha_audio(
+        detect_sequence([{"state": "absent", "details": []}]),
+        driver=FakeDriver([]),
+    )
+
+    assert result["state"] == "absent"
+    assert result["provider"] == "audio"
+    assert result["rounds"] == 0
+    assert result["phase"] == "already_absent"
+
+
+@pytest.mark.asyncio
+async def test_solves_one_audio_round():
+    driver = FakeDriver(one_round_responses())
+    transcriber = FakeTranscriber("Hello, World!")
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["state"] == "solved"
+    assert result["provider"] == "audio"
+    assert result["rounds"] == 1
+    assert result["phase"] == "solved"
+    assert transcriber.calls == 1
+    assert transcriber.audio == b"mp3"
+    assert len(driver.expressions) == 5
+    assert "#recaptcha-audio-button" in driver.expressions[1]
+    assert "#audio-response" in driver.expressions[4]
+    assert "#recaptcha-verify-button" in driver.expressions[4]
+    assert '"hello world"' in driver.expressions[4]
+
+
+@pytest.mark.asyncio
+async def test_empty_transcript_never_submits_an_answer():
+    driver = FakeDriver(one_round_responses()[:4])
+    transcriber = FakeTranscriber(" ,.! ")
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        transcriber=transcriber,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+    )
+
+    assert result["error"]["code"] == "captcha_audio_transcription_empty"
+    assert result["phase"] == "failed"
+    assert len(driver.expressions) == 4
+    assert all("input.value =" not in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_missing_frame_returns_typed_error():
+    driver = FakeDriver([CaptchaAudioError("captcha_audio_frame_missing", "no frame")])
+
+    result = await solve_recaptcha_audio(detect_sequence([NEEDS_HUMAN]), driver=driver)
+
+    assert result["error"]["code"] == "captcha_audio_frame_missing"
+    assert result["rounds"] == 1
+
+
+@pytest.mark.asyncio
+async def test_frame_without_audio_button_returns_typed_error():
+    driver = FakeDriver([probe(button=False)] * 4)
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        timeout=2.0,
+    )
+
+    assert result["error"]["code"] == "captcha_audio_frame_not_ready"
+    assert len(driver.expressions) >= 1
+
+
+@pytest.mark.asyncio
+async def test_rounds_are_bounded_when_the_challenge_never_settles():
+    driver = FakeDriver(one_round_responses() * 2)
+    transcriber = FakeTranscriber("answer")
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=2.0,
+    )
+
+    assert result["error"]["code"] == "captcha_audio_rounds_exhausted"
+    assert result["rounds"] == 2
+    assert transcriber.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_backend_error_returns_typed_error_without_submitting():
+    class MissingTranscriber:
+        async def transcribe(self, audio, *, language=None):
+            raise CaptchaAudioError("captcha_audio_backend_missing", "install openbrowser-ai[captcha-audio]")
+
+    driver = FakeDriver(one_round_responses()[:4])
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        transcriber=MissingTranscriber(),
+        sleep=no_sleep,
+        clock=advancing_clock(),
+    )
+
+    assert result["error"]["code"] == "captcha_audio_backend_missing"
+    assert all("input.value =" not in expression for expression in driver.expressions)
+
+
+def test_audio_provider_aliases(monkeypatch):
+    assert is_audio_provider("audio")
+    assert is_audio_provider("Buster")
+    assert is_audio_provider("recaptcha-audio")
+    assert not is_audio_provider("2captcha")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "audio")
+    assert is_audio_provider()
+
+
+def test_normalize_transcript_matches_the_challenge_format():
+    assert normalize_transcript("Hello, WORLD! 123.") == "hello world 123"
+    assert normalize_transcript("  multiple   spaces  ") == "multiple spaces"
+
+
+def test_answer_expression_escapes_quotes_and_newlines():
+    answer = 'a"b\nc'
+    expression = _answer_expression(answer)
+    assert json.dumps(answer) in expression
+    assert "#audio-response" in expression
+    assert "#recaptcha-verify-button" in expression
+
+
+class ResettableDriver(FakeDriver):
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.resets = 0
+        self.round = 0
+
+    async def reset(self):
+        self.resets += 1
+        self.round += 1
+
+
+@pytest.mark.asyncio
+async def test_driver_resets_between_rounds():
+    driver = ResettableDriver(one_round_responses() * 2)
+
+    async def detect():
+        return NEEDS_HUMAN if driver.round == 0 else SOLVED
+
+    result = await solve_recaptcha_audio(
+        detect,
+        driver=driver,
+        transcriber=FakeTranscriber("answer"),
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=2.0,
+    )
+
+    assert result["state"] == "solved"
+    assert result["rounds"] == 2
+    assert driver.resets == 1
+
+
+@pytest.mark.asyncio
+async def test_cdp_driver_selects_the_bframe_target_without_focus():
+    calls = []
+    response = {"result": {"value": "ok"}}
+
+    class Evaluate:
+        def __init__(self):
+            self.params = None
+
+        async def __call__(self, **kwargs):
+            self.params = kwargs
+            return response
+
+    evaluate = Evaluate()
+
+    class CreateWorld:
+        async def __call__(self, **kwargs):
+            return {"executionContextId": 7}
+
+    session = SimpleNamespace(
+        session_id="session-1",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Runtime=SimpleNamespace(evaluate=evaluate),
+                Page=SimpleNamespace(createIsolatedWorld=CreateWorld()),
+            )
+        ),
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "frame-1": {
+                        "id": "frame-1",
+                        "url": "https://www.google.com/recaptcha/api2/bframe?k=site",
+                        "frameTargetId": "target-bframe",
+                    }
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id, focus=True):
+            calls.append((target_id, focus))
+            return session
+
+    driver = CdpChallengeDriver(Session())
+    value = await driver.evaluate("1 + 1")
+
+    assert value == "ok"
+    assert calls == [("target-bframe", False)]
+    assert evaluate.params["session_id"] == "session-1"
+    assert evaluate.params["params"]["returnByValue"] is True
+    assert evaluate.params["params"]["contextId"] == 7
+
+
+@pytest.mark.asyncio
+async def test_driver_binds_to_google_origin_and_sitekey():
+    calls = []
+
+    class Evaluate:
+        async def __call__(self, **kwargs):
+            return {"result": {"value": "ok"}}
+
+    class CreateWorld:
+        async def __call__(self, **kwargs):
+            return {"executionContextId": 7}
+
+    session = SimpleNamespace(
+        session_id="session-1",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Runtime=SimpleNamespace(evaluate=Evaluate()),
+                Page=SimpleNamespace(createIsolatedWorld=CreateWorld()),
+            )
+        ),
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "foreign": {
+                        "id": "foreign",
+                        "url": "https://evil.example/recaptcha/api2/bframe?k=site",
+                        "frameTargetId": "foreign-target",
+                    },
+                    "right": {
+                        "id": "right",
+                        "url": "https://www.google.com/recaptcha/api2/bframe?k=site",
+                        "frameTargetId": "right-target",
+                    },
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id, focus=True):
+            calls.append((target_id, focus))
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="site")
+
+    assert await driver.evaluate("1 + 1") == "ok"
+    assert calls == [("right-target", False)]
+
+
+@pytest.mark.asyncio
+async def test_driver_rejects_a_mismatched_sitekey():
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "frame": {
+                        "id": "frame",
+                        "url": "https://www.google.com/recaptcha/api2/bframe?k=one",
+                        "frameTargetId": "target",
+                    }
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id, focus=True):
+            raise AssertionError("no session should be created")
+
+    driver = CdpChallengeDriver(Session(), sitekey="two")
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await driver.evaluate("1 + 1")
+    assert error.value.code == "captcha_audio_frame_missing"
+
+
+@pytest.mark.asyncio
+async def test_unexpected_detect_error_returns_typed_error():
+    async def detect():
+        raise RuntimeError("detector failed")
+
+    result = await solve_recaptcha_audio(detect, driver=FakeDriver([]))
+
+    assert result["state"] == "unknown"
+    assert result["provider"] == "audio"
+    assert result["phase"] == "failed"
+    assert result["error"]["code"] == "captcha_audio_unexpected_error"
+
+
+@pytest.mark.asyncio
+async def test_deadline_blocks_submission_after_slow_transcription():
+    driver = FakeDriver(one_round_responses()[:4])
+    now = [0.0]
+
+    def clock():
+        return now[0]
+
+    class SlowTranscriber:
+        async def transcribe(self, audio, *, language=None):
+            now[0] = 100.0
+            return "answer"
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        transcriber=SlowTranscriber(),
+        timeout=5.0,
+        sleep=no_sleep,
+        clock=clock,
+    )
+
+    assert result["error"]["code"] == "captcha_audio_timeout"
+    assert all("input.value =" not in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_isolated_world_failure_returns_typed_error():
+    class FailWorld:
+        async def __call__(self, **kwargs):
+            raise RuntimeError("no isolated world")
+
+    class Evaluate:
+        async def __call__(self, **kwargs):
+            raise AssertionError("evaluate must not run in the default context")
+
+    session = SimpleNamespace(
+        session_id="session-1",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Runtime=SimpleNamespace(evaluate=Evaluate()),
+                Page=SimpleNamespace(createIsolatedWorld=FailWorld()),
+            )
+        ),
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "frame": {
+                        "id": "frame",
+                        "url": "https://www.google.com/recaptcha/api2/bframe?k=site",
+                        "frameTargetId": "target",
+                    }
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id, focus=True):
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="site")
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await driver.evaluate("1 + 1")
+    assert error.value.code == "captcha_audio_frame_error"
+
+
+def test_non_loopback_allow_hosts_is_rejected():
+    with pytest.raises(ValueError):
+        CdpChallengeDriver(object(), allow_hosts=frozenset({"example.com"}))
