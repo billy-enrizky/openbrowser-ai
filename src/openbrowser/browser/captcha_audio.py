@@ -819,9 +819,14 @@ async def solve_recaptcha_audio(
             try:
                 audio = _decode_audio_payload(payload)
             except CaptchaAudioError as error:
-                if error.code == "captcha_audio_fetch_failed" and rounds < max(1, max_rounds):
-                    LOGGER.info("captcha audio fetch failed, retrying round=%s", rounds)
-                    continue
+                if error.code == "captcha_audio_fetch_failed":
+                    if rounds < max(1, max_rounds):
+                        LOGGER.info("captcha audio fetch failed, retrying round=%s", rounds)
+                        continue
+                    raise CaptchaAudioError(
+                        "captcha_audio_unavailable",
+                        "the audio challenge did not return a usable audio payload after the round bound",
+                    ) from error
                 raise
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
