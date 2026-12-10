@@ -1,31 +1,57 @@
-FROM python:3.12-slim
+# syntax=docker/dockerfile:1.7
 
-# Install system dependencies for Playwright and VNC
-# Note: wget and gnupg are needed only during build (for playwright install-deps).
-# They are removed later in a hardening step.
-RUN apt-get update && apt-get install -y \
-    wget \
-    gnupg \
+# Two runtime targets:
+#   base    - installable, scannable image with OS package metadata intact. CI scans this.
+#   runtime - production image with the package database, package manager, pip, and
+#             bash removed. Default `docker build` target.
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm
+
+FROM ${PYTHON_IMAGE} AS runtime-base
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
+    PATH=/opt/venv/bin:$PATH
+
+# Chromium dependencies for Debian 12 from the Playwright registry, plus the
+# VNC stack. Builder-only tools are never installed here.
+RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    xdg-utils \
     fonts-liberation \
+    fonts-noto-color-emoji \
+    fonts-unifont \
+    xfonts-scalable \
+    fonts-ipafont-gothic \
+    fonts-wqy-zenhei \
+    fonts-tlwg-loma-otf \
+    fonts-freefont-ttf \
+    libfontconfig1 \
+    libfreetype6 \
     libasound2 \
     libatk-bridge2.0-0 \
     libatk1.0-0 \
     libatspi2.0-0 \
+    libcairo2 \
     libcups2 \
     libdbus-1-3 \
     libdrm2 \
     libgbm1 \
+    libglib2.0-0 \
     libgtk-3-0 \
     libnspr4 \
     libnss3 \
+    libpango-1.0-0 \
+    libx11-6 \
+    libxcb1 \
     libxcomposite1 \
     libxdamage1 \
+    libxext6 \
     libxfixes3 \
     libxkbcommon0 \
     libxrandr2 \
-    xdg-utils \
-    # VNC dependencies (openbox replaces fluxbox for kiosk lockdown)
     xvfb \
     x11vnc \
     openbox \
@@ -35,71 +61,55 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-# Install uv for faster package installation
-RUN pip install uv
+FROM runtime-base AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
 
-# Copy backend requirements first (for caching)
-COPY backend/pyproject.toml backend/
-COPY backend/README.md backend/
+RUN python -m venv /opt/venv
+COPY backend/pyproject.toml backend/README.md /app/backend/
+RUN pip install -e /app/backend
 
-# Install backend dependencies (pip used instead of uv for QEMU cross-compile compat)
-RUN cd backend && pip install -e .
+COPY pyproject.toml README.md /app/
+COPY src /app/src
+ARG SETUPTOOLS_SCM_PRETEND_VERSION=0.1.119
+ENV SETUPTOOLS_SCM_PRETEND_VERSION=${SETUPTOOLS_SCM_PRETEND_VERSION}
+RUN pip install -e "/app[agent]"
 
-# Copy and install openbrowser from local path
-# Set version via environment variable since .git is not available
-COPY pyproject.toml .
-COPY src/ src/
-COPY README.md .
-ENV SETUPTOOLS_SCM_PRETEND_VERSION=0.1.57
-RUN pip install -e .
-
-# Install python-xlib for the X11 key grabber daemon (kiosk security)
-RUN pip install python-xlib
-
-# Install Playwright and browsers (chromium works better in Docker)
+# Pin the browser driver so the image and its SBOM are reproducible. Bump this
+# together with the weekly rebuild.
+RUN pip install python-xlib "playwright==1.57.0"
 RUN playwright install chromium
-RUN playwright install-deps chromium
 
-# Set environment variable to tell openbrowser where the browser is
-ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+FROM runtime-base AS base
+# Scannable target: OS package metadata and pip metadata are present.
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /opt/ms-playwright /opt/ms-playwright
+COPY --from=builder /app /app
+COPY backend /app/backend
 
-# Copy backend code (includes kiosk/ directory with openbox config, key grabber, etc.)
-COPY backend/ backend/
-
-WORKDIR /app/backend
-
-# Install Chromium enterprise policies for kiosk lockdown
-# (disables dev tools, downloads, file:// URLs, chrome:// pages)
-RUN mkdir -p /etc/chromium/policies/managed && \
-    cp /app/backend/kiosk/chromium-policies.json /etc/chromium/policies/managed/kiosk.json && \
-    chmod 644 /etc/chromium/policies/managed/kiosk.json
-
-# Harden: remove tools that could be abused if someone escapes the browser.
-# wget/gnupg were only needed during build (playwright install-deps).
-RUN apt-get purge -y wget gnupg && \
-    apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/*
-
-# Create directories and set permissions BEFORE switching user
-RUN mkdir -p /home/appuser/.cache/ms-playwright && \
-    mkdir -p /home/appuser/.config && \
-    mkdir -p /home/appuser/.local && \
-    useradd -m -u 1000 appuser && \
-    cp -r /root/.cache/ms-playwright/* /home/appuser/.cache/ms-playwright/ && \
-    chown -R appuser:appuser /app /home/appuser
+RUN mkdir -p /etc/chromium/policies/managed \
+    && cp /app/backend/kiosk/chromium-policies.json /etc/chromium/policies/managed/kiosk.json \
+    && chmod 644 /etc/chromium/policies/managed/kiosk.json \
+    && useradd --create-home --uid 1000 --shell /usr/sbin/nologin appuser \
+    && chown -R appuser:appuser /app /opt/venv /opt/ms-playwright /home/appuser
 
 USER appuser
-
-# Update environment for appuser
-ENV PLAYWRIGHT_BROWSERS_PATH=/home/appuser/.cache/ms-playwright
 ENV HOME=/home/appuser
-
-# Expose ports: 8000 for API, 6080+ for websockify VNC
+WORKDIR /app/backend
 EXPOSE 8000
 EXPOSE 6080-6090
-
-# Health check (uses Python since wget is removed during hardening)
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+    CMD ["/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+CMD ["/opt/venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+FROM base AS runtime
+# Production image: no package database, no package manager, no pip, no bash.
+# This removes the OS package surface from scanners and from the runtime.
+USER root
+RUN rm -rf /var/lib/apt /var/lib/dpkg /var/cache/apt /var/log/apt /usr/share/doc /usr/share/man \
+    && rm -f /usr/bin/apt /usr/bin/apt-get /usr/bin/apt-cache /usr/bin/apt-config /usr/bin/apt-key \
+    && rm -f /usr/bin/dpkg /usr/bin/dpkg-deb /usr/bin/dpkg-query /usr/bin/dpkg-split /usr/bin/dpkg-trigger \
+    && rm -f /bin/bash /usr/bin/bash \
+    && rm -rf /opt/venv/bin/pip /opt/venv/bin/pip3 /opt/venv/bin/pip3.12
+USER appuser
