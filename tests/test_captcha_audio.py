@@ -319,6 +319,7 @@ async def test_stale_clip_without_a_button_is_reused():
             probe("https://example.test/one.mp3"),
             audio_payload(b"one"),
             True,
+            False,
             probe("https://example.test/one.mp3", button=False),
             audio_payload(b"one"),
             True,
@@ -376,14 +377,16 @@ async def test_missing_frame_returns_typed_error():
 
 @pytest.mark.asyncio
 async def test_frame_without_audio_button_returns_typed_error():
-    driver = FakeDriver([probe(button=False)] * 4)
+    driver = FakeDriver([probe(button=False)] * 2)
 
     result = await solve_recaptcha_audio(
         detect_sequence([NEEDS_HUMAN]),
         driver=driver,
+        max_rounds=1,
+        audio_source_timeout=1.0,
         sleep=no_sleep,
         clock=advancing_clock(),
-        timeout=2.0,
+        timeout=100.0,
     )
 
     assert result["error"]["code"] == "captcha_audio_frame_not_ready"
@@ -439,7 +442,7 @@ async def test_confidence_is_reported_without_a_gate(monkeypatch):
 @pytest.mark.asyncio
 async def test_low_confidence_gate_retries_without_submitting(monkeypatch):
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE", "1")
-    driver = FakeDriver(one_round_responses()[:4] + one_round_responses())
+    driver = FakeDriver([*one_round_responses()[:4], False, *one_round_responses()])
     transcriber = FakeTranscriber("Hello", [LOW_CONFIDENCE, HIGH_CONFIDENCE])
 
     result = await solve_recaptcha_audio(
@@ -461,7 +464,7 @@ async def test_low_confidence_gate_retries_without_submitting(monkeypatch):
 @pytest.mark.asyncio
 async def test_low_confidence_gate_exhausts_rounds(monkeypatch):
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE", "1")
-    driver = FakeDriver(one_round_responses()[:4] * 2)
+    driver = FakeDriver([*one_round_responses()[:4], False, *one_round_responses()[:4]])
     transcriber = FakeTranscriber("Hello", [LOW_CONFIDENCE, LOW_CONFIDENCE])
 
     result = await solve_recaptcha_audio(
@@ -500,7 +503,7 @@ def test_confidence_thresholds(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rounds_are_bounded_when_the_challenge_never_settles():
-    driver = FakeDriver(one_round_responses() * 2)
+    driver = FakeDriver([*one_round_responses(), False, *one_round_responses()])
     transcriber = FakeTranscriber("answer")
 
     result = await solve_recaptcha_audio(
@@ -572,7 +575,7 @@ class ResettableDriver(FakeDriver):
 
 @pytest.mark.asyncio
 async def test_driver_resets_between_rounds():
-    driver = ResettableDriver(one_round_responses() * 2)
+    driver = ResettableDriver([*one_round_responses(), False, *one_round_responses()])
 
     async def detect():
         return NEEDS_HUMAN if driver.round == 0 else SOLVED
@@ -1063,6 +1066,7 @@ async def test_audio_fetch_failure_retries_with_a_fresh_round():
             True,
             probe("https://example.test/audio.mp3"),
             json.dumps({"error": "empty"}),
+            False,
             *one_round_responses(),
         ]
     )
@@ -1080,3 +1084,65 @@ async def test_audio_fetch_failure_retries_with_a_fresh_round():
     assert result["state"] == "solved"
     assert result["rounds"] == 2
     assert driver.resets == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_audio_source_retries_with_reload_then_returns_unavailable():
+    class MissingAudioDriver:
+        def __init__(self):
+            self.expressions = []
+            self.resets = 0
+
+        async def evaluate(self, expression):
+            self.expressions.append(expression)
+            if "recaptcha-reload-button" in expression:
+                return False
+            if "audio-source" in expression and "JSON.stringify" in expression:
+                return probe(button=True)
+            return True
+
+        async def reset(self):
+            self.resets += 1
+
+    driver = MissingAudioDriver()
+
+    def clock():
+        clock.now += 0.2
+        return clock.now
+
+    clock.now = 0.0
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        transcriber=FakeTranscriber("answer"),
+        max_rounds=2,
+        audio_source_timeout=1.0,
+        sleep=no_sleep,
+        clock=clock,
+        timeout=100.0,
+    )
+
+    assert result["error"]["code"] == "captcha_audio_unavailable"
+    assert result["rounds"] == 2
+    assert driver.resets == 1
+    assert any("recaptcha-reload-button" in expression for expression in driver.expressions)
+    assert all("input.value =" not in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_terminal_fetch_failure_returns_unavailable():
+    driver = FakeDriver([probe(), True, probe("https://example.test/audio.mp3"), json.dumps({"error": "empty"})])
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        transcriber=FakeTranscriber("answer"),
+        max_rounds=1,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        timeout=100.0,
+    )
+
+    assert result["error"]["code"] == "captcha_audio_unavailable"
+    assert result["rounds"] == 1
+    assert all("input.value =" not in expression for expression in driver.expressions)
