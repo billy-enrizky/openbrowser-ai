@@ -1,0 +1,1293 @@
+{
+  "schema": "openbrowser-scraping-resources-scoreboard-v1",
+  "cell_count": 180,
+  "expected_cell_count": 180,
+  "all_win": true,
+  "validation_errors": [],
+  "unknowns": [],
+  "warmups": 1,
+  "samples": 5,
+  "methods": "scraping-resource-external-tree-v4",
+  "arms": [
+    "firecrawl-local",
+    "lightpanda",
+    "openbrowser-full",
+    "openbrowser-lightweight",
+    "openbrowser-no-render",
+    "playwright-cli",
+    "playwright-mcp"
+  ],
+  "tasks": [
+    "asset_heavy",
+    "js_list",
+    "pagination",
+    "static_article",
+    "table"
+  ],
+  "input": "benchmarks/scraping/results/results-scraping-resources-seven-arm-latest-2026-12-10.json + benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-2026-12-10-n5.json",
+  "cells": {
+    "rss_median:asset_heavy:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 6.078,
+      "other": 2087.797,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:asset_heavy:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 6.125,
+      "other": 2193.719,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:asset_heavy:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 2.135,
+      "other": 218.585,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:asset_heavy:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 6.078,
+      "other": 26.953,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:asset_heavy:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 6.125,
+      "other": 27.172,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:asset_heavy:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 2.135,
+      "other": 24.135,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:asset_heavy:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 6.078,
+      "other": 987.234,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:asset_heavy:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 6.125,
+      "other": 989.625,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:asset_heavy:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 2.135,
+      "other": 112.737,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:asset_heavy:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 6.078,
+      "other": 992.188,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:asset_heavy:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 6.125,
+      "other": 996.734,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:asset_heavy:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 2.135,
+      "other": 111.291,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:asset_heavy:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 6.0,
+      "other": 2087.797,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:asset_heavy:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 6.047,
+      "other": 2193.719,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:asset_heavy:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 2.145,
+      "other": 218.585,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:asset_heavy:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 6.0,
+      "other": 26.953,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:asset_heavy:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 6.047,
+      "other": 27.172,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:asset_heavy:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 2.145,
+      "other": 24.135,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:asset_heavy:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 6.0,
+      "other": 987.234,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:asset_heavy:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 6.047,
+      "other": 989.625,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:asset_heavy:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 2.145,
+      "other": 112.737,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:asset_heavy:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 6.0,
+      "other": 992.188,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:asset_heavy:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 6.047,
+      "other": 996.734,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:asset_heavy:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 2.145,
+      "other": 111.291,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:asset_heavy:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 6.156,
+      "other": 2087.797,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:asset_heavy:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 6.172,
+      "other": 2193.719,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:asset_heavy:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 2.159,
+      "other": 218.585,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:asset_heavy:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 6.156,
+      "other": 26.953,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:asset_heavy:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 6.172,
+      "other": 27.172,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:asset_heavy:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 2.159,
+      "other": 24.135,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:asset_heavy:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 6.156,
+      "other": 987.234,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:asset_heavy:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 6.172,
+      "other": 989.625,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:asset_heavy:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 2.159,
+      "other": 112.737,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:asset_heavy:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 6.156,
+      "other": 992.188,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:asset_heavy:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 6.172,
+      "other": 996.734,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:asset_heavy:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 2.159,
+      "other": 111.291,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:js_list:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 5.906,
+      "other": 1407.344,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:js_list:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 5.969,
+      "other": 1670.344,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:js_list:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.084,
+      "other": 182.278,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:js_list:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 5.906,
+      "other": 27.281,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:js_list:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 5.969,
+      "other": 27.344,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:js_list:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.084,
+      "other": 24.845,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:js_list:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 5.906,
+      "other": 978.922,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:js_list:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 5.969,
+      "other": 981.422,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:js_list:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.084,
+      "other": 80.658,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:js_list:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 5.906,
+      "other": 976.078,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:js_list:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 5.969,
+      "other": 979.031,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:js_list:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.084,
+      "other": 64.92,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:js_list:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 5.891,
+      "other": 1407.344,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:js_list:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 5.906,
+      "other": 1670.344,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:js_list:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.167,
+      "other": 182.278,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:js_list:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 5.891,
+      "other": 27.281,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:js_list:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 5.906,
+      "other": 27.344,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:js_list:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.167,
+      "other": 24.845,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:js_list:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 5.891,
+      "other": 978.922,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:js_list:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 5.906,
+      "other": 981.422,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:js_list:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.167,
+      "other": 80.658,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:js_list:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 5.891,
+      "other": 976.078,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:js_list:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 5.906,
+      "other": 979.031,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:js_list:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.167,
+      "other": 64.92,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:js_list:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 6.031,
+      "other": 1407.344,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:js_list:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 6.062,
+      "other": 1670.344,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:js_list:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.167,
+      "other": 182.278,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:js_list:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 6.031,
+      "other": 27.281,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:js_list:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 6.062,
+      "other": 27.344,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:js_list:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.167,
+      "other": 24.845,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:js_list:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 6.031,
+      "other": 978.922,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:js_list:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 6.062,
+      "other": 981.422,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:js_list:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.167,
+      "other": 80.658,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:js_list:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 6.031,
+      "other": 976.078,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:js_list:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 6.062,
+      "other": 979.031,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:js_list:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.167,
+      "other": 64.92,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:pagination:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.234,
+      "other": 13.531,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:pagination:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.25,
+      "other": 13.562,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:pagination:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 1.288,
+      "other": 3.27,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:pagination:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.234,
+      "other": 25.516,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:pagination:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.25,
+      "other": 25.703,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:pagination:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 1.288,
+      "other": 121.411,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:pagination:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.234,
+      "other": 888.094,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:pagination:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.25,
+      "other": 916.078,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:pagination:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 1.288,
+      "other": 354.471,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:pagination:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.234,
+      "other": 890.25,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:pagination:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.25,
+      "other": 918.969,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:pagination:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 1.288,
+      "other": 341.406,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:pagination:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 13.531,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:pagination:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 13.562,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:pagination:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 1.265,
+      "other": 3.27,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:pagination:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 25.516,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:pagination:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 25.703,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:pagination:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 1.265,
+      "other": 121.411,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:pagination:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 888.094,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:pagination:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 916.078,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:pagination:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 1.265,
+      "other": 354.471,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:pagination:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 890.25,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:pagination:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 918.969,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:pagination:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 1.265,
+      "other": 341.406,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:pagination:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 13.531,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:pagination:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.312,
+      "other": 13.562,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:pagination:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 1.392,
+      "other": 3.27,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:pagination:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 25.516,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:pagination:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.312,
+      "other": 25.703,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:pagination:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 1.392,
+      "other": 121.411,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:pagination:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 888.094,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:pagination:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.312,
+      "other": 916.078,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:pagination:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 1.392,
+      "other": 354.471,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:pagination:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.266,
+      "other": 890.25,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:pagination:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.312,
+      "other": 918.969,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:pagination:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 1.392,
+      "other": 341.406,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:static_article:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 2.875,
+      "other": 13.438,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:static_article:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 2.906,
+      "other": 13.438,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:static_article:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 0.341,
+      "other": 1.153,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:static_article:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 2.875,
+      "other": 25.797,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:static_article:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 2.906,
+      "other": 25.828,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:static_article:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 0.341,
+      "other": 23.536,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:static_article:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 2.875,
+      "other": 789.984,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:static_article:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 2.906,
+      "other": 795.859,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:static_article:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 0.341,
+      "other": 59.865,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:static_article:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 2.875,
+      "other": 782.859,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:static_article:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 2.906,
+      "other": 787.516,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:static_article:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 0.341,
+      "other": 44.935,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:static_article:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 2.891,
+      "other": 13.438,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:static_article:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 2.922,
+      "other": 13.438,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:static_article:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 0.332,
+      "other": 1.153,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:static_article:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 2.891,
+      "other": 25.797,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:static_article:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 2.922,
+      "other": 25.828,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:static_article:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 0.332,
+      "other": 23.536,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:static_article:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 2.891,
+      "other": 789.984,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:static_article:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 2.922,
+      "other": 795.859,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:static_article:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 0.332,
+      "other": 59.865,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:static_article:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 2.891,
+      "other": 782.859,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:static_article:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 2.922,
+      "other": 787.516,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:static_article:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 0.332,
+      "other": 44.935,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:static_article:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 2.891,
+      "other": 13.438,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:static_article:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 2.922,
+      "other": 13.438,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:static_article:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 0.351,
+      "other": 1.153,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:static_article:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 2.891,
+      "other": 25.797,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:static_article:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 2.922,
+      "other": 25.828,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:static_article:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 0.351,
+      "other": 23.536,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:static_article:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 2.891,
+      "other": 789.984,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:static_article:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 2.922,
+      "other": 795.859,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:static_article:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 0.351,
+      "other": 59.865,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:static_article:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 2.891,
+      "other": 782.859,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:static_article:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 2.922,
+      "other": 787.516,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:static_article:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 0.351,
+      "other": 44.935,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:table:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 15.047,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:table:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 15.125,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:table:openbrowser-full:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 0.824,
+      "other": 3.377,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:table:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 25.203,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:table:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 25.641,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:table:openbrowser-full:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 0.824,
+      "other": 26.08,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:table:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 951.031,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:table:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 966.078,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:table:openbrowser-full:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 0.824,
+      "other": 72.879,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:table:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 946.031,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:table:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 956.828,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:table:openbrowser-full:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 0.824,
+      "other": 54.376,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:table:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 15.047,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:table:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 15.125,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:table:openbrowser-lightweight:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 0.78,
+      "other": 3.377,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:table:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 25.203,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:table:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 25.641,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:table:openbrowser-lightweight:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 0.78,
+      "other": 26.08,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:table:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 951.031,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:table:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 966.078,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:table:openbrowser-lightweight:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 0.78,
+      "other": 72.879,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:table:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 946.031,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:table:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.859,
+      "other": 956.828,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:table:openbrowser-lightweight:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 0.78,
+      "other": 54.376,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:table:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.891,
+      "other": 15.047,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:table:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 3.891,
+      "other": 15.125,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:table:openbrowser-no-render:vs:firecrawl-local": {
+      "ok": true,
+      "openbrowser": 0.819,
+      "other": 3.377,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:table:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.891,
+      "other": 25.203,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "rss_max:table:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 3.891,
+      "other": 25.641,
+      "strict": false,
+      "strict_substituted": true
+    },
+    "cpu_median:table:openbrowser-no-render:vs:lightpanda": {
+      "ok": true,
+      "openbrowser": 0.819,
+      "other": 26.08,
+      "strict": true,
+      "strict_substituted": true
+    },
+    "rss_median:table:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.891,
+      "other": 951.031,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:table:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 3.891,
+      "other": 966.078,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:table:openbrowser-no-render:vs:playwright-cli": {
+      "ok": true,
+      "openbrowser": 0.819,
+      "other": 72.879,
+      "strict": true,
+      "strict_substituted": false
+    },
+    "rss_median:table:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.891,
+      "other": 946.031,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "rss_max:table:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 3.891,
+      "other": 956.828,
+      "strict": false,
+      "strict_substituted": false
+    },
+    "cpu_median:table:openbrowser-no-render:vs:playwright-mcp": {
+      "ok": true,
+      "openbrowser": 0.819,
+      "other": 54.376,
+      "strict": true,
+      "strict_substituted": false
+    }
+  },
+  "losses": [],
+  "strict_lightpanda": true,
+  "strict_lightpanda_method": "lightpanda-per-fetch-child-tree"
+}
