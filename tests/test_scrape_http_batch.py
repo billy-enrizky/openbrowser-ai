@@ -99,6 +99,10 @@ class _OwnedClientHandler(BaseHTTPRequestHandler):
             )
             self._send(200, body.encode())
             return
+        if self.path == "/doc.md":
+            body = "# Title\n\nSome *markdown* body.\n"
+            self._send(200, body.encode(), content_type="text/markdown; charset=utf-8")
+            return
         if self.path == "/thin":
             body = (
                 "<html><head><title>Thin</title></head>"
@@ -167,6 +171,61 @@ async def test_owned_client_result_matches_one_shot_client(owned_client_server):
     assert one_shot is not None
     assert owned is not None
     assert owned == one_shot
+
+
+@pytest.mark.asyncio
+async def test_markdown_response_passes_through_the_http_engine(owned_client_server):
+    from openbrowser.scrape.http import scrape_http
+
+    result = await scrape_http(
+        f"{owned_client_server}/doc.md",
+        format="markdown",
+        selector=None,
+        extract_links=False,
+        timeout_ms=5000,
+        engine="http",
+    )
+
+    assert result is not None
+    assert result["content"] == "# Title\n\nSome *markdown* body.\n"
+    assert result["content_type"] == "text/markdown"
+    assert result["engine_used"] == "http"
+    assert result["stats"]["raw_text"] is True
+    assert result["stats"]["text_chars"] == len(result["content"])
+
+
+@pytest.mark.asyncio
+async def test_auto_engine_keeps_short_markdown_on_http(owned_client_server):
+    from openbrowser.scrape.http import scrape_http
+
+    result = await scrape_http(
+        f"{owned_client_server}/doc.md",
+        format="markdown",
+        selector=None,
+        extract_links=False,
+        timeout_ms=5000,
+        engine="auto",
+    )
+
+    assert result is not None
+    assert result["content"].startswith("# Title")
+    assert result["engine_used"] == "http"
+
+
+@pytest.mark.asyncio
+async def test_markdown_falls_back_for_dom_only_formats(owned_client_server):
+    from openbrowser.scrape.http import scrape_http
+
+    result = await scrape_http(
+        f"{owned_client_server}/doc.md",
+        format="html",
+        selector=None,
+        extract_links=False,
+        timeout_ms=5000,
+        engine="auto",
+    )
+
+    assert result is None
 
 
 @pytest.mark.asyncio
