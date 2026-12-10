@@ -49,6 +49,7 @@ azure = ["openai"]
 mcp = ["mcp>=2.3.0,<3.0.0"]
 telemetry = ["posthog>=3.7.0"]
 pdf = ["pypdf", "reportlab"]
+captcha-audio = ["faster-whisper>=1.1.0"]
 dev = [
     "pytest>=9.0.2",
     "pytest-asyncio>=1.0.0",
