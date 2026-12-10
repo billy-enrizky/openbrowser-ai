@@ -112,9 +112,9 @@ OpenBrowser is a framework for intelligent browser automation. The framework com
 - **15 LLM Providers** - OpenAI, Anthropic, Google, Groq, AWS Bedrock, Azure, Ollama, DeepSeek, Cerebras, OpenRouter, OCI, and more
 - **MCP Server** - Model Context Protocol for Claude Desktop, Claude Code, Codex, OpenCode, and other AI assistants.
   Modern clients use explicit contexts and isolated profiles. The server includes read-only status and reset tools.
-- **CAPTCHA handoff** - `detect_captcha()` classifies the challenge locally, `wait_for_captcha()` waits for a human or provider, and explicit `solve_captcha()` uses an authorized 2Captcha or CapSolver key for Turnstile, reCAPTCHA v2, Friendly Captcha, MTCaptcha (CapSolver), and Prosopo Procaptcha (2Captcha). Solving is opt-in, one provider task per call, with typed errors and bounded polling
+- **CAPTCHA handoff** - `detect_captcha()` classifies the challenge locally, `wait_for_captcha()` waits for a human or provider, and explicit `solve_captcha()` uses an authorized 2Captcha or CapSolver key for Turnstile, reCAPTCHA v2, Friendly Captcha, MTCaptcha (CapSolver), and Prosopo Procaptcha (2Captcha), or the local `audio` provider for reCAPTCHA v2 audio challenges. The audio provider needs the `captcha-audio` extra and no API key, uses local Whisper transcription, and is bounded to three rounds. Solving is opt-in, with typed errors and bounded polling
 - **CLI Daemon** - Persistent browser daemon with `-c` flag for direct code execution from Bash. It provides explicit startup ownership, health and recovery status, saved login state, and 10-minute auto-shutdown.
-- **CLI frontends** - OpenBrowser 0.1.96 platform wheels send eligible warm `-c` calls through a native client. The native frontend also handles `daemon stop`, `daemon force-stop`, `daemon reset`, and `-c CODE --reset-before`. The Python backend owns startup and the remaining CLI commands. Global options before `warm`, such as `--proxy-url`, `--headless`, and `--user-data-dir`, use the Python backend and apply to the daemon environment. See the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). `scrape --no-browser` uses OpenBrowser no-browser mode: a light console entry that starts no Chrome, Blink, or V8 process and does not import the browser or configuration stack
+- **CLI frontends** - OpenBrowser 0.1.97 platform wheels send eligible warm `-c` calls through a native client. The native frontend also handles `daemon stop`, `daemon force-stop`, `daemon reset`, and `-c CODE --reset-before`. The Python backend owns startup and the remaining CLI commands. Global options before `warm`, such as `--proxy-url`, `--headless`, and `--user-data-dir`, use the Python backend and apply to the daemon environment. See the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). `scrape --no-browser` uses OpenBrowser no-browser mode: a light console entry that starts no Chrome, Blink, or V8 process and does not import the browser or configuration stack
 - **Batch scraping** - `scrape_pages` and the CLI batch scrape multiple URLs with bounded concurrency. An explicit `--no-browser` or `--engine http` batch starts no browser
 - **Explicit Lifecycle State** - Browser, CDP, navigation, focus, storage, downloads, agent runs, and CodeAgent runs report typed phases that replace log inspection
 - **Workflow Recording** - Record, replay, and export browser sessions to Jupyter notebooks or API crawler code
@@ -169,7 +169,7 @@ uv tool install openbrowser-ai
 
 Run without installing the CLI. `uvx` downloads and caches the package.
 
-OpenBrowser `0.1.96` provides the canonical `web-search` command. The examples below run the published package with `uvx`.
+OpenBrowser `0.1.97` provides the canonical `web-search` command. The examples below run the published package with `uvx`.
 
 ```bash
 # MCP server mode
@@ -253,6 +253,7 @@ pip install openbrowser-ai             # CLI, lean MCP server, and browser runti
 pip install openbrowser-ai[agent]      # Agent and CodeAgent with the LLM SDKs
 pip install openbrowser-ai[mcp]        # MCP SDK transport for OPENBROWSER_MCP_TRANSPORT=sdk
 pip install openbrowser-ai[telemetry]  # PostHog telemetry, off until you opt in
+pip install openbrowser-ai[captcha-audio] # Local reCAPTCHA v2 audio solving with faster-whisper
 pip install openbrowser-ai[all]        # Every optional provider, extra, and the interactive CLI
 pip install openbrowser-ai[anthropic]  # Anthropic Claude
 pip install openbrowser-ai[groq]       # Groq
@@ -766,7 +767,7 @@ These lanes do not ablate session reuse, request granularity, or batching. Model
 
 ## 14. CLI Usage
 
-OpenBrowser 0.1.96 compatible wheels provide a native frontend for the exact form `openbrowser-ai -c CODE` against a warm daemon. Source and editable installs use Python. Use `openbrowser-ai-py` to select the Python client explicitly. The [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli) covers platform tags, the JSON response limit, and recovery after a send or response failure.
+OpenBrowser 0.1.97 compatible wheels provide a native frontend for the exact form `openbrowser-ai -c CODE` against a warm daemon. Source and editable installs use Python. Use `openbrowser-ai-py` to select the Python client explicitly. The [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli) covers platform tags, the JSON response limit, and recovery after a send or response failure.
 
 ```bash
 # Run a browser automation task with an LLM agent

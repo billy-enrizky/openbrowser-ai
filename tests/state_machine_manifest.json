@@ -1,31 +1,152 @@
 {
-  "agent/views.py": {"machines": ["M18"]},
-  "browser/cdp_connection.py": {"machines": ["M02"]},
-  "browser/dom_cache.py": {"machines": ["M27"]},
-  "browser/download_state.py": {"machines": ["M21"]},
-  "browser/focus.py": {"machines": ["M04"]},
-  "browser/health.py": {"machines": ["M24"]},
-  "browser/lifecycle.py": {"machines": ["M01"]},
-  "browser/navigation.py": {"machines": ["M05", "M05b", "M05c"]},
-  "browser/storage_state.py": {"machines": ["M20"]},
-  "browser/tabs.py": {"machines": ["M06"]},
-  "browser/watchdog_base.py": {"machines": ["M07"]},
-  "browser/watchdogs/aboutblank_watchdog.py": {"machines": ["M23"]},
-  "browser/watchdogs/crash_watchdog.py": {"machines": ["M24"]},
-  "browser/watchdogs/default_action_watchdog.py": {"stateless": "action event dispatcher; owns no lifecycle state"},
-  "browser/watchdogs/dom_watchdog.py": {"machines": ["M27"]},
-  "browser/watchdogs/downloads_watchdog.py": {"machines": ["M21"]},
-  "browser/watchdogs/local_browser_watchdog.py": {"machines": ["M08"]},
-  "browser/watchdogs/permissions_watchdog.py": {"stateless": "permission event handler; owns no lifecycle state"},
-  "browser/watchdogs/popups_watchdog.py": {"machines": ["M22"]},
-  "browser/watchdogs/profile_lease.py": {"machines": ["M09"]},
-  "browser/watchdogs/recording_watchdog.py": {"machines": ["M26"]},
-  "browser/watchdogs/screenshot_watchdog.py": {"machines": ["M27"]},
-  "browser/watchdogs/security_watchdog.py": {"machines": ["M25"]},
-  "browser/watchdogs/storage_state_watchdog.py": {"machines": ["M20"]},
-  "code_use/views.py": {"machines": ["M17"]},
-  "config_lifecycle.py": {"machines": ["M29"]},
-  "daemon/server.py": {"machines": ["M10", "M11"]},
-  "mcp/server.py": {"machines": ["M13", "M14"]},
-  "tools/action_availability.py": {"machines": ["M19"]}
+  "agent/views.py": {
+    "machines": [
+      "M18"
+    ]
+  },
+  "browser/cdp_connection.py": {
+    "machines": [
+      "M02"
+    ]
+  },
+  "browser/dom_cache.py": {
+    "machines": [
+      "M27"
+    ]
+  },
+  "browser/download_state.py": {
+    "machines": [
+      "M21"
+    ]
+  },
+  "browser/focus.py": {
+    "machines": [
+      "M04"
+    ]
+  },
+  "browser/health.py": {
+    "machines": [
+      "M24"
+    ]
+  },
+  "browser/lifecycle.py": {
+    "machines": [
+      "M01"
+    ]
+  },
+  "browser/navigation.py": {
+    "machines": [
+      "M05",
+      "M05b",
+      "M05c"
+    ]
+  },
+  "browser/storage_state.py": {
+    "machines": [
+      "M20"
+    ]
+  },
+  "browser/tabs.py": {
+    "machines": [
+      "M06"
+    ]
+  },
+  "browser/watchdog_base.py": {
+    "machines": [
+      "M07"
+    ]
+  },
+  "browser/watchdogs/aboutblank_watchdog.py": {
+    "machines": [
+      "M23"
+    ]
+  },
+  "browser/watchdogs/crash_watchdog.py": {
+    "machines": [
+      "M24"
+    ]
+  },
+  "browser/watchdogs/default_action_watchdog.py": {
+    "stateless": "action event dispatcher; owns no lifecycle state"
+  },
+  "browser/watchdogs/dom_watchdog.py": {
+    "machines": [
+      "M27"
+    ]
+  },
+  "browser/watchdogs/downloads_watchdog.py": {
+    "machines": [
+      "M21"
+    ]
+  },
+  "browser/watchdogs/local_browser_watchdog.py": {
+    "machines": [
+      "M08"
+    ]
+  },
+  "browser/watchdogs/permissions_watchdog.py": {
+    "stateless": "permission event handler; owns no lifecycle state"
+  },
+  "browser/watchdogs/popups_watchdog.py": {
+    "machines": [
+      "M22"
+    ]
+  },
+  "browser/watchdogs/profile_lease.py": {
+    "machines": [
+      "M09"
+    ]
+  },
+  "browser/watchdogs/recording_watchdog.py": {
+    "machines": [
+      "M26"
+    ]
+  },
+  "browser/watchdogs/screenshot_watchdog.py": {
+    "machines": [
+      "M27"
+    ]
+  },
+  "browser/watchdogs/security_watchdog.py": {
+    "machines": [
+      "M25"
+    ]
+  },
+  "browser/watchdogs/storage_state_watchdog.py": {
+    "machines": [
+      "M20"
+    ]
+  },
+  "code_use/views.py": {
+    "machines": [
+      "M17"
+    ]
+  },
+  "config_lifecycle.py": {
+    "machines": [
+      "M29"
+    ]
+  },
+  "daemon/server.py": {
+    "machines": [
+      "M10",
+      "M11"
+    ]
+  },
+  "mcp/server.py": {
+    "machines": [
+      "M13",
+      "M14"
+    ]
+  },
+  "tools/action_availability.py": {
+    "machines": [
+      "M19"
+    ]
+  },
+  "browser/captcha_audio.py": {
+    "machines": [
+      "M38"
+    ]
+  }
 }

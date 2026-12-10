@@ -1,0 +1,584 @@
+"""Authorized reCAPTCHA v2 audio challenge solver with a pluggable transcriber.
+
+The solver attaches to the reCAPTCHA challenge frame through cross-origin frame
+discovery, opens the audio challenge, fetches the audio bytes from inside that
+frame, transcribes them with a local backend by default, writes the answer, and
+submits it. It retries a bounded number of rounds and returns a typed result.
+
+Buster is the behavioral reference for the challenge sequence. No Buster source
+is copied. The local backend is faster-whisper, which is MIT licensed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import inspect
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+from collections.abc import Awaitable, Callable
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import parse_qs, urlparse
+
+LOGGER = logging.getLogger(__name__)
+
+AUDIO_PROVIDER = "audio"
+CHALLENGE_URL_MARKERS = ("/recaptcha/api2/bframe", "/recaptcha/enterprise/bframe")
+RECAPTCHA_FRAME_HOSTS = frozenset({"www.google.com", "recaptcha.google.com", "www.recaptcha.net", "recaptcha.net"})
+DEFAULT_MAX_ROUNDS = 3
+DEFAULT_TIMEOUT = 90.0
+DEFAULT_VERIFY_TIMEOUT = 10.0
+DEFAULT_POLL = 0.5
+
+
+class CaptchaAudioPhase(StrEnum):
+    """Explicit phases of one audio challenge attempt."""
+
+    START = "start"
+    FRAME = "frame"
+    AUDIO = "audio"
+    FETCHED = "fetched"
+    TRANSCRIBED = "transcribed"
+    ANSWERED = "answered"
+    VERIFY = "verify"
+    RETRY = "retry"
+    SOLVED = "solved"
+    ABSENT = "absent"
+    ALREADY_SOLVED = "already_solved"
+    ALREADY_ABSENT = "already_absent"
+    FAILED = "failed"
+
+
+_PROBE_JS = """(() => {
+  const audio = document.querySelector('audio#audio-source');
+  const button = document.querySelector('#recaptcha-audio-button');
+  const input = document.querySelector('#audio-response');
+  const verify = document.querySelector('#recaptcha-verify-button');
+  return JSON.stringify({
+    frame_url: location.href,
+    audio_src: audio && audio.src ? audio.src : null,
+    has_audio_button: Boolean(button),
+    has_response: Boolean(input),
+    has_verify: Boolean(verify),
+    body: (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 1500)
+  });
+})()"""
+
+_CLICK_AUDIO_JS = """(() => {
+  const button = document.querySelector('#recaptcha-audio-button');
+  if (!button) return false;
+  button.click();
+  return true;
+})()"""
+
+_FETCH_AUDIO_JS = """(async () => {
+  const audio = document.querySelector('audio#audio-source');
+  if (!audio || !audio.src) return JSON.stringify({error: 'audio_source_missing'});
+  const response = await fetch(audio.src, {credentials: 'omit'});
+  if (!response.ok) return JSON.stringify({error: 'http_' + response.status});
+  const buffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
+  }
+  return JSON.stringify({base64: btoa(binary), bytes: bytes.length});
+})()"""
+
+_ANSWER_JS = """(() => {
+  const input = document.querySelector('#audio-response');
+  const verify = document.querySelector('#recaptcha-verify-button');
+  if (!input || !verify) return false;
+  input.focus();
+  input.value = __ANSWER__;
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  input.dispatchEvent(new Event('change', {bubbles: true}));
+  verify.click();
+  return true;
+})()"""
+
+
+class CaptchaAudioError(Exception):
+    """A typed audio solver failure that is safe to return to the caller."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class ChallengeDriver(Protocol):
+    """Evaluate JavaScript in the reCAPTCHA challenge frame."""
+
+    async def evaluate(self, expression: str) -> Any: ...
+
+
+class AudioTranscriber(Protocol):
+    """Turn challenge audio bytes into text."""
+
+    async def transcribe(self, audio: bytes, *, language: str | None = None) -> str: ...
+
+
+class CdpChallengeDriver:
+    """Attach to the challenge frame and evaluate in its isolated world."""
+
+    def __init__(
+        self,
+        browser_session: Any,
+        *,
+        sitekey: str | None = None,
+        allow_hosts: frozenset[str] | None = None,
+    ) -> None:
+        self.browser_session = browser_session
+        self.sitekey = sitekey
+        if allow_hosts is None:
+            self.allowed_hosts = RECAPTCHA_FRAME_HOSTS
+        else:
+            loopback = frozenset({"127.0.0.1", "localhost", "::1"})
+            if not allow_hosts <= loopback:
+                raise ValueError("allow_hosts is limited to loopback test fixtures")
+            self.allowed_hosts = allow_hosts
+        self._session: Any | None = None
+        self._target_id: str | None = None
+        self._frame_id: str | None = None
+        self._context_id: int | None = None
+
+    def reset(self) -> None:
+        """Drop the cached frame session so a reloaded challenge is re-resolved."""
+        self._session = None
+        self._target_id = None
+        self._frame_id = None
+        self._context_id = None
+
+    def _frame_matches(self, url: str) -> bool:
+        parsed = urlparse(url)
+        if parsed.hostname not in self.allowed_hosts:
+            return False
+        if not any(marker in parsed.path for marker in CHALLENGE_URL_MARKERS):
+            return False
+        if self.sitekey:
+            values = parse_qs(parsed.query)
+            frame_key = (values.get("k") or values.get("sitekey") or [""])[0]
+            if frame_key != self.sitekey:
+                return False
+        return True
+
+    async def _find_frame(self) -> tuple[str, str]:
+        frames, _ = await self.browser_session.get_all_frames()
+        for frame_key, frame in frames.items():
+            url = str(frame.get("url") or "")
+            if not self._frame_matches(url):
+                continue
+            target_id = frame.get("frameTargetId")
+            frame_id = frame.get("id") or frame_key
+            if target_id and frame_id:
+                return str(target_id), str(frame_id)
+        raise CaptchaAudioError(
+            "captcha_audio_frame_missing",
+            "no matching reCAPTCHA audio challenge frame is present",
+        )
+
+    async def _get_session(self) -> Any:
+        if self._session is not None:
+            return self._session
+        self._target_id, self._frame_id = await self._find_frame()
+        self._session = await self.browser_session.get_or_create_cdp_session(self._target_id, focus=False)
+        return self._session
+
+    async def _get_context(self) -> int:
+        if self._context_id is not None:
+            return self._context_id
+        session = await self._get_session()
+        if not self._frame_id:
+            raise CaptchaAudioError("captcha_audio_frame_error", "the challenge frame id is missing")
+        try:
+            world = await session.cdp_client.send.Page.createIsolatedWorld(
+                params={
+                    "frameId": self._frame_id,
+                    "worldName": "openbrowser-captcha-audio",
+                    "grantUniveralAccess": True,
+                },
+                session_id=session.session_id,
+            )
+        except Exception as error:
+            raise CaptchaAudioError(
+                "captcha_audio_frame_error",
+                f"could not create the challenge frame isolated world: {type(error).__name__}",
+            ) from error
+        context_id = world.get("executionContextId") if isinstance(world, dict) else None
+        if not isinstance(context_id, int):
+            raise CaptchaAudioError(
+                "captcha_audio_frame_error",
+                "the challenge frame isolated world has no execution context",
+            )
+        self._context_id = context_id
+        return context_id
+
+    async def evaluate(self, expression: str) -> Any:
+        session = await self._get_session()
+        params: dict[str, Any] = {
+            "expression": expression,
+            "awaitPromise": True,
+            "returnByValue": True,
+        }
+        params["contextId"] = await self._get_context()
+        try:
+            response = await session.cdp_client.send.Runtime.evaluate(
+                params=params,
+                session_id=session.session_id,
+            )
+        except CaptchaAudioError:
+            raise
+        except Exception as error:
+            raise CaptchaAudioError(
+                "captcha_audio_frame_error",
+                f"challenge frame evaluation failed: {type(error).__name__}",
+            ) from error
+        exception = response.get("exceptionDetails") if isinstance(response, dict) else None
+        if exception:
+            description = "challenge frame script failed"
+            if isinstance(exception, dict):
+                raw = exception.get("exception") or {}
+                if isinstance(raw, dict) and raw.get("description"):
+                    description = str(raw["description"])
+            raise CaptchaAudioError("captcha_audio_frame_error", description[:300])
+        result = response.get("result") if isinstance(response, dict) else None
+        return result.get("value") if isinstance(result, dict) else None
+
+
+_MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
+
+
+class FasterWhisperTranscriber:
+    """Lazy local Whisper backend using CTranslate2 int8 on CPU."""
+
+    def __init__(
+        self,
+        model_size: str | None = None,
+        device: str | None = None,
+        compute_type: str | None = None,
+    ) -> None:
+        self.model_size = model_size or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_MODEL", "tiny.en")
+        self.device = device or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_DEVICE", "cpu")
+        self.compute_type = compute_type or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_COMPUTE_TYPE", "int8")
+
+    def _model(self) -> Any:
+        key = (self.model_size, self.device, self.compute_type)
+        if key not in _MODEL_CACHE:
+            from faster_whisper import WhisperModel  # pyright: ignore[reportMissingImports]
+
+            _MODEL_CACHE[key] = WhisperModel(
+                self.model_size,
+                device=self.device,
+                compute_type=self.compute_type,
+            )
+        return _MODEL_CACHE[key]
+
+    def _transcribe_sync(self, audio: bytes, language: str | None) -> str:
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as handle:
+            path = handle.name
+            handle.write(audio)
+        try:
+            segments, _ = self._model().transcribe(
+                path,
+                language=language or "en",
+                vad_filter=True,
+                beam_size=1,
+            )
+            return " ".join(segment.text for segment in segments)
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+    async def transcribe(self, audio: bytes, *, language: str | None = None) -> str:
+        try:
+            return await asyncio.to_thread(self._transcribe_sync, audio, language)
+        except ImportError as error:
+            raise CaptchaAudioError(
+                "captcha_audio_backend_missing",
+                "install the captcha audio extra: pip install 'openbrowser-ai[captcha-audio]'",
+            ) from error
+        except CaptchaAudioError:
+            raise
+        except Exception as error:
+            raise CaptchaAudioError(
+                "captcha_audio_backend_error",
+                f"speech recognition failed: {type(error).__name__}",
+            ) from error
+
+
+AUDIO_PROVIDER_ALIASES = frozenset({"audio", "recaptcha-audio", "recaptcha_audio", "buster"})
+
+
+def is_audio_provider(provider: str | None = None) -> bool:
+    """Return True when the requested provider selects the local audio solver."""
+    raw = provider if provider is not None else os.environ.get("OPENBROWSER_CAPTCHA_PROVIDER", "")
+    return str(raw).strip().lower() in AUDIO_PROVIDER_ALIASES
+
+
+def normalize_transcript(text: str) -> str:
+    """Lowercase and remove punctuation, matching the challenge answer format."""
+    without_punctuation = re.sub(r"[^a-z0-9 ]+", "", str(text).lower())
+    return re.sub(r"\s+", " ", without_punctuation).strip()
+
+
+def _answer_expression(answer: str) -> str:
+    return _ANSWER_JS.replace("__ANSWER__", json.dumps(answer))
+
+
+def _result_phase(state: str | None) -> str:
+    if state == "solved":
+        return CaptchaAudioPhase.SOLVED.value
+    if state == "absent":
+        return CaptchaAudioPhase.ABSENT.value
+    if state == "already_solved":
+        return CaptchaAudioPhase.ALREADY_SOLVED.value
+    if state == "already_absent":
+        return CaptchaAudioPhase.ALREADY_ABSENT.value
+    return CaptchaAudioPhase.FAILED.value
+
+
+def _with_provider(
+    detected: dict[str, Any],
+    *,
+    rounds: int,
+    state: str | None = None,
+) -> dict[str, Any]:
+    result = dict(detected)
+    result["provider"] = AUDIO_PROVIDER
+    result["rounds"] = rounds
+    result["phase"] = _result_phase(state or str(detected.get("state") or ""))
+    return result
+
+
+def _error_result(
+    detected: dict[str, Any],
+    code: str,
+    message: str,
+    *,
+    rounds: int = 0,
+) -> dict[str, Any]:
+    result = _with_provider(detected, rounds=rounds, state="failed")
+    result["error"] = {"code": code, "message": message}
+    return result
+
+
+async def _probe(driver: ChallengeDriver) -> dict[str, Any]:
+    value = await driver.evaluate(_PROBE_JS)
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+async def _wait_for_frame_ready(
+    driver: ChallengeDriver,
+    *,
+    deadline: float,
+    poll: float,
+    sleep: Callable[[float], Awaitable[Any]],
+    clock: Callable[[], float],
+) -> dict[str, Any]:
+    probe = await _probe(driver)
+    while not (probe.get("has_audio_button") or probe.get("audio_src")) and clock() < deadline:
+        await sleep(poll)
+        probe = await _probe(driver)
+    return probe
+
+
+async def _wait_for_audio(
+    driver: ChallengeDriver,
+    *,
+    deadline: float,
+    poll: float,
+    sleep: Callable[[float], Awaitable[Any]],
+    clock: Callable[[], float],
+) -> dict[str, Any]:
+    while clock() < deadline:
+        probe = await _probe(driver)
+        if probe.get("audio_src"):
+            return probe
+        body = str(probe.get("body") or "")
+        if "Try again later" in body or "Verification challenge expired" in body:
+            raise CaptchaAudioError(
+                "captcha_audio_challenge_expired",
+                "the reCAPTCHA audio challenge expired",
+            )
+        await sleep(poll)
+    raise CaptchaAudioError(
+        "captcha_audio_timeout",
+        "timed out waiting for the reCAPTCHA audio source",
+    )
+
+
+async def _wait_for_result(
+    detect: Callable[[], Awaitable[dict[str, Any]]],
+    *,
+    deadline: float,
+    poll: float,
+    sleep: Callable[[float], Awaitable[Any]],
+    clock: Callable[[], float],
+) -> dict[str, Any]:
+    state = await detect()
+    while state.get("state") not in {"solved", "absent"} and clock() < deadline:
+        await sleep(poll)
+        state = await detect()
+    return state
+
+
+def _decode_audio_payload(payload: Any) -> bytes:
+    if not isinstance(payload, str):
+        raise CaptchaAudioError("captcha_audio_fetch_failed", "the challenge frame returned no audio payload")
+    try:
+        parsed = json.loads(payload)
+    except ValueError as error:
+        raise CaptchaAudioError("captcha_audio_fetch_failed", "the audio payload was not valid JSON") from error
+    if not isinstance(parsed, dict):
+        raise CaptchaAudioError("captcha_audio_fetch_failed", "the audio payload had an unexpected shape")
+    if parsed.get("error"):
+        raise CaptchaAudioError(
+            "captcha_audio_fetch_failed",
+            f"the challenge audio fetch failed: {parsed['error']}",
+        )
+    encoded = parsed.get("base64")
+    if not isinstance(encoded, str) or not encoded:
+        raise CaptchaAudioError("captcha_audio_fetch_failed", "the challenge audio was empty")
+    try:
+        return base64.b64decode(encoded)
+    except Exception as error:
+        raise CaptchaAudioError("captcha_audio_fetch_failed", "the challenge audio was not valid base64") from error
+
+
+async def _maybe_reset(driver: ChallengeDriver) -> None:
+    reset = getattr(driver, "reset", None)
+    if reset is None:
+        return
+    result = reset()
+    if inspect.isawaitable(result):
+        await result
+
+
+async def solve_recaptcha_audio(
+    detect: Callable[[], Awaitable[dict[str, Any]]],
+    *,
+    browser_session: Any = None,
+    driver: ChallengeDriver | None = None,
+    transcriber: AudioTranscriber | None = None,
+    max_rounds: int = DEFAULT_MAX_ROUNDS,
+    timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - bounded deadlines own the timeout
+    verify_timeout: float = DEFAULT_VERIFY_TIMEOUT,
+    poll: float = DEFAULT_POLL,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Solve a detected reCAPTCHA v2 audio challenge with bounded rounds.
+
+    The caller supplies the detection callable and either a challenge driver or
+    a browser session. The transcriber defaults to local faster-whisper. The
+    deadline covers detection, frame readiness, fetch, transcription, answer,
+    and verification. Every failure is returned as a typed result.
+    """
+    deadline = clock() + max(1.0, timeout)
+    rounds = 0
+    last_state: dict[str, Any] = {"state": "unknown", "details": []}
+    try:
+        detected = await detect()
+        last_state = detected
+        if detected.get("state") != "needs_human":
+            state = str(detected.get("state") or "")
+            phase_state = "already_solved" if state == "solved" else "already_absent" if state == "absent" else state
+            return _with_provider(detected, rounds=0, state=phase_state)
+
+        sitekey = None
+        details = detected.get("details")
+        if isinstance(details, list):
+            for detail in details:
+                if (
+                    isinstance(detail, dict)
+                    and detail.get("provider") == "recaptcha"
+                    and isinstance(detail.get("sitekey"), str)
+                    and detail["sitekey"].strip()
+                ):
+                    sitekey = detail["sitekey"].strip()
+                    break
+
+        if driver is None:
+            if browser_session is None:
+                return _error_result(
+                    detected,
+                    "captcha_audio_not_configured",
+                    "a browser session is required for the audio solver",
+                )
+            driver = CdpChallengeDriver(browser_session, sitekey=sitekey)
+        if transcriber is None:
+            transcriber = FasterWhisperTranscriber()
+
+        for rounds in range(1, max(1, max_rounds) + 1):
+            if rounds > 1:
+                await _maybe_reset(driver)
+            if clock() >= deadline:
+                raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
+            probe = await _wait_for_frame_ready(driver, deadline=deadline, poll=poll, sleep=sleep, clock=clock)
+            if not probe.get("audio_src"):
+                if not probe.get("has_audio_button"):
+                    raise CaptchaAudioError(
+                        "captcha_audio_frame_not_ready",
+                        "the reCAPTCHA challenge frame has no audio challenge button",
+                    )
+                await driver.evaluate(_CLICK_AUDIO_JS)
+                probe = await _wait_for_audio(driver, deadline=deadline, poll=poll, sleep=sleep, clock=clock)
+            if clock() >= deadline:
+                raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
+            payload = await driver.evaluate(_FETCH_AUDIO_JS)
+            audio = _decode_audio_payload(payload)
+            if clock() >= deadline:
+                raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
+            transcript = normalize_transcript(await transcriber.transcribe(audio, language="en"))
+            if not transcript:
+                raise CaptchaAudioError(
+                    "captcha_audio_transcription_empty",
+                    "speech recognition returned an empty transcript",
+                )
+            if clock() >= deadline:
+                raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
+            submitted = await driver.evaluate(_answer_expression(transcript))
+            if submitted is not True:
+                raise CaptchaAudioError(
+                    "captcha_audio_answer_failed",
+                    "the challenge response field or verify button is missing",
+                )
+            last_state = await _wait_for_result(
+                detect,
+                deadline=min(deadline, clock() + max(1.0, verify_timeout)),
+                poll=poll,
+                sleep=sleep,
+                clock=clock,
+            )
+            if last_state.get("state") in {"solved", "absent"}:
+                return _with_provider(last_state, rounds=rounds)
+        raise CaptchaAudioError(
+            "captcha_audio_rounds_exhausted",
+            f"the audio challenge was not solved after {max(1, max_rounds)} rounds",
+        )
+    except CaptchaAudioError as error:
+        LOGGER.info("captcha audio solve failed code=%s", error.code)
+        return _error_result(last_state, error.code, error.message, rounds=rounds)
+    except Exception as error:
+        LOGGER.info("captcha audio solve failed unexpected=%s", type(error).__name__)
+        return _error_result(
+            last_state,
+            "captcha_audio_unexpected_error",
+            f"{type(error).__name__}: {error}",
+            rounds=rounds,
+        )

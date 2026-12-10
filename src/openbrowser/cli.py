@@ -1417,6 +1417,12 @@ def search_compat_command(
 @main.command()
 @click.argument('urls', nargs=-1, required=False, metavar='URL...')
 @click.option(
+	'--url',
+	'url_options',
+	multiple=True,
+	help='URL to scrape. Repeatable; combines with positional URLs and --urls-file.',
+)
+@click.option(
 	'--urls-file',
 	type=click.Path(exists=True, dir_okay=False, path_type=Path),
 	help='Read one URL per line from a file. Blank lines and lines starting with # are ignored.',
@@ -1495,6 +1501,7 @@ def search_compat_command(
 def scrape(
 	ctx: click.Context,
 	urls: tuple[str, ...],
+	url_options: tuple[str, ...],
 	urls_file: Path | None,
 	output_format: str,
 	selector: str | None,
@@ -1540,15 +1547,19 @@ def scrape(
 	\b
 	# Read URLs from a file and write a JSON array
 	openbrowser-ai scrape --urls-file urls.txt --output results.json
+
+	\b
+	# Name the URL with a flag instead of a positional argument
+	openbrowser-ai scrape --url https://example.com
 	"""
-	url_list = [url.strip() for url in urls if url.strip()]
+	url_list = [url.strip() for url in (*urls, *url_options) if url.strip()]
 	if urls_file is not None:
 		try:
 			url_list.extend(read_scrape_urls_file(urls_file))
 		except ValueError as error:
 			raise click.ClickException(str(error)) from error
 	if not url_list:
-		raise click.UsageError('Provide at least one URL or --urls-file.')
+		raise click.UsageError('Provide at least one URL, --url, or --urls-file.')
 	if no_browser:
 		if engine == 'browser':
 			raise click.UsageError('--no-browser cannot be combined with --engine browser.')
