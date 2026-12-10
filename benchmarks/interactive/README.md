@@ -179,6 +179,15 @@ reset call takes 40 to 46 ms. OpenBrowser reset takes 40 to 46 ms, then the next
 to 476 ms. Playwright close takes 50 to 55 ms, then its next call takes 334 to
 343 ms. The remaining cold gap is launch-transport cost.
 
+**Startup-flag candidate, 0.1.105.** Chrome now receives the Playwright 1.5x
+startup switches: skip the on-device model benchmark and stack profiler, disable
+startup network time queries, AI Mode eligibility, search preconnects, and GAIA
+account listing. Ten cold samples on the same quiet host: wizard 628 ms (638 at
+0.1.104), tabs 646 ms (658), and auth 1082 ms (1130). Tabs now wins against
+Playwright MCP (646 vs 657 ms), wizard wins (628 vs 896 ms), and auth is 57 ms
+behind (1082 vs 1025 ms). The six-page external anti-bot sweep passes 6 of 6 on
+attempt 1 with the candidate binary.
+
 ## 3. Interactive resource lane
 
 Lower memory, footprint, and CPU are better.

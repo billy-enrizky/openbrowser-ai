@@ -57,6 +57,14 @@ CHROME_DISABLED_COMPONENTS = [
     "InfiniteSessionRestore",
     "ExtensionDisableUnsupportedDeveloper",
     "ExtensionManifestV2Unsupported",
+    # Playwright 1.5x startup wins: skip startup network work that no page needs.
+    "NetworkTimeServiceQuerying",
+    "AimEnabled",
+    "PreconnectToSearch",
+    "AvoidCorsURLLoaderRestartOnRedirect",
+    "TcpPortRandomizationWin",
+    "msForceBrowserSignIn",
+    "msEdgeUpdateLaunchServicesPreferredVersion",
 ]
 
 CHROME_HEADLESS_ARGS = [
@@ -139,12 +147,14 @@ CHROME_DEFAULT_ARGS = [
     "--disable-prompt-on-repost",
     "--disable-renderer-backgrounding",
     "--metrics-recording-only",
+    "--optimization-guide-performance-class=8",
+    "--disable-stack-profiler",
     "--no-first-run",
     "--no-service-autorun",
     "--export-tagged-pdf",
     "--disable-search-engine-choice-screen",
     "--unsafely-disable-devtools-self-xss-warnings",
-    "--enable-features=NetworkService,NetworkServiceInProcess",
+    "--enable-features=NetworkService,NetworkServiceInProcess,SkipListAccountsWithoutGaiaCookies",
     "--enable-network-information-downlink-max",
     "--test-type=gpu",
     "--disable-sync",
