@@ -35,6 +35,12 @@ DEFAULT_MAX_ROUNDS = 3
 DEFAULT_TIMEOUT = 90.0
 DEFAULT_VERIFY_TIMEOUT = 10.0
 DEFAULT_POLL = 0.5
+# Buster trims 1.5 s from each edge before speech recognition. reCAPTCHA audio
+# clips carry a short tone at the start and end that Whisper can turn into
+# spurious words, so the same trim is applied when the clip is long enough.
+AUDIO_SAMPLE_RATE = 16000
+AUDIO_TRIM_EDGE_SECONDS = 1.5
+AUDIO_MIN_TRIMMABLE_SECONDS = 4.0
 
 
 class CaptchaAudioPhase(StrEnum):
@@ -286,8 +292,23 @@ class FasterWhisperTranscriber:
             path = handle.name
             handle.write(audio)
         try:
+            source: Any = path
+            try:
+                from faster_whisper import decode_audio  # pyright: ignore[reportMissingImports]
+
+                samples = decode_audio(path, sampling_rate=AUDIO_SAMPLE_RATE)
+                source = samples
+                edge = int(AUDIO_TRIM_EDGE_SECONDS * AUDIO_SAMPLE_RATE)
+                minimum = int(AUDIO_MIN_TRIMMABLE_SECONDS * AUDIO_SAMPLE_RATE)
+                if len(samples) > minimum:
+                    source = samples[edge : len(samples) - edge]
+            except ImportError:
+                raise
+            except Exception as error:
+                LOGGER.debug("audio decode fell back to the file path: %s", type(error).__name__)
+                source = path
             segments, _ = self._model().transcribe(
-                path,
+                source,
                 language=language or "en",
                 vad_filter=True,
                 beam_size=1,
