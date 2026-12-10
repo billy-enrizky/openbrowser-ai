@@ -1131,9 +1131,7 @@ async def test_missing_audio_source_retries_with_reload_then_returns_unavailable
 
 @pytest.mark.asyncio
 async def test_terminal_fetch_failure_returns_unavailable():
-    driver = FakeDriver(
-        [probe(), True, probe("https://example.test/audio.mp3"), json.dumps({"error": "empty"})]
-    )
+    driver = FakeDriver([probe(), True, probe("https://example.test/audio.mp3"), json.dumps({"error": "empty"})])
 
     result = await solve_recaptcha_audio(
         detect_sequence([NEEDS_HUMAN]),
