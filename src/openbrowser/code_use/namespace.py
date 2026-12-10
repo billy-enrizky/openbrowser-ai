@@ -1226,7 +1226,7 @@ def create_namespace(
 
 	async def solve_captcha(
 		provider: str | None = None,
-		timeout: float = 120.0,  # noqa: ASYNC109 - bounded polling owns the deadline
+		timeout: float | None = None,  # noqa: ASYNC109 - bounded polling owns the deadline
 		poll: float = 2.0,
 		action: str | None = None,
 		return_token: bool = False,
@@ -1237,8 +1237,10 @@ def create_namespace(
 		The 2captcha and capsolver paths require OPENBROWSER_CAPTCHA_API_KEY and
 		inject the returned token into the page response field. The audio path
 		solves reCAPTCHA v2 audio challenges locally and requires the
-		captcha-audio extra. Without a provider or key the provider path returns
-		a typed captcha_solver_not_configured error and sends no network request.
+		captcha-audio extra. The provider default deadline is 120 seconds and the
+		local audio default is 90 seconds, which stays under the daemon execution
+		timeout. Without a provider or key the provider path returns a typed
+		captcha_solver_not_configured error and sends no network request.
 		"""
 		from openbrowser.browser.captcha_audio import is_audio_provider, solve_recaptcha_audio
 
@@ -1249,7 +1251,7 @@ def create_namespace(
 				detect_captcha,
 				browser_session=browser_session,
 				transcriber=FasterWhisperTranscriber(),
-				timeout=timeout,
+				timeout=90.0 if timeout is None else timeout,
 				poll=min(max(poll, 0.2), 1.0),
 			)
 
@@ -1293,7 +1295,7 @@ def create_namespace(
 			inject,
 			page_url=page_url,
 			provider=provider,
-			timeout=timeout,
+			timeout=120.0 if timeout is None else timeout,
 			poll=poll,
 			action=action,
 			return_token=return_token,

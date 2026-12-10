@@ -30,6 +30,9 @@ LOGGER = logging.getLogger(__name__)
 
 AUDIO_PROVIDER = "audio"
 CHALLENGE_URL_MARKERS = ("/recaptcha/api2/bframe", "/recaptcha/enterprise/bframe")
+ANCHOR_URL_MARKERS = ("/recaptcha/api2/anchor", "/recaptcha/enterprise/anchor")
+CHALLENGE_OPEN_TIMEOUT = 5.0
+CHALLENGE_OPEN_POLL = 0.2
 RECAPTCHA_FRAME_HOSTS = frozenset({"www.google.com", "recaptcha.google.com", "www.recaptcha.net", "recaptcha.net"})
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_TIMEOUT = 90.0
@@ -74,6 +77,13 @@ _PROBE_JS = """(() => {
     has_verify: Boolean(verify),
     body: (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 1500)
   });
+})()"""
+
+_CLICK_ANCHOR_JS = """(() => {
+  const box = document.querySelector('#recaptcha-anchor');
+  if (!box) return false;
+  box.click();
+  return true;
 })()"""
 
 _CLICK_AUDIO_JS = """(() => {
@@ -163,11 +173,11 @@ class CdpChallengeDriver:
         self._frame_id = None
         self._context_id = None
 
-    def _frame_matches(self, url: str) -> bool:
+    def _frame_matches(self, url: str, markers: tuple[str, ...] = CHALLENGE_URL_MARKERS) -> bool:
         parsed = urlparse(url)
         if parsed.hostname not in self.allowed_hosts:
             return False
-        if not any(marker in parsed.path for marker in CHALLENGE_URL_MARKERS):
+        if not any(marker in parsed.path for marker in markers):
             return False
         if self.sitekey:
             values = parse_qs(parsed.query)
@@ -176,16 +186,57 @@ class CdpChallengeDriver:
                 return False
         return True
 
-    async def _find_frame(self) -> tuple[str, str]:
+    async def _matching_frame(self, markers: tuple[str, ...]) -> tuple[str, str] | None:
         frames, _ = await self.browser_session.get_all_frames()
         for frame_key, frame in frames.items():
             url = str(frame.get("url") or "")
-            if not self._frame_matches(url):
+            if not self._frame_matches(url, markers):
                 continue
             target_id = frame.get("frameTargetId")
             frame_id = frame.get("id") or frame_key
             if target_id and frame_id:
                 return str(target_id), str(frame_id)
+        return None
+
+    async def _open_challenge(self, target_id: str, frame_id: str) -> None:
+        """Click the reCAPTCHA checkbox so the challenge frame opens."""
+        try:
+            session = await self.browser_session.get_or_create_cdp_session(target_id, focus=False)
+            world = await session.cdp_client.send.Page.createIsolatedWorld(
+                params={
+                    "frameId": frame_id,
+                    "worldName": "openbrowser-captcha-anchor",
+                    "grantUniveralAccess": True,
+                },
+                session_id=session.session_id,
+            )
+            context_id = world.get("executionContextId") if isinstance(world, dict) else None
+            if not isinstance(context_id, int):
+                return
+            await session.cdp_client.send.Runtime.evaluate(
+                params={
+                    "expression": _CLICK_ANCHOR_JS,
+                    "contextId": context_id,
+                    "returnByValue": True,
+                },
+                session_id=session.session_id,
+            )
+        except Exception:
+            LOGGER.debug("could not open the reCAPTCHA challenge frame", exc_info=True)
+
+    async def _find_frame(self) -> tuple[str, str]:
+        found = await self._matching_frame(CHALLENGE_URL_MARKERS)
+        if found is not None:
+            return found
+        anchor = await self._matching_frame(ANCHOR_URL_MARKERS)
+        if anchor is not None:
+            await self._open_challenge(*anchor)
+            deadline = time.monotonic() + CHALLENGE_OPEN_TIMEOUT
+            while time.monotonic() < deadline:
+                found = await self._matching_frame(CHALLENGE_URL_MARKERS)
+                if found is not None:
+                    return found
+                await asyncio.sleep(CHALLENGE_OPEN_POLL)
         raise CaptchaAudioError(
             "captcha_audio_frame_missing",
             "no matching reCAPTCHA audio challenge frame is present",
@@ -228,6 +279,18 @@ class CdpChallengeDriver:
         return context_id
 
     async def evaluate(self, expression: str) -> Any:
+        """Evaluate in the challenge frame, retrying once on a stale frame."""
+        for attempt in (1, 2):
+            try:
+                return await self._evaluate_once(expression)
+            except CaptchaAudioError as error:
+                if error.code != "captcha_audio_frame_error" or attempt == 2:
+                    raise
+                LOGGER.info("re-resolving the reCAPTCHA challenge frame after a stale evaluation")
+                self.reset()
+                await asyncio.sleep(0.2)
+
+    async def _evaluate_once(self, expression: str) -> Any:
         session = await self._get_session()
         params: dict[str, Any] = {
             "expression": expression,
@@ -243,9 +306,11 @@ class CdpChallengeDriver:
         except CaptchaAudioError:
             raise
         except Exception as error:
+            detail = str(error).strip()
+            suffix = f": {detail[:200]}" if detail else ""
             raise CaptchaAudioError(
                 "captcha_audio_frame_error",
-                f"challenge frame evaluation failed: {type(error).__name__}",
+                f"challenge frame evaluation failed: {type(error).__name__}{suffix}",
             ) from error
         exception = response.get("exceptionDetails") if isinstance(response, dict) else None
         if exception:
