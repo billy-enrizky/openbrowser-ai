@@ -192,6 +192,21 @@ jobs:
           "
           cat server.json
 
+      - name: Wait for PyPI availability
+        run: |
+          VERSION=${GITHUB_REF_NAME#v}
+          echo "Waiting for openbrowser-ai $VERSION on PyPI..."
+          for i in $(seq 1 30); do
+            if curl -sf "https://pypi.org/pypi/openbrowser-ai/$VERSION/json" > /dev/null 2>&1; then
+              echo "Package available on PyPI (attempt $i)"
+              exit 0
+            fi
+            echo "Attempt $i/30 -- not available yet, waiting 10s..."
+            sleep 10
+          done
+          echo "ERROR: Package not available on PyPI after 5 minutes"
+          exit 1
+
       - name: Authenticate to MCP Registry
         run: ./mcp-publisher login dns --domain=openbrowser.me --private-key=${{ secrets.MCP_DNS_PRIVATE_KEY }}
 
