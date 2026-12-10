@@ -574,6 +574,7 @@ class BrowserSession(BaseModel):
 	_fetch_interceptor_tasks: set[asyncio.Task[Any]] = PrivateAttr(default_factory=set)
 	_private_network_host_cache: dict[str, tuple[bool, float]] = PrivateAttr(default_factory=dict)
 	_lifecycle_enabled_sessions: set[tuple[int, str]] = PrivateAttr(default_factory=set)
+	_network_enabled_sessions: set[tuple[int, str]] = PrivateAttr(default_factory=set)
 
 	# Watchdogs
 	_crash_watchdog: Any | None = PrivateAttr(default=None)
@@ -4417,6 +4418,12 @@ class BrowserSession(BaseModel):
 						params={'enabled': True}, session_id=operation.session_id
 					)
 					self._lifecycle_enabled_sessions.add(lifecycle_key)
+				if lifecycle_key not in self._network_enabled_sessions:
+					try:
+						await root.send.Network.enable(session_id=operation.session_id)
+						self._network_enabled_sessions.add(lifecycle_key)
+					except Exception as error:
+						self.logger.debug('Network domain unavailable for document failure detection: %s', error)
 				self._check_navigation_owner(operation, root, session)
 				operation.transition(NavigationPhase.NAVIGATING)
 				self._start_navigation_policy(operation, root, session, policy, event_bus)
