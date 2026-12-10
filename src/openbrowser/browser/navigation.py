@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
@@ -152,6 +153,7 @@ class NavigationOperation:
 	_trigger_issued: bool = False
 	_within_committed: bool = False
 	_expected_within_url: str | None = None
+	_pending_document_failure: tuple[str | None, str] | None = None
 	completion_dispatched: bool = False
 	EVIDENCE_LIMIT: ClassVar[int] = 256
 
@@ -184,6 +186,25 @@ class NavigationOperation:
 		self.last_error = str(error) if error is not None else None
 		self._evidence.clear()
 		self._changed.set()
+
+	def document_failed(self, loader_id: str | None, frame_id: str | None, error_text: str) -> None:
+		"""Fail the request when its main document request cannot finish.
+
+		A document whose network request fails after Page.navigate acknowledged
+		it never reaches the load milestone. Without this signal the request
+		would wait out the whole deadline and hide the net error from callers.
+		"""
+		if self.terminal:
+			return
+		if self.frame_id is not None and frame_id is not None and frame_id != self.frame_id:
+			return
+		message = f'Navigation failed: {error_text}'
+		if self.loader_id is None:
+			self._pending_document_failure = (loader_id, message)
+			return
+		if loader_id is not None and loader_id != self.loader_id:
+			return
+		self.finish(NavigationPhase.FAILED, message)
 
 	def select_target(self, target_id: str, session_id: str) -> None:
 		if self.target_id is not None:
@@ -315,6 +336,10 @@ class NavigationOperation:
 			self.transition(NavigationPhase.NOTIFYING)
 			return
 		self.loader_id = response.get('loaderId') or self._current_loader
+		pending_failure = self._pending_document_failure
+		if pending_failure is not None and (pending_failure[0] is None or pending_failure[0] == self.loader_id):
+			self.finish(NavigationPhase.FAILED, pending_failure[1])
+			return
 		if not response.get('loaderId') and self.frame_id != self._current_frame:
 			raise NavigationError('Same-document response changed main frame')
 		self.transition(NavigationPhase.WAITING)
@@ -425,11 +450,14 @@ class NavigationOperation:
 class NavigationMonitor:
 	"""Own one request and one synchronous callback set per root CDP binding."""
 
+	DOCUMENT_REQUEST_LIMIT: ClassVar[int] = 512
+
 	def __init__(self) -> None:
 		self.active: NavigationOperation | None = None
 		self._last: dict[str, Any] | None = None
 		self._root: Any = None
 		self._observer: Callable[[str, dict[str, Any], str | None], None] | None = None
+		self._document_requests: OrderedDict[tuple[str | None, str], tuple[str | None, str | None]] = OrderedDict()
 
 	def reserve(self, operation: NavigationOperation) -> None:
 		if self.active is not None and self.active is not operation:
@@ -482,6 +510,48 @@ class NavigationMonitor:
 			if self._root is root and operation is not None and operation.session_id == session_id:
 				operation.record_policy_context(event)
 		root.register.Runtime.executionContextCreated(context_callback)
+
+		def request_callback(event: dict[str, Any], session_id: str | None = None) -> None:
+			if self._root is not root:
+				return
+			if str(event.get('type') or '') != 'Document':
+				return
+			request_id, loader_id = event.get('requestId'), event.get('loaderId')
+			if not isinstance(request_id, str) or not request_id or not isinstance(loader_id, str) or not loader_id:
+				return
+			frame_id = event.get('frameId')
+			key = (session_id, request_id)
+			self._document_requests[key] = (loader_id, frame_id if isinstance(frame_id, str) else None)
+			self._document_requests.move_to_end(key)
+			while len(self._document_requests) > self.DOCUMENT_REQUEST_LIMIT:
+				self._document_requests.popitem(last=False)
+
+		def failure_callback(event: dict[str, Any], session_id: str | None = None) -> None:
+			if self._root is not root:
+				return
+			if event.get('canceled') is True or event.get('blockedReason'):
+				return
+			if str(event.get('type') or '') != 'Document':
+				return
+			request_id = event.get('requestId')
+			if not isinstance(request_id, str):
+				return
+			binding = self._document_requests.pop((session_id, request_id), None)
+			if binding is None:
+				return
+			operation = self.active
+			if operation is None or operation.session_id != session_id:
+				return
+			loader_id, frame_id = binding
+			operation.document_failed(
+				loader_id=loader_id,
+				frame_id=frame_id,
+				error_text=str(event.get('errorText') or 'Document request failed'),
+			)
+		network = getattr(root.register, 'Network', None)
+		if network is not None:
+			network.requestWillBeSent(request_callback)
+			network.loadingFailed(failure_callback)
 
 
 class DocumentReadinessPhase(StrEnum):

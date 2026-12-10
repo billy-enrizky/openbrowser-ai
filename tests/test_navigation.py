@@ -237,6 +237,93 @@ def test_evidence_overflow_fails_instead_of_dropping_readiness():
     assert 'evidence' in op.last_error
 
 
+async def test_document_network_failure_fails_the_waiting_request():
+    op = operation()
+    op.accept_response({'frameId': 'frame', 'loaderId': 'next'})
+    task = asyncio.create_task(op.wait_ready())
+    await asyncio.sleep(0)
+    assert not task.done()
+    op.document_failed('next', 'frame', 'net::ERR_CONTENT_DECODING_FAILED')
+    with pytest.raises(NavigationError, match='net::ERR_CONTENT_DECODING_FAILED'):
+        await asyncio.wait_for(task, 0.1)
+    assert op.phase == NavigationPhase.FAILED
+
+
+async def test_document_failure_before_response_is_consumed_when_the_loader_matches():
+    op = operation()
+    op.document_failed('next', 'frame', 'net::ERR_INVALID_CHUNKED_ENCODING')
+    assert not op.terminal
+    op.accept_response({'frameId': 'frame', 'loaderId': 'next'})
+    assert op.phase == NavigationPhase.FAILED
+    with pytest.raises(NavigationError, match='net::ERR_INVALID_CHUNKED_ENCODING'):
+        await asyncio.wait_for(op.wait_ready(), 0.1)
+
+
+async def test_document_failure_ignores_other_loaders_and_child_frames():
+    op = operation()
+    op.accept_response({'frameId': 'frame', 'loaderId': 'next'})
+    op.document_failed('other', 'frame', 'net::ERR_FAILED')
+    op.document_failed('next', 'child', 'net::ERR_FAILED')
+    assert not op.terminal
+    op.observe('lifecycle', {'frameId': 'frame', 'loaderId': 'next', 'name': 'load'})
+    await asyncio.wait_for(op.wait_ready(), 0.1)
+    assert op.phase == NavigationPhase.WAITING
+
+
+def test_monitor_correlates_document_failure_by_request_and_loader():
+    monitor = NavigationMonitor()
+    root = SimpleNamespace(register=SimpleNamespace(Page=MagicMock(), Runtime=MagicMock(), Network=MagicMock()))
+    monitor.bind(root)
+    request_callback = root.register.Network.requestWillBeSent.call_args.args[0]
+    failure_callback = root.register.Network.loadingFailed.call_args.args[0]
+    op = operation()
+    monitor.reserve(op)
+    request_callback(
+        {'requestId': 'r1', 'loaderId': 'next', 'frameId': 'frame', 'type': 'Document'}, 'session'
+    )
+    op.accept_response({'frameId': 'frame', 'loaderId': 'next'})
+    failure_callback(
+        {'requestId': 'r1', 'type': 'Document', 'errorText': 'net::ERR_FAILED', 'canceled': False}, 'session'
+    )
+    assert op.phase == NavigationPhase.FAILED
+    assert op.last_error == 'Navigation failed: net::ERR_FAILED'
+
+
+def test_monitor_ignores_canceled_blocked_and_subresource_failures():
+    monitor = NavigationMonitor()
+    root = SimpleNamespace(register=SimpleNamespace(Page=MagicMock(), Runtime=MagicMock(), Network=MagicMock()))
+    monitor.bind(root)
+    request_callback = root.register.Network.requestWillBeSent.call_args.args[0]
+    failure_callback = root.register.Network.loadingFailed.call_args.args[0]
+    op = operation()
+    monitor.reserve(op)
+    request_callback({'requestId': 'r1', 'loaderId': 'next', 'frameId': 'frame', 'type': 'Document'}, 'session')
+    op.accept_response({'frameId': 'frame', 'loaderId': 'next'})
+    for event in (
+        {'requestId': 'r1', 'type': 'Document', 'errorText': 'net::ERR_FAILED', 'canceled': True},
+        {'requestId': 'r1', 'type': 'Document', 'errorText': 'net::ERR_BLOCKED_BY_CLIENT', 'blockedReason': 'inspector'},
+        {'requestId': 'r1', 'type': 'Image', 'errorText': 'net::ERR_FAILED'},
+        {'requestId': 'unknown', 'type': 'Document', 'errorText': 'net::ERR_FAILED'},
+    ):
+        failure_callback(event, 'session')
+    assert not op.terminal
+    request_callback({'requestId': 'r2', 'loaderId': 'next', 'frameId': 'child', 'type': 'Document'}, 'session')
+    failure_callback({'requestId': 'r2', 'type': 'Document', 'errorText': 'net::ERR_FAILED'}, 'session')
+    assert not op.terminal
+
+
+def test_monitor_document_request_map_is_bounded():
+    monitor = NavigationMonitor()
+    root = SimpleNamespace(register=SimpleNamespace(Page=MagicMock(), Runtime=MagicMock(), Network=MagicMock()))
+    monitor.bind(root)
+    request_callback = root.register.Network.requestWillBeSent.call_args.args[0]
+    for index in range(NavigationMonitor.DOCUMENT_REQUEST_LIMIT + 10):
+        request_callback(
+            {'requestId': f'r{index}', 'loaderId': f'l{index}', 'frameId': 'frame', 'type': 'Document'}, 'session'
+        )
+    assert len(monitor._document_requests) == NavigationMonitor.DOCUMENT_REQUEST_LIMIT
+
+
 def test_irrelevant_loader_evidence_is_ignored_after_response_identity_is_known():
     op = operation()
     op.accept_response({'frameId': 'frame', 'loaderId': 'next'})
@@ -248,7 +335,7 @@ def test_irrelevant_loader_evidence_is_ignored_after_response_identity_is_known(
 
 def test_monitor_ignores_wrong_session_old_root_and_terminal_callbacks():
     monitor = NavigationMonitor()
-    root = SimpleNamespace(register=SimpleNamespace(Page=MagicMock(), Runtime=MagicMock()))
+    root = SimpleNamespace(register=SimpleNamespace(Page=MagicMock(), Runtime=MagicMock(), Network=MagicMock()))
     monitor.bind(root)
     callback = root.register.Page.lifecycleEvent.call_args.args[0]
     monitor.bind(root)
@@ -298,7 +385,7 @@ def handler_fixture():
 
     session = _make_browser_session()
     client, focus, _ = _setup_session_with_cdp(session)
-    client.register = SimpleNamespace(Page=MagicMock(), Runtime=MagicMock())
+    client.register = SimpleNamespace(Page=MagicMock(), Runtime=MagicMock(), Network=MagicMock())
     frame = {'id': 'frame', 'loaderId': 'old', 'url': 'about:blank'}
     client.send.Page.getFrameTree = AsyncMock(side_effect=lambda **kw: {'frameTree': {'frame': dict(frame)}})
     client.send.Page.setLifecycleEventsEnabled = AsyncMock()

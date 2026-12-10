@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
@@ -11,7 +12,7 @@ import psutil
 import pytest
 
 from openbrowser.browser import BrowserSession
-from openbrowser.browser.navigation import NavigationBlockedError, NavigationBusyError
+from openbrowser.browser.navigation import NavigationBlockedError, NavigationBusyError, NavigationError
 
 pytestmark = pytest.mark.integration
 
@@ -53,6 +54,13 @@ class _NavigationHandler(BaseHTTPRequestHandler):
 			self.send_response(302)
 			self.send_header('Location', f'http://localhost:{server.server_port}/delayed?nonce=blocked-before-load')
 			self.end_headers()
+			return
+		if path.path == '/bad-document':
+			self.wfile.write(
+				b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n'
+				b'Content-Length: 12\r\nConnection: close\r\n\r\nNOT-GZIP-123'
+			)
+			self.close_connection = True
 			return
 		if path.path == '/slow.png':
 			server.resource_requested.set()
@@ -189,6 +197,15 @@ async def test_declared_navigation_milestones(navigation_browser, navigation_sit
 	state = browser.lifecycle_snapshot()['navigation']
 	assert state['phase'] == 'succeeded'
 	assert state['wait_until'] == milestone
+
+
+async def test_failed_document_reports_net_error_before_the_deadline(navigation_browser, navigation_site):
+	browser = navigation_browser
+	_, base = navigation_site
+	started = time.monotonic()
+	with pytest.raises(NavigationError, match='net::ERR_CONTENT_DECODING_FAILED'):
+		await _navigate(browser, f'{base}/bad-document', timeout_ms=5000)
+	assert time.monotonic() - started < 4.0
 
 
 async def test_redirect_then_fragment_uses_observed_url(navigation_browser, navigation_site):
