@@ -144,7 +144,7 @@ Optional configuration:
 Modern `2026-07-28` clients see seven tools. The legacy handshakes `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` see four tools. Both catalogs include stateless `web_search`.
 
 <Note>
-OpenBrowser `0.1.99` keeps `web_search` in the modern and legacy MCP catalogs. Upgrade an older install to `0.1.99` or later, and use `web_search` in new integrations.
+OpenBrowser `0.1.100` keeps `web_search` in the modern and legacy MCP catalogs. Upgrade an older install to `0.1.100` or later, and use `web_search` in new integrations.
 </Note>
 
 | Tool | Use |
@@ -202,7 +202,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 Detection covers Turnstile, reCAPTCHA, hCaptcha, Friendly Captcha, GeeTest, AWS WAF, Arkose, DataDome, PerimeterX, Cloudflare, Akamai, Kasada, Imperva, ALTCHA, MTCaptcha, CaptchaFox, Prosopo Procaptcha, and Tencent TenDI. The five newest providers are detection-only; solving returns `captcha_challenge_unsupported` for them.
 
-`wait_for_captcha()` waits for a human or provider solve. `solve_captcha()` is explicit and opt-in. Set `OPENBROWSER_CAPTCHA_PROVIDER` to `2captcha` or `capsolver` with `OPENBROWSER_CAPTCHA_API_KEY`, or to `audio` for the local reCAPTCHA v2 audio path. The audio path needs the `captcha-audio` extra (`pip install 'openbrowser-ai[captcha-audio]'`), no API key, uses local Whisper transcription with a 1.5-second trim on each clip edge, supports reCAPTCHA v2 only, and returns typed `captcha_audio_*` errors after at most three rounds. The extra pins `av<19` so faster-whisper can decode the clip. It supports Turnstile (managed or invisible), reCAPTCHA v2 (checkbox or invisible), Friendly Captcha (v1 or v2), MTCaptcha (CapSolver), and Prosopo Procaptcha (2Captcha). Each call creates at most one provider task, polls with a bounded deadline, and injects the token into the selected widget's form. A page change before injection returns `captcha_page_changed` and writes nothing.
+`wait_for_captcha()` waits for a human or provider solve. `solve_captcha()` is explicit and opt-in. Set `OPENBROWSER_CAPTCHA_PROVIDER` to `2captcha` or `capsolver` with `OPENBROWSER_CAPTCHA_API_KEY`, or to `audio` for the local reCAPTCHA v2 audio path. The audio path needs the `captcha-audio` extra (`pip install 'openbrowser-ai[captcha-audio]'`), no API key, uses local Whisper transcription with a 1.5-second trim on each clip edge, opens the checkbox challenge when only the anchor frame is present, supports reCAPTCHA v2 only, and returns typed `captcha_audio_*` errors after at most three rounds. The audio default deadline is 90 seconds, below the 110-second daemon execution timeout. The extra pins `av<19` so faster-whisper can decode the clip. It supports Turnstile (managed or invisible), reCAPTCHA v2 (checkbox or invisible), Friendly Captcha (v1 or v2), MTCaptcha (CapSolver), and Prosopo Procaptcha (2Captcha). Each call creates at most one provider task, polls with a bounded deadline, and injects the token into the selected widget's form. A page change before injection returns `captcha_page_changed` and writes nothing.
 
 Without a provider, or without a key on the 2captcha or capsolver path, it returns `captcha_solver_not_configured` and sends no provider request. Unsupported widgets return `captcha_challenge_unsupported`. The solver writes the response field and invokes a detected `data-callback`; `return_token=True` remains available for caller-owned callback paths. Use solving only where the site or account owner authorizes automated access.
 
