@@ -46,7 +46,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Trivy gate (fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@0.33.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: openbrowser-backend:scan
           scanners: vuln
@@ -57,7 +57,7 @@ jobs:
 
       - name: Trivy full report (all severities)
         if: always()
-        uses: aquasecurity/trivy-action@0.33.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: openbrowser-backend:scan
           scanners: vuln

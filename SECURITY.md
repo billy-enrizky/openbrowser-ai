@@ -7,7 +7,8 @@
 - [2. Reporting a vulnerability](#2-reporting-a-vulnerability)
 - [3. Scope](#3-scope)
 - [4. Security defaults](#4-security-defaults)
-- [5. Disclosure](#5-disclosure)
+- [5. Container image policy](#5-container-image-policy)
+- [6. Disclosure](#6-disclosure)
 
 <!-- toc:end -->
 
