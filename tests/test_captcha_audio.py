@@ -1127,3 +1127,24 @@ async def test_missing_audio_source_retries_with_reload_then_returns_unavailable
     assert driver.resets == 1
     assert any("recaptcha-reload-button" in expression for expression in driver.expressions)
     assert all("input.value =" not in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_terminal_fetch_failure_returns_unavailable():
+    driver = FakeDriver(
+        [probe(), True, probe("https://example.test/audio.mp3"), json.dumps({"error": "empty"})]
+    )
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        transcriber=FakeTranscriber("answer"),
+        max_rounds=1,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        timeout=100.0,
+    )
+
+    assert result["error"]["code"] == "captcha_audio_unavailable"
+    assert result["rounds"] == 1
+    assert all("input.value =" not in expression for expression in driver.expressions)
