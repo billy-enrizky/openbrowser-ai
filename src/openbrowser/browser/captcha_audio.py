@@ -110,6 +110,24 @@ _CLICK_RELOAD_JS = """(() => {
   return true;
 })()"""
 
+_IFRAME_OFFSET_JS = """(() => {
+  const needle = %s;
+  const frame = Array.from(document.querySelectorAll('iframe')).find(
+    (item) => (item.src || '').includes(needle)
+  );
+  if (!frame) return null;
+  const rect = frame.getBoundingClientRect();
+  return {x: rect.left + frame.clientLeft, y: rect.top + frame.clientTop};
+})()"""
+
+_BUTTON_CENTER_JS = """(() => {
+  const element = document.querySelector(%s);
+  if (!element) return null;
+  const rect = element.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return null;
+  return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+})()"""
+
 _FETCH_AUDIO_JS = """(async () => {
   const audio = document.querySelector('audio#audio-source');
   if (!audio || !audio.src) return JSON.stringify({error: 'audio_source_missing'});
@@ -247,6 +265,145 @@ class CdpChallengeDriver:
                 return str(target_id), str(frame_id)
         return None
 
+    async def _evaluate_in_session(
+        self,
+        session: Any,
+        context_id: int | None,
+        expression: str,
+    ) -> Any:
+        params: dict[str, Any] = {"expression": expression, "returnByValue": True}
+        if context_id is not None:
+            params["contextId"] = context_id
+        result = await session.cdp_client.send.Runtime.evaluate(
+            params=params,
+            session_id=session.session_id,
+        )
+        return result.get("result", {}).get("value") if isinstance(result, dict) else None
+
+    async def _trusted_click_cross_origin(self, selector: str) -> bool:
+        """Click a deeply nested iframe element through top-page CDP input."""
+        try:
+            top_session = await self.browser_session.get_or_create_cdp_session(focus=False)
+            anchor = await self._matching_frame(ANCHOR_URL_MARKERS)
+            if anchor is None:
+                return False
+            anchor_target, anchor_frame = anchor
+            anchor_session = await self.browser_session.get_or_create_cdp_session(anchor_target, focus=False)
+            anchor_world = await anchor_session.cdp_client.send.Page.createIsolatedWorld(
+                params={
+                    "frameId": anchor_frame,
+                    "worldName": "openbrowser-captcha-anchor",
+                    "grantUniveralAccess": True,
+                },
+                session_id=anchor_session.session_id,
+            )
+            anchor_context = anchor_world.get("executionContextId") if isinstance(anchor_world, dict) else None
+            if not isinstance(anchor_context, int):
+                return False
+            top_offset = await self._evaluate_in_session(
+                top_session,
+                None,
+                _IFRAME_OFFSET_JS % json.dumps("/recaptcha/api2/anchor"),
+            )
+            anchor_offset = await self._evaluate_in_session(
+                anchor_session,
+                anchor_context,
+                _IFRAME_OFFSET_JS % json.dumps("/recaptcha/api2/bframe"),
+            )
+            button = await self._evaluate_in_session(
+                await self._get_session(),
+                await self._get_context(),
+                _BUTTON_CENTER_JS % json.dumps(selector),
+            )
+            if not all(isinstance(value, dict) for value in (top_offset, anchor_offset, button)):
+                return False
+            x = float(top_offset["x"]) + float(anchor_offset["x"]) + float(button["x"])
+            y = float(top_offset["y"]) + float(anchor_offset["y"]) + float(button["y"])
+            await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                params={"type": "mouseMoved", "x": x, "y": y, "button": "none"},
+                session_id=top_session.session_id,
+            )
+            await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                params={"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1},
+                session_id=top_session.session_id,
+            )
+            await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                params={"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1},
+                session_id=top_session.session_id,
+            )
+            return True
+        except Exception:
+            LOGGER.debug("cross-origin trusted captcha click failed selector=%s", selector, exc_info=True)
+            return False
+
+    async def _trusted_click_anchor(self) -> bool:
+        """Click the anchor checkbox through top-page CDP input."""
+        try:
+            top_session = await self.browser_session.get_or_create_cdp_session(focus=False)
+            anchor = await self._matching_frame(ANCHOR_URL_MARKERS)
+            if anchor is None:
+                return False
+            anchor_target, anchor_frame = anchor
+            anchor_session = await self.browser_session.get_or_create_cdp_session(anchor_target, focus=False)
+            anchor_world = await anchor_session.cdp_client.send.Page.createIsolatedWorld(
+                params={
+                    "frameId": anchor_frame,
+                    "worldName": "openbrowser-captcha-anchor",
+                    "grantUniveralAccess": True,
+                },
+                session_id=anchor_session.session_id,
+            )
+            anchor_context = anchor_world.get("executionContextId") if isinstance(anchor_world, dict) else None
+            if not isinstance(anchor_context, int):
+                return False
+            top_offset = await self._evaluate_in_session(
+                top_session,
+                None,
+                _IFRAME_OFFSET_JS % json.dumps("/recaptcha/api2/anchor"),
+            )
+            button = await self._evaluate_in_session(
+                anchor_session,
+                anchor_context,
+                _BUTTON_CENTER_JS % json.dumps("#recaptcha-anchor"),
+            )
+            if not isinstance(top_offset, dict) or not isinstance(button, dict):
+                return False
+            x = float(top_offset["x"]) + float(button["x"])
+            y = float(top_offset["y"]) + float(button["y"])
+            await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                params={"type": "mouseMoved", "x": x, "y": y, "button": "none"},
+                session_id=top_session.session_id,
+            )
+            await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                params={"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1},
+                session_id=top_session.session_id,
+            )
+            await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                params={"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1},
+                session_id=top_session.session_id,
+            )
+            return True
+        except Exception:
+            LOGGER.debug("cross-origin trusted anchor click failed", exc_info=True)
+            return False
+
+    async def click_audio(self) -> bool:
+        """Open the audio challenge with a top-page trusted click, falling back to JS."""
+        if await self._trusted_click_cross_origin("#recaptcha-audio-button"):
+            try:
+                state = await self.evaluate(
+                    "(() => {"
+                    " const button = document.querySelector('#recaptcha-audio-button');"
+                    " const audio = document.querySelector('audio#audio-source');"
+                    " return Boolean(button && button.disabled) || Boolean(audio && audio.src);"
+                    "})()"
+                )
+                if state is True:
+                    return True
+            except CaptchaAudioError:
+                pass
+        return await self.evaluate(_CLICK_AUDIO_JS) is True
+
     async def _open_challenge(self, target_id: str, frame_id: str) -> None:
         """Click the reCAPTCHA checkbox so the challenge frame opens."""
         try:
@@ -262,6 +419,12 @@ class CdpChallengeDriver:
             context_id = world.get("executionContextId") if isinstance(world, dict) else None
             if not isinstance(context_id, int):
                 return
+            if await self._trusted_click_anchor():
+                deadline = time.monotonic() + 0.5
+                while time.monotonic() < deadline:
+                    if await self._matching_frame(CHALLENGE_URL_MARKERS) is not None:
+                        return
+                    await asyncio.sleep(0.05)
             await session.cdp_client.send.Runtime.evaluate(
                 params={
                     "expression": _CLICK_ANCHOR_JS,
@@ -775,7 +938,13 @@ async def solve_recaptcha_audio(
             stale = rounds > 1 and previous_audio_src is not None and audio_src == previous_audio_src
             if not audio_src or stale:
                 if probe.get("has_audio_button"):
-                    await driver.evaluate(_CLICK_AUDIO_JS)
+                    click_audio = getattr(driver, "click_audio", None)
+                    if callable(click_audio):
+                        clicked = click_audio()
+                        if inspect.isawaitable(clicked):
+                            await clicked
+                    else:
+                        await driver.evaluate(_CLICK_AUDIO_JS)
                     try:
                         probe = await _wait_for_audio(
                             driver,
