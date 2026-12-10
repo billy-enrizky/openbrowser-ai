@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "openbrowser",
-      "version": "0.1.111",
+      "version": "0.1.112",
       "description": "Browser automation MCP server with explicit application contexts, persistent namespaces, isolated browser profiles, and compact tool descriptions. Modern clients run async Python with browser functions. get_status and reset_browser expose recovery state. Includes persisted login sessions and CLI daemon workflows.",
       "source": "./plugin",
       "skills": [
