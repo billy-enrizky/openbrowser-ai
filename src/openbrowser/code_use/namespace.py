@@ -1231,14 +1231,28 @@ def create_namespace(
 		action: str | None = None,
 		return_token: bool = False,
 	) -> dict[str, Any]:
-		"""Solve a detected CAPTCHA through an explicitly configured provider.
+		"""Solve a detected CAPTCHA through a provider or the local audio solver.
 
-		Uses OPENBROWSER_CAPTCHA_PROVIDER (2captcha or capsolver) and
-		OPENBROWSER_CAPTCHA_API_KEY. It creates at most one provider task per
-		call and injects the returned token into the page response field.
-		Without a provider or key it returns a typed
-		captcha_solver_not_configured error and sends no network request.
+		Uses OPENBROWSER_CAPTCHA_PROVIDER (2captcha, capsolver, or audio).
+		The 2captcha and capsolver paths require OPENBROWSER_CAPTCHA_API_KEY and
+		inject the returned token into the page response field. The audio path
+		solves reCAPTCHA v2 audio challenges locally and requires the
+		captcha-audio extra. Without a provider or key the provider path returns
+		a typed captcha_solver_not_configured error and sends no network request.
 		"""
+		from openbrowser.browser.captcha_audio import is_audio_provider, solve_recaptcha_audio
+
+		if is_audio_provider(provider):
+			from openbrowser.browser.captcha_audio import FasterWhisperTranscriber
+
+			return await solve_recaptcha_audio(
+				detect_captcha,
+				browser_session=browser_session,
+				transcriber=FasterWhisperTranscriber(),
+				timeout=timeout,
+				poll=min(max(poll, 0.2), 1.0),
+			)
+
 		from openbrowser.browser.captcha_solver import (
 			CaptchaPageChangedError,
 			inject_token_script,
