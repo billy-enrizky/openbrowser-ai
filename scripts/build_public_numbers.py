@@ -17,41 +17,42 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.71.json"
+OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.119.json"
 MIB = 1024 * 1024
 
-RELEASE_VERSION = "0.1.71"
-LAST_UPDATED = "December 7, 2026"
-MEASURED_SOURCE_COMMIT = "1a5d0f6f34d2f192f32aabf1d743325c094ae71e"
-RELEASE_SOURCE_COMMIT = "a439aeb9"
-MEASURED_DIST_VERSION = "0.1.70.dev1+g1a5d0f6f3"
-NATIVE_DIST_VERSION = "0.1.69.dev3+g1a5d0f6f3"
-NATIVE_BINARY_SHA256 = "1738abc1e3b81c5592cf88e6e709fbec93c746cdac1f545409d354860b853c61"
-NATIVE_WHEEL_SHA256 = "c90d5505838a191fcfdc671fa2d03d6b352925ccac643060a2d4f08d62c371b8"
+RELEASE_VERSION = "0.1.119"
+LAST_UPDATED = "December 10, 2026"
+MEASURED_SOURCE_COMMIT = "a933a667c3d00e553667788f876243e0dc8e4407"
+RELEASE_SOURCE_COMMIT = "a933a667"
+MEASURED_DIST_VERSION = "0.1.119"
+NATIVE_DIST_VERSION = "0.1.119"
+NATIVE_BINARY_SHA256 = "5d7a780635fd5fbb7e3a9caa19d1937e343ae67cc89a6cc5b8a531e7181926f5"
+NATIVE_WHEEL_SHA256 = "16f9ba12de263b192e86cf7cf10c736b241ada02f6f60399bd870199b70da0d8"
 CHROME_VERSION = "Google Chrome for Testing 159.0.8154.6"
 
 RESULTS = ROOT / "benchmarks/interactive/results"
 SCRAPING_RESULTS = ROOT / "benchmarks/scraping/results"
 
 ARTIFACTS = {
-    "interactive_cold_latency": RESULTS / "results-cold-seven-arm-2026-12-07-n6.jsonl",
-    "interactive_cold_summary": RESULTS / "results-cold-seven-arm-2026-12-07-n6.summary.json",
-    "interactive_cold_meta": RESULTS / "results-cold-seven-arm-2026-12-07-n6.meta.json",
-    "interactive_cold_native": RESULTS / "results-cold-seven-arm-2026-12-07-n6.native.json",
-    "interactive_warm_latency": RESULTS / "results-warm-seven-arm-2026-12-07-n6.jsonl",
-    "interactive_warm_summary": RESULTS / "results-warm-seven-arm-2026-12-07-n6.summary.json",
-    "interactive_warm_resources": RESULTS / "results-warm-resources-seven-arm-2026-12-07-n6.jsonl",
-    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-2026-12-07-n10.json",
-    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-2026-12-07-n10.jsonl",
-    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-2026-12-07-n5.json",
-    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-2026-12-07-n5.jsonl",
+    "interactive_cold_latency": RESULTS / "results-cold-seven-arm-ob119-native-2026-12-10.jsonl",
+    "interactive_cold_summary": RESULTS / "results-cold-seven-arm-ob119-native-2026-12-10.summary.json",
+    "interactive_cold_meta": RESULTS / "results-cold-seven-arm-ob119-native-2026-12-10.meta.json",
+    "interactive_cold_native": RESULTS / "results-cold-seven-arm-ob119-native-2026-12-10.native.json",
+    "interactive_warm_latency": RESULTS / "results-warm-seven-arm-ob119-native-2026-12-10.jsonl",
+    "interactive_warm_summary": RESULTS / "results-warm-seven-arm-ob119-native-2026-12-10.summary.json",
+    "interactive_warm_resources": RESULTS / "results-warm-resources-seven-arm-ob119-native-2026-12-10.jsonl",
+    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob119-2026-12-10.json",
+    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob119-2026-12-10.jsonl",
+    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob119-2026-12-10.json",
+    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob119-2026-12-10.jsonl",
     "scraping_resources_scoreboard": SCRAPING_RESULTS
-    / "results-scraping-resources-all-arms-scoreboard-2026-12-07.json",
-    "scraping_lightpanda_strict": SCRAPING_RESULTS / "results-scraping-resources-lightpanda-strict-2026-12-07-n5.json",
+    / "results-scraping-resources-all-arms-scoreboard-ob119-2026-12-10.json",
+    "scraping_lightpanda_strict": SCRAPING_RESULTS
+    / "results-scraping-resources-lightpanda-strict-ob119-2026-12-10-n5.json",
     "scraping_resources_strict_scoreboard": SCRAPING_RESULTS
-    / "results-scraping-resources-all-arms-strict-scoreboard-2026-12-07.json",
-    "typing_send_keys": RESULTS / "results-typing-send-keys-2026-12-07-n10.json",
-    "typing_send_keys_raw": RESULTS / "results-typing-send-keys-2026-12-07-n10.jsonl",
+    / "results-scraping-resources-all-arms-strict-scoreboard-ob119-2026-12-10.json",
+    "typing_send_keys": RESULTS / "results-typing-send-keys-ob119-2026-12-10-n10.json",
+    "typing_send_keys_raw": RESULTS / "results-typing-send-keys-ob119-2026-12-10-n10.jsonl",
 }
 
 COLD_TASKS = ("wizard", "modal", "download", "tabs", "auth")
@@ -396,8 +397,16 @@ def _scraping_resources() -> dict[str, Any]:
     )
     strict_medians = [group["rss_median"] for group in strict_groups]
     strict_maxima = [group["rss_max"] for group in strict_groups]
-    service_rss = [row["service_tree_rss_mb"] for row in records if row.get("service_tree_rss_mb") is not None]
-    service_cpu = [row["service_tree_cpu_ms"] for row in records if row.get("service_tree_cpu_ms") is not None]
+    service_rss = [
+        row["service_tree_rss_mb"]
+        for row in records
+        if row.get("service_tree_rss_mb") is not None and row.get("arm") in SCRAPING_OPENBROWSER_ARMS
+    ]
+    service_cpu = [
+        row["service_tree_cpu_ms"]
+        for row in records
+        if row.get("service_tree_cpu_ms") is not None and row.get("arm") in SCRAPING_OPENBROWSER_ARMS
+    ]
     return {
         "rows": len(records),
         "all_ok": True,

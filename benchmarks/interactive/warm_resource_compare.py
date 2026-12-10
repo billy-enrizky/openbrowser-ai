@@ -38,6 +38,7 @@ from .adapters.native_service_readers import (
     NativeRunScope,
     NativeServiceRequest,
     capture_native_service,
+    process_start_fingerprint,
     verify_native_service,
 )
 from .adapters.native_service_sources import PidRecord, ProcessCommand
@@ -403,7 +404,7 @@ class _WarmNativeRoot:
         host: HostReaders | None = None,
     ) -> None:
         self.request = _native_request(arm, ready, scope)
-        self.host = host or HostReaders()
+        self.host = host or HostReaders(start_reader=process_start_fingerprint)
         self.controller = controller
         self.worker = worker
         self.ready_read = capture_native_service(
