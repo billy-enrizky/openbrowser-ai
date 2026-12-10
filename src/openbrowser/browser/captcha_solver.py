@@ -9,9 +9,9 @@ the page response field.
 Supported provider task types are pinned from the published docs:
 
 - 2Captcha: ``TurnstileTaskProxyless``, ``RecaptchaV2TaskProxyless``,
-  ``FriendlyCaptchaTaskProxyless``.
+  ``HCaptchaTaskProxyless``, ``FriendlyCaptchaTaskProxyless``.
 - CapSolver: ``AntiTurnstileTaskProxyLess``, ``ReCaptchaV2TaskProxyLess``,
-  ``FriendlyCaptchaTaskProxyless``.
+  ``HCaptchaTaskProxyLess``, ``FriendlyCaptchaTaskProxyless``.
 """
 
 from __future__ import annotations
@@ -40,6 +40,8 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("2captcha", "turnstile", "invisible"): "TurnstileTaskProxyless",
     ("2captcha", "recaptcha", "v2_checkbox"): "RecaptchaV2TaskProxyless",
     ("2captcha", "recaptcha", "v2_invisible"): "RecaptchaV2TaskProxyless",
+    ("2captcha", "hcaptcha", "checkbox"): "HCaptchaTaskProxyless",
+    ("2captcha", "hcaptcha", "invisible"): "HCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
@@ -47,6 +49,8 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("capsolver", "turnstile", "invisible"): "AntiTurnstileTaskProxyLess",
     ("capsolver", "recaptcha", "v2_checkbox"): "ReCaptchaV2TaskProxyLess",
     ("capsolver", "recaptcha", "v2_invisible"): "ReCaptchaV2TaskProxyLess",
+    ("capsolver", "hcaptcha", "checkbox"): "HCaptchaTaskProxyLess",
+    ("capsolver", "hcaptcha", "invisible"): "HCaptchaTaskProxyLess",
     ("capsolver", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
@@ -57,6 +61,7 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
 _TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
     "turnstile": ("cf-turnstile-response", "g-recaptcha-response"),
     "recaptcha": ("g-recaptcha-response",),
+    "hcaptcha": ("h-captcha-response", "g-recaptcha-response"),
     "friendlycaptcha": ("frc-captcha-solution", "frc-captcha-response"),
     "mtcaptcha": ("mtcaptcha-verifiedtoken",),
     "prosopo": ("procaptcha-response",),
@@ -73,6 +78,7 @@ _PROVIDER_ALIASES = {
 SUPPORTED_CHALLENGES = (
     "Turnstile (managed or invisible)",
     "reCAPTCHA v2 (checkbox or invisible)",
+    "hCaptcha (checkbox or invisible)",
     "Friendly Captcha (v1 or v2)",
     "MTCaptcha (CapSolver)",
     "Prosopo Procaptcha (2Captcha)",
@@ -146,7 +152,9 @@ def build_task(
             task["metadata"] = {"action": action}
         else:
             task["action"] = action
-    elif widget == "recaptcha" and kind == "v2_invisible" and provider == "2captcha":
+    elif (widget == "recaptcha" and kind == "v2_invisible" and provider == "2captcha") or (
+        widget == "hcaptcha" and kind == "invisible"
+    ):
         task["isInvisible"] = True
     elif widget == "friendlycaptcha":
         version = kind if kind in ("v1", "v2") else None
