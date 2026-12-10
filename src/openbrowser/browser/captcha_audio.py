@@ -581,10 +581,12 @@ async def _wait_for_audio(
     poll: float,
     sleep: Callable[[float], Awaitable[Any]],
     clock: Callable[[], float],
+    previous_src: str | None = None,
 ) -> dict[str, Any]:
     while clock() < deadline:
         probe = await _probe(driver)
-        if probe.get("audio_src"):
+        audio_src = str(probe.get("audio_src") or "")
+        if audio_src and audio_src != previous_src:
             return probe
         body = str(probe.get("body") or "")
         if "Try again later" in body or "Verification challenge expired" in body:
@@ -702,20 +704,33 @@ async def solve_recaptcha_audio(
         if transcriber is None:
             transcriber = FasterWhisperTranscriber()
 
+        previous_audio_src: str | None = None
         for rounds in range(1, max(1, max_rounds) + 1):
             if rounds > 1:
                 await _maybe_reset(driver)
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
             probe = await _wait_for_frame_ready(driver, deadline=deadline, poll=poll, sleep=sleep, clock=clock)
-            if not probe.get("audio_src"):
-                if not probe.get("has_audio_button"):
+            audio_src = str(probe.get("audio_src") or "")
+            stale = rounds > 1 and previous_audio_src is not None and audio_src == previous_audio_src
+            if not audio_src or stale:
+                if probe.get("has_audio_button"):
+                    await driver.evaluate(_CLICK_AUDIO_JS)
+                    probe = await _wait_for_audio(
+                        driver,
+                        deadline=deadline,
+                        poll=poll,
+                        sleep=sleep,
+                        clock=clock,
+                        previous_src=previous_audio_src if stale else None,
+                    )
+                    audio_src = str(probe.get("audio_src") or "")
+                elif not audio_src:
                     raise CaptchaAudioError(
                         "captcha_audio_frame_not_ready",
                         "the reCAPTCHA challenge frame has no audio challenge button",
                     )
-                await driver.evaluate(_CLICK_AUDIO_JS)
-                probe = await _wait_for_audio(driver, deadline=deadline, poll=poll, sleep=sleep, clock=clock)
+            previous_audio_src = audio_src or previous_audio_src
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
             payload = await driver.evaluate(_FETCH_AUDIO_JS)
