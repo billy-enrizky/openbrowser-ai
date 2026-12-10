@@ -42,6 +42,7 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("2captcha", "turnstile", "invisible"): "TurnstileTaskProxyless",
     ("2captcha", "recaptcha", "v2_checkbox"): "RecaptchaV2TaskProxyless",
     ("2captcha", "recaptcha", "v2_invisible"): "RecaptchaV2TaskProxyless",
+    ("2captcha", "recaptcha", "v3_score"): "RecaptchaV3TaskProxyless",
     ("2captcha", "hcaptcha", "checkbox"): "HCaptchaTaskProxyless",
     ("2captcha", "hcaptcha", "invisible"): "HCaptchaTaskProxyless",
     ("2captcha", "arkose", "funcaptcha"): "FunCaptchaTaskProxyless",
@@ -57,6 +58,7 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("capsolver", "turnstile", "invisible"): "AntiTurnstileTaskProxyLess",
     ("capsolver", "recaptcha", "v2_checkbox"): "ReCaptchaV2TaskProxyLess",
     ("capsolver", "recaptcha", "v2_invisible"): "ReCaptchaV2TaskProxyLess",
+    ("capsolver", "recaptcha", "v3_score"): "ReCaptchaV3TaskProxyLess",
     ("capsolver", "hcaptcha", "checkbox"): "HCaptchaTaskProxyLess",
     ("capsolver", "hcaptcha", "invisible"): "HCaptchaTaskProxyLess",
     ("capsolver", "arkose", "funcaptcha"): "FunCaptchaTaskProxyLess",
@@ -137,6 +139,7 @@ _PROVIDER_ALIASES = {
 SUPPORTED_CHALLENGES = (
     "Turnstile (managed or invisible)",
     "reCAPTCHA v2 (checkbox or invisible)",
+    "reCAPTCHA v3 score",
     "hCaptcha (checkbox or invisible)",
     "Arkose FunCaptcha (2Captcha or CapSolver)",
     "Friendly Captcha (v1 or v2)",
@@ -302,6 +305,12 @@ def build_task(
             task["metadata"] = {"action": action}
         else:
             task["action"] = action
+    elif widget == "recaptcha" and kind == "v3_score":
+        page_action = detail.get("action") or action
+        if isinstance(page_action, str) and page_action.strip():
+            task["pageAction"] = page_action.strip()
+        if provider == "2captcha":
+            task["minScore"] = 0.7
     elif (widget == "recaptcha" and kind == "v2_invisible" and provider == "2captcha") or (
         widget == "hcaptcha" and kind == "invisible"
     ):
@@ -681,6 +690,8 @@ async def solve_captcha_state(
         )
 
     fields = token_fields(selected)
+    token_only = selected.get("provider") == "recaptcha" and selected.get("kind") == "v3_score"
+    token_value = next(iter(values.values()), None) if len(set(values.values())) == 1 else None
     try:
         injection = await inject(values, fields, selected)
     except CaptchaPageChangedError as error:
@@ -695,7 +706,7 @@ async def solve_captcha_state(
     injected = [str(value) for value in injection.get("injected", [])] if isinstance(injection, dict) else []
     callback_invoked = bool(injection.get("callback_invoked")) if isinstance(injection, dict) else False
     callback_error = injection.get("callback_error") if isinstance(injection, dict) else None
-    if not injected and not callback_invoked:
+    if not injected and not callback_invoked and not token_only:
         if callback_error:
             return _error_result(
                 detected,
@@ -729,6 +740,9 @@ async def solve_captcha_state(
         elapsed_ms,
     )
     result = dict(solved)
+    if token_only:
+        result["state"] = "solved"
+        result["solved"] = True
     result.update(
         {
             "provider": provider_name,
@@ -743,7 +757,11 @@ async def solve_captcha_state(
     cost = response.get("cost")
     if cost is not None:
         result["cost"] = str(cost)
-    if return_token:
+    if token_only:
+        result["token"] = token_value
+        result["token_only"] = True
+        result["token_present"] = True
+    elif return_token:
         unique = set(values.values())
         if len(unique) == 1:
             result["token"] = next(iter(unique))

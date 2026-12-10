@@ -471,10 +471,86 @@ def test_aws_waf_solve_injects_the_existing_token(monkeypatch):
     }
 
 
+def test_build_recaptcha_v3_for_both_providers():
+    detail = {"provider": "recaptcha", "kind": "v3_score", "sitekey": "v3-key", "action": "login"}
+    assert solver.build_task("2captcha", detail, page_url="https://example.test/") == {
+        "type": "RecaptchaV3TaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "v3-key",
+        "pageAction": "login",
+        "minScore": 0.7,
+    }
+    assert solver.build_task("capsolver", detail, page_url="https://example.test/") == {
+        "type": "ReCaptchaV3TaskProxyLess",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "v3-key",
+        "pageAction": "login",
+    }
+
+
+def test_recaptcha_v3_solution_fields():
+    assert solver.solution_field_values(
+        "2captcha",
+        {"provider": "recaptcha", "kind": "v3_score"},
+        {"gRecaptchaResponse": "v3-token", "token": "v3-token"},
+    ) == {"g-recaptcha-response": "v3-token"}
+    assert solver.solution_field_values(
+        "capsolver",
+        {"provider": "recaptcha", "kind": "v3_score"},
+        {"gRecaptchaResponse": "v3-token"},
+    ) == {"g-recaptcha-response": "v3-token"}
+
+
+def test_recaptcha_v3_returns_a_token_without_a_field(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "v3-task"},
+            {"errorId": 0, "status": "ready", "solution": {"gRecaptchaResponse": "v3-token"}},
+        ]
+    )
+    injected = []
+
+    async def detect():
+        return {
+            "state": "needs_human",
+            "solved": False,
+            "present": True,
+            "providers": ["recaptcha"],
+            "details": [{"provider": "recaptcha", "kind": "v3_score", "sitekey": "v3-key", "action": "login"}],
+        }
+
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
+        injected.append(values)
+        return {"injected": [], "callback_invoked": False}
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "test-key")
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://example.test/",
+            post_json=post,
+        )
+    )
+    assert result["state"] == "solved"
+    assert result["solved"] is True
+    assert result["token"] == "v3-token"
+    assert result["token_only"] is True
+    assert injected == [{"g-recaptcha-response": "v3-token"}]
+    assert post.calls[0][1]["task"] == {
+        "type": "RecaptchaV3TaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "v3-key",
+        "pageAction": "login",
+        "minScore": 0.7,
+    }
+
+
 def test_unsupported_challenge_sends_no_request(monkeypatch):
     post = FakePost([])
     result = run_solve(
-        detected=detection("recaptcha", "v3_score"),
+        detected=detection("recaptcha", "v4_score"),
         post=post,
         monkeypatch=monkeypatch,
         provider="capsolver",
