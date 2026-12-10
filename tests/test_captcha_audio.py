@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from openbrowser.browser.captcha_audio import (
+    _CLICK_AUDIO_JS,
     CaptchaAudioError,
     CdpChallengeDriver,
     TranscriptConfidence,
@@ -1146,3 +1147,30 @@ async def test_terminal_fetch_failure_returns_unavailable():
     assert result["error"]["code"] == "captcha_audio_unavailable"
     assert result["rounds"] == 1
     assert all("input.value =" not in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_solver_uses_a_driver_trusted_audio_click_when_available():
+    class TrustedAudioDriver(FakeDriver):
+        def __init__(self, responses):
+            super().__init__(responses)
+            self.trusted_clicks = 0
+
+        async def click_audio(self):
+            self.trusted_clicks += 1
+            return True
+
+    driver = TrustedAudioDriver([probe(), probe("https://example.test/audio.mp3"), audio_payload(), True])
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=FakeTranscriber("answer"),
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=2.0,
+    )
+
+    assert result["state"] == "solved"
+    assert driver.trusted_clicks == 1
+    assert _CLICK_AUDIO_JS not in driver.expressions
