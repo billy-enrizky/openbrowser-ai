@@ -142,6 +142,39 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
+  const geetestInline = Array.from(document.scripts)
+    .filter((script) => !script.getAttribute('src'))
+    .map((script) => script.textContent || '')
+    .join(' ');
+  const geetestMatch = (source, pattern) => {
+    const found = String(source || '').match(pattern);
+    return found && found[1] ? found[1] : null;
+  };
+  const geetestParams = {
+    gt: geetestMatch(geetestInline, /\\bgt\\s*[:=]\\s*['"]([A-Za-z0-9]{16,64})['"]/),
+    challenge: geetestMatch(geetestInline, /\\bchallenge\\s*[:=]\\s*['"]([A-Za-z0-9]{16,64})['"]/),
+    captcha_id: geetestMatch(
+      geetestInline,
+      /\\bcaptcha_?[Ii][Dd]\\s*[:=]\\s*['"]([A-Za-z0-9]{16,64})['"]/
+    ),
+    api_server: geetestMatch(
+      geetestInline,
+      /\\b(?:api_server|apiServer|geetestApiServerSubdomain)\\s*[:=]\\s*['"]([^'"]{3,120})['"]/
+    ),
+  };
+  for (const script of Array.from(document.scripts)) {
+    const src = script.getAttribute('src') || '';
+    if (!src) continue;
+    try {
+      const url = new URL(src, location.href);
+      const gt = url.searchParams.get('gt');
+      const challenge = url.searchParams.get('challenge');
+      const captchaId = url.searchParams.get('captcha_id') || url.searchParams.get('captchaId');
+      if (gt && !geetestParams.gt) geetestParams.gt = gt;
+      if (challenge && !geetestParams.challenge) geetestParams.challenge = challenge;
+      if (captchaId && !geetestParams.captcha_id) geetestParams.captcha_id = captchaId;
+    } catch (error) {}
+  }
   const geetestV4Fields = ['lot_number', 'captcha_output', 'pass_token', 'gen_time'];
   const geetestV3Fields = ['geetest_challenge', 'geetest_validate', 'geetest_seccode'];
   const geetestV4Token = allTokens(geetestV4Fields);
@@ -165,12 +198,21 @@ CAPTCHA_PROBE_JS = """(() => {
     add('geetest', geetestKind, {
       sitekey: sitekeyElement
         ? (sitekeyElement.getAttribute('data-gt') || sitekeyElement.getAttribute('data-captcha-id'))
-        : null,
+        : (geetestParams.gt || geetestParams.captcha_id),
+      gt: geetestParams.gt,
+      challenge: geetestParams.challenge,
+      captcha_id: geetestParams.captcha_id,
+      geetest_api_server_subdomain: geetestParams.api_server,
       token_present: geetestV3Token || geetestV4Token,
       frame_url: geetestWidget.tagName === 'IFRAME' ? geetestWidget.getAttribute('src') : null,
     });
   } else if (geetestV3Token || geetestV4Token || geetestV3Script || geetestV4Script) {
     add('geetest', geetestV4Token || geetestV4Script ? 'v4' : 'v3', {
+      sitekey: geetestParams.gt || geetestParams.captcha_id,
+      gt: geetestParams.gt,
+      challenge: geetestParams.challenge,
+      captcha_id: geetestParams.captcha_id,
+      geetest_api_server_subdomain: geetestParams.api_server,
       token_present: geetestV3Token || geetestV4Token,
     });
   }

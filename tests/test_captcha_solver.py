@@ -71,9 +71,11 @@ def run_solve(
         current["state"] = "solved" if state["solved"] else current["state"]
         return current
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
         if inject_calls is not None:
-            inject_calls.append((token, fields))
+            unique = set(values.values())
+            recorded = next(iter(unique)) if len(unique) == 1 else values
+            inject_calls.append((recorded, fields))
         state["solved"] = True
         return {"injected": ["cf-turnstile-response"], "callback_invoked": False}
 
@@ -164,6 +166,176 @@ def test_build_task_mtcaptcha_and_prosopo():
     }
 
 
+def test_build_geetest_task_v3_for_both_providers():
+    detail = {
+        "provider": "geetest",
+        "kind": "v3",
+        "sitekey": "gt-key",
+        "gt": "gt-key",
+        "challenge": "challenge-value",
+        "geetest_api_server_subdomain": "api-na.geetest.com",
+    }
+    assert solver.build_task("2captcha", detail, page_url="https://example.test/") == {
+        "type": "GeeTestTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "gt": "gt-key",
+        "challenge": "challenge-value",
+        "geetestApiServerSubdomain": "api-na.geetest.com",
+    }
+    assert solver.build_task("capsolver", detail, page_url="https://example.test/") == {
+        "type": "GeeTestTaskProxyLess",
+        "websiteURL": "https://example.test/",
+        "gt": "gt-key",
+        "challenge": "challenge-value",
+        "geetestApiServerSubdomain": "api-na.geetest.com",
+    }
+
+
+def test_build_geetest_task_v4_for_both_providers():
+    detail = {"provider": "geetest", "kind": "v4", "sitekey": None, "captcha_id": "captcha-id"}
+    assert solver.build_task("2captcha", detail, page_url="https://example.test/") == {
+        "type": "GeeTestTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "version": 4,
+        "initParameters": {"captcha_id": "captcha-id"},
+    }
+    assert solver.build_task("capsolver", detail, page_url="https://example.test/") == {
+        "type": "GeeTestTaskProxyLess",
+        "websiteURL": "https://example.test/",
+        "version": 4,
+        "captchaId": "captcha-id",
+    }
+
+
+def test_build_geetest_task_requires_version_fields():
+    assert (
+        solver.build_task(
+            "2captcha",
+            {"provider": "geetest", "kind": "v3", "gt": "gt-only"},
+            page_url="https://example.test/",
+        )
+        is None
+    )
+    assert (
+        solver.build_task(
+            "capsolver",
+            {"provider": "geetest", "kind": "v4"},
+            page_url="https://example.test/",
+        )
+        is None
+    )
+
+
+def test_geetest_solution_fields_map_for_both_providers():
+    v3 = {"provider": "geetest", "kind": "v3"}
+    assert solver.solution_field_values("2captcha", v3, {"challenge": "c1", "validate": "v1", "seccode": "s1"}) == {
+        "geetest_challenge": "c1",
+        "geetest_validate": "v1",
+        "geetest_seccode": "s1",
+    }
+    assert solver.solution_field_values("capsolver", v3, {"challenge": "c2", "validate": "v2", "seccode": "s2"}) == {
+        "geetest_challenge": "c2",
+        "geetest_validate": "v2",
+        "geetest_seccode": "s2",
+    }
+    v4 = {"provider": "geetest", "kind": "v4"}
+    solution = {
+        "captcha_id": "captcha-id",
+        "lot_number": "lot",
+        "captcha_output": "output",
+        "pass_token": "pass",
+        "gen_time": "123",
+        "risk_type": "slide",
+    }
+    expected = {"lot_number": "lot", "captcha_output": "output", "pass_token": "pass", "gen_time": "123"}
+    assert solver.solution_field_values("2captcha", v4, solution) == expected
+    assert solver.solution_field_values("capsolver", v4, solution) == expected
+
+
+def test_geetest_solution_missing_a_field_is_rejected():
+    assert (
+        solver.solution_field_values(
+            "2captcha", {"provider": "geetest", "kind": "v3"}, {"challenge": "c", "validate": "v"}
+        )
+        is None
+    )
+    assert (
+        solver.solution_field_values("capsolver", {"provider": "geetest", "kind": "v4"}, {"lot_number": "lot"}) is None
+    )
+
+
+def test_inject_field_values_script_writes_each_value():
+    script = solver.inject_field_values_script(
+        {"geetest_challenge": "c-value", "geetest_validate": "v-value", "geetest_seccode": "s-value"},
+        ("geetest_challenge", "geetest_validate", "geetest_seccode"),
+        page_url="https://example.test/",
+        widget="geetest",
+        sitekey=None,
+    )
+    assert '"c-value"' in script
+    assert '"v-value"' in script
+    assert '"s-value"' in script
+    assert "params.values[name]" in script
+    assert "params.token" in script
+
+
+def test_geetest_solve_injects_multi_field_values(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "geetest-task"},
+            {
+                "errorId": 0,
+                "status": "ready",
+                "solution": {"challenge": "c1", "validate": "v1", "seccode": "s1"},
+            },
+        ]
+    )
+    injected = []
+
+    async def detect():
+        if injected:
+            return {
+                "state": "solved",
+                "solved": True,
+                "present": True,
+                "providers": ["geetest"],
+                "details": [],
+            }
+        return {
+            "state": "needs_human",
+            "solved": False,
+            "present": True,
+            "providers": ["geetest"],
+            "details": [{"provider": "geetest", "kind": "v3", "gt": "gt-key", "challenge": "challenge"}],
+        }
+
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
+        injected.append(values)
+        return {"injected": list(values), "callback_invoked": False}
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "test-key")
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://example.test/",
+            post_json=post,
+            return_token=True,
+        )
+    )
+    assert result["state"] == "solved"
+    assert result["widget"] == "geetest"
+    assert injected == [{"geetest_challenge": "c1", "geetest_validate": "v1", "geetest_seccode": "s1"}]
+    assert result["tokens"] == {"geetest_challenge": "c1", "geetest_validate": "v1", "geetest_seccode": "s1"}
+    assert post.calls[0][1]["task"] == {
+        "type": "GeeTestTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "gt": "gt-key",
+        "challenge": "challenge",
+    }
+
+
 def test_unsupported_challenge_sends_no_request(monkeypatch):
     post = FakePost([])
     result = run_solve(
@@ -185,7 +357,7 @@ def test_missing_key_sends_no_request(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
         raise AssertionError("must not inject")
 
     result = asyncio.run(
@@ -363,7 +535,7 @@ def test_real_http_provider_shape(monkeypatch):
             current = solved_detection() if state["solved"] else detection()
             return current
 
-        async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+        async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
             state["solved"] = True
             return {"injected": list(fields), "callback_invoked": False}
 
@@ -408,7 +580,7 @@ def test_empty_injection_returns_a_typed_error(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
         return {"injected": [], "callback_invoked": False}
 
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
@@ -454,7 +626,7 @@ def test_page_change_returns_a_typed_error(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
         raise solver.CaptchaPageChangedError("focused page changed")
 
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
@@ -483,7 +655,7 @@ def test_callback_invocation_succeeds_without_a_response_field(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
         return {"injected": [], "callback_invoked": True}
 
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
@@ -513,7 +685,7 @@ def test_callback_failure_returns_a_typed_error(monkeypatch):
     async def detect():
         return detection()
 
-    async def inject(token: str, fields: tuple[str, ...], detail: dict) -> dict:
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
         return {"injected": [], "callback_invoked": False, "callback_error": "callback exploded"}
 
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")

@@ -45,6 +45,9 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("2captcha", "hcaptcha", "checkbox"): "HCaptchaTaskProxyless",
     ("2captcha", "hcaptcha", "invisible"): "HCaptchaTaskProxyless",
     ("2captcha", "arkose", "funcaptcha"): "FunCaptchaTaskProxyless",
+    ("2captcha", "geetest", "v3"): "GeeTestTaskProxyless",
+    ("2captcha", "geetest", "v4"): "GeeTestTaskProxyless",
+    ("2captcha", "geetest", "widget"): "GeeTestTaskProxyless",
     ("2captcha", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
@@ -55,6 +58,9 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("capsolver", "hcaptcha", "checkbox"): "HCaptchaTaskProxyLess",
     ("capsolver", "hcaptcha", "invisible"): "HCaptchaTaskProxyLess",
     ("capsolver", "arkose", "funcaptcha"): "FunCaptchaTaskProxyLess",
+    ("capsolver", "geetest", "v3"): "GeeTestTaskProxyLess",
+    ("capsolver", "geetest", "v4"): "GeeTestTaskProxyLess",
+    ("capsolver", "geetest", "widget"): "GeeTestTaskProxyLess",
     ("capsolver", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
@@ -70,6 +76,42 @@ _TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
     "friendlycaptcha": ("frc-captcha-solution", "frc-captcha-response"),
     "mtcaptcha": ("mtcaptcha-verifiedtoken",),
     "prosopo": ("procaptcha-response",),
+    "geetest": (
+        "lot_number",
+        "captcha_output",
+        "pass_token",
+        "gen_time",
+        "geetest_challenge",
+        "geetest_validate",
+        "geetest_seccode",
+    ),
+}
+
+# Provider result names per page field. Both providers return unprefixed
+# challenge/validate/seccode for GeeTest v3, and the four v4 fields directly.
+_GEETEST_FIELD_SOURCES: dict[tuple[str, str], dict[str, str]] = {
+    ("2captcha", "v3"): {
+        "geetest_challenge": "challenge",
+        "geetest_validate": "validate",
+        "geetest_seccode": "seccode",
+    },
+    ("capsolver", "v3"): {
+        "geetest_challenge": "challenge",
+        "geetest_validate": "validate",
+        "geetest_seccode": "seccode",
+    },
+    ("2captcha", "v4"): {
+        "lot_number": "lot_number",
+        "captcha_output": "captcha_output",
+        "pass_token": "pass_token",
+        "gen_time": "gen_time",
+    },
+    ("capsolver", "v4"): {
+        "lot_number": "lot_number",
+        "captcha_output": "captcha_output",
+        "pass_token": "pass_token",
+        "gen_time": "gen_time",
+    },
 }
 
 _PROVIDER_ALIASES = {
@@ -88,6 +130,7 @@ SUPPORTED_CHALLENGES = (
     "Friendly Captcha (v1 or v2)",
     "MTCaptcha (CapSolver)",
     "Prosopo Procaptcha (2Captcha)",
+    "GeeTest v3 or v4 (2Captcha or CapSolver)",
 )
 
 
@@ -131,6 +174,47 @@ def redact(value: str, secret: str | None) -> str:
     return value
 
 
+def _build_geetest_task(
+    provider: str,
+    task_type: str,
+    kind: str,
+    detail: dict[str, Any],
+    *,
+    page_url: str,
+) -> dict[str, Any] | None:
+    """Build one GeeTest task; v3 needs gt and challenge, v4 needs captcha_id."""
+    gt = detail.get("gt")
+    challenge = detail.get("challenge")
+    captcha_id = detail.get("captcha_id")
+    gt = gt.strip() if isinstance(gt, str) and gt.strip() else None
+    challenge = challenge.strip() if isinstance(challenge, str) and challenge.strip() else None
+    captcha_id = captcha_id.strip() if isinstance(captcha_id, str) and captcha_id.strip() else None
+    if kind == "v4":
+        version = 4
+    elif kind == "v3":
+        version = 3
+    else:
+        version = 3 if gt and challenge else 4
+    task: dict[str, Any] = {"type": task_type, "websiteURL": page_url}
+    if version == 4:
+        if captcha_id is None:
+            return None
+        task["version"] = 4
+        if provider == "2captcha":
+            task["initParameters"] = {"captcha_id": captcha_id}
+        else:
+            task["captchaId"] = captcha_id
+        return task
+    if gt is None or challenge is None:
+        return None
+    task["gt"] = gt
+    task["challenge"] = challenge
+    api_server = detail.get("geetest_api_server_subdomain")
+    if isinstance(api_server, str) and api_server.strip():
+        task["geetestApiServerSubdomain"] = api_server.strip()
+    return task
+
+
 def build_task(
     provider: str,
     detail: dict[str, Any],
@@ -146,7 +230,11 @@ def build_task(
     kind = str(detail.get("kind") or "")
     sitekey = detail.get("sitekey")
     task_type = _TASK_TYPES.get((provider, widget, kind))
-    if task_type is None or not isinstance(sitekey, str) or not sitekey.strip():
+    if task_type is None:
+        return None
+    if widget == "geetest":
+        return _build_geetest_task(provider, task_type, kind, detail, page_url=page_url)
+    if not isinstance(sitekey, str) or not sitekey.strip():
         return None
     task: dict[str, Any] = {
         "type": task_type,
@@ -198,6 +286,30 @@ def extract_token(solution: Any) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+def solution_field_values(provider: str, detail: dict[str, Any], solution: Any) -> dict[str, str] | None:
+    """Return page field names mapped to their own provider solution values."""
+    if not isinstance(solution, dict):
+        return None
+    widget = str(detail.get("provider") or "")
+    kind = str(detail.get("kind") or "")
+    if widget == "geetest":
+        version = "v4" if kind == "v4" or "pass_token" in solution or "captcha_output" in solution else "v3"
+        sources = _GEETEST_FIELD_SOURCES.get((provider, version))
+        if sources is None:
+            return None
+        values: dict[str, str] = {}
+        for field, source in sources.items():
+            value = solution.get(source)
+            if not isinstance(value, str) or not value.strip():
+                return None
+            values[field] = value.strip()
+        return values
+    token = extract_token(solution)
+    if token is None:
+        return None
+    return {name: token for name in token_fields(detail)}
 
 
 def _post_json(url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -394,7 +506,7 @@ def _error_result(
 
 async def solve_captcha_state(
     detect: Callable[[], Awaitable[dict[str, Any]]],
-    inject: Callable[[str, tuple[str, ...], dict[str, Any]], Awaitable[dict[str, Any]]],
+    inject: Callable[[dict[str, str], tuple[str, ...], dict[str, Any]], Awaitable[dict[str, Any]]],
     *,
     page_url: str,
     provider: str | None = None,
@@ -484,8 +596,8 @@ async def solve_captcha_state(
             sleep=sleep,
             clock=clock,
         )
-        token = extract_token(response.get("solution"))
-        if token is None:
+        values = solution_field_values(provider_name, selected, response.get("solution"))
+        if values is None:
             raise CaptchaProviderError(
                 "captcha_token_missing",
                 "provider returned ready without a token",
@@ -509,7 +621,7 @@ async def solve_captcha_state(
 
     fields = token_fields(selected)
     try:
-        injection = await inject(token, fields, selected)
+        injection = await inject(values, fields, selected)
     except CaptchaPageChangedError as error:
         LOGGER.info("captcha page changed provider=%s widget=%s", provider_name, selected.get("provider"))
         return _error_result(
@@ -571,14 +683,18 @@ async def solve_captcha_state(
     if cost is not None:
         result["cost"] = str(cost)
     if return_token:
-        result["token"] = token
+        unique = set(values.values())
+        if len(unique) == 1:
+            result["token"] = next(iter(unique))
+        else:
+            result["tokens"] = values
     else:
         result["token_present"] = True
     return result
 
 
-def inject_token_script(
-    token: str,
+def _inject_values_script(
+    values: dict[str, str],
     fields: tuple[str, ...],
     *,
     page_url: str,
@@ -586,15 +702,19 @@ def inject_token_script(
     sitekey: str | None,
     callback: str | None = None,
 ) -> str:
-    """Return one IIFE that delivers the token to the selected widget.
+    """Return one IIFE that delivers each field its own value.
 
-    It writes the token into the selected widget's response fields and invokes
-    the widget's ``data-callback`` function when one is present. It refuses to
-    act when the focused document no longer matches ``page_url``.
+    It writes every selected response field and invokes the widget's
+    ``data-callback`` function when present and one single token is shared.
+    It refuses to act when the focused document no longer matches
+    ``page_url``.
     """
+    selected = {name: values[name] for name in fields if isinstance(values.get(name), str)}
+    unique = set(selected.values())
     params = json.dumps(
         {
-            "token": token,
+            "token": next(iter(unique)) if len(unique) == 1 else None,
+            "values": selected,
             "fields": list(fields),
             "pageUrl": page_url,
             "widget": widget,
@@ -628,6 +748,8 @@ def inject_token_script(
   const injected = [];
   for (const root of roots) {{
     for (const name of params.fields) {{
+      const value = params.values[name];
+      if (typeof value !== 'string') continue;
       const nodes = Array.from(root.querySelectorAll('input, textarea')).filter(
         (element) => element.getAttribute('name') === name
       );
@@ -636,8 +758,8 @@ def inject_token_script(
           ? HTMLTextAreaElement.prototype
           : HTMLInputElement.prototype;
         const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-        if (setter) setter.call(element, params.token);
-        else element.value = params.token;
+        if (setter) setter.call(element, value);
+        else element.value = value;
         element.dispatchEvent(new Event('input', {{bubbles: true}}));
         element.dispatchEvent(new Event('change', {{bubbles: true}}));
         injected.push(name);
@@ -646,7 +768,7 @@ def inject_token_script(
   }}
   let callbackInvoked = false;
   let callbackError = null;
-  if (params.callback) {{
+  if (params.callback && params.token !== null) {{
     let target = window;
     for (const part of String(params.callback).split('.')) {{
       if (!part || part === '__proto__' || part === 'prototype' || part === 'constructor') {{
@@ -673,3 +795,36 @@ def inject_token_script(
     page_changed: false,
   }};
 }})()"""
+
+
+def inject_field_values_script(
+    values: dict[str, str],
+    fields: tuple[str, ...],
+    *,
+    page_url: str,
+    widget: str,
+    sitekey: str | None,
+    callback: str | None = None,
+) -> str:
+    """Return one IIFE that writes each field its own value."""
+    return _inject_values_script(values, fields, page_url=page_url, widget=widget, sitekey=sitekey, callback=callback)
+
+
+def inject_token_script(
+    token: str,
+    fields: tuple[str, ...],
+    *,
+    page_url: str,
+    widget: str,
+    sitekey: str | None,
+    callback: str | None = None,
+) -> str:
+    """Return one IIFE that writes one token into every selected field."""
+    return _inject_values_script(
+        {name: token for name in fields},
+        fields,
+        page_url=page_url,
+        widget=widget,
+        sitekey=sitekey,
+        callback=callback,
+    )
