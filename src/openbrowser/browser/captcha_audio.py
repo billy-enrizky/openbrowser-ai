@@ -38,6 +38,8 @@ DEFAULT_MAX_ROUNDS = 3
 DEFAULT_TIMEOUT = 90.0
 DEFAULT_VERIFY_TIMEOUT = 10.0
 DEFAULT_POLL = 0.5
+DEFAULT_AUDIO_LANGUAGE = "en"
+AUDIO_LANGUAGE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_LANGUAGE"
 # Buster trims 1.5 s from each edge before speech recognition. reCAPTCHA audio
 # clips carry a short tone at the start and end that Whisper can turn into
 # spurious words, so the same trim is applied when the clip is long enough.
@@ -165,6 +167,7 @@ class CdpChallengeDriver:
         self._target_id: str | None = None
         self._frame_id: str | None = None
         self._context_id: int | None = None
+        self.language: str | None = None
 
     def reset(self) -> None:
         """Drop the cached frame session so a reloaded challenge is re-resolved."""
@@ -172,6 +175,16 @@ class CdpChallengeDriver:
         self._target_id = None
         self._frame_id = None
         self._context_id = None
+        self.language = None
+
+    def resolve_audio_language(self) -> str:
+        """Return the explicit override, then the frame ``hl`` value, then English."""
+        override = os.environ.get(AUDIO_LANGUAGE_ENV, "")
+        if override.strip():
+            return normalize_language(override)
+        if self.language:
+            return normalize_language(self.language)
+        return DEFAULT_AUDIO_LANGUAGE
 
     def _frame_matches(self, url: str, markers: tuple[str, ...] = CHALLENGE_URL_MARKERS) -> bool:
         parsed = urlparse(url)
@@ -195,6 +208,11 @@ class CdpChallengeDriver:
             target_id = frame.get("frameTargetId")
             frame_id = frame.get("id") or frame_key
             if target_id and frame_id:
+                if markers == CHALLENGE_URL_MARKERS:
+                    values = parse_qs(urlparse(url).query)
+                    raw_language = (values.get("hl") or [""])[0]
+                    if raw_language:
+                        self.language = raw_language
                 return str(target_id), str(frame_id)
         return None
 
@@ -336,7 +354,7 @@ class FasterWhisperTranscriber:
         device: str | None = None,
         compute_type: str | None = None,
     ) -> None:
-        self.model_size = model_size or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_MODEL", "tiny.en")
+        self.model_size = model_size or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_MODEL", "tiny")
         self.device = device or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_DEVICE", "cpu")
         self.compute_type = compute_type or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_COMPUTE_TYPE", "int8")
 
@@ -406,6 +424,13 @@ def is_audio_provider(provider: str | None = None) -> bool:
     """Return True when the requested provider selects the local audio solver."""
     raw = provider if provider is not None else os.environ.get("OPENBROWSER_CAPTCHA_PROVIDER", "")
     return str(raw).strip().lower() in AUDIO_PROVIDER_ALIASES
+
+
+def normalize_language(value: str | None) -> str:
+    """Normalize a reCAPTCHA ``hl`` value or override to a Whisper language code."""
+    raw = str(value or "").strip().lower().replace("_", "-")
+    primary = raw.split("-")[0]
+    return primary if re.fullmatch(r"[a-z]{2,3}", primary) else DEFAULT_AUDIO_LANGUAGE
 
 
 def normalize_transcript(text: str) -> str:
@@ -630,7 +655,13 @@ async def solve_recaptcha_audio(
             audio = _decode_audio_payload(payload)
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
-            transcript = normalize_transcript(await transcriber.transcribe(audio, language="en"))
+            resolver = getattr(driver, "resolve_audio_language", None)
+            language = (
+                normalize_language(str(resolver()))
+                if callable(resolver)
+                else normalize_language(os.environ.get(AUDIO_LANGUAGE_ENV))
+            )
+            transcript = normalize_transcript(await transcriber.transcribe(audio, language=language))
             if not transcript:
                 raise CaptchaAudioError(
                     "captcha_audio_transcription_empty",
