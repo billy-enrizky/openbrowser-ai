@@ -160,6 +160,29 @@ def _http_result_from_response(
             "status_code": response.status_code,
         }
 
+    if content_type in ("text/markdown", "text/x-markdown"):
+        # RFC 7763 text/markdown is already in the requested shape. Parsing it
+        # as HTML would rewrite the markup, so pass the body through unchanged.
+        # Selectors and DOM filters cannot apply to raw markdown; fall back.
+        if format not in {"markdown", "text"} or selector or only_main_content or include_tags or exclude_tags:
+            return None
+        raw_markdown = response.text
+        return {
+            "url": str(response.url),
+            "title": "",
+            "format": format,
+            "content_type": content_type,
+            "content": raw_markdown,
+            "stats": {
+                "engine_used": "http",
+                "status_code": response.status_code,
+                "text_chars": len(raw_markdown),
+                "raw_text": True,
+            },
+            "engine_used": "http",
+            "status_code": response.status_code,
+        }
+
     if "html" not in content_type and content_type not in ("", "text/plain"):
         return None
 
