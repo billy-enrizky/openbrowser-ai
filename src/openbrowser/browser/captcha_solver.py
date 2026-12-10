@@ -9,9 +9,11 @@ the page response field.
 Supported provider task types are pinned from the published docs:
 
 - 2Captcha: ``TurnstileTaskProxyless``, ``RecaptchaV2TaskProxyless``,
-  ``HCaptchaTaskProxyless``, ``FriendlyCaptchaTaskProxyless``.
+  ``HCaptchaTaskProxyless``, ``FunCaptchaTaskProxyless``,
+  ``FriendlyCaptchaTaskProxyless``.
 - CapSolver: ``AntiTurnstileTaskProxyLess``, ``ReCaptchaV2TaskProxyLess``,
-  ``HCaptchaTaskProxyLess``, ``FriendlyCaptchaTaskProxyless``.
+  ``HCaptchaTaskProxyLess``, ``FunCaptchaTaskProxyLess``,
+  ``FriendlyCaptchaTaskProxyless``.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("2captcha", "recaptcha", "v2_invisible"): "RecaptchaV2TaskProxyless",
     ("2captcha", "hcaptcha", "checkbox"): "HCaptchaTaskProxyless",
     ("2captcha", "hcaptcha", "invisible"): "HCaptchaTaskProxyless",
+    ("2captcha", "arkose", "funcaptcha"): "FunCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
@@ -51,6 +54,7 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("capsolver", "recaptcha", "v2_invisible"): "ReCaptchaV2TaskProxyLess",
     ("capsolver", "hcaptcha", "checkbox"): "HCaptchaTaskProxyLess",
     ("capsolver", "hcaptcha", "invisible"): "HCaptchaTaskProxyLess",
+    ("capsolver", "arkose", "funcaptcha"): "FunCaptchaTaskProxyLess",
     ("capsolver", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
@@ -62,6 +66,7 @@ _TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
     "turnstile": ("cf-turnstile-response", "g-recaptcha-response"),
     "recaptcha": ("g-recaptcha-response",),
     "hcaptcha": ("h-captcha-response", "g-recaptcha-response"),
+    "arkose": ("fc-token", "funcaptcha-token", "arkose-token"),
     "friendlycaptcha": ("frc-captcha-solution", "frc-captcha-response"),
     "mtcaptcha": ("mtcaptcha-verifiedtoken",),
     "prosopo": ("procaptcha-response",),
@@ -79,6 +84,7 @@ SUPPORTED_CHALLENGES = (
     "Turnstile (managed or invisible)",
     "reCAPTCHA v2 (checkbox or invisible)",
     "hCaptcha (checkbox or invisible)",
+    "Arkose FunCaptcha (2Captcha or CapSolver)",
     "Friendly Captcha (v1 or v2)",
     "MTCaptcha (CapSolver)",
     "Prosopo Procaptcha (2Captcha)",
@@ -145,8 +151,11 @@ def build_task(
     task: dict[str, Any] = {
         "type": task_type,
         "websiteURL": page_url,
-        "websiteKey": sitekey.strip(),
     }
+    if widget == "arkose":
+        task["websitePublicKey"] = sitekey.strip()
+    else:
+        task["websiteKey"] = sitekey.strip()
     if widget == "turnstile" and action:
         if provider == "capsolver":
             task["metadata"] = {"action": action}

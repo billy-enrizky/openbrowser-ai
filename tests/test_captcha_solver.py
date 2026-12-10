@@ -575,3 +575,47 @@ def test_hcaptcha_success_flow_injects_the_provider_token(monkeypatch):
     assert result["widget"] == "hcaptcha"
     assert post.calls[0][1]["task"]["type"] == "HCaptchaTaskProxyless"
     assert inject_calls == [("hc-token", ("h-captcha-response", "g-recaptcha-response"))]
+
+
+def test_build_task_arkose_for_both_providers():
+    detail = {"provider": "arkose", "kind": "funcaptcha", "sitekey": "arkose-key"}
+    assert solver.build_task("2captcha", detail, page_url="https://example.test/") == {
+        "type": "FunCaptchaTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websitePublicKey": "arkose-key",
+    }
+    assert solver.build_task("capsolver", detail, page_url="https://example.test/") == {
+        "type": "FunCaptchaTaskProxyLess",
+        "websiteURL": "https://example.test/",
+        "websitePublicKey": "arkose-key",
+    }
+
+
+def test_arkose_token_fields_cover_the_common_names():
+    assert solver.token_fields({"provider": "arkose"}) == (
+        "fc-token",
+        "funcaptcha-token",
+        "arkose-token",
+    )
+
+
+def test_arkose_success_flow_injects_the_provider_token(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "task-arkose"},
+            {"errorId": 0, "status": "ready", "solution": {"token": "arkose-token"}},
+        ]
+    )
+    inject_calls: list[tuple[str, tuple[str, ...]]] = []
+    result = run_solve(
+        detected=detection("arkose", "funcaptcha", "arkose-key"),
+        post=post,
+        inject_calls=inject_calls,
+        monkeypatch=monkeypatch,
+        after_inject=solved_detection("arkose", "funcaptcha", "arkose-key"),
+    )
+
+    assert result["state"] == "solved"
+    assert result["widget"] == "arkose"
+    assert post.calls[0][1]["task"]["type"] == "FunCaptchaTaskProxyless"
+    assert inject_calls == [("arkose-token", ("fc-token", "funcaptcha-token", "arkose-token"))]
