@@ -1,0 +1,44 @@
+{
+  "generated_at": "2026-12-10T07:47:45.869703+00:00",
+  "arms": [
+    "openbrowser-mcp-fast"
+  ],
+  "tasks": [
+    "wizard",
+    "tabs",
+    "auth"
+  ],
+  "samples": 10,
+  "warmups": 0,
+  "rotate_arms": true,
+  "load_before": [
+    6.121,
+    4.794,
+    5.374
+  ],
+  "load_after": [
+    5.342,
+    4.769,
+    5.336
+  ],
+  "mcp_transport": "lean",
+  "playwright_browsers_path_available": true,
+  "native_cells": [],
+  "native_m2": false,
+  "native_preflight_undeclared": [],
+  "native_program_sha256": null,
+  "native_program_template_sha256": null,
+  "native_cell_program_templates": {},
+  "native_invocation_program_templates": {},
+  "native_invocation_argv": {},
+  "native_recognizer_version": null,
+  "native_spec_sha256": null,
+  "native_binary_sha256": null,
+  "native_gate": {
+    "declared": false,
+    "verified": true,
+    "cells": [],
+    "rows": 0,
+    "failures": []
+  }
+}
