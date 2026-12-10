@@ -928,12 +928,12 @@ The backend is a FastAPI application in `backend/` with a Dockerfile at `backend
 - Kiosk security: Openbox window manager, Chromium enterprise policies, X11 key grabber daemon
 - Health check at `/health`
 
-> Security note: the `backend/` tree in this public snapshot predates the
-> fail-closed authentication fix shipped in the production backend. This
-> snapshot defaults to `AUTH_ENABLED=false`, and the API exposes browser
-> automation and VNC when reachable. Keep every published port on
-> `127.0.0.1`. Do not deploy this snapshot on a reachable host. For a remote
-> deployment, use the production backend with Cognito auth enabled.
+> Security note: authentication is enabled by default. The backend refuses
+> to start with `AUTH_ENABLED=false` on a non-loopback host unless
+> `ALLOW_INSECURE_LOCAL=true` is explicitly set for a stack whose host ports
+> are published on `127.0.0.1` only. Tasks, projects, event streams, and VNC
+> are scoped to the authenticated owner. For any remote deployment, enable
+> Cognito auth and set `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true`.
 >
 > See [SECURITY.md](SECURITY.md) for the reporting process, supported versions, and security defaults.
 
@@ -948,6 +948,7 @@ docker run -p 127.0.0.1:8000:8000 -p 127.0.0.1:6080:6080 \
   --env-file backend/.env \
   -e VNC_ENABLED=true \
   -e AUTH_ENABLED=false \
+  -e ALLOW_INSECURE_LOCAL=true \
   --shm-size=2g \
   openbrowser-backend
 ```
@@ -975,7 +976,10 @@ Key environment variables for the backend (see `backend/env.example` for the ful
 |----------|-------------|---------|
 | `GOOGLE_API_KEY` | Google/Gemini API key | (required) |
 | `DEFAULT_LLM_MODEL` | Default model for agents | `gemini-3-flash-preview` |
-| `AUTH_ENABLED` | Enable Cognito JWT auth. The public snapshot defaults to false; keep the API on loopback. | `false` |
+| `AUTH_ENABLED` | Require Cognito JWT auth | `true` |
+| `ALLOW_INSECURE_LOCAL` | Allow auth-off on a non-loopback bind for loopback-published local stacks | `false` |
+| `OPENBROWSER_BLOCK_PRIVATE_NETWORKS` | Block browser navigation to private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations. Rechecked on redirects and new tabs. Enable for remote or multi-user deployments | `false` |
+| `OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS` | Opt-in interception of every document and subresource request. Requires `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true` | `false` |
 | `VNC_ENABLED` | Enable VNC browser viewing | `true` |
 | `DATABASE_URL` | PostgreSQL connection string | (optional) |
 | `POSTGRES_PASSWORD` | PostgreSQL password (root `.env`) | (required for compose) |

@@ -115,7 +115,7 @@ docker-compose up --build
 
 Compose interpolates `${POSTGRES_PASSWORD}` from the shell or a root `.env`, while `backend/.env` supplies the service environment. Put `POSTGRES_PASSWORD` in the root `.env` or export it before running Compose. If an existing PostgreSQL volume already has a password, reuse that password; changing it here does not rotate the database password.
 
-The repository `docker-compose.yml` is a development configuration. It sets `DEBUG=true`, `AUTH_ENABLED=false`, and bind-mounts the source. Do not use it unchanged for production. Create a production override that disables debug, enables auth, removes source mounts, and supplies secrets.
+The repository `docker-compose.yml` is a development configuration. It sets `DEBUG=true`, `AUTH_ENABLED=false` with `ALLOW_INSECURE_LOCAL=true`, publishes the API and VNC ports on `127.0.0.1` only, and bind-mounts the source. Do not use it unchanged for production. Create a production override that disables debug, enables auth, sets `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true`, removes source mounts, and supplies secrets.
 
 This starts both the backend (port 8000) and frontend (port 3000) with proper VNC configuration.
 

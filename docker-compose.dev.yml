@@ -26,8 +26,9 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     ports:
-      # This public snapshot has no fail-closed auth. Keep the API and VNC
-      # on loopback; never publish these ports on a reachable host.
+      # Local development only: ports are published on loopback and auth is
+      # disabled only with the explicit ALLOW_INSECURE_LOCAL escape hatch.
+      # Never publish these ports on a reachable host.
       - "127.0.0.1:8000:8000"      # FastAPI backend
       - "127.0.0.1:6080-6090:6080-6090"  # VNC websockify ports
     env_file:
@@ -38,6 +39,7 @@ services:
       - VNC_HEIGHT=1080
       - DEBUG=true
       - AUTH_ENABLED=false
+      - ALLOW_INSECURE_LOCAL=true
       - CORS_ORIGINS=["http://localhost:3000","http://127.0.0.1:3000"]
       - DATABASE_URL=postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@db:5432/openbrowser
     volumes:

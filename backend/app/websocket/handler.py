@@ -400,6 +400,7 @@ async def handle_start_task(client_id: str, message: WSMessage, principal: AuthP
             on_error_callback=on_error,
             on_log_callback=on_log,
             on_vnc_info_callback=on_vnc_info,
+            owner=_principal_to_identity(principal)[0],
         )
 
         try:
