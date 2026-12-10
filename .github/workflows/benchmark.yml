@@ -16,7 +16,6 @@ env:
   PYTHON_VERSION: "3.12"
   UV_VERSION: "0.9.15"
   CHROME_VERSION: "159.0.8154.6"
-  BENCH_ROOT: ${{ github.workspace }}/.bench-cache
 
 jobs:
   cold-warm:
@@ -25,6 +24,8 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+      - name: Set benchmark cache root
+        run: echo "BENCH_ROOT=$HOME/.cache/openbrowser-interactive-bench" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -89,6 +90,7 @@ jobs:
             --workdir /tmp/ob-warm --output "benchmarks/interactive/results/results-warm-seven-arm-ci-${VERSION}-${STAMP}.jsonl"
           echo "STAMP=$STAMP" >> "$GITHUB_ENV"
       - name: Upload benchmark artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: benchmark-cold-warm-${{ inputs.version }}
