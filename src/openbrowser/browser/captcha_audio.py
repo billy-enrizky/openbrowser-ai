@@ -21,6 +21,7 @@ import re
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
@@ -40,6 +41,11 @@ DEFAULT_VERIFY_TIMEOUT = 10.0
 DEFAULT_POLL = 0.5
 DEFAULT_AUDIO_LANGUAGE = "en"
 AUDIO_LANGUAGE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_LANGUAGE"
+CONFIDENCE_GATE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE"
+MIN_AVG_LOGPROB_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MIN_AVG_LOGPROB"
+MAX_NO_SPEECH_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MAX_NO_SPEECH"
+DEFAULT_MIN_AVG_LOGPROB = -1.5
+DEFAULT_MAX_NO_SPEECH = 0.6
 # Buster trims 1.5 s from each edge before speech recognition. reCAPTCHA audio
 # clips carry a short tone at the start and end that Whisper can turn into
 # spurious words, so the same trim is applied when the clip is long enough.
@@ -121,6 +127,22 @@ _ANSWER_JS = """(() => {
   verify.click();
   return true;
 })()"""
+
+
+@dataclass(frozen=True)
+class TranscriptConfidence:
+    """Whisper confidence summary for one transcription."""
+
+    avg_logprob: float | None
+    no_speech_prob: float | None
+    segments: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "avg_logprob": self.avg_logprob,
+            "no_speech_prob": self.no_speech_prob,
+            "segments": self.segments,
+        }
 
 
 class CaptchaAudioError(Exception):
@@ -357,6 +379,7 @@ class FasterWhisperTranscriber:
         self.model_size = model_size or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_MODEL", "tiny")
         self.device = device or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_DEVICE", "cpu")
         self.compute_type = compute_type or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_COMPUTE_TYPE", "int8")
+        self.last_confidence: TranscriptConfidence | None = None
 
     def _model(self) -> Any:
         key = (self.model_size, self.device, self.compute_type)
@@ -370,7 +393,7 @@ class FasterWhisperTranscriber:
             )
         return _MODEL_CACHE[key]
 
-    def _transcribe_sync(self, audio: bytes, language: str | None) -> str:
+    def _transcribe_sync(self, audio: bytes, language: str | None) -> tuple[str, TranscriptConfidence]:
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as handle:
             path = handle.name
             handle.write(audio)
@@ -396,13 +419,28 @@ class FasterWhisperTranscriber:
                 vad_filter=True,
                 beam_size=1,
             )
-            return " ".join(segment.text for segment in segments)
+            collected = list(segments)
+            text = " ".join(segment.text for segment in collected)
+            logprobs = [
+                segment.avg_logprob for segment in collected if getattr(segment, "avg_logprob", None) is not None
+            ]
+            no_speech = [
+                segment.no_speech_prob for segment in collected if getattr(segment, "no_speech_prob", None) is not None
+            ]
+            confidence = TranscriptConfidence(
+                avg_logprob=min(logprobs) if logprobs else None,
+                no_speech_prob=max(no_speech) if no_speech else None,
+                segments=len(collected),
+            )
+            return text, confidence
         finally:
             Path(path).unlink(missing_ok=True)
 
     async def transcribe(self, audio: bytes, *, language: str | None = None) -> str:
         try:
-            return await asyncio.to_thread(self._transcribe_sync, audio, language)
+            text, confidence = await asyncio.to_thread(self._transcribe_sync, audio, language)
+            self.last_confidence = confidence
+            return text
         except ImportError as error:
             raise CaptchaAudioError(
                 "captcha_audio_backend_missing",
@@ -433,6 +471,30 @@ def normalize_language(value: str | None) -> str:
     return primary if re.fullmatch(r"[a-z]{2,3}", primary) else DEFAULT_AUDIO_LANGUAGE
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def confidence_gate_enabled() -> bool:
+    """Return True when the opt-in low-confidence retry gate is enabled."""
+    return os.environ.get(CONFIDENCE_GATE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def confidence_is_low(confidence: TranscriptConfidence) -> bool:
+    """Return True when a transcript falls below the configured thresholds."""
+    min_logprob = _env_float(MIN_AVG_LOGPROB_ENV, DEFAULT_MIN_AVG_LOGPROB)
+    max_no_speech = _env_float(MAX_NO_SPEECH_ENV, DEFAULT_MAX_NO_SPEECH)
+    if confidence.avg_logprob is not None and confidence.avg_logprob < min_logprob:
+        return True
+    return bool(confidence.no_speech_prob is not None and confidence.no_speech_prob > max_no_speech)
+
+
 def normalize_transcript(text: str) -> str:
     """Lowercase and remove punctuation, matching the challenge answer format."""
     without_punctuation = re.sub(r"[^a-z0-9 ]+", "", str(text).lower())
@@ -460,11 +522,14 @@ def _with_provider(
     *,
     rounds: int,
     state: str | None = None,
+    confidence: TranscriptConfidence | None = None,
 ) -> dict[str, Any]:
     result = dict(detected)
     result["provider"] = AUDIO_PROVIDER
     result["rounds"] = rounds
     result["phase"] = _result_phase(state or str(detected.get("state") or ""))
+    if confidence is not None:
+        result["confidence"] = confidence.as_dict()
     return result
 
 
@@ -474,8 +539,9 @@ def _error_result(
     message: str,
     *,
     rounds: int = 0,
+    confidence: TranscriptConfidence | None = None,
 ) -> dict[str, Any]:
-    result = _with_provider(detected, rounds=rounds, state="failed")
+    result = _with_provider(detected, rounds=rounds, state="failed", confidence=confidence)
     result["error"] = {"code": code, "message": message}
     return result
 
@@ -603,6 +669,7 @@ async def solve_recaptcha_audio(
     deadline = clock() + max(1.0, timeout)
     rounds = 0
     last_state: dict[str, Any] = {"state": "unknown", "details": []}
+    last_confidence: TranscriptConfidence | None = None
     try:
         detected = await detect()
         last_state = detected
@@ -662,10 +729,23 @@ async def solve_recaptcha_audio(
                 else normalize_language(os.environ.get(AUDIO_LANGUAGE_ENV))
             )
             transcript = normalize_transcript(await transcriber.transcribe(audio, language=language))
+            last_confidence = getattr(transcriber, "last_confidence", None)
             if not transcript:
                 raise CaptchaAudioError(
                     "captcha_audio_transcription_empty",
                     "speech recognition returned an empty transcript",
+                )
+            if (
+                confidence_gate_enabled()
+                and isinstance(last_confidence, TranscriptConfidence)
+                and confidence_is_low(last_confidence)
+            ):
+                if rounds < max(1, max_rounds):
+                    LOGGER.info("captcha audio low confidence retry round=%s", rounds)
+                    continue
+                raise CaptchaAudioError(
+                    "captcha_audio_low_confidence",
+                    "speech recognition confidence stayed below the gate",
                 )
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
@@ -683,14 +763,14 @@ async def solve_recaptcha_audio(
                 clock=clock,
             )
             if last_state.get("state") in {"solved", "absent"}:
-                return _with_provider(last_state, rounds=rounds)
+                return _with_provider(last_state, rounds=rounds, confidence=last_confidence)
         raise CaptchaAudioError(
             "captcha_audio_rounds_exhausted",
             f"the audio challenge was not solved after {max(1, max_rounds)} rounds",
         )
     except CaptchaAudioError as error:
         LOGGER.info("captcha audio solve failed code=%s", error.code)
-        return _error_result(last_state, error.code, error.message, rounds=rounds)
+        return _error_result(last_state, error.code, error.message, rounds=rounds, confidence=last_confidence)
     except Exception as error:
         LOGGER.info("captcha audio solve failed unexpected=%s", type(error).__name__)
         return _error_result(
@@ -698,4 +778,5 @@ async def solve_recaptcha_audio(
             "captcha_audio_unexpected_error",
             f"{type(error).__name__}: {error}",
             rounds=rounds,
+            confidence=last_confidence,
         )

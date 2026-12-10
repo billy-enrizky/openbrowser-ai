@@ -13,7 +13,9 @@ import pytest
 from openbrowser.browser.captcha_audio import (
     CaptchaAudioError,
     CdpChallengeDriver,
+    TranscriptConfidence,
     _answer_expression,
+    confidence_is_low,
     is_audio_provider,
     normalize_language,
     normalize_transcript,
@@ -37,7 +39,7 @@ def _fake_faster_whisper(monkeypatch, calls, *, samples=None, decode_error=None)
         def transcribe(self, audio, **kwargs):
             calls["audio"] = audio
             calls["kwargs"] = kwargs
-            return ([SimpleNamespace(text=" hello")], None)
+            return ([SimpleNamespace(text=" hello", avg_logprob=-0.25, no_speech_prob=0.1)], None)
 
     module = SimpleNamespace(decode_audio=decode_audio, WhisperModel=lambda *args, **kwargs: Model())
     monkeypatch.setitem(sys.modules, "faster_whisper", module)
@@ -69,6 +71,10 @@ def test_faster_whisper_transcriber_trims_both_edges(monkeypatch):
     assert len(calls["audio"]) == 7 * captcha_audio.AUDIO_SAMPLE_RATE
     assert calls["kwargs"]["language"] == "en"
     assert calls["kwargs"]["vad_filter"] is True
+    assert transcriber.last_confidence is not None
+    assert transcriber.last_confidence.avg_logprob == -0.25
+    assert transcriber.last_confidence.no_speech_prob == 0.1
+    assert transcriber.last_confidence.segments == 1
 
 
 def test_faster_whisper_transcriber_keeps_short_clips(monkeypatch):
@@ -141,16 +147,20 @@ class FakeDriver:
 
 
 class FakeTranscriber:
-    def __init__(self, text):
+    def __init__(self, text, confidences=None):
         self.text = text
         self.calls = 0
         self.audio = None
         self.language = None
+        self.last_confidence = None
+        self.confidences = list(confidences or [])
 
     async def transcribe(self, audio, *, language=None):
         self.calls += 1
         self.audio = audio
         self.language = language
+        if self.confidences:
+            self.last_confidence = self.confidences.pop(0)
         return self.text
 
 
@@ -317,6 +327,92 @@ async def test_solve_uses_the_driver_language():
 
     assert result["state"] == "solved"
     assert transcriber.language == "fr"
+
+
+LOW_CONFIDENCE = TranscriptConfidence(avg_logprob=-2.0, no_speech_prob=0.1, segments=1)
+HIGH_CONFIDENCE = TranscriptConfidence(avg_logprob=-0.2, no_speech_prob=0.1, segments=1)
+
+
+@pytest.mark.asyncio
+async def test_confidence_is_reported_without_a_gate(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE", raising=False)
+    driver = FakeDriver(one_round_responses())
+    transcriber = FakeTranscriber("Hello", [LOW_CONFIDENCE])
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["state"] == "solved"
+    assert result["confidence"] == {"avg_logprob": -2.0, "no_speech_prob": 0.1, "segments": 1}
+    assert sum("input.value =" in expression for expression in driver.expressions) == 1
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_gate_retries_without_submitting(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE", "1")
+    driver = FakeDriver(one_round_responses()[:4] + one_round_responses())
+    transcriber = FakeTranscriber("Hello", [LOW_CONFIDENCE, HIGH_CONFIDENCE])
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["state"] == "solved"
+    assert result["rounds"] == 2
+    assert transcriber.calls == 2
+    assert sum("input.value =" in expression for expression in driver.expressions) == 1
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_gate_exhausts_rounds(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE", "1")
+    driver = FakeDriver(one_round_responses()[:4] * 2)
+    transcriber = FakeTranscriber("Hello", [LOW_CONFIDENCE, LOW_CONFIDENCE])
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["phase"] == "failed"
+    assert result["error"]["code"] == "captcha_audio_low_confidence"
+    assert transcriber.calls == 2
+    assert sum("input.value =" in expression for expression in driver.expressions) == 0
+
+
+def test_confidence_default_threshold_fits_a_live_solve(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_AUDIO_MIN_AVG_LOGPROB", raising=False)
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_AUDIO_MAX_NO_SPEECH", raising=False)
+
+    assert not confidence_is_low(TranscriptConfidence(-0.928, 0.191, 1))
+    assert not confidence_is_low(TranscriptConfidence(-1.2, 0.2, 1))
+    assert confidence_is_low(TranscriptConfidence(-1.6, 0.2, 1))
+
+
+def test_confidence_thresholds(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_MIN_AVG_LOGPROB", "-0.5")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_MAX_NO_SPEECH", "0.2")
+
+    assert confidence_is_low(TranscriptConfidence(-0.6, 0.1, 1))
+    assert not confidence_is_low(TranscriptConfidence(-0.4, 0.1, 1))
+    assert confidence_is_low(TranscriptConfidence(-0.1, 0.3, 1))
 
 
 @pytest.mark.asyncio
