@@ -1,0 +1,98 @@
+name: Benchmark lane
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: "Scored samples per cell"
+        required: false
+        default: "6"
+      version:
+        description: "OpenBrowser PyPI version (native wheel)"
+        required: false
+        default: "0.1.117"
+
+env:
+  PYTHON_VERSION: "3.12"
+  UV_VERSION: "0.9.15"
+  CHROME_VERSION: "159.0.8154.6"
+  BENCH_ROOT: ${{ github.workspace }}/.bench-cache
+
+jobs:
+  cold-warm:
+    name: Cold and warm seven-arm lanes
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Chrome for Testing and headless shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$BENCH_ROOT"
+          curl -sSL "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/mac-arm64/chrome-mac-arm64.zip" -o /tmp/chrome.zip
+          unzip -q /tmp/chrome.zip -d "$BENCH_ROOT/chrome-for-testing-1255"
+          curl -sSL "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/mac-arm64/chrome-headless-shell-mac-arm64.zip" -o /tmp/shell.zip
+          unzip -q /tmp/shell.zip -d "$BENCH_ROOT/chrome-headless-shell-1255"
+          "$BENCH_ROOT/chrome-for-testing-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" --version
+          "$BENCH_ROOT/chrome-headless-shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell" --version
+      - name: Install pinned comparators
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$BENCH_ROOT/npm"
+          npm install --prefix "$BENCH_ROOT/npm" chrome-devtools-mcp@1.16.0 agent-browser@0.45.0
+          npm install --prefix "$BENCH_ROOT/playwright-native-0.0.86-0.1.25" @playwright/mcp@0.0.86 @playwright/cli@0.1.25
+          uv venv "$BENCH_ROOT/browser-use-venv" --python 3.12
+          uv pip install --python "$BENCH_ROOT/browser-use-venv/bin/python" browser-use==1.0.12
+      - name: Install OpenBrowser and harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv venv "$BENCH_ROOT/native-venv" --python 3.12
+          uv pip install --python "$BENCH_ROOT/native-venv/bin/python" "openbrowser-ai==${{ inputs.version }}"
+          "$BENCH_ROOT/native-venv/bin/openbrowser-ai" --version
+          UV_PROJECT_ENVIRONMENT="$BENCH_ROOT/openbrowser-env" uv sync --locked --all-extras
+      - name: Run cold and warm lanes
+        shell: bash
+        env:
+          SAMPLES: ${{ inputs.samples }}
+        run: |
+          set -euo pipefail
+          export BENCH_PYTHON="$BENCH_ROOT/openbrowser-env/bin/python"
+          export OPENBROWSER_BIN="$BENCH_ROOT/native-venv/bin/openbrowser-ai"
+          export CHROME_BIN="$BENCH_ROOT/chrome-for-testing-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          export PLAYWRIGHT_BENCH_BROWSER_VERSION="$("$CHROME_BIN" --version)"
+          export PLAYWRIGHT_MCP_BIN="$BENCH_ROOT/playwright-native-0.0.86-0.1.25/node_modules/.bin/playwright-mcp"
+          export PLAYWRIGHT_CLI_BIN="$BENCH_ROOT/playwright-native-0.0.86-0.1.25/node_modules/.bin/playwright-cli"
+          export PWTEST_SOCKETS_DIR=/tmp/pw-sockets
+          export PATH="$BENCH_ROOT/npm/node_modules/.bin:$PATH"
+          STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+          VERSION="${{ inputs.version }}"
+          mkdir -p benchmarks/interactive/results
+          uv run --no-project --python "$BENCH_PYTHON" python -m benchmarks.interactive.run_benchmark \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --tasks wizard modal download tabs auth --samples "$SAMPLES" --rotate-arms \
+            --workdir /tmp/ob-cold --output "benchmarks/interactive/results/results-cold-seven-arm-ci-${VERSION}-${STAMP}.jsonl"
+          uv run --no-project --python "$BENCH_PYTHON" python -m benchmarks.interactive.warm_benchmark \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --tasks wizard modal download tabs --samples "$SAMPLES" --rotate-arms \
+            --workdir /tmp/ob-warm --output "benchmarks/interactive/results/results-warm-seven-arm-ci-${VERSION}-${STAMP}.jsonl"
+          echo "STAMP=$STAMP" >> "$GITHUB_ENV"
+      - name: Upload benchmark artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-cold-warm-${{ inputs.version }}
+          path: |
+            benchmarks/interactive/results/results-*-ci-${{ inputs.version }}-*.jsonl
+            benchmarks/interactive/results/results-*-ci-${{ inputs.version }}-*.summary.json
+            benchmarks/interactive/results/results-*-ci-${{ inputs.version }}-*.meta.json
