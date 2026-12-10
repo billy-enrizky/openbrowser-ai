@@ -529,3 +529,49 @@ def test_callback_failure_returns_a_typed_error(monkeypatch):
     )
     assert result["error"]["code"] == "captcha_callback_failed"
     assert "callback exploded" in result["error"]["message"]
+
+
+def test_build_task_hcaptcha_for_both_providers():
+    detail = {"provider": "hcaptcha", "kind": "checkbox", "sitekey": "hc-key"}
+    assert solver.build_task("2captcha", detail, page_url="https://example.test/") == {
+        "type": "HCaptchaTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "hc-key",
+    }
+    assert solver.build_task("capsolver", detail, page_url="https://example.test/") == {
+        "type": "HCaptchaTaskProxyLess",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "hc-key",
+    }
+    invisible = {"provider": "hcaptcha", "kind": "invisible", "sitekey": "hc-key"}
+    assert solver.build_task("2captcha", invisible, page_url="https://example.test/")["isInvisible"] is True
+    assert solver.build_task("capsolver", invisible, page_url="https://example.test/")["isInvisible"] is True
+
+
+def test_hcaptcha_token_fields_include_both_response_names():
+    assert solver.token_fields({"provider": "hcaptcha"}) == (
+        "h-captcha-response",
+        "g-recaptcha-response",
+    )
+
+
+def test_hcaptcha_success_flow_injects_the_provider_token(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "task-hc"},
+            {"errorId": 0, "status": "ready", "solution": {"gRecaptchaResponse": "hc-token"}},
+        ]
+    )
+    inject_calls: list[tuple[str, tuple[str, ...]]] = []
+    result = run_solve(
+        detected=detection("hcaptcha", "checkbox", "hc-site-key"),
+        post=post,
+        inject_calls=inject_calls,
+        monkeypatch=monkeypatch,
+        after_inject=solved_detection("hcaptcha", "checkbox", "hc-site-key"),
+    )
+
+    assert result["state"] == "solved"
+    assert result["widget"] == "hcaptcha"
+    assert post.calls[0][1]["task"]["type"] == "HCaptchaTaskProxyless"
+    assert inject_calls == [("hc-token", ("h-captcha-response", "g-recaptcha-response"))]
