@@ -930,6 +930,23 @@ class TestInteractiveHelpers:
         }
 
     @pytest.mark.asyncio
+    async def test_click_selector_returns_when_a_download_starts(self):
+        session = self._make_session([])
+        session.download_outcomes = MagicMock(
+            side_effect=[[], [{'download_id': 'd1', 'phase': 'pending'}]]
+        )
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched', 'mayNavigate': True, 'navToken': 3})
+
+        started = time.perf_counter()
+        result = await ns['click_selector']('#download-report')
+        elapsed = time.perf_counter() - started
+
+        assert result is True
+        assert elapsed < 0.1
+        ns['evaluate'].assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_click_text_uses_dom_without_browser_state_summary(self):
         session = self._make_session([])
         ns = self._namespace(session)

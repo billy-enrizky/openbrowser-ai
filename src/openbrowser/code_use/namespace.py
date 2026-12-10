@@ -762,6 +762,14 @@ def create_namespace(
 		"""Wait briefly for a non-prevented form submit or link navigation to commit and load."""
 		if nav_token is None:
 			return
+		try:
+			before_downloads = {
+				str(outcome.get('download_id'))
+				for outcome in browser_session.download_outcomes()
+				if isinstance(outcome, dict) and outcome.get('download_id') is not None
+			}
+		except Exception:
+			before_downloads = set()
 		token_repr = json.dumps(nav_token)
 		check_js = (
 			f'(function() {{ '
@@ -775,6 +783,17 @@ def create_namespace(
 		deadline = start + min(max(timeout_seconds, 2.0), 5.0)
 		nav_started = False
 		while loop.time() < deadline:
+			try:
+				outcomes = browser_session.download_outcomes()
+			except Exception:
+				outcomes = []
+			if any(
+				isinstance(outcome, dict)
+				and outcome.get('download_id') is not None
+				and str(outcome.get('download_id')) not in before_downloads
+				for outcome in outcomes
+			):
+				return
 			try:
 				state = await namespace['evaluate'](check_js)
 			except Exception:
