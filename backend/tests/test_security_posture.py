@@ -1,0 +1,210 @@
+"""Security posture, task ownership, and project ownership regression tests."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import HTTPException
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from app.api import projects, tasks
+from app.api.deps import principal_to_identity
+from app.api.stream import _owner_matches, _session_owner
+from app.core.auth import AuthPrincipal, get_current_user
+from app.core.config import LOOPBACK_HOSTS, Settings, settings, validate_security_posture
+from app.models.schemas import CreateProjectRequest, UpdateProjectRequest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _principal(subject: str) -> AuthPrincipal:
+    return AuthPrincipal(subject=subject, email=None, username=None, claims={})
+
+
+def _session(owner: str, task_id: str = "task-1") -> SimpleNamespace:
+    return SimpleNamespace(
+        task_id=task_id,
+        task="test task",
+        task_status="running",
+        agent_type="code",
+        started_at=datetime(2026, 12, 9, tzinfo=UTC),
+        completed_at=None,
+        result=None,
+        success=None,
+        error=None,
+        owner=owner,
+    )
+
+
+class _Manager:
+    def __init__(self, session: SimpleNamespace | None) -> None:
+        self.session = session
+        self.sessions = {session.task_id: session} if session else {}
+
+    async def get_session(self, task_id: str):
+        return self.session if self.session and self.session.task_id == task_id else None
+
+
+def test_auth_is_enabled_by_default() -> None:
+    assert Settings.model_fields["AUTH_ENABLED"].default is True
+    assert Settings.model_fields["ALLOW_INSECURE_LOCAL"].default is False
+
+
+def test_loopback_hosts_are_explicit() -> None:
+    assert LOOPBACK_HOSTS == frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def test_missing_bearer_token_is_rejected_when_auth_enabled(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(get_current_user(SimpleNamespace(headers={})))
+    assert exc.value.status_code == 401
+
+
+def test_local_mode_has_no_principal(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+    assert asyncio.run(get_current_user(SimpleNamespace(headers={}))) is None
+
+
+def test_auth_off_requires_loopback_or_explicit_override(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+    monkeypatch.setattr(settings, "HOST", "0.0.0.0")
+    monkeypatch.setattr(settings, "ALLOW_INSECURE_LOCAL", False)
+    with pytest.raises(RuntimeError, match="Refusing to start"):
+        validate_security_posture()
+
+    monkeypatch.setattr(settings, "HOST", "127.0.0.1")
+    validate_security_posture()
+
+    monkeypatch.setattr(settings, "HOST", "0.0.0.0")
+    monkeypatch.setattr(settings, "ALLOW_INSECURE_LOCAL", True)
+    validate_security_posture()
+
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+    validate_security_posture()
+
+
+def test_task_list_is_scoped_to_the_owner(monkeypatch) -> None:
+    session = _session(owner="alice")
+    monkeypatch.setattr(tasks, "agent_manager", _Manager(session))
+
+    alice = asyncio.run(tasks.list_tasks(page=1, page_size=20, status=None, project_id=None, principal=_principal("alice")))
+    bob = asyncio.run(tasks.list_tasks(page=1, page_size=20, status=None, project_id=None, principal=_principal("bob")))
+
+    assert [task.id for task in alice.tasks] == ["task-1"]
+    assert bob.tasks == []
+    assert bob.total == 0
+
+
+def test_task_get_and_cancel_require_ownership(monkeypatch) -> None:
+    session = _session(owner="alice")
+    monkeypatch.setattr(tasks, "agent_manager", _Manager(session))
+
+    with pytest.raises(HTTPException) as get_error:
+        asyncio.run(tasks.get_task("task-1", principal=_principal("bob")))
+    assert get_error.value.status_code == 404
+
+    with pytest.raises(HTTPException) as cancel_error:
+        asyncio.run(tasks.cancel_task("task-1", principal=_principal("bob")))
+    assert cancel_error.value.status_code == 404
+
+    detail = asyncio.run(tasks.get_task("task-1", principal=_principal("alice")))
+    assert detail.id == "task-1"
+
+
+def test_project_list_is_scoped_to_the_owner() -> None:
+    projects._projects.clear()
+    alice_project = asyncio.run(
+        projects.create_project(CreateProjectRequest(name="alice-project"), principal=_principal("alice"))
+    )
+    bob_project = asyncio.run(
+        projects.create_project(CreateProjectRequest(name="bob-project"), principal=_principal("bob"))
+    )
+
+    alice_list = asyncio.run(projects.list_projects(page=1, page_size=20, principal=_principal("alice")))
+    bob_list = asyncio.run(projects.list_projects(page=1, page_size=20, principal=_principal("bob")))
+
+    assert [project.id for project in alice_list.projects] == [alice_project.id]
+    assert [project.id for project in bob_list.projects] == [bob_project.id]
+    assert alice_list.total == 1
+    assert bob_list.total == 1
+    projects._projects.clear()
+
+
+def test_project_get_update_delete_require_ownership() -> None:
+    projects._projects.clear()
+    created = asyncio.run(projects.create_project(CreateProjectRequest(name="secret"), principal=_principal("alice")))
+
+    with pytest.raises(HTTPException) as get_error:
+        asyncio.run(projects.get_project(created.id, principal=_principal("bob")))
+    assert get_error.value.status_code == 404
+
+    with pytest.raises(HTTPException) as patch_error:
+        asyncio.run(
+            projects.update_project(
+                created.id,
+                UpdateProjectRequest(name="stolen"),
+                principal=_principal("bob"),
+            )
+        )
+    assert patch_error.value.status_code == 404
+
+    with pytest.raises(HTTPException) as delete_error:
+        asyncio.run(projects.delete_project(created.id, principal=_principal("bob")))
+    assert delete_error.value.status_code == 404
+
+    detail = asyncio.run(projects.get_project(created.id, principal=_principal("alice")))
+    assert detail.name == "secret"
+    projects._projects.clear()
+
+
+def test_vnc_rejects_a_task_owned_by_someone_else() -> None:
+    from fastapi import FastAPI
+
+    from app.api import vnc
+
+    app = FastAPI()
+    app.include_router(vnc.router)
+    session = _make_vnc_session("task-1")
+    task_session = SimpleNamespace(owner="bob")
+    with (
+        patch.object(vnc.settings, "AUTH_ENABLED", True),
+        patch.object(vnc, "verify_token_string", AsyncMock(return_value=_principal("alice"))),
+        patch.object(vnc.vnc_service, "get_session", AsyncMock(return_value=session)),
+        patch.object(vnc.agent_manager, "get_session", AsyncMock(return_value=task_session)),
+    ):
+        with TestClient(app).websocket_connect("/vnc/ws?task_id=task-1&token=ok") as websocket:
+            with pytest.raises(WebSocketDisconnect) as exc:
+                websocket.receive_text()
+    assert exc.value.code == 4003
+
+
+def _make_vnc_session(task_id: str, websockify_port: int = 6080) -> SimpleNamespace:
+    return SimpleNamespace(task_id=task_id, websockify_port=websockify_port)
+
+
+def test_public_surfaces_are_fail_closed() -> None:
+    env_example = (ROOT / "backend/env.example").read_text()
+    assert "AUTH_ENABLED=true" in env_example
+    assert "ALLOW_INSECURE_LOCAL=false" in env_example
+    assert "OPENBROWSER_BLOCK_PRIVATE_NETWORKS=false" in env_example
+    assert "OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS=false" in env_example
+
+    compose = (ROOT / "docker-compose.yml").read_text()
+    assert "127.0.0.1:8000:8000" in compose
+    assert "127.0.0.1:6080-6090:6080-6090" in compose
+    assert "ALLOW_INSECURE_LOCAL=true" in compose
+
+
+def test_anonymous_local_identity_is_stable() -> None:
+    assert principal_to_identity(None) == ("anonymous-local-user", None, "local")
+    local = SimpleNamespace(owner="anonymous-local-user")
+    assert _session_owner(local) == "anonymous-local-user"
+    assert _owner_matches(None, local)
+    assert not _owner_matches(None, SimpleNamespace(owner="alice"))
