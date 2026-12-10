@@ -7,7 +7,7 @@ import runpy
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.71.json"
+MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.119.json"
 SCRIPT = ROOT / "scripts/build_public_numbers.py"
 PUBLIC_SURFACES = (
     ROOT / "README.md",
@@ -28,9 +28,9 @@ def test_manifest_matches_the_raw_artifacts() -> None:
     assert expected == MANIFEST.read_text(encoding="utf-8")
     manifest = _manifest()
     assert manifest["schema"] == "openbrowser-public-numbers-v1"
-    assert manifest["release_version"] == "0.1.71"
-    assert manifest["measured_source_commit"] == "1a5d0f6f34d2f192f32aabf1d743325c094ae71e"
-    assert manifest["release_source_commit"] == "a439aeb9"
+    assert manifest["release_version"] == "0.1.119"
+    assert manifest["measured_source_commit"] == "a933a667c3d00e553667788f876243e0dc8e4407"
+    assert manifest["release_source_commit"] == "a933a667"
     assert manifest["browser"] == "Google Chrome for Testing 159.0.8154.6"
     assert manifest["artifact_hashes"]
     for name, relative in manifest["artifacts"].items():
@@ -61,12 +61,10 @@ def test_interactive_claims_match_the_manifest() -> None:
             "playwright-mcp",
         ):
             assert cold["pair_wins"][arm][comparator] == {"wins": 25, "pairs": 25}
-    assert warm["group_wins"]["openbrowser-mcp-fast"]["p50_ms"] == {"wins": 20, "losses": 0, "groups": 20}
-    assert warm["group_wins"]["openbrowser-mcp-fast"]["p95_ms"] == {"wins": 20, "losses": 0, "groups": 20}
-    assert warm["group_wins"]["openbrowser-fast"]["p50_ms"] == {"wins": 19, "losses": 1, "groups": 20}
-    assert warm["group_wins"]["openbrowser-fast"]["p95_ms"] == {"wins": 17, "losses": 3, "groups": 20}
-    assert warm["pair_wins"]["openbrowser-fast"]["playwright-mcp"] == {"wins": 13, "pairs": 20}
-    assert warm["pair_wins"]["openbrowser-mcp-fast"]["playwright-mcp"] == {"wins": 20, "pairs": 20}
+    for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
+        for statistic in ("p50_ms", "p95_ms"):
+            assert warm["group_wins"][arm][statistic] == {"wins": 20, "losses": 0, "groups": 20}
+        assert warm["pair_wins"][arm]["playwright-mcp"] == {"wins": 20, "pairs": 20}
 
 
 def test_resource_and_scraping_claims_match_the_manifest() -> None:
@@ -126,10 +124,10 @@ def test_public_surfaces_use_the_current_version_and_date() -> None:
     dated_surfaces = set(PUBLIC_SURFACES) - {ROOT / "plugin/skills/web-scraping/SKILL.md"}
     for path in PUBLIC_SURFACES:
         text = path.read_text(encoding="utf-8")
-        assert "0.1.71" in text, path.relative_to(ROOT)
-        assert "0.1.65" not in text, path.relative_to(ROOT)
+        assert "0.1.119" in text, path.relative_to(ROOT)
+        assert "0.1.71" not in text, path.relative_to(ROOT)
         if path in dated_surfaces:
-            assert "December 7, 2026" in text, path.relative_to(ROOT)
+            assert "December 10, 2026" in text, path.relative_to(ROOT)
         for stale_cohort in ("results-cold-seven-arm-2026-12-06", "results-warm-seven-arm-2026-12-06"):
             assert stale_cohort not in text, path.relative_to(ROOT)
 
@@ -148,8 +146,11 @@ def test_old_win_claims_are_gone() -> None:
 
 def test_headline_claims_name_the_current_measurements() -> None:
     readme = (ROOT / "README.md").read_text()
-    assert "MCP has the lowest p50 on four tasks and the lowest p95 on all five." in readme
-    assert "CLI wins 93 of 100 pairs against the five other interfaces and 36 of 40 groups." in readme
+    assert "MCP has the lowest cold p50 on three tasks and the lowest cold p95 on four." in readme
+    assert "Both OpenBrowser surfaces win 50 of 50 median groups, 50 of 50 p95 groups, and 250 of 250 pairs." in readme
     comparison = (ROOT / "docs/comparison.mdx").read_text()
-    assert "MCP holds the lowest cold p50 on four tasks and the lowest p95 on all five." in comparison
-    assert "OpenBrowser CLI wins 93 of 100 pairs and 36 of 40 p50 and p95 groups." in comparison
+    assert "MCP holds the lowest cold p50 on three tasks and the lowest cold p95 on four." in comparison
+    assert (
+        "Across all five other interfaces, both OpenBrowser surfaces win 50 of 50 median groups, "
+        "50 of 50 p95 groups, and 250 of 250 sample pairs."
+    ) in comparison

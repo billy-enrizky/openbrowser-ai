@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import socket
 import stat
@@ -247,6 +248,28 @@ def test_browser_use_pending_json_requires_the_native_fingerprint():
     assert not capture(target, host).eligible
     assert capture(target, replace(host, start_reader=lambda pid: "native-start")).eligible
     assert not capture(target, replace(host, start_reader=lambda pid: "wrong-start")).eligible
+
+
+def test_process_start_fingerprint_parses_darwin_lstart(monkeypatch):
+    monkeypatch.setattr(readers.sys, "platform", "darwin")
+    monkeypatch.setattr(readers, "_reap_child", lambda pid: None)
+    monkeypatch.setattr(readers.subprocess, "check_output", lambda *args, **kwargs: b"S  Wed Dec 10 17:00:00 2026\n")
+    assert readers.process_start_fingerprint(4321) == "Wed Dec 10 17:00:00 2026"
+
+
+def test_process_start_fingerprint_rejects_darwin_zombie(monkeypatch):
+    monkeypatch.setattr(readers.sys, "platform", "darwin")
+    monkeypatch.setattr(readers, "_reap_child", lambda pid: None)
+    monkeypatch.setattr(readers.subprocess, "check_output", lambda *args, **kwargs: b"Z  Wed Dec 10 17:00:00 2026\n")
+    assert readers.process_start_fingerprint(4321) is None
+
+
+def test_process_start_fingerprint_reads_linux_stat_field_22(monkeypatch):
+    monkeypatch.setattr(readers.sys, "platform", "linux")
+    monkeypatch.setattr(readers, "_reap_child", lambda pid: None)
+    line = b"4321 (proc with ) paren) S " + b" ".join([b"0"] * 18) + b" 98765\n"
+    monkeypatch.setattr("builtins.open", lambda *args, **kwargs: io.BytesIO(line))
+    assert readers.process_start_fingerprint(4321) == "98765"
 
 
 def test_changed_pid_record_after_proof_is_retained_and_rejected():

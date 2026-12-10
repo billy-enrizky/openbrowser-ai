@@ -2898,3 +2898,35 @@ def test_malformed_ready_envelope_is_archived_before_type_check(tmp_path):
     assert envelope["sha256"] == hashlib.sha256(artifact.read_bytes()).hexdigest()
     assert json.loads(artifact.read_text()) == ["not-a-dict"]
     assert terminal["native_root_pending"]["a"]["scope_preserved"] is True
+
+
+def test_warm_native_root_supplies_the_browser_use_start_fingerprint_reader(tmp_path, monkeypatch):
+    from benchmarks.interactive.adapters import native_service_readers as readers
+
+    captured = {}
+
+    def fake_capture(request, host, *, controller, worker):
+        captured["host"] = host
+        raise RuntimeError("stop after host capture")
+
+    monkeypatch.setattr(warm, "capture_native_service", fake_capture)
+    binary = tmp_path / "browser-use"
+    binary.write_text(f"#!{sys.executable}\nprint('x')\n")
+    binary.chmod(0o755)
+    ready = {
+        "root": str(tmp_path / "owned"),
+        "session": "abc123",
+        "native": {"kind": "pid_file", "service": "python", "binary": str(binary)},
+    }
+    scope = warm._native_run_scope(ready["root"], ready["session"])
+
+    with pytest.raises(RuntimeError):
+        warm._WarmNativeRoot(
+            "browser-use",
+            ready,
+            scope,
+            ServiceIdentity(11, 1.0),
+            ServiceIdentity(12, 2.0),
+        )
+
+    assert captured["host"].start_reader is readers.process_start_fingerprint
