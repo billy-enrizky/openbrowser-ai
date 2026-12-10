@@ -286,6 +286,35 @@ def test_scrape_urls_file_combines_with_positional_and_concurrency(tmp_path):
     assert namespace["scrape_pages"].await_args.kwargs["concurrency"] == 2
 
 
+def test_scrape_url_option_supplies_the_single_url():
+    outcome, _, _, namespace = _invoke(["--url", "https://example.com"])
+    assert outcome.exit_code == 0
+    namespace["scrape_page"].assert_awaited_once()
+    assert namespace["scrape_page"].await_args.args[0] == "https://example.com"
+
+
+def test_scrape_url_option_combines_with_positional_and_urls_file(tmp_path):
+    urls_file = tmp_path / "urls.txt"
+    urls_file.write_text("https://c.example\n", encoding="utf-8")
+    items = _batch_items()
+    outcome, _, _, namespace = _invoke(
+        ["--url", "https://a.example", "https://b.example", "--urls-file", str(urls_file)],
+        batch_result=items,
+    )
+    assert outcome.exit_code == 0
+    assert namespace["scrape_pages"].await_args.args[0] == [
+        "https://b.example",
+        "https://a.example",
+        "https://c.example",
+    ]
+
+
+def test_scrape_rejects_when_no_url_source_is_given():
+    outcome, _, _, _ = _invoke([])
+    assert outcome.exit_code == 2
+    assert "Provide at least one URL, --url, or --urls-file." in outcome.output
+
+
 def test_scrape_batch_jsonl_stdout():
     items = _batch_items()
     outcome, _, _, _ = _invoke(
