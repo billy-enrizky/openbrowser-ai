@@ -336,6 +336,141 @@ def test_geetest_solve_injects_multi_field_values(monkeypatch):
     }
 
 
+def test_build_aws_waf_task_for_both_providers():
+    detail = {
+        "provider": "aws_waf",
+        "kind": "challenge",
+        "website_key": "waf-key",
+        "iv": "waf-iv",
+        "context": "waf-context",
+        "challenge_script": "https://x.captcha.awswaf.com/waf-key/waf-iv/waf-context/challenge.js",
+        "captcha_script": "https://x.captcha.awswaf.com/waf-key/waf-iv/waf-context/captcha.js",
+    }
+    assert solver.build_task("2captcha", detail, page_url="https://example.test/") == {
+        "type": "AmazonTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "waf-key",
+        "iv": "waf-iv",
+        "context": "waf-context",
+        "challengeScript": detail["challenge_script"],
+        "captchaScript": detail["captcha_script"],
+    }
+    assert solver.build_task("capsolver", detail, page_url="https://example.test/") == {
+        "type": "AntiAwsWafTaskProxyLess",
+        "websiteURL": "https://example.test/",
+        "awsKey": "waf-key",
+        "awsIv": "waf-iv",
+        "awsContext": "waf-context",
+        "awsChallengeJS": detail["challenge_script"],
+    }
+
+
+def test_build_aws_waf_task_requires_key_fields_and_capsolver_script():
+    base = {"provider": "aws_waf", "kind": "challenge", "website_key": "k", "iv": "i", "context": "c"}
+    assert solver.build_task("2captcha", base, page_url="https://example.test/") == {
+        "type": "AmazonTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "k",
+        "iv": "i",
+        "context": "c",
+    }
+    assert solver.build_task("capsolver", base, page_url="https://example.test/") is None
+    assert (
+        solver.build_task(
+            "2captcha",
+            {"provider": "aws_waf", "kind": "challenge", "website_key": "k"},
+            page_url="https://example.test/",
+        )
+        is None
+    )
+
+
+def test_aws_waf_solution_fields():
+    detail = {"provider": "aws_waf", "kind": "challenge"}
+    assert solver.solution_field_values(
+        "2captcha", detail, {"captcha_voucher": "voucher", "existing_token": "token-value"}
+    ) == {"aws-waf-token": "token-value"}
+    assert solver.solution_field_values("capsolver", detail, {"cookie": "cookie-value"}) == {
+        "aws-waf-token": "cookie-value"
+    }
+    assert solver.solution_field_values("2captcha", detail, {"captcha_voucher": "voucher"}) is None
+
+
+def test_aws_waf_inject_script_sets_the_cookie():
+    script = solver.inject_field_values_script(
+        {"aws-waf-token": "token value"},
+        ("aws-waf-token",),
+        page_url="https://example.test/",
+        widget="aws_waf",
+        sitekey=None,
+    )
+    assert "document.cookie" in script
+    assert "aws-waf-token=" in script
+    assert "encodeURIComponent(value)" in script
+    assert "SameSite=Lax" in script
+    assert '"token value"' in script
+
+
+def test_aws_waf_solve_injects_the_existing_token(monkeypatch):
+    post = FakePost(
+        [
+            {"errorId": 0, "taskId": "waf-task"},
+            {
+                "errorId": 0,
+                "status": "ready",
+                "solution": {"captcha_voucher": "voucher", "existing_token": "waf-token"},
+            },
+        ]
+    )
+    injected = []
+
+    async def detect():
+        if injected:
+            return {"state": "solved", "solved": True, "present": True, "providers": ["aws_waf"], "details": []}
+        return {
+            "state": "needs_human",
+            "solved": False,
+            "present": True,
+            "providers": ["aws_waf"],
+            "details": [
+                {
+                    "provider": "aws_waf",
+                    "kind": "challenge",
+                    "website_key": "waf-key",
+                    "iv": "waf-iv",
+                    "context": "waf-context",
+                }
+            ],
+        }
+
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
+        injected.append(values)
+        return {"injected": list(values), "callback_invoked": False}
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "2captcha")
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_API_KEY", "test-key")
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://example.test/",
+            post_json=post,
+            return_token=True,
+        )
+    )
+    assert result["state"] == "solved"
+    assert result["widget"] == "aws_waf"
+    assert injected == [{"aws-waf-token": "waf-token"}]
+    assert result["token"] == "waf-token"
+    assert post.calls[0][1]["task"] == {
+        "type": "AmazonTaskProxyless",
+        "websiteURL": "https://example.test/",
+        "websiteKey": "waf-key",
+        "iv": "waf-iv",
+        "context": "waf-context",
+    }
+
+
 def test_unsupported_challenge_sends_no_request(monkeypatch):
     post = FakePost([])
     result = run_solve(

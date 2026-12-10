@@ -18,9 +18,16 @@ CAPTCHA_PROBE_JS = """(() => {
   const fieldsByName = (name) => Array.from(
     document.querySelectorAll('textarea[name], input[name]')
   ).filter((field) => field.getAttribute('name') === name);
+  const cookieValue = (name) => {
+    const prefix = name + '=';
+    return document.cookie.split(';').some((part) => {
+      const item = part.trim();
+      return item.startsWith(prefix) && item.slice(prefix.length).length > 0;
+    });
+  };
   const token = (names) => names.some((name) => fieldsByName(name).some(
     (field) => String(field.value || '').trim().length > 0
-  ));
+  ) || cookieValue(name));
   const allTokens = (names) => names.every((name) => fieldsByName(name).some(
     (field) => String(field.value || '').trim().length > 0
   ));
@@ -218,13 +225,39 @@ CAPTCHA_PROBE_JS = """(() => {
   }
 
   const awsWafWidget = document.querySelector('awswaf-captcha, #aws-waf-captcha, [data-aws-waf]');
-  const awsWafScript = Boolean(document.querySelector(
-    'script[src*="captcha-sdk.awswaf.com"], script[src*="aws-waf"], script[src$="/challenge.js"]'
-  ));
+  const awsWafScripts = Array.from(document.scripts)
+    .map((script) => script.getAttribute('src') || '')
+    .filter((src) => /awswaf\\.com|aws-waf|challenge\\.js|captcha\\.js/.test(src))
+    .map((src) => {
+      try { return new URL(src, location.href).href; } catch (error) { return src; }
+    });
+  const awsWafScript = awsWafScripts.length > 0;
+  const awsWafChallenge = awsWafScripts.find((src) => /challenge\\.js/.test(src)) || null;
+  const awsWafCaptcha = awsWafScripts.find((src) => /captcha\\.js/.test(src)) || null;
+  const goku = (typeof window.gokuProps === 'object' && window.gokuProps) ? window.gokuProps : {};
+  let awsWafKey = goku.key || null;
+  let awsWafIv = goku.iv || null;
+  let awsWafContext = goku.context || null;
+  if (awsWafChallenge) {
+    try {
+      const parts = new URL(awsWafChallenge, location.href).pathname.split('/').filter(Boolean);
+      const index = parts.indexOf('challenge.js');
+      if (index >= 3) {
+        awsWafKey = awsWafKey || parts[index - 3];
+        awsWafIv = awsWafIv || parts[index - 2];
+        awsWafContext = awsWafContext || parts[index - 1];
+      }
+    } catch (error) {}
+  }
   const awsWafToken = tokenFor(['aws-waf-token']);
   if (awsWafWidget || awsWafScript || awsWafToken) {
     add('aws_waf', awsWafWidget ? 'captcha' : 'challenge', {
-      sitekey: awsWafWidget ? awsWafWidget.getAttribute('data-api-key') : null,
+      sitekey: awsWafWidget ? awsWafWidget.getAttribute('data-api-key') : awsWafKey,
+      website_key: awsWafKey,
+      iv: awsWafIv,
+      context: awsWafContext,
+      challenge_script: awsWafChallenge,
+      captcha_script: awsWafCaptcha,
       token_present: awsWafToken,
     });
   }
