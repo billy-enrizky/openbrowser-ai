@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +18,97 @@ from openbrowser.browser.captcha_audio import (
     normalize_transcript,
     solve_recaptcha_audio,
 )
+
+
+def _fake_faster_whisper(monkeypatch, calls, *, samples=None, decode_error=None):
+    from types import SimpleNamespace
+
+    from openbrowser.browser import captcha_audio
+
+    def decode_audio(path, sampling_rate=16000):
+        calls["decoded_path"] = path
+        calls["sampling_rate"] = sampling_rate
+        if decode_error is not None:
+            raise decode_error
+        return samples
+
+    class Model:
+        def transcribe(self, audio, **kwargs):
+            calls["audio"] = audio
+            calls["kwargs"] = kwargs
+            return ([SimpleNamespace(text=" hello")], None)
+
+    module = SimpleNamespace(decode_audio=decode_audio, WhisperModel=lambda *args, **kwargs: Model())
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    captcha_audio._MODEL_CACHE.clear()
+    return captcha_audio.FasterWhisperTranscriber(model_size="test")
+
+
+def test_faster_whisper_transcriber_trims_both_edges(monkeypatch):
+    from openbrowser.browser import captcha_audio
+
+    calls = {}
+    samples = [0.0] * (10 * captcha_audio.AUDIO_SAMPLE_RATE)
+    transcriber = _fake_faster_whisper(monkeypatch, calls, samples=samples)
+
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="en"))
+
+    assert text == " hello"
+    assert calls["sampling_rate"] == captcha_audio.AUDIO_SAMPLE_RATE
+    assert len(calls["audio"]) == 7 * captcha_audio.AUDIO_SAMPLE_RATE
+    assert calls["kwargs"]["language"] == "en"
+    assert calls["kwargs"]["vad_filter"] is True
+
+
+def test_faster_whisper_transcriber_keeps_short_clips(monkeypatch):
+    from openbrowser.browser import captcha_audio
+
+    calls = {}
+    samples = [0.0] * (3 * captcha_audio.AUDIO_SAMPLE_RATE)
+    transcriber = _fake_faster_whisper(monkeypatch, calls, samples=samples)
+
+    asyncio.run(transcriber.transcribe(b"mp3"))
+
+    assert len(calls["audio"]) == 3 * captcha_audio.AUDIO_SAMPLE_RATE
+
+
+def test_faster_whisper_transcriber_boundary_at_four_seconds(monkeypatch):
+    from openbrowser.browser import captcha_audio
+
+    calls = {}
+    samples = [0.0] * (4 * captcha_audio.AUDIO_SAMPLE_RATE)
+    transcriber = _fake_faster_whisper(monkeypatch, calls, samples=samples)
+
+    asyncio.run(transcriber.transcribe(b"mp3"))
+
+    assert len(calls["audio"]) == 4 * captcha_audio.AUDIO_SAMPLE_RATE
+
+
+def test_faster_whisper_transcriber_keeps_a_positive_tail(monkeypatch):
+    from openbrowser.browser import captcha_audio
+
+    calls = {}
+    samples = [0.0] * (4 * captcha_audio.AUDIO_SAMPLE_RATE + 1)
+    transcriber = _fake_faster_whisper(monkeypatch, calls, samples=samples)
+
+    asyncio.run(transcriber.transcribe(b"mp3"))
+
+    assert len(calls["audio"]) == 16001
+
+
+def test_faster_whisper_transcriber_falls_back_to_the_file(monkeypatch):
+    from pathlib import Path
+
+    calls = {}
+    transcriber = _fake_faster_whisper(monkeypatch, calls, decode_error=RuntimeError("decode failed"))
+
+    text = asyncio.run(transcriber.transcribe(b"mp3"))
+
+    assert text == " hello"
+    assert isinstance(calls["audio"], str)
+    assert calls["audio"].endswith(".mp3")
+    assert not Path(calls["audio"]).exists()
+
 
 NEEDS_HUMAN = {"state": "needs_human", "details": [{"provider": "recaptcha", "kind": "v2_checkbox"}]}
 SOLVED = {"state": "solved", "details": [{"provider": "recaptcha", "kind": "v2_checkbox", "token_present": True}]}
