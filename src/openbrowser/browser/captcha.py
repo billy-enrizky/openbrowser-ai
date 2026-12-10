@@ -41,6 +41,10 @@ CAPTCHA_PROBE_JS = """(() => {
   const details = [];
   const add = (provider, kind, extra = {}) => details.push({provider, kind, ...extra});
   const tokenFor = (names) => token(names);
+  const realWidget = (selector) => Array.from(document.querySelectorAll(selector)).find(
+    (element) => !['SVG', 'IMG', 'PATH', 'USE'].includes(element.tagName)
+      && !element.closest('.captcha_icon_src, .captcha_icon, #template, .hidden')
+  ) || null;
 
   const turnstileElements = Array.from(document.querySelectorAll('.cf-turnstile'));
   if (turnstileElements.length) {
@@ -227,13 +231,13 @@ CAPTCHA_PROBE_JS = """(() => {
   const awsWafWidget = document.querySelector('awswaf-captcha, #aws-waf-captcha, [data-aws-waf]');
   const awsWafScripts = Array.from(document.scripts)
     .map((script) => script.getAttribute('src') || '')
-    .filter((src) => /awswaf\\.com|aws-waf|challenge\\.js|captcha\\.js/.test(src))
+    .filter((src) => /awswaf\\.com|aws-waf/.test(src) || /\\/(?:challenge|captcha)\\.js(?:\\?|$)/.test(src))
     .map((src) => {
       try { return new URL(src, location.href).href; } catch (error) { return src; }
     });
   const awsWafScript = awsWafScripts.length > 0;
-  const awsWafChallenge = awsWafScripts.find((src) => /challenge\\.js/.test(src)) || null;
-  const awsWafCaptcha = awsWafScripts.find((src) => /captcha\\.js/.test(src)) || null;
+  const awsWafChallenge = awsWafScripts.find((src) => /\\/challenge\\.js(?:\\?|$)/.test(src)) || null;
+  const awsWafCaptcha = awsWafScripts.find((src) => /\\/captcha\\.js(?:\\?|$)/.test(src)) || null;
   const goku = (typeof window.gokuProps === 'object' && window.gokuProps) ? window.gokuProps : {};
   let awsWafKey = goku.key || null;
   let awsWafIv = goku.iv || null;
@@ -268,7 +272,7 @@ CAPTCHA_PROBE_JS = """(() => {
   const arkoseScript = Boolean(document.querySelector(
     'script[src*="arkoselabs.com"], script[src*="funcaptcha.com"]'
   ));
-  const arkoseWidget = document.querySelector('[data-pkey], #funcaptcha, .funcaptcha');
+  const arkoseWidget = realWidget('[data-pkey], #funcaptcha, .funcaptcha');
   const arkoseToken = tokenFor(['fc-token', 'funcaptcha-token', 'arkose-token']);
   let arkoseSitekey = arkoseWidget ? arkoseWidget.getAttribute('data-pkey') : null;
   if (!arkoseSitekey && arkoseFrame) {
@@ -350,7 +354,7 @@ CAPTCHA_PROBE_JS = """(() => {
   const kasadaScript = Boolean(document.querySelector(
     'script[src*="kpsdk"], script[src*="kasada"]'
   ));
-  const kasadaWidget = document.querySelector('#kasada, .kasada, [data-kasada]');
+  const kasadaWidget = realWidget('#kasada, [data-kasada]');
   const kasadaToken = tokenFor(['kpsdk-ct', 'kpsdk-cd', 'kpsdk-h', 'kasada-token']);
   if (kasadaWidget || kasadaFrame || kasadaScript || kasadaToken) {
     add('kasada', 'challenge', {
