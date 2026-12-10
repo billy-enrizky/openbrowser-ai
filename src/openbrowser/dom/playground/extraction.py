@@ -5,7 +5,6 @@ import time
 
 import anyio
 import pyperclip
-import tiktoken
 
 from openbrowser.agent.prompts import AgentMessagePrompt
 from openbrowser.browser import BrowserProfile, BrowserSession
@@ -175,6 +174,8 @@ async def test_focus_vs_all_elements():
 
 				# copy the user message to the clipboard
 				# pyperclip.copy(text_to_save)
+
+				import tiktoken
 
 				encoding = tiktoken.encoding_for_model('gpt-4.1-mini')
 				token_count = len(encoding.encode(text_to_save))

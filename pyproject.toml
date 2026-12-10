@@ -59,6 +59,7 @@ dev = [
     "pyright==1.1.414",
     "mcp>=2.3.0,<3.0.0",
     "playwright",
+    "tiktoken",
 ]
 all = [
     "google-genai>=0.2.0",
