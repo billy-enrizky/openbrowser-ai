@@ -2934,17 +2934,11 @@ def create_namespace(
                     raise RuntimeError(f"The browser blocked navigation to {url} ({error_msg})") from e
                 if "ERR_CERT_" in error_msg:
                     raise RuntimeError(f"The browser rejected the TLS certificate for {url} ({error_msg})") from e
-                if any(
-                    err in error_msg
-                    for err in (
-                        "ERR_NAME_NOT_RESOLVED",
-                        "ERR_INTERNET_DISCONNECTED",
-                        "ERR_CONNECTION_REFUSED",
-                        "ERR_TIMED_OUT",
-                        "net::",
-                    )
-                ):
-                    raise RuntimeError(f"Navigation failed - site unavailable: {url}") from e
+                from openbrowser.browser.navigation_errors import navigation_failure_message
+
+                failure = navigation_failure_message(url, error_msg)
+                if failure is not None:
+                    raise RuntimeError(failure) from e
                 raise RuntimeError(f"Navigation failed: {error_msg}") from e
 
         async def _fast_switch(tab_id: str | None = None, **kwargs: Any) -> str:
