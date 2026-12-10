@@ -1,0 +1,38 @@
+[
+  {
+    "task": "wizard",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 10,
+    "ok": 10,
+    "p50_ms": 627.780792,
+    "p95_ms": 1516.992583,
+    "median_tool_calls": 3.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 17.0,
+    "errors": []
+  },
+  {
+    "task": "tabs",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 10,
+    "ok": 10,
+    "p50_ms": 646.2155,
+    "p95_ms": 709.615416,
+    "median_tool_calls": 3.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 388.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 10,
+    "ok": 10,
+    "p50_ms": 1082.382375,
+    "p95_ms": 1136.76325,
+    "median_tool_calls": 5.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 64.0,
+    "errors": []
+  }
+]
