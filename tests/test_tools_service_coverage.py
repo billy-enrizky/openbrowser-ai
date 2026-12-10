@@ -293,7 +293,7 @@ class TestNavigateAction:
             browser_session=session,
         )
         assert result.error is not None
-        assert "site unavailable" in result.error
+        assert "host name could not be resolved" in result.error
 
     @pytest.mark.asyncio
     async def test_navigate_reports_browser_block_reason(self):
