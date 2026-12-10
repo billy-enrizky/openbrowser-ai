@@ -80,8 +80,17 @@ CAPTCHA_PROBE_JS = """(() => {
     if (v3Script || v3Global) {
       const source = v3Script ? v3Script.getAttribute('src') || '' : '';
       const match = source.match(/[?&]render=([^&]+)/);
+      const inline = Array.from(document.scripts)
+        .filter((script) => !script.getAttribute('src'))
+        .map((script) => script.textContent || '')
+        .join(' ');
+      const actionMatch = inline.match(
+        /execute\\s*\\([^)]*\\{[^}]*action\\s*:\\s*['"]([^'"]+)['"]/
+      );
+      const actionElement = document.querySelector('[data-action]');
       add('recaptcha', 'v3_score', {
         sitekey: match ? decodeURIComponent(match[1]) : null,
+        action: actionMatch ? actionMatch[1] : (actionElement ? actionElement.getAttribute('data-action') : null),
         token_present: tokenFor(['g-recaptcha-response']),
       });
     } else if (recaptchaV2Frame) {
