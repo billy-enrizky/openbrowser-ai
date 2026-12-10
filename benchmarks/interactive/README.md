@@ -9,6 +9,7 @@
   - [2.2. Warm interactive](#22-warm-interactive)
   - [2.3. Pair results](#23-pair-results)
   - [2.4. Timer and cleanup boundary](#24-timer-and-cleanup-boundary)
+  - [2.5. Latest-version sweep, 2026-12-10](#25-latest-version-sweep-2026-12-10)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
   - [3.2. Warm resource results](#32-warm-resource-results)
@@ -30,7 +31,7 @@ Deterministic local benchmark for scripted interactive browser tasks. No LLM, no
 
 Last updated: December 7, 2026.
 
-Versions compared: OpenBrowser `0.1.71`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, and Chrome DevTools MCP `1.15.0`. The Playwright arms use CLI `0.1.25` and MCP `0.0.86`. Every Chromium arm uses Chrome for Testing `159.0.8154.6`, revision 1255.
+Versions compared: OpenBrowser `0.1.71`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.9`, and Chrome DevTools MCP `1.15.0`. The Playwright arms use CLI `0.1.25` and MCP `0.0.86`. Section 2.5 adds a 2026-12-10 sweep with OpenBrowser `0.1.102`, browser-use `1.0.12`, and Chrome DevTools MCP `1.16.0`. Every Chromium arm uses Chrome for Testing `159.0.8154.6`, revision 1255.
 
 The benchmark source is the OpenBrowser runtime with the `send_keys` fast-delay change. Release `0.1.71` also includes a prelaunch stdout-pipe fix merged after the measured cohort. The benchmark values do not measure that fix. Raw artifacts preserve the measured development version string and source commit.
 
@@ -121,6 +122,49 @@ An earlier harness version also ran cleanup inside `arm.run`, so every arm paid 
 The timer excludes final adapter cleanup. It includes any restart inside the task, such as the `auth` restart.
 
 **Typing budget.** A paired interleaved N=10 A/B on the Python CLI to daemon `send_keys` path, against a 23-character email and an exact value oracle, measured baseline p50/p95/p99 `561.39` / `570.55` / `570.88 ms` and candidate `116.06` / `125.60` / `126.27 ms`. Candidate won 10 of 10 pairs; median paired saving `446.20 ms` with bootstrap 95% CI `438.40` to `454.21 ms`. All 20 values matched exactly.
+
+### 2.5. Latest-version sweep, 2026-12-10
+
+The section 2 tables are the OpenBrowser 0.1.71 cohort and stay unchanged. This
+sweep reruns the same fixtures with OpenBrowser 0.1.102 and the latest comparator
+releases: agent-browser 0.45.0, browser-use 1.0.12, Chrome DevTools MCP 1.16.0,
+Playwright CLI 0.1.25, and Playwright MCP 0.0.86. Chrome remains Chrome for
+Testing 159.0.8154.6, revision 1255. Raw files:
+`results-cold-seven-arm-latest-2026-12-10.jsonl`,
+`results-warm-seven-arm-latest-2026-12-10.jsonl`,
+`results-cold-auth-n10-latest-2026-12-10.jsonl`, and
+`results-cold-download-tabs-wizard-n10-latest-2026-12-10.jsonl`.
+
+Cold, five samples per cell. The other-framework column is the best other arm for
+that task:
+
+| Task | OpenBrowser MCP p50 / p95 | Best other framework | Other p50 / p95 | p50 winner | p95 winner |
+| --- | --- | --- | --- | --- | --- |
+| wizard | 1009 / 1797 ms | playwright-mcp | 1131 / 1157 ms | OpenBrowser | Playwright |
+| modal | 1024 / 1037 ms | playwright-mcp | 1047 / 1241 ms | OpenBrowser | OpenBrowser |
+| download | 1162 / 1222 ms | playwright-mcp | 1130 / 1393 ms | Playwright | OpenBrowser |
+| tabs | 918 / 964 ms | playwright-mcp | 897 / 1104 ms | Playwright | OpenBrowser |
+| auth | 2020 / 2598 ms | playwright-mcp | 1526 / 2199 ms | Playwright | Playwright |
+
+Cold repeats at ten samples resolve the tails. OpenBrowser MCP wins p95 on
+wizard (1101 vs 1320 ms), auth (5958 vs 5970 ms), and tabs (1127 vs 1523 ms).
+Playwright wins download p95 in the ten-sample repeat (1311 vs 1756 ms), after
+OpenBrowser won the five-sample p95 (1222 vs 1393 ms). Full ten-sample values:
+wizard 882 / 1101 vs 1129 / 1320; download 1170 / 1756 vs 1106 / 1311; tabs
+915 / 1127 vs 871 / 1523; auth 1788 / 5958 vs 2046 / 5970. Download p50 remains
+64 ms behind and tabs p50 44 ms behind at ten samples.
+
+Warm, five samples per cell:
+
+| Task | OpenBrowser MCP p50 / p95 | Best other framework | Other p50 / p95 | Winner |
+| --- | --- | --- | --- | --- |
+| wizard | 63 / 107 ms | playwright-mcp | 377 / 466 ms | OpenBrowser |
+| modal | 201 / 228 ms | playwright-mcp | 305 / 338 ms | OpenBrowser |
+| download | 343 / 392 ms | playwright-mcp | 383 / 412 ms | OpenBrowser |
+| tabs | 105 / 130 ms | playwright-mcp | 149 / 201 ms | OpenBrowser |
+
+Warm: OpenBrowser MCP wins every task on p50 and p95. The margin is 3.0x to
+6.0x on p50 against the nearest comparator.
 
 ## 3. Interactive resource lane
 
@@ -270,7 +314,7 @@ Tools live outside the repository:
 ```sh
 mkdir -p ~/.cache/openbrowser-interactive-bench/npm
 npm install --prefix ~/.cache/openbrowser-interactive-bench/npm \
-  chrome-devtools-mcp@1.15.0 agent-browser@0.45.0
+  chrome-devtools-mcp@1.16.0 agent-browser@0.45.0
 
 npm install --prefix \
   ~/.cache/openbrowser-interactive-bench/playwright-native-0.0.86-0.1.25 \
@@ -278,7 +322,7 @@ npm install --prefix \
 
 uv venv ~/.cache/openbrowser-interactive-bench/browser-use-venv --python 3.12
 uv pip install --python ~/.cache/openbrowser-interactive-bench/browser-use-venv/bin/python \
-  browser-use==1.0.9
+  browser-use==1.0.12
 
 UV_PROJECT_ENVIRONMENT=~/.cache/openbrowser-interactive-bench/openbrowser-env \
   uv sync --locked --all-extras
