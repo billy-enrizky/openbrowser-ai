@@ -38,10 +38,12 @@ RECAPTCHA_FRAME_HOSTS = frozenset({"www.google.com", "recaptcha.google.com", "ww
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_TIMEOUT = 90.0
 DEFAULT_VERIFY_TIMEOUT = 10.0
+DEFAULT_AUDIO_SOURCE_TIMEOUT = 20.0
 DEFAULT_POLL = 0.5
 DEFAULT_AUDIO_LANGUAGE = "en"
 AUDIO_LANGUAGE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_LANGUAGE"
 CONFIDENCE_GATE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE"
+AUDIO_SOURCE_TIMEOUT_ENV = "OPENBROWSER_CAPTCHA_AUDIO_SOURCE_TIMEOUT"
 MIN_AVG_LOGPROB_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MIN_AVG_LOGPROB"
 MAX_NO_SPEECH_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MAX_NO_SPEECH"
 DEFAULT_MIN_AVG_LOGPROB = -1.5
@@ -97,6 +99,13 @@ _CLICK_ANCHOR_JS = """(() => {
 _CLICK_AUDIO_JS = """(() => {
   const button = document.querySelector('#recaptcha-audio-button');
   if (!button) return false;
+  button.click();
+  return true;
+})()"""
+
+_CLICK_RELOAD_JS = """(() => {
+  const button = document.querySelector('#recaptcha-reload-button');
+  if (!button || button.disabled) return false;
   button.click();
   return true;
 })()"""
@@ -614,6 +623,8 @@ async def _wait_for_audio(
     sleep: Callable[[float], Awaitable[Any]],
     clock: Callable[[], float],
     previous_src: str | None = None,
+    timeout_code: str = "captcha_audio_timeout",
+    timeout_message: str = "timed out waiting for the reCAPTCHA audio source",
 ) -> dict[str, Any]:
     while clock() < deadline:
         probe = await _probe(driver)
@@ -624,10 +635,7 @@ async def _wait_for_audio(
         if failure is not None:
             raise failure
         await sleep(poll)
-    raise CaptchaAudioError(
-        "captcha_audio_timeout",
-        "timed out waiting for the reCAPTCHA audio source",
-    )
+    raise CaptchaAudioError(timeout_code, timeout_message)
 
 
 async def _wait_for_result(
@@ -668,6 +676,16 @@ def _decode_audio_payload(payload: Any) -> bytes:
         raise CaptchaAudioError("captcha_audio_fetch_failed", "the challenge audio was not valid base64") from error
 
 
+def _audio_source_timeout() -> float:
+    """Return the bounded wait for a fresh audio source in one round."""
+    raw = os.environ.get(AUDIO_SOURCE_TIMEOUT_ENV, "")
+    try:
+        value = float(raw) if raw else DEFAULT_AUDIO_SOURCE_TIMEOUT
+    except ValueError:
+        value = DEFAULT_AUDIO_SOURCE_TIMEOUT
+    return max(1.0, min(value, 120.0))
+
+
 async def _maybe_reset(driver: ChallengeDriver) -> None:
     reset = getattr(driver, "reset", None)
     if reset is None:
@@ -685,6 +703,7 @@ async def solve_recaptcha_audio(
     transcriber: AudioTranscriber | None = None,
     max_rounds: int = DEFAULT_MAX_ROUNDS,
     timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - bounded deadlines own the timeout
+    audio_source_timeout: float | None = None,
     verify_timeout: float = DEFAULT_VERIFY_TIMEOUT,
     poll: float = DEFAULT_POLL,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
@@ -698,6 +717,9 @@ async def solve_recaptcha_audio(
     and verification. Every failure is returned as a typed result.
     """
     deadline = clock() + max(1.0, timeout)
+    if audio_source_timeout is None:
+        audio_source_timeout = _audio_source_timeout()
+    audio_source_budget = min(max(1.0, float(audio_source_timeout)), max(1.0, timeout))
     rounds = 0
     last_state: dict[str, Any] = {"state": "unknown", "details": []}
     last_confidence: TranscriptConfidence | None = None
@@ -737,24 +759,55 @@ async def solve_recaptcha_audio(
         for rounds in range(1, max(1, max_rounds) + 1):
             if rounds > 1:
                 await _maybe_reset(driver)
+                try:
+                    reloaded = await driver.evaluate(_CLICK_RELOAD_JS)
+                except CaptchaAudioError as error:
+                    if error.code not in {"captcha_audio_frame_error", "captcha_audio_frame_missing"}:
+                        raise
+                    reloaded = False
+                if reloaded:
+                    await sleep(poll)
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
-            probe = await _wait_for_frame_ready(driver, deadline=deadline, poll=poll, sleep=sleep, clock=clock)
+            round_deadline = min(deadline, clock() + audio_source_budget)
+            probe = await _wait_for_frame_ready(driver, deadline=round_deadline, poll=poll, sleep=sleep, clock=clock)
             audio_src = str(probe.get("audio_src") or "")
             stale = rounds > 1 and previous_audio_src is not None and audio_src == previous_audio_src
             if not audio_src or stale:
                 if probe.get("has_audio_button"):
                     await driver.evaluate(_CLICK_AUDIO_JS)
-                    probe = await _wait_for_audio(
-                        driver,
-                        deadline=deadline,
-                        poll=poll,
-                        sleep=sleep,
-                        clock=clock,
-                        previous_src=previous_audio_src if stale else None,
-                    )
+                    try:
+                        probe = await _wait_for_audio(
+                            driver,
+                            deadline=round_deadline,
+                            poll=poll,
+                            sleep=sleep,
+                            clock=clock,
+                            previous_src=previous_audio_src if stale else None,
+                            timeout_code="captcha_audio_source_missing",
+                            timeout_message="the audio challenge did not expose an audio source",
+                        )
+                    except CaptchaAudioError as error:
+                        if error.code != "captcha_audio_source_missing":
+                            raise
+                        if rounds < max(1, max_rounds) and clock() < deadline:
+                            LOGGER.info("captcha audio source missing, retrying round=%s", rounds)
+                            continue
+                        if clock() >= deadline:
+                            raise CaptchaAudioError(
+                                "captcha_audio_timeout", "the audio challenge deadline expired"
+                            ) from error
+                        raise CaptchaAudioError(
+                            "captcha_audio_unavailable",
+                            "the audio challenge did not expose an audio source after the round bound",
+                        ) from error
                     audio_src = str(probe.get("audio_src") or "")
                 elif not audio_src:
+                    if rounds < max(1, max_rounds) and clock() < deadline:
+                        LOGGER.info("captcha audio frame not ready, retrying round=%s", rounds)
+                        continue
+                    if clock() >= deadline:
+                        raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
                     raise CaptchaAudioError(
                         "captcha_audio_frame_not_ready",
                         "the reCAPTCHA challenge frame has no audio challenge button",
@@ -766,9 +819,14 @@ async def solve_recaptcha_audio(
             try:
                 audio = _decode_audio_payload(payload)
             except CaptchaAudioError as error:
-                if error.code == "captcha_audio_fetch_failed" and rounds < max(1, max_rounds):
-                    LOGGER.info("captcha audio fetch failed, retrying round=%s", rounds)
-                    continue
+                if error.code == "captcha_audio_fetch_failed":
+                    if rounds < max(1, max_rounds):
+                        LOGGER.info("captcha audio fetch failed, retrying round=%s", rounds)
+                        continue
+                    raise CaptchaAudioError(
+                        "captcha_audio_unavailable",
+                        "the audio challenge did not return a usable audio payload after the round bound",
+                    ) from error
                 raise
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
