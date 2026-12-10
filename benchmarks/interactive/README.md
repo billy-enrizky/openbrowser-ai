@@ -188,6 +188,15 @@ Playwright MCP (646 vs 657 ms), wizard wins (628 vs 896 ms), and auth is 57 ms
 behind (1082 vs 1025 ms). The six-page external anti-bot sweep passes 6 of 6 on
 attempt 1 with the candidate binary.
 
+**Published 0.1.105 seven-arm cohort.** Full cold and warm lanes on the
+published 0.1.105 wheel, five samples per cell. Cold: OpenBrowser MCP wins
+wizard 634/827 ms against Playwright MCP 884/892, modal 782/790 against 824/848,
+and download 921/924 against 923/941. Tabs is 653/668 against 640/651, and auth
+is 1100/1116 against 1019/1025. Warm: OpenBrowser MCP wins every task, wizard
+42/55, modal 191/194, download 329/334, and tabs 64/65. Raw files:
+`results-cold-seven-arm-ob105-2026-12-10.jsonl` and
+`results-warm-seven-arm-ob105-2026-12-10.jsonl`.
+
 ## 3. Interactive resource lane
 
 Lower memory, footprint, and CPU are better.
