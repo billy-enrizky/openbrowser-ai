@@ -15,6 +15,7 @@ from openbrowser.browser.captcha_audio import (
     CdpChallengeDriver,
     _answer_expression,
     is_audio_provider,
+    normalize_language,
     normalize_transcript,
     solve_recaptcha_audio,
 )
@@ -42,6 +43,16 @@ def _fake_faster_whisper(monkeypatch, calls, *, samples=None, decode_error=None)
     monkeypatch.setitem(sys.modules, "faster_whisper", module)
     captcha_audio._MODEL_CACHE.clear()
     return captcha_audio.FasterWhisperTranscriber(model_size="test")
+
+
+def test_faster_whisper_default_model_is_multilingual(monkeypatch):
+    from openbrowser.browser import captcha_audio
+
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_WHISPER_MODEL", raising=False)
+    assert captcha_audio.FasterWhisperTranscriber().model_size == "tiny"
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_WHISPER_MODEL", "tiny.en")
+    assert captcha_audio.FasterWhisperTranscriber().model_size == "tiny.en"
 
 
 def test_faster_whisper_transcriber_trims_both_edges(monkeypatch):
@@ -134,10 +145,12 @@ class FakeTranscriber:
         self.text = text
         self.calls = 0
         self.audio = None
+        self.language = None
 
     async def transcribe(self, audio, *, language=None):
         self.calls += 1
         self.audio = audio
+        self.language = language
         return self.text
 
 
@@ -282,6 +295,28 @@ async def test_frame_without_audio_button_returns_typed_error():
 
     assert result["error"]["code"] == "captcha_audio_frame_not_ready"
     assert len(driver.expressions) >= 1
+
+
+@pytest.mark.asyncio
+async def test_solve_uses_the_driver_language():
+    class LanguageDriver(FakeDriver):
+        def resolve_audio_language(self):
+            return "fr"
+
+    driver = LanguageDriver(one_round_responses())
+    transcriber = FakeTranscriber("Bonjour")
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["state"] == "solved"
+    assert transcriber.language == "fr"
 
 
 @pytest.mark.asyncio
@@ -482,6 +517,67 @@ async def test_driver_binds_to_google_origin_and_sitekey():
 
     assert await driver.evaluate("1 + 1") == "ok"
     assert calls == [("right-target", False)]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("en", "en"), ("pt-BR", "pt"), ("fr_FR", "fr"), ("zh-Hans-CN", "zh"), ("123", "en"), ("", "en")],
+)
+def test_normalize_language(raw, expected):
+    assert normalize_language(raw) == expected
+
+
+@pytest.mark.asyncio
+async def test_driver_reads_the_challenge_language():
+    class Evaluate:
+        async def __call__(self, **kwargs):
+            return {"result": {"value": "ok"}}
+
+    class CreateWorld:
+        async def __call__(self, **kwargs):
+            return {"executionContextId": 7}
+
+    session = SimpleNamespace(
+        session_id="session-1",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Runtime=SimpleNamespace(evaluate=Evaluate()),
+                Page=SimpleNamespace(createIsolatedWorld=CreateWorld()),
+            )
+        ),
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "frame": {
+                        "id": "frame",
+                        "url": "https://www.google.com/recaptcha/api2/bframe?k=site&hl=pt-BR",
+                        "frameTargetId": "target",
+                    }
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id, focus=True):
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="site")
+
+    assert await driver.evaluate("1 + 1") == "ok"
+    assert driver.resolve_audio_language() == "pt"
+
+
+def test_audio_language_env_override(monkeypatch):
+    class Session:
+        pass
+
+    driver = CdpChallengeDriver(Session())
+    driver.language = "fr"
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_LANGUAGE", "de-AT")
+
+    assert driver.resolve_audio_language() == "de"
 
 
 @pytest.mark.asyncio
