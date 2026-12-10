@@ -353,6 +353,7 @@ async def test_empty_transcript_never_submits_an_answer():
         detect_sequence([NEEDS_HUMAN]),
         driver=driver,
         transcriber=transcriber,
+        max_rounds=1,
         sleep=no_sleep,
         clock=advancing_clock(),
     )
@@ -976,3 +977,106 @@ async def test_isolated_world_failure_returns_typed_error():
 def test_non_loopback_allow_hosts_is_rejected():
     with pytest.raises(ValueError):
         CdpChallengeDriver(object(), allow_hosts=frozenset({"example.com"}))
+
+
+@pytest.mark.asyncio
+async def test_automated_query_block_returns_a_typed_error_without_fetching_audio():
+    driver = FakeDriver(
+        [
+            probe(
+                button=False,
+                body=(
+                    "Your computer or network may be sending automated queries. "
+                    "To protect our users, we can't process your request right now."
+                ),
+            )
+        ]
+    )
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        timeout=10.0,
+    )
+
+    assert result["error"]["code"] == "captcha_audio_blocked"
+    assert result["phase"] == "failed"
+    assert len(driver.expressions) == 1
+
+
+@pytest.mark.asyncio
+async def test_automated_query_block_after_opening_audio_is_terminal():
+    driver = FakeDriver(
+        [
+            probe(button=True),
+            True,
+            probe(button=False, body="automated queries are blocked"),
+        ]
+    )
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        timeout=10.0,
+    )
+
+    assert result["error"]["code"] == "captcha_audio_blocked"
+    assert len(driver.expressions) == 3
+    assert all("input.value =" not in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_empty_transcript_retries_with_a_fresh_round():
+    driver = ResettableDriver(one_round_responses() * 2)
+
+    class SequencedTranscriber(FakeTranscriber):
+        async def transcribe(self, audio, *, language=None):
+            self.calls += 1
+            self.audio = audio
+            self.language = language
+            return ["", "answer"][self.calls - 1]
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=SequencedTranscriber(""),
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=2.0,
+    )
+
+    assert result["state"] == "solved"
+    assert result["rounds"] == 2
+    assert driver.resets == 1
+
+
+@pytest.mark.asyncio
+async def test_audio_fetch_failure_retries_with_a_fresh_round():
+    driver = ResettableDriver(
+        [
+            probe(),
+            True,
+            probe("https://example.test/audio.mp3"),
+            json.dumps({"error": "empty"}),
+            *one_round_responses(),
+        ]
+    )
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=FakeTranscriber("answer"),
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=2.0,
+    )
+
+    assert result["state"] == "solved"
+    assert result["rounds"] == 2
+    assert driver.resets == 1

@@ -559,6 +559,32 @@ async def _probe(driver: ChallengeDriver) -> dict[str, Any]:
     return {}
 
 
+_BLOCKED_MARKERS = (
+    "automated queries",
+    "we can't process your request right now",
+)
+_EXPIRED_MARKERS = (
+    "try again later",
+    "verification challenge expired",
+)
+
+
+def _challenge_failure(body: str) -> CaptchaAudioError | None:
+    """Return the typed failure a challenge body already names, if any."""
+    lowered = body.lower()
+    if any(marker in lowered for marker in _BLOCKED_MARKERS):
+        return CaptchaAudioError(
+            "captcha_audio_blocked",
+            "reCAPTCHA blocked this browser or network with an automated-query warning",
+        )
+    if any(marker in lowered for marker in _EXPIRED_MARKERS):
+        return CaptchaAudioError(
+            "captcha_audio_challenge_expired",
+            "the reCAPTCHA audio challenge expired",
+        )
+    return None
+
+
 async def _wait_for_frame_ready(
     driver: ChallengeDriver,
     *,
@@ -569,8 +595,14 @@ async def _wait_for_frame_ready(
 ) -> dict[str, Any]:
     probe = await _probe(driver)
     while not (probe.get("has_audio_button") or probe.get("audio_src")) and clock() < deadline:
+        failure = _challenge_failure(str(probe.get("body") or ""))
+        if failure is not None:
+            raise failure
         await sleep(poll)
         probe = await _probe(driver)
+    failure = _challenge_failure(str(probe.get("body") or ""))
+    if failure is not None:
+        raise failure
     return probe
 
 
@@ -588,12 +620,9 @@ async def _wait_for_audio(
         audio_src = str(probe.get("audio_src") or "")
         if audio_src and audio_src != previous_src:
             return probe
-        body = str(probe.get("body") or "")
-        if "Try again later" in body or "Verification challenge expired" in body:
-            raise CaptchaAudioError(
-                "captcha_audio_challenge_expired",
-                "the reCAPTCHA audio challenge expired",
-            )
+        failure = _challenge_failure(str(probe.get("body") or ""))
+        if failure is not None:
+            raise failure
         await sleep(poll)
     raise CaptchaAudioError(
         "captcha_audio_timeout",
@@ -734,7 +763,13 @@ async def solve_recaptcha_audio(
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
             payload = await driver.evaluate(_FETCH_AUDIO_JS)
-            audio = _decode_audio_payload(payload)
+            try:
+                audio = _decode_audio_payload(payload)
+            except CaptchaAudioError as error:
+                if error.code == "captcha_audio_fetch_failed" and rounds < max(1, max_rounds):
+                    LOGGER.info("captcha audio fetch failed, retrying round=%s", rounds)
+                    continue
+                raise
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
             resolver = getattr(driver, "resolve_audio_language", None)
@@ -746,6 +781,9 @@ async def solve_recaptcha_audio(
             transcript = normalize_transcript(await transcriber.transcribe(audio, language=language))
             last_confidence = getattr(transcriber, "last_confidence", None)
             if not transcript:
+                if rounds < max(1, max_rounds):
+                    LOGGER.info("captcha audio empty transcript, retrying round=%s", rounds)
+                    continue
                 raise CaptchaAudioError(
                     "captcha_audio_transcription_empty",
                     "speech recognition returned an empty transcript",
