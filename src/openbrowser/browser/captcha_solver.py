@@ -48,6 +48,8 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("2captcha", "geetest", "v3"): "GeeTestTaskProxyless",
     ("2captcha", "geetest", "v4"): "GeeTestTaskProxyless",
     ("2captcha", "geetest", "widget"): "GeeTestTaskProxyless",
+    ("2captcha", "aws_waf", "captcha"): "AmazonTaskProxyless",
+    ("2captcha", "aws_waf", "challenge"): "AmazonTaskProxyless",
     ("2captcha", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
     ("2captcha", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
@@ -61,6 +63,8 @@ _TASK_TYPES: dict[tuple[str, str, str], str] = {
     ("capsolver", "geetest", "v3"): "GeeTestTaskProxyLess",
     ("capsolver", "geetest", "v4"): "GeeTestTaskProxyLess",
     ("capsolver", "geetest", "widget"): "GeeTestTaskProxyLess",
+    ("capsolver", "aws_waf", "captcha"): "AntiAwsWafTaskProxyLess",
+    ("capsolver", "aws_waf", "challenge"): "AntiAwsWafTaskProxyLess",
     ("capsolver", "friendlycaptcha", "v1"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "v2"): "FriendlyCaptchaTaskProxyless",
     ("capsolver", "friendlycaptcha", "widget"): "FriendlyCaptchaTaskProxyless",
@@ -85,6 +89,14 @@ _TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
         "geetest_validate",
         "geetest_seccode",
     ),
+    "aws_waf": ("aws-waf-token",),
+}
+
+# WAF solution names per provider: 2Captcha returns existing_token, CapSolver
+# returns the cookie value directly.
+_AWS_WAF_SOLUTION_SOURCES = {
+    "2captcha": "existing_token",
+    "capsolver": "cookie",
 }
 
 # Provider result names per page field. Both providers return unprefixed
@@ -131,6 +143,7 @@ SUPPORTED_CHALLENGES = (
     "MTCaptcha (CapSolver)",
     "Prosopo Procaptcha (2Captcha)",
     "GeeTest v3 or v4 (2Captcha or CapSolver)",
+    "AWS WAF (2Captcha or CapSolver)",
 )
 
 
@@ -215,6 +228,44 @@ def _build_geetest_task(
     return task
 
 
+def _build_aws_waf_task(
+    provider: str,
+    task_type: str,
+    detail: dict[str, Any],
+    *,
+    page_url: str,
+) -> dict[str, Any] | None:
+    """Build one AWS WAF task from the page key, iv, context, and scripts."""
+    key = detail.get("website_key")
+    iv = detail.get("iv")
+    context = detail.get("context")
+    key = key.strip() if isinstance(key, str) and key.strip() else None
+    iv = iv.strip() if isinstance(iv, str) and iv.strip() else None
+    context = context.strip() if isinstance(context, str) and context.strip() else None
+    if key is None or iv is None or context is None:
+        return None
+    task: dict[str, Any] = {"type": task_type, "websiteURL": page_url}
+    if provider == "2captcha":
+        task["websiteKey"] = key
+        task["iv"] = iv
+        task["context"] = context
+        challenge_script = detail.get("challenge_script")
+        captcha_script = detail.get("captcha_script")
+        if isinstance(challenge_script, str) and challenge_script.strip():
+            task["challengeScript"] = challenge_script.strip()
+        if isinstance(captcha_script, str) and captcha_script.strip():
+            task["captchaScript"] = captcha_script.strip()
+        return task
+    challenge_script = detail.get("challenge_script")
+    if not isinstance(challenge_script, str) or not challenge_script.strip():
+        return None
+    task["awsKey"] = key
+    task["awsIv"] = iv
+    task["awsContext"] = context
+    task["awsChallengeJS"] = challenge_script.strip()
+    return task
+
+
 def build_task(
     provider: str,
     detail: dict[str, Any],
@@ -234,6 +285,8 @@ def build_task(
         return None
     if widget == "geetest":
         return _build_geetest_task(provider, task_type, kind, detail, page_url=page_url)
+    if widget == "aws_waf":
+        return _build_aws_waf_task(provider, task_type, detail, page_url=page_url)
     if not isinstance(sitekey, str) or not sitekey.strip():
         return None
     task: dict[str, Any] = {
@@ -294,6 +347,14 @@ def solution_field_values(provider: str, detail: dict[str, Any], solution: Any) 
         return None
     widget = str(detail.get("provider") or "")
     kind = str(detail.get("kind") or "")
+    if widget == "aws_waf":
+        source = _AWS_WAF_SOLUTION_SOURCES.get(provider)
+        if source is None:
+            return None
+        value = solution.get(source)
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return {"aws-waf-token": value.strip()}
     if widget == "geetest":
         version = "v4" if kind == "v4" or "pass_token" in solution or "captcha_output" in solution else "v3"
         sources = _GEETEST_FIELD_SOURCES.get((provider, version))
@@ -746,6 +807,14 @@ def _inject_values_script(
     if (containers.length) roots = containers;
   }}
   const injected = [];
+  if (params.widget === 'aws_waf') {{
+    const value = params.values['aws-waf-token'];
+    if (typeof value === 'string') {{
+      const secure = location.protocol === 'https:' ? '; Secure' : '';
+      document.cookie = 'aws-waf-token=' + encodeURIComponent(value) + '; Path=/' + secure + '; SameSite=Lax';
+      injected.push('aws-waf-token');
+    }}
+  }}
   for (const root of roots) {{
     for (const name of params.fields) {{
       const value = params.values[name];
