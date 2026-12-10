@@ -70,7 +70,7 @@ RUN python -m venv /opt/venv
 COPY backend/pyproject.toml backend/README.md /app/backend/
 RUN pip install -e /app/backend
 
-COPY pyproject.toml README.md /app/
+COPY pyproject.toml README.md hatch_native.py /app/
 COPY src /app/src
 ARG SETUPTOOLS_SCM_PRETEND_VERSION=0.1.119
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${SETUPTOOLS_SCM_PRETEND_VERSION}
