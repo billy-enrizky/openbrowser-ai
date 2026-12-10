@@ -485,6 +485,114 @@ async def test_driver_binds_to_google_origin_and_sitekey():
 
 
 @pytest.mark.asyncio
+async def test_driver_clicks_the_anchor_to_open_the_challenge():
+    state = {"opened": False}
+    expressions = []
+    sessions = []
+
+    class Evaluate:
+        async def __call__(self, **kwargs):
+            expressions.append(kwargs["params"]["expression"])
+            state["opened"] = True
+            return {"result": {"value": True}}
+
+    class CreateWorld:
+        async def __call__(self, **kwargs):
+            return {"executionContextId": 7}
+
+    session = SimpleNamespace(
+        session_id="session-1",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Runtime=SimpleNamespace(evaluate=Evaluate()),
+                Page=SimpleNamespace(createIsolatedWorld=CreateWorld()),
+            )
+        ),
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            frames = {
+                "anchor": {
+                    "id": "anchor-frame",
+                    "url": "https://www.google.com/recaptcha/api2/anchor?k=site",
+                    "frameTargetId": "target-anchor",
+                }
+            }
+            if state["opened"]:
+                frames["bframe"] = {
+                    "id": "bframe",
+                    "url": "https://www.google.com/recaptcha/api2/bframe?k=site",
+                    "frameTargetId": "target-bframe",
+                }
+            return frames, {}
+
+        async def get_or_create_cdp_session(self, target_id, focus=True):
+            sessions.append(target_id)
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="site")
+
+    assert await driver.evaluate("1 + 1") is True
+    assert sessions == ["target-anchor", "target-bframe"]
+    assert any("#recaptcha-anchor" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_driver_retries_once_after_a_stale_frame():
+    sessions = []
+
+    class Evaluate:
+        def __init__(self):
+            self.calls = 0
+
+        async def __call__(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("Execution context was destroyed")
+            return {"result": {"value": "ok"}}
+
+    evaluate = Evaluate()
+
+    class CreateWorld:
+        async def __call__(self, **kwargs):
+            return {"executionContextId": 7}
+
+    session = SimpleNamespace(
+        session_id="session-1",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Runtime=SimpleNamespace(evaluate=evaluate),
+                Page=SimpleNamespace(createIsolatedWorld=CreateWorld()),
+            )
+        ),
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "frame": {
+                        "id": "frame",
+                        "url": "https://www.google.com/recaptcha/api2/bframe?k=site",
+                        "frameTargetId": "target",
+                    }
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id, focus=True):
+            sessions.append(target_id)
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="site")
+
+    assert await driver.evaluate("1 + 1") == "ok"
+    assert evaluate.calls == 2
+    assert sessions == ["target", "target"]
+
+
+@pytest.mark.asyncio
 async def test_driver_rejects_a_mismatched_sitekey():
     class Session:
         async def get_all_frames(self):
