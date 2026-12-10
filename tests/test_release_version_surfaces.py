@@ -63,9 +63,14 @@ def test_current_behavior_surfaces_report_the_shipped_version() -> None:
     assert not missing, "current-behavior surfaces do not report the shipped version:\n" + "\n".join(missing)
 
 
+def _cohort_version(path: Path) -> tuple[int, ...]:
+    stem = path.stem.removeprefix("openbrowser-")
+    return tuple(int(part) for part in stem.split("."))
+
+
 def test_benchmark_cohort_statements_keep_their_measured_version() -> None:
     current = _current_version()
-    cohort_path = sorted((ROOT / "benchmarks/public_numbers").glob("openbrowser-*.json"))[-1]
+    cohort_path = max((ROOT / "benchmarks/public_numbers").glob("openbrowser-*.json"), key=_cohort_version)
     cohort = json.loads(cohort_path.read_text(encoding="utf-8"))["release_version"]
     for relative in ("README.md", "plugin/README.md", "docs/comparison.mdx"):
         text = _read(relative)

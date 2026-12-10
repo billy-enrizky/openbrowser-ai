@@ -2,9 +2,9 @@
 // Regenerate with uv run python scripts/build_docs_benchmark_data.py.
 
 export const benchmarkData = {
-  "lastUpdated": "December 7, 2026",
-  "releaseVersion": "0.1.71",
-  "sourceCommit": "1a5d0f6f34d2f192f32aabf1d743325c094ae71e",
+  "lastUpdated": "December 10, 2026",
+  "releaseVersion": "0.1.119",
+  "sourceCommit": "a933a667c3d00e553667788f876243e0dc8e4407",
   "lanes": [
     {
       "id": "cold",
@@ -82,49 +82,49 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "wizard": {
-              "agent-browser": 1575.618542,
-              "browser-use": 1246.703417,
-              "chrome-devtools-mcp": 4316.883334,
-              "openbrowser-fast": 518.011791,
-              "openbrowser-mcp-fast": 503.238958,
-              "playwright-cli": 2117.749874,
-              "playwright-mcp": 1084.822208
+              "agent-browser": 1655.140124,
+              "browser-use": 1013.573875,
+              "chrome-devtools-mcp": 4094.914,
+              "openbrowser-fast": 398.137791,
+              "openbrowser-mcp-fast": 410.58525,
+              "playwright-cli": 1627.994,
+              "playwright-mcp": 866.036792
             },
             "modal": {
-              "agent-browser": 2091.096667,
-              "browser-use": 1658.481959,
-              "chrome-devtools-mcp": 3513.312834,
-              "openbrowser-fast": 665.276833,
-              "openbrowser-mcp-fast": 611.96875,
-              "playwright-cli": 2013.497584,
-              "playwright-mcp": 985.67075
+              "agent-browser": 2062.677708,
+              "browser-use": 1449.518166,
+              "chrome-devtools-mcp": 3369.121125,
+              "openbrowser-fast": 559.842875,
+              "openbrowser-mcp-fast": 554.580499,
+              "playwright-cli": 1552.163041,
+              "playwright-mcp": 804.784208
             },
             "download": {
-              "agent-browser": 1407.042791,
-              "browser-use": 1464.449083,
-              "chrome-devtools-mcp": 1660.573959,
-              "openbrowser-fast": 804.224667,
-              "openbrowser-mcp-fast": 769.618166,
-              "playwright-cli": 2075.984792,
-              "playwright-mcp": 1077.815875
+              "agent-browser": 1405.989167,
+              "browser-use": 1089.307,
+              "chrome-devtools-mcp": 1366.658749,
+              "openbrowser-fast": 689.024876,
+              "openbrowser-mcp-fast": 679.10625,
+              "playwright-cli": 1612.732624,
+              "playwright-mcp": 887.709916
             },
             "tabs": {
-              "agent-browser": 1415.438832,
-              "browser-use": 1102.434417,
-              "chrome-devtools-mcp": 2323.058541,
-              "openbrowser-fast": 519.010125,
-              "openbrowser-mcp-fast": 526.107375,
-              "playwright-cli": 1762.256708,
-              "playwright-mcp": 838.025624
+              "agent-browser": 1263.306833,
+              "browser-use": 726.190416,
+              "chrome-devtools-mcp": 2070.704167,
+              "openbrowser-fast": 419.547209,
+              "openbrowser-mcp-fast": 433.786292,
+              "playwright-cli": 1364.5525,
+              "playwright-mcp": 642.018417
             },
             "auth": {
-              "agent-browser": 2360.169375,
-              "browser-use": 2749.240791,
-              "chrome-devtools-mcp": 3746.62425,
-              "openbrowser-fast": 1060.540584,
-              "openbrowser-mcp-fast": 979.648292,
-              "playwright-cli": 3922.107958,
-              "playwright-mcp": 1388.2185
+              "agent-browser": 2454.162918,
+              "browser-use": 1565.045833,
+              "chrome-devtools-mcp": 3394.896291,
+              "openbrowser-fast": 783.537791,
+              "openbrowser-mcp-fast": 775.507583,
+              "playwright-cli": 2759.491167,
+              "playwright-mcp": 1005.131167
             }
           }
         },
@@ -135,49 +135,49 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "wizard": {
-              "agent-browser": 1621.252374,
-              "browser-use": 1500.997375,
-              "chrome-devtools-mcp": 4349.853083,
-              "openbrowser-fast": 558.497291,
-              "openbrowser-mcp-fast": 532.644458,
-              "playwright-cli": 2265.720208,
-              "playwright-mcp": 1092.9245
+              "agent-browser": 1687.673083,
+              "browser-use": 1138.40425,
+              "chrome-devtools-mcp": 4144.371292,
+              "openbrowser-fast": 422.030917,
+              "openbrowser-mcp-fast": 420.406334,
+              "playwright-cli": 1674.035667,
+              "playwright-mcp": 921.841875
             },
             "modal": {
-              "agent-browser": 2232.116875,
-              "browser-use": 2012.207417,
-              "chrome-devtools-mcp": 3609.245459,
-              "openbrowser-fast": 873.214874,
-              "openbrowser-mcp-fast": 718.426251,
-              "playwright-cli": 2145.919208,
-              "playwright-mcp": 1015.868791
+              "agent-browser": 2096.83125,
+              "browser-use": 1613.836499,
+              "chrome-devtools-mcp": 3391.890584,
+              "openbrowser-fast": 589.2325,
+              "openbrowser-mcp-fast": 579.604375,
+              "playwright-cli": 1590.200332,
+              "playwright-mcp": 819.262167
             },
             "download": {
-              "agent-browser": 2033.898791,
-              "browser-use": 1535.786917,
-              "chrome-devtools-mcp": 1714.0465,
-              "openbrowser-fast": 915.673751,
-              "openbrowser-mcp-fast": 912.686791,
-              "playwright-cli": 2638.862333,
-              "playwright-mcp": 1346.340625
+              "agent-browser": 1438.651375,
+              "browser-use": 1233.693666,
+              "chrome-devtools-mcp": 1380.854167,
+              "openbrowser-fast": 703.738667,
+              "openbrowser-mcp-fast": 687.361124,
+              "playwright-cli": 1804.476082,
+              "playwright-mcp": 898.685875
             },
             "tabs": {
-              "agent-browser": 1658.509917,
-              "browser-use": 1224.194125,
-              "chrome-devtools-mcp": 2513.008875,
-              "openbrowser-fast": 685.320041,
-              "openbrowser-mcp-fast": 637.116542,
-              "playwright-cli": 2833.928708,
-              "playwright-mcp": 929.932083
+              "agent-browser": 1311.7805,
+              "browser-use": 764.8015,
+              "chrome-devtools-mcp": 2088.217876,
+              "openbrowser-fast": 445.549,
+              "openbrowser-mcp-fast": 446.662208,
+              "playwright-cli": 1762.146834,
+              "playwright-mcp": 665.847542
             },
             "auth": {
-              "agent-browser": 3080.516542,
-              "browser-use": 3125.577625,
-              "chrome-devtools-mcp": 3898.002125,
-              "openbrowser-fast": 1274.110376,
-              "openbrowser-mcp-fast": 1226.320166,
-              "playwright-cli": 4785.270917,
-              "playwright-mcp": 1683.619875
+              "agent-browser": 2507.457749,
+              "browser-use": 1689.796875,
+              "chrome-devtools-mcp": 3567.723792,
+              "openbrowser-fast": 891.066416,
+              "openbrowser-mcp-fast": 799.958708,
+              "playwright-cli": 3022.167125,
+              "playwright-mcp": 1082.248
             }
           }
         }
@@ -254,40 +254,40 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "wizard": {
-              "agent-browser": 1391.128084,
-              "browser-use": 613.310791,
-              "chrome-devtools-mcp": 3490.429958,
-              "openbrowser-fast": 143.933583,
-              "openbrowser-mcp-fast": 52.141416,
-              "playwright-cli": 707.383084,
-              "playwright-mcp": 364.317
+              "agent-browser": 651.683542,
+              "browser-use": 525.968334,
+              "chrome-devtools-mcp": 3468.3525,
+              "openbrowser-fast": 65.362041,
+              "openbrowser-mcp-fast": 51.979167,
+              "playwright-cli": 531.54375,
+              "playwright-mcp": 365.795041
             },
             "modal": {
-              "agent-browser": 1683.246834,
-              "browser-use": 802.654541,
-              "chrome-devtools-mcp": 2727.782,
-              "openbrowser-fast": 237.027666,
-              "openbrowser-mcp-fast": 186.856916,
-              "playwright-cli": 648.964416,
-              "playwright-mcp": 308.772625
+              "agent-browser": 1013.229876,
+              "browser-use": 1083.263541,
+              "chrome-devtools-mcp": 2732.91175,
+              "openbrowser-fast": 205.628249,
+              "openbrowser-mcp-fast": 191.083667,
+              "playwright-cli": 457.961416,
+              "playwright-mcp": 299.246459
             },
             "download": {
-              "agent-browser": 555.12325,
-              "browser-use": 651.154625,
-              "chrome-devtools-mcp": 776.805625,
-              "openbrowser-fast": 381.992125,
-              "openbrowser-mcp-fast": 321.995958,
-              "playwright-cli": 754.7965,
-              "playwright-mcp": 371.108375
+              "agent-browser": 383.840083,
+              "browser-use": 538.973625,
+              "chrome-devtools-mcp": 774.874459,
+              "openbrowser-fast": 338.034,
+              "openbrowser-mcp-fast": 323.901792,
+              "playwright-cli": 560.430875,
+              "playwright-mcp": 373.181208
             },
             "tabs": {
-              "agent-browser": 903.626709,
-              "browser-use": 302.787292,
-              "chrome-devtools-mcp": 1475.234292,
-              "openbrowser-fast": 127.94275,
-              "openbrowser-mcp-fast": 69.506458,
-              "playwright-cli": 501.800417,
-              "playwright-mcp": 144.912375
+              "agent-browser": 268.149,
+              "browser-use": 181.744333,
+              "chrome-devtools-mcp": 1473.58625,
+              "openbrowser-fast": 89.298584,
+              "openbrowser-mcp-fast": 68.919918,
+              "playwright-cli": 320.798334,
+              "playwright-mcp": 121.157083
             }
           }
         },
@@ -298,40 +298,40 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "wizard": {
-              "agent-browser": 1732.461542,
-              "browser-use": 899.02725,
-              "chrome-devtools-mcp": 3507.055708,
-              "openbrowser-fast": 163.36825,
-              "openbrowser-mcp-fast": 59.747333,
-              "playwright-cli": 775.03025,
-              "playwright-mcp": 412.128833
+              "agent-browser": 679.9125,
+              "browser-use": 567.078875,
+              "chrome-devtools-mcp": 3496.5265,
+              "openbrowser-fast": 80.903252,
+              "openbrowser-mcp-fast": 85.427042,
+              "playwright-cli": 555.085458,
+              "playwright-mcp": 387.233125
             },
             "modal": {
-              "agent-browser": 2009.451,
-              "browser-use": 1219.561792,
-              "chrome-devtools-mcp": 2753.590042,
-              "openbrowser-fast": 322.811376,
-              "openbrowser-mcp-fast": 188.704542,
-              "playwright-cli": 690.040792,
-              "playwright-mcp": 309.775542
+              "agent-browser": 1027.109749,
+              "browser-use": 1225.833584,
+              "chrome-devtools-mcp": 2772.873708,
+              "openbrowser-fast": 216.144501,
+              "openbrowser-mcp-fast": 196.17871,
+              "playwright-cli": 478.525875,
+              "playwright-mcp": 301.574625
             },
             "download": {
-              "agent-browser": 598.369292,
-              "browser-use": 681.239875,
-              "chrome-devtools-mcp": 788.15625,
-              "openbrowser-fast": 442.488251,
-              "openbrowser-mcp-fast": 330.396957,
-              "playwright-cli": 759.651417,
-              "playwright-mcp": 371.665958
+              "agent-browser": 390.6475,
+              "browser-use": 681.641042,
+              "chrome-devtools-mcp": 789.549833,
+              "openbrowser-fast": 351.538499,
+              "openbrowser-mcp-fast": 333.544833,
+              "playwright-cli": 572.202583,
+              "playwright-mcp": 376.024959
             },
             "tabs": {
-              "agent-browser": 1782.637958,
-              "browser-use": 348.798208,
-              "chrome-devtools-mcp": 1488.418958,
-              "openbrowser-fast": 201.715167,
-              "openbrowser-mcp-fast": 70.626709,
-              "playwright-cli": 599.992541,
-              "playwright-mcp": 156.494875
+              "agent-browser": 294.123375,
+              "browser-use": 207.591959,
+              "chrome-devtools-mcp": 1486.83775,
+              "openbrowser-fast": 112.206084,
+              "openbrowser-mcp-fast": 71.077417,
+              "playwright-cli": 324.060833,
+              "playwright-mcp": 136.914208
             }
           }
         },
@@ -342,40 +342,40 @@ export const benchmarkData = {
           "kind": "mib",
           "rows": {
             "wizard": {
-              "agent-browser": 1016.4296875,
-              "browser-use": 1251.0,
-              "chrome-devtools-mcp": 811.984375,
-              "openbrowser-fast": 505.6484375,
-              "openbrowser-mcp-fast": 506.96875,
-              "playwright-cli": 859.578125,
-              "playwright-mcp": 770.046875
+              "agent-browser": 962.8984375,
+              "browser-use": 1100.90625,
+              "chrome-devtools-mcp": 802.1640625,
+              "openbrowser-fast": 516.921875,
+              "openbrowser-mcp-fast": 517.296875,
+              "playwright-cli": 829.5625,
+              "playwright-mcp": 722.1953125
             },
             "modal": {
-              "agent-browser": 1013.046875,
-              "browser-use": 1202.90625,
-              "chrome-devtools-mcp": 824.6875,
-              "openbrowser-fast": 503.0703125,
-              "openbrowser-mcp-fast": 504.796875,
-              "playwright-cli": 864.21875,
-              "playwright-mcp": 757.96875
+              "agent-browser": 992.21875,
+              "browser-use": 1096.84375,
+              "chrome-devtools-mcp": 813.6640625,
+              "openbrowser-fast": 514.8359375,
+              "openbrowser-mcp-fast": 516.625,
+              "playwright-cli": 833.7734375,
+              "playwright-mcp": 713.2890625
             },
             "download": {
-              "agent-browser": 1001.4375,
-              "browser-use": 1164.671875,
-              "chrome-devtools-mcp": 824.484375,
-              "openbrowser-fast": 500.2109375,
-              "openbrowser-mcp-fast": 500.4609375,
-              "playwright-cli": 847.7265625,
-              "playwright-mcp": 757.4765625
+              "agent-browser": 991.3125,
+              "browser-use": 1103.7734375,
+              "chrome-devtools-mcp": 803.890625,
+              "openbrowser-fast": 515.59375,
+              "openbrowser-mcp-fast": 516.2421875,
+              "playwright-cli": 801.734375,
+              "playwright-mcp": 713.734375
             },
             "tabs": {
-              "agent-browser": 1003.0703125,
-              "browser-use": 1180.6015625,
-              "chrome-devtools-mcp": 825.265625,
-              "openbrowser-fast": 501.7109375,
-              "openbrowser-mcp-fast": 503.140625,
-              "playwright-cli": 854.578125,
-              "playwright-mcp": 757.0859375
+              "agent-browser": 981.09375,
+              "browser-use": 1088.9375,
+              "chrome-devtools-mcp": 798.0703125,
+              "openbrowser-fast": 517.453125,
+              "openbrowser-mcp-fast": 520.09375,
+              "playwright-cli": 828.5625,
+              "playwright-mcp": 724.3671875
             }
           }
         },
@@ -386,40 +386,40 @@ export const benchmarkData = {
           "kind": "mib",
           "rows": {
             "wizard": {
-              "agent-browser": 504.9602355957031,
-              "browser-use": 581.8847198486328,
-              "chrome-devtools-mcp": 525.6703071594238,
-              "openbrowser-fast": 135.42132949829102,
-              "openbrowser-mcp-fast": 137.96826171875,
-              "playwright-cli": 555.4627456665039,
-              "playwright-mcp": 474.0800666809082
+              "agent-browser": 511.2572021484375,
+              "browser-use": 521.5629997253418,
+              "chrome-devtools-mcp": 519.4515342712402,
+              "openbrowser-fast": 331.56212615966797,
+              "openbrowser-mcp-fast": 333.6248207092285,
+              "playwright-cli": 546.5959014892578,
+              "playwright-mcp": 473.8066635131836
             },
             "modal": {
-              "agent-browser": 495.3742980957031,
-              "browser-use": 561.5085754394531,
-              "chrome-devtools-mcp": 520.7799339294434,
-              "openbrowser-fast": 129.00741577148438,
-              "openbrowser-mcp-fast": 134.07763671875,
-              "playwright-cli": 547.6036224365234,
-              "playwright-mcp": 467.4004135131836
+              "agent-browser": 501.3435516357422,
+              "browser-use": 511.766170501709,
+              "chrome-devtools-mcp": 521.951774597168,
+              "openbrowser-fast": 326.1404113769531,
+              "openbrowser-mcp-fast": 329.3358383178711,
+              "playwright-cli": 546.4711418151855,
+              "playwright-mcp": 462.3379821777344
             },
             "download": {
-              "agent-browser": 491.0539855957031,
-              "browser-use": 543.7728843688965,
-              "chrome-devtools-mcp": 514.6621513366699,
-              "openbrowser-fast": 128.67145538330078,
-              "openbrowser-mcp-fast": 131.18701171875,
-              "playwright-cli": 469.21300506591797,
-              "playwright-mcp": 463.5335006713867
+              "agent-browser": 491.3669548034668,
+              "browser-use": 516.5083694458008,
+              "chrome-devtools-mcp": 514.8500175476074,
+              "openbrowser-fast": 323.22632598876953,
+              "openbrowser-mcp-fast": 323.4061508178711,
+              "playwright-cli": 456.6660957336426,
+              "playwright-mcp": 462.74431228637695
             },
             "tabs": {
-              "agent-browser": 509.61632537841797,
-              "browser-use": 576.9069213867188,
-              "chrome-devtools-mcp": 533.8105773925781,
-              "openbrowser-fast": 130.70256805419922,
-              "openbrowser-mcp-fast": 133.10888671875,
-              "playwright-cli": 548.0412254333496,
-              "playwright-mcp": 476.98691177368164
+              "agent-browser": 517.4994125366211,
+              "browser-use": 527.133358001709,
+              "chrome-devtools-mcp": 522.1621170043945,
+              "openbrowser-fast": 329.0698013305664,
+              "openbrowser-mcp-fast": 331.3983383178711,
+              "playwright-cli": 541.1036224365234,
+              "playwright-mcp": 475.3616943359375
             }
           }
         },
@@ -430,40 +430,40 @@ export const benchmarkData = {
           "kind": "seconds",
           "rows": {
             "wizard": {
-              "agent-browser": 0.30827688350000004,
-              "browser-use": 0.5447014355000004,
-              "chrome-devtools-mcp": 0.5037552110000005,
-              "openbrowser-fast": 0.12332044600000014,
-              "openbrowser-mcp-fast": 0.12033292500000015,
-              "playwright-cli": 0.5736946629999997,
-              "playwright-mcp": 0.346838247
+              "agent-browser": 0.23696129399999966,
+              "browser-use": 0.3732346329999998,
+              "chrome-devtools-mcp": 0.39820666100000013,
+              "openbrowser-fast": 0.12399346799999988,
+              "openbrowser-mcp-fast": 0.10974777350000009,
+              "playwright-cli": 0.4630737469999999,
+              "playwright-mcp": 0.27738113850000023
             },
             "modal": {
-              "agent-browser": 0.1437526615000002,
-              "browser-use": 0.33362084000000025,
-              "chrome-devtools-mcp": 0.2498645500000003,
-              "openbrowser-fast": 0.06343776299999959,
-              "openbrowser-mcp-fast": 0.06486305049999974,
-              "playwright-cli": 0.36949261349999984,
-              "playwright-mcp": 0.15511151600000028
+              "agent-browser": 0.1314283585,
+              "browser-use": 0.26939289149999945,
+              "chrome-devtools-mcp": 0.1978014764999998,
+              "openbrowser-fast": 0.07586535099999991,
+              "openbrowser-mcp-fast": 0.07212648650000014,
+              "playwright-cli": 0.30849860500000004,
+              "playwright-mcp": 0.12332018849999993
             },
             "download": {
-              "agent-browser": 0.08959562099999996,
-              "browser-use": 0.2582903394999998,
-              "chrome-devtools-mcp": 0.1161626170000003,
-              "openbrowser-fast": 0.05297465549999991,
-              "openbrowser-mcp-fast": 0.057383851999999846,
-              "playwright-cli": 0.3219551340000004,
-              "playwright-mcp": 0.10267644600000025
+              "agent-browser": 0.08142003649999996,
+              "browser-use": 0.22146048949999964,
+              "chrome-devtools-mcp": 0.09664705149999975,
+              "openbrowser-fast": 0.065607007,
+              "openbrowser-mcp-fast": 0.06106398699999982,
+              "playwright-cli": 0.2200970185000004,
+              "playwright-mcp": 0.07990476450000017
             },
             "tabs": {
-              "agent-browser": 0.25937683749999985,
-              "browser-use": 0.40082814450000015,
-              "chrome-devtools-mcp": 0.30034128599999965,
-              "openbrowser-fast": 0.10762450899999998,
-              "openbrowser-mcp-fast": 0.105766625,
-              "playwright-cli": 0.43452569899999993,
-              "playwright-mcp": 0.22046694299999992
+              "agent-browser": 0.19213147649999995,
+              "browser-use": 0.3023840775000002,
+              "chrome-devtools-mcp": 0.23503270850000035,
+              "openbrowser-fast": 0.10387182350000013,
+              "openbrowser-mcp-fast": 0.11446097450000026,
+              "playwright-cli": 0.35539994699999977,
+              "playwright-mcp": 0.2005566735000004
             }
           }
         }
@@ -546,49 +546,49 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "static_article": {
-              "firecrawl-local": 1.967,
-              "lightpanda": 157.197,
-              "openbrowser-full": 1.111,
-              "openbrowser-lightweight": 1.108,
-              "openbrowser-no-render": 1.503,
-              "playwright-cli": 237.95,
-              "playwright-mcp": 13.033
+              "firecrawl-local": 2.355,
+              "lightpanda": 205.978,
+              "openbrowser-full": 1.395,
+              "openbrowser-lightweight": 1.298,
+              "openbrowser-no-render": 1.424,
+              "playwright-cli": 183.64,
+              "playwright-mcp": 11.567
             },
             "pagination": {
-              "firecrawl-local": 6.616,
-              "lightpanda": 822.743,
-              "openbrowser-full": 3.64,
-              "openbrowser-lightweight": 3.679,
-              "openbrowser-no-render": 4.258,
-              "playwright-cli": 495.767,
-              "playwright-mcp": 234.062
+              "firecrawl-local": 7.895,
+              "lightpanda": 1139.913,
+              "openbrowser-full": 4.916,
+              "openbrowser-lightweight": 5.0,
+              "openbrowser-no-render": 5.044,
+              "playwright-cli": 403.154,
+              "playwright-mcp": 230.312
             },
             "table": {
-              "firecrawl-local": 4.518,
-              "lightpanda": 157.097,
-              "openbrowser-full": 1.531,
-              "openbrowser-lightweight": 1.565,
-              "openbrowser-no-render": 2.085,
-              "playwright-cli": 252.415,
-              "playwright-mcp": 24.53
+              "firecrawl-local": 4.248,
+              "lightpanda": 205.942,
+              "openbrowser-full": 1.664,
+              "openbrowser-lightweight": 1.679,
+              "openbrowser-no-render": 1.904,
+              "playwright-cli": 193.776,
+              "playwright-mcp": 21.967
             },
             "js_list": {
-              "firecrawl-local": 550.735,
-              "lightpanda": 163.365,
-              "openbrowser-full": 16.414,
-              "openbrowser-lightweight": 17.177,
-              "openbrowser-no-render": 18.552,
-              "playwright-cli": 246.295,
-              "playwright-mcp": 26.712
+              "firecrawl-local": 549.347,
+              "lightpanda": 223.687,
+              "openbrowser-full": 14.866,
+              "openbrowser-lightweight": 16.036,
+              "openbrowser-no-render": 19.057,
+              "playwright-cli": 202.915,
+              "playwright-mcp": 26.396
             },
             "asset_heavy": {
-              "firecrawl-local": 561.813,
-              "lightpanda": 161.058,
-              "openbrowser-full": 22.368,
-              "openbrowser-lightweight": 19.966,
-              "openbrowser-no-render": 19.183,
-              "playwright-cli": 282.898,
-              "playwright-mcp": 36.816
+              "firecrawl-local": 571.598,
+              "lightpanda": 230.259,
+              "openbrowser-full": 24.355,
+              "openbrowser-lightweight": 20.649,
+              "openbrowser-no-render": 22.721,
+              "playwright-cli": 212.37,
+              "playwright-mcp": 34.425
             }
           }
         },
@@ -599,49 +599,49 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "static_article": {
-              "firecrawl-local": 2.744,
-              "lightpanda": 179.638,
-              "openbrowser-full": 1.209,
-              "openbrowser-lightweight": 1.361,
-              "openbrowser-no-render": 2.283,
-              "playwright-cli": 253.509,
-              "playwright-mcp": 14.407
+              "firecrawl-local": 4.107,
+              "lightpanda": 266.682,
+              "openbrowser-full": 1.638,
+              "openbrowser-lightweight": 1.586,
+              "openbrowser-no-render": 2.656,
+              "playwright-cli": 194.115,
+              "playwright-mcp": 18.577
             },
             "pagination": {
-              "firecrawl-local": 8.688,
-              "lightpanda": 845.478,
-              "openbrowser-full": 4.076,
-              "openbrowser-lightweight": 4.562,
-              "openbrowser-no-render": 5.537,
-              "playwright-cli": 525.133,
-              "playwright-mcp": 250.531
+              "firecrawl-local": 12.779,
+              "lightpanda": 1336.164,
+              "openbrowser-full": 5.824,
+              "openbrowser-lightweight": 5.996,
+              "openbrowser-no-render": 7.05,
+              "playwright-cli": 420.577,
+              "playwright-mcp": 238.083
             },
             "table": {
-              "firecrawl-local": 4.775,
-              "lightpanda": 175.581,
-              "openbrowser-full": 1.729,
-              "openbrowser-lightweight": 1.841,
-              "openbrowser-no-render": 3.005,
-              "playwright-cli": 267.361,
-              "playwright-mcp": 27.865
+              "firecrawl-local": 6.936,
+              "lightpanda": 261.478,
+              "openbrowser-full": 1.953,
+              "openbrowser-lightweight": 2.386,
+              "openbrowser-no-render": 2.574,
+              "playwright-cli": 216.813,
+              "playwright-mcp": 29.924
             },
             "js_list": {
-              "firecrawl-local": 556.667,
-              "lightpanda": 180.981,
-              "openbrowser-full": 21.559,
-              "openbrowser-lightweight": 20.405,
-              "openbrowser-no-render": 25.233,
-              "playwright-cli": 309.264,
-              "playwright-mcp": 32.442
+              "firecrawl-local": 553.671,
+              "lightpanda": 278.349,
+              "openbrowser-full": 17.443,
+              "openbrowser-lightweight": 22.223,
+              "openbrowser-no-render": 33.445,
+              "playwright-cli": 233.831,
+              "playwright-mcp": 33.457
             },
             "asset_heavy": {
-              "firecrawl-local": 566.502,
-              "lightpanda": 176.592,
-              "openbrowser-full": 23.297,
-              "openbrowser-lightweight": 20.595,
-              "openbrowser-no-render": 24.243,
-              "playwright-cli": 314.001,
-              "playwright-mcp": 64.529
+              "firecrawl-local": 579.534,
+              "lightpanda": 313.497,
+              "openbrowser-full": 32.369,
+              "openbrowser-lightweight": 31.155,
+              "openbrowser-no-render": 28.592,
+              "playwright-cli": 243.409,
+              "playwright-mcp": 41.467
             }
           }
         },
@@ -652,49 +652,49 @@ export const benchmarkData = {
           "kind": "mib",
           "rows": {
             "static_article": {
-              "firecrawl-local": 13.484,
-              "lightpanda": 213.328,
-              "openbrowser-full": 2.812,
-              "openbrowser-lightweight": 2.828,
-              "openbrowser-no-render": 2.828,
-              "playwright-cli": 783.109,
-              "playwright-mcp": 771.625
+              "firecrawl-local": 13.422,
+              "lightpanda": 212.406,
+              "openbrowser-full": 2.875,
+              "openbrowser-lightweight": 2.859,
+              "openbrowser-no-render": 2.875,
+              "playwright-cli": 779.094,
+              "playwright-mcp": 768.422
             },
             "pagination": {
-              "firecrawl-local": 13.578,
-              "lightpanda": 213.328,
-              "openbrowser-full": 3.188,
-              "openbrowser-lightweight": 3.234,
-              "openbrowser-no-render": 3.234,
-              "playwright-cli": 882.016,
-              "playwright-mcp": 880.359
+              "firecrawl-local": 13.516,
+              "lightpanda": 212.406,
+              "openbrowser-full": 3.266,
+              "openbrowser-lightweight": 3.219,
+              "openbrowser-no-render": 3.25,
+              "playwright-cli": 878.562,
+              "playwright-mcp": 876.703
             },
             "table": {
-              "firecrawl-local": 14.984,
-              "lightpanda": 213.328,
-              "openbrowser-full": 3.812,
-              "openbrowser-lightweight": 3.859,
-              "openbrowser-no-render": 3.844,
-              "playwright-cli": 945.141,
-              "playwright-mcp": 935.656
+              "firecrawl-local": 15.047,
+              "lightpanda": 212.406,
+              "openbrowser-full": 3.859,
+              "openbrowser-lightweight": 3.812,
+              "openbrowser-no-render": 3.875,
+              "playwright-cli": 941.266,
+              "playwright-mcp": 935.375
             },
             "js_list": {
-              "firecrawl-local": 1404.891,
-              "lightpanda": 213.328,
-              "openbrowser-full": 5.812,
-              "openbrowser-lightweight": 5.766,
-              "openbrowser-no-render": 5.781,
-              "playwright-cli": 977.984,
-              "playwright-mcp": 964.359
+              "firecrawl-local": 1407.531,
+              "lightpanda": 212.406,
+              "openbrowser-full": 5.969,
+              "openbrowser-lightweight": 5.906,
+              "openbrowser-no-render": 6.0,
+              "playwright-cli": 973.594,
+              "playwright-mcp": 962.078
             },
             "asset_heavy": {
-              "firecrawl-local": 2080.297,
-              "lightpanda": 213.328,
-              "openbrowser-full": 5.906,
-              "openbrowser-lightweight": 5.906,
-              "openbrowser-no-render": 5.922,
-              "playwright-cli": 994.188,
-              "playwright-mcp": 980.281
+              "firecrawl-local": 2084.484,
+              "lightpanda": 212.406,
+              "openbrowser-full": 6.125,
+              "openbrowser-lightweight": 6.094,
+              "openbrowser-no-render": 6.172,
+              "playwright-cli": 989.953,
+              "playwright-mcp": 974.406
             }
           }
         },
@@ -705,49 +705,49 @@ export const benchmarkData = {
           "kind": "ms",
           "rows": {
             "static_article": {
-              "firecrawl-local": 1.043,
-              "lightpanda": 27.914,
-              "openbrowser-full": 0.327,
-              "openbrowser-lightweight": 0.313,
-              "openbrowser-no-render": 0.353,
-              "playwright-cli": 52.446,
-              "playwright-mcp": 41.664
+              "firecrawl-local": 0.826,
+              "lightpanda": 51.959,
+              "openbrowser-full": 0.304,
+              "openbrowser-lightweight": 0.267,
+              "openbrowser-no-render": 0.281,
+              "playwright-cli": 43.966,
+              "playwright-mcp": 33.996
             },
             "pagination": {
-              "firecrawl-local": 3.151,
-              "lightpanda": 95.424,
-              "openbrowser-full": 1.246,
-              "openbrowser-lightweight": 1.236,
-              "openbrowser-no-render": 1.252,
-              "playwright-cli": 331.654,
-              "playwright-mcp": 315.677
+              "firecrawl-local": 2.304,
+              "lightpanda": 174.09,
+              "openbrowser-full": 0.97,
+              "openbrowser-lightweight": 1.035,
+              "openbrowser-no-render": 0.961,
+              "playwright-cli": 273.306,
+              "playwright-mcp": 253.212
             },
             "table": {
-              "firecrawl-local": 3.006,
-              "lightpanda": 31.995,
-              "openbrowser-full": 0.71,
-              "openbrowser-lightweight": 0.678,
-              "openbrowser-no-render": 0.724,
-              "playwright-cli": 70.555,
-              "playwright-mcp": 51.662
+              "firecrawl-local": 2.262,
+              "lightpanda": 50.844,
+              "openbrowser-full": 0.54,
+              "openbrowser-lightweight": 0.566,
+              "openbrowser-no-render": 0.535,
+              "playwright-cli": 59.14,
+              "playwright-mcp": 50.162
             },
             "js_list": {
-              "firecrawl-local": 177.804,
-              "lightpanda": 26.99,
-              "openbrowser-full": 2.697,
-              "openbrowser-lightweight": 2.71,
-              "openbrowser-no-render": 2.773,
-              "playwright-cli": 68.43,
-              "playwright-mcp": 56.282
+              "firecrawl-local": 137.341,
+              "lightpanda": 48.135,
+              "openbrowser-full": 2.081,
+              "openbrowser-lightweight": 2.118,
+              "openbrowser-no-render": 2.036,
+              "playwright-cli": 57.684,
+              "playwright-mcp": 48.179
             },
             "asset_heavy": {
-              "firecrawl-local": 185.731,
-              "lightpanda": 27.926,
-              "openbrowser-full": 1.829,
-              "openbrowser-lightweight": 1.846,
-              "openbrowser-no-render": 1.828,
-              "playwright-cli": 101.358,
-              "playwright-mcp": 91.534
+              "firecrawl-local": 161.74,
+              "lightpanda": 44.083,
+              "openbrowser-full": 1.354,
+              "openbrowser-lightweight": 1.443,
+              "openbrowser-no-render": 1.365,
+              "playwright-cli": 86.871,
+              "playwright-mcp": 86.838
             }
           }
         }

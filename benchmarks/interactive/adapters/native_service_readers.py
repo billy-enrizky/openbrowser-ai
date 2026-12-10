@@ -11,6 +11,8 @@ import math
 import os
 import re
 import stat
+import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -174,6 +176,105 @@ def read_bounded_pid_file(path: Path, limit: int) -> bytes:
         return data
     finally:
         os.close(descriptor)
+
+
+def _reap_child(pid: int) -> None:
+    """Reap a zombie child so a dead daemon is not mistaken for a live one.
+
+    browser-harness publishes the daemon start fingerprint after dropping the
+    Popen handle, so a crashed daemon stays a zombie of its spawner. A zombie
+    keeps its pid and start time; reaping it first mirrors the product reader.
+    """
+    if sys.platform == "win32":
+        return
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except (ChildProcessError, OSError):
+        pass
+
+
+def process_start_fingerprint(pid: int) -> str | int | None:
+    """Read the process-start fingerprint the browser-use CLI publishes.
+
+    browser-use 1.0.12 writes ``{"pid": ..., "started": ...}`` where ``started``
+    is an opaque platform fingerprint: ``/proc/<pid>/stat`` field 22 on Linux,
+    ``ps -o lstart=`` on macOS, and a FILETIME on Windows. Re-reading it with
+    the same method is the only way to prove the pid still names the process
+    that wrote the record, so this mirrors browser-harness exactly.
+    """
+    if type(pid) is not int or pid <= 0:
+        return None
+    _reap_child(pid)
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as handle:
+                raw = handle.read().decode("ascii", errors="replace")
+        except (FileNotFoundError, PermissionError, OSError):
+            return None
+        try:
+            tail = raw[raw.rindex(")") + 2 :].split()
+            if tail[0] in ("Z", "X"):
+                return None
+            return tail[19]
+        except (ValueError, IndexError):
+            return None
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)],
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+        except (subprocess.SubprocessError, OSError):
+            return None
+        state, _, started = out.decode("ascii", errors="replace").strip().partition(" ")
+        if state.startswith("Z"):
+            return None
+        return started.strip() or None
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+        except ImportError:
+            return None
+        process_query_limited_information = 0x1000
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetProcessTimes.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+            ]
+            kernel32.GetProcessTimes.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+        except (OSError, AttributeError):
+            return None
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            return None
+        try:
+            creation = wintypes.FILETIME()
+            exit_ft = wintypes.FILETIME()
+            kernel_ft = wintypes.FILETIME()
+            user_ft = wintypes.FILETIME()
+            ok = kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(exit_ft),
+                ctypes.byref(kernel_ft),
+                ctypes.byref(user_ft),
+            )
+            if not ok:
+                return None
+            return (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+        finally:
+            kernel32.CloseHandle(handle)
+    return None
 
 
 @dataclass(frozen=True)
