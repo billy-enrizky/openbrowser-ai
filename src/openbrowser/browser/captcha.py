@@ -323,8 +323,14 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const cloudflareChallenge = has('#cf-chl-widget') || has('#challenge-running') ||
-    (has('#challenge-stage') && has('script[src*="challenge-platform"]'));
+  const cloudflareWidget = has('#cf-chl-widget') ||
+    Boolean(document.querySelector('[id^="cf-chl-widget"]'));
+  const cloudflareInterstitial =
+    Boolean(document.querySelector('script[src*="/cdn-cgi/challenge-platform/"]')) &&
+    (/just a moment\\.\\.\\./i.test(document.title) ||
+      /performing security verification|verify you are human|checking your browser/i.test(bodyText));
+  const cloudflareChallenge = cloudflareWidget || has('#challenge-running') ||
+    (has('#challenge-stage') && has('script[src*="challenge-platform"]')) || cloudflareInterstitial;
   if (cloudflareChallenge) {
     add('cloudflare', 'challenge', {
       token_present: tokenFor(['cf-challenge-response']),
