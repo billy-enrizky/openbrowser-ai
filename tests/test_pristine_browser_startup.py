@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import socket
@@ -400,5 +401,35 @@ async def test_replaced_lease_directory_with_shared_seed_disables_blank(launch_c
         return 0
 
     monkeypatch.setattr(case.watchdog, "_cleanup_profile_cache", replace_directory)
+    await case.watchdog._launch_browser(max_retries=1)
+    assert "about:blank" not in case.spawn.await_args.args
+
+
+async def test_managed_existing_profile_starts_on_blank_when_startup_is_new_tab(launch_case, monkeypatch):
+    case = launch_case
+    default = case.directory / "Default"
+    default.mkdir(parents=True)
+    (default / "Preferences").write_text('{"session":{"restore_on_startup":5}}')
+    monkeypatch.setattr(module, "is_openbrowser_managed_profile_dir", lambda path: True)
+    await case.watchdog._launch_browser(max_retries=1)
+    assert case.spawn.await_args.args.count("about:blank") == 1
+
+
+@pytest.mark.parametrize("restore_on_startup", [1, 4])
+async def test_managed_existing_profile_preserves_restore_startup(launch_case, monkeypatch, restore_on_startup):
+    case = launch_case
+    default = case.directory / "Default"
+    default.mkdir(parents=True)
+    (default / "Preferences").write_text(json.dumps({"session": {"restore_on_startup": restore_on_startup}}))
+    monkeypatch.setattr(module, "is_openbrowser_managed_profile_dir", lambda path: True)
+    await case.watchdog._launch_browser(max_retries=1)
+    assert "about:blank" not in case.spawn.await_args.args
+
+
+async def test_user_supplied_existing_profile_keeps_startup(launch_case):
+    case = launch_case
+    default = case.directory / "Default"
+    default.mkdir(parents=True)
+    (default / "Preferences").write_text('{"session":{"restore_on_startup":5}}')
     await case.watchdog._launch_browser(max_retries=1)
     assert "about:blank" not in case.spawn.await_args.args
