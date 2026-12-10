@@ -166,6 +166,19 @@ Warm, five samples per cell:
 Warm: OpenBrowser MCP wins every task on p50 and p95. The margin is 3.0x to
 6.0x on p50 against the nearest comparator.
 
+**Quiet-host correction, 2026-12-10.** The cold rows above ran under host load
+7 to 24. A repeat on a quiet host (1-minute load 2.94) with OpenBrowser 0.1.104
+and ten samples changes two conclusions. Cold download is a 4 ms tie (926 vs
+922 ms p50); the earlier 64 ms loss reflected host-load drift. Cold tabs is 16 ms behind (673 vs 657 ms), and
+cold auth is 111 ms behind (1136 vs 1025 ms). Wizard favors OpenBrowser on p50
+(659 vs 896 ms); modal is 801 vs 829 ms. Raw file:
+`results-cold-quiet-ob104-vs-playwright-2026-12-10.jsonl`.
+
+Phase timings place the auth gap in the post-restart browser relaunch. The
+reset call takes 40 to 46 ms. OpenBrowser reset takes 40 to 46 ms, then the next execute takes 402
+to 476 ms. Playwright close takes 50 to 55 ms, then its next call takes 334 to
+343 ms. The remaining cold gap is launch-transport cost.
+
 ## 3. Interactive resource lane
 
 Lower memory, footprint, and CPU are better.
