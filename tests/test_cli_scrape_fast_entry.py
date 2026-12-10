@@ -188,6 +188,58 @@ def test_fast_entry_reads_urls_file(monkeypatch, tmp_path, capsys):
     assert len(capsys.readouterr().out.strip().splitlines()) == 2
 
 
+def test_fast_entry_reads_url_option(monkeypatch, capsys):
+    import openbrowser.cli_entry as entry
+
+    captured: dict = {}
+
+    def fake_run(urls, **kwargs):
+        captured["urls"] = urls
+        return {"url": urls[0], "content": "fast-http", "format": "text", "engine_used": "http"}
+
+    monkeypatch.setattr(entry, "run_http_scrape_sync", fake_run)
+    monkeypatch.setattr(entry.runpy, "run_module", lambda *a, **k: pytest.fail("fell back to Click"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["openbrowser-ai", "scrape", "--url", "https://a.example", "--engine", "http", "--format", "text"],
+    )
+    entry.cli()
+    assert captured["urls"] == ["https://a.example"]
+    assert capsys.readouterr().out.strip() == "fast-http"
+
+
+def test_fast_entry_repeats_url_option(monkeypatch, capsys):
+    import openbrowser.cli_entry as entry
+
+    captured: dict = {}
+
+    def fake_run(urls, **kwargs):
+        captured["urls"] = urls
+        return [{"url": url, "ok": True, "content": "x"} for url in urls]
+
+    monkeypatch.setattr(entry, "run_http_scrape_sync", fake_run)
+    monkeypatch.setattr(entry.runpy, "run_module", lambda *a, **k: pytest.fail("fell back to Click"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "openbrowser-ai",
+            "scrape",
+            "--url",
+            "https://a.example",
+            "--url",
+            "https://b.example",
+            "--engine",
+            "http",
+            "--jsonl",
+        ],
+    )
+    entry.cli()
+    assert captured["urls"] == ["https://a.example", "https://b.example"]
+    assert len(capsys.readouterr().out.strip().splitlines()) == 2
+
+
 def test_fast_entry_does_not_import_the_browser_stack():
     source = """
 import sys, types
