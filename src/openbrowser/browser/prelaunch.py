@@ -169,21 +169,29 @@ def _find_free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _should_start_on_blank_page(lease: ProfileLease, user_data_dir: Path, launch_args: list[str]) -> bool:
-    """Exact pristine-profile fence matching LocalBrowserWatchdog._should_start_on_blank_page."""
-    if (
-        not lease.acquired
-        or lease.profile_pristine is not True
-        or any(
-            not arg.startswith("--")
-            or arg.split("=", 1)[0] in ("--app", "--app-id", "--restore-last-session", "--no-startup-window", "--kiosk")
-            for arg in launch_args
-        )
+def _should_start_on_blank_page(
+    lease: ProfileLease,
+    user_data_dir: Path,
+    launch_args: list[str],
+    profile_directory: str = "Default",
+) -> bool:
+    """Exact startup-tab fence matching LocalBrowserWatchdog._should_start_on_blank_page."""
+    if not lease.acquired or any(
+        not arg.startswith("--")
+        or arg.split("=", 1)[0] in ("--app", "--app-id", "--restore-last-session", "--no-startup-window", "--kiosk")
+        for arg in launch_args
     ):
         return False
     try:
         if lease.profile_dir != user_data_dir.expanduser().resolve() or lease.profile_dir.is_symlink():
             return False
+        if lease.profile_pristine is not True:
+            # Prelaunch only runs for OpenBrowser-managed profiles. Keep a
+            # restored session or URL list intact; otherwise the blank page
+            # avoids the chrome://newtab WebUI startup and swap.
+            from openbrowser.browser.chrome_args import startup_preferences_allow_blank_page
+
+            return startup_preferences_allow_blank_page(lease.profile_dir, profile_directory)
         if lease.pristine_lease_unchanged() is not True:
             return False
         seed_signature = lease.pristine_seed_signature
@@ -376,7 +384,7 @@ def _prepare_prelaunch_handle(
 
     debug_port = _find_free_port()
     launch_args = [*base_launch_args, f"--remote-debugging-port={debug_port}"]
-    if _should_start_on_blank_page(lease, resolved_dir, launch_args):
+    if _should_start_on_blank_page(lease, resolved_dir, launch_args, profile_directory):
         launch_args.append("about:blank")
 
     return (

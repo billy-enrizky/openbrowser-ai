@@ -8,6 +8,7 @@
   - [2.1. Scraping latency](#21-scraping-latency)
   - [2.2. Scraping resource lane](#22-scraping-resource-lane)
   - [2.3. Latest-version resource sweep, 2026-12-10](#23-latest-version-resource-sweep-2026-12-10)
+  - [2.4. Latest-version latency sweep, 0.1.106](#24-latest-version-latency-sweep-01106)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -168,6 +169,29 @@ scoreboards.
 0 unknowns. Per-sample medians: static_article 7.6 ms against Firecrawl 9.1,
 pagination 10.0 against 13.0, table 8.2 against 10.3, js_list 9.9 against
 Playwright MCP 33.0, and asset_heavy 8.5 against Playwright MCP 38.0.
+
+
+### 2.4. Latest-version latency sweep, 0.1.106
+
+This sweep runs the five scraping tasks with the 0.1.106 release candidate
+native wheel (`0.1.106.dev4+g3571780a8`) and the latest comparator releases:
+Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.25`, and
+Playwright MCP `0.0.86`. Chrome remains Chrome for Testing `159.0.8154.6`,
+revision 1255. The lane uses three scored samples after one warmup and
+interleaves arm order.
+
+| Task | Best OpenBrowser arm p50 / p95 | Best other arm | Other p50 / p95 | p50 winner | p95 winner |
+| --- | --- | --- | --- | --- | --- |
+| `asset_heavy` | `openbrowser-no-render` 15.6 / 18.7 ms | `playwright-mcp` | 30.1 / 30.5 ms | OpenBrowser | OpenBrowser |
+| `js_list` | `openbrowser-full` 13.4 / 13.5 ms | `playwright-mcp` | 23.5 / 25.6 ms | OpenBrowser | OpenBrowser |
+| `pagination` | `openbrowser-no-render` 3.3 / 4.6 ms | `firecrawl-local` | 5.2 / 6.8 ms | OpenBrowser | OpenBrowser |
+| `static_article` | `openbrowser-full` 1.0 / 1.9 ms | `firecrawl-local` | 1.9 / 2.4 ms | OpenBrowser | OpenBrowser |
+| `table` | `openbrowser-no-render` 1.4 / 1.7 ms | `firecrawl-local` | 3.3 / 4.0 ms | OpenBrowser | OpenBrowser |
+
+OpenBrowser wins all five tasks on p50 and p95. Raw data:
+
+- [results-scraping-latency-seven-arm-ob106-2026-12-10.json](results/results-scraping-latency-seven-arm-ob106-2026-12-10.json)
+- [results-scraping-latency-seven-arm-ob106-2026-12-10.jsonl](results/results-scraping-latency-seven-arm-ob106-2026-12-10.jsonl)
 
 ## 3. Arms
 

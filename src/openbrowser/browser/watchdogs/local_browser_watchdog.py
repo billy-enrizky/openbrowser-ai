@@ -327,7 +327,6 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		if (
 			lease is None
 			or not lease.acquired
-			or getattr(lease, "profile_pristine", False) is not True
 			or user_data_dir is None
 			or any(
 				not arg.startswith("--")
@@ -341,6 +340,18 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		try:
 			if lease.profile_dir != Path(user_data_dir).expanduser().resolve() or lease.profile_dir.is_symlink():
 				return False
+			if getattr(lease, "profile_pristine", False) is not True:
+				# A managed profile keeps the same end state whether Chrome starts on
+				# chrome://newtab or about:blank, because the session redirects newtab
+				# before the first command. Starting on about:blank skips the ~90 ms
+				# WebUI startup and the cross-process swap. User-supplied profiles and
+				# profiles that restore a session or a URL list keep their startup tabs.
+				if not is_openbrowser_managed_profile_dir(lease.profile_dir):
+					return False
+				from openbrowser.browser.chrome_args import startup_preferences_allow_blank_page
+
+				profile_directory = getattr(self.browser_session.browser_profile, 'profile_directory', None) or 'Default'
+				return startup_preferences_allow_blank_page(lease.profile_dir, str(profile_directory))
 			verify_lease = getattr(lease, 'pristine_lease_unchanged', None)
 			if not callable(verify_lease) or verify_lease() is not True:
 				return False
