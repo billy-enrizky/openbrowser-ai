@@ -10,6 +10,7 @@
   - [2.3. Pair results](#23-pair-results)
   - [2.4. Timer and cleanup boundary](#24-timer-and-cleanup-boundary)
   - [2.5. Latest-version sweep, 2026-12-10](#25-latest-version-sweep-2026-12-10)
+  - [2.6. Managed-profile blank startup, 0.1.106](#26-managed-profile-blank-startup-01106)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
   - [3.2. Warm resource results](#32-warm-resource-results)
@@ -196,6 +197,52 @@ is 1100/1116 against 1019/1025. Warm: OpenBrowser MCP wins every task, wizard
 42/55, modal 191/194, download 329/334, and tabs 64/65. Raw files:
 `results-cold-seven-arm-ob105-2026-12-10.jsonl` and
 `results-warm-seven-arm-ob105-2026-12-10.jsonl`.
+
+
+### 2.6. Managed-profile blank startup, 0.1.106
+
+The section 2 tables are the OpenBrowser 0.1.71 cohort and stay unchanged. This
+sweep runs the 0.1.106 release candidate native wheel (`0.1.106.dev4+g3571780a8`)
+against the latest comparator releases: agent-browser `0.45.0`, browser-use
+`1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.25`, and Playwright
+MCP `0.0.86`. Chrome remains Chrome for Testing `159.0.8154.6`, revision 1255.
+The change starts OpenBrowser-managed profiles on `about:blank`. A managed
+profile that restores a session or a URL list keeps its existing startup tabs.
+
+Cold, six collected samples per cell, samples 1 through 5 scored. The
+other-framework column is the best other arm for that task:
+
+| Task | OpenBrowser MCP p50 / p95 | Best other framework | Other p50 / p95 | p50 winner | p95 winner |
+| --- | --- | --- | --- | --- | --- |
+| `wizard` | 584 / 624 ms | `playwright-mcp` | 887 / 924 ms | OpenBrowser | OpenBrowser |
+| `modal` | 730 / 734 ms | `playwright-mcp` | 836 / 844 ms | OpenBrowser | OpenBrowser |
+| `download` | 873 / 892 ms | `playwright-mcp` | 932 / 964 ms | OpenBrowser | OpenBrowser |
+| `tabs` | 602 / 626 ms | `playwright-mcp` | 647 / 664 ms | OpenBrowser | OpenBrowser |
+| `auth` | 986 / 1014 ms | `playwright-mcp` | 1005 / 1030 ms | OpenBrowser | OpenBrowser |
+
+OpenBrowser MCP wins all five cold cells on p50 and p95. The host load was
+`4.202`, `4.045`, and `4.045` before the lane, and `8.944`, `6.985`, and `5.387`
+after it.
+
+Warm, six collected samples per cell:
+
+| Task | OpenBrowser MCP p50 / p95 | Best other framework | Other p50 / p95 | Winner |
+| --- | --- | --- | --- | --- |
+| `wizard` | 40 / 53 ms | `playwright-mcp` | 345 / 361 ms | OpenBrowser |
+| `modal` | 190 / 194 ms | `playwright-mcp` | 280 / 283 ms | OpenBrowser |
+| `download` | 325 / 326 ms | `playwright-mcp` | 390 / 400 ms | OpenBrowser |
+| `tabs` | 67 / 69 ms | `playwright-mcp` | 117 / 121 ms | OpenBrowser |
+
+Warm: OpenBrowser MCP wins every task on p50 and p95. Host load was `7.421`,
+`6.759`, and `5.342` before the lane, and `3.705`, `5.520`, and `5.091` after it.
+
+Raw data:
+
+- [results-cold-seven-arm-ob106-2026-12-10.jsonl](results/results-cold-seven-arm-ob106-2026-12-10.jsonl)
+- [results-cold-seven-arm-ob106-2026-12-10.summary.json](results/results-cold-seven-arm-ob106-2026-12-10.summary.json)
+- [results-cold-seven-arm-ob106-2026-12-10.meta.json](results/results-cold-seven-arm-ob106-2026-12-10.meta.json)
+- [results-warm-seven-arm-ob106-2026-12-10.jsonl](results/results-warm-seven-arm-ob106-2026-12-10.jsonl)
+- [results-warm-seven-arm-ob106-2026-12-10.summary.json](results/results-warm-seven-arm-ob106-2026-12-10.summary.json)
 
 ## 3. Interactive resource lane
 

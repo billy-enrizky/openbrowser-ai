@@ -473,3 +473,28 @@ async def test_prelaunch_subprocess_uses_devnull_stdout(tmp_path):
     assert result is not None
     assert spawn.await_args.kwargs["stdout"] is asyncio.subprocess.DEVNULL
     assert spawn.await_args.kwargs["stderr"] is asyncio.subprocess.PIPE
+
+
+@pytest.mark.parametrize(("restore", "expect_blank"), [(5, True), (None, True), (1, False), (4, False)])
+def test_prelaunch_existing_profile_blank_follows_startup_preferences(tmp_path, restore, expect_blank):
+    fake_chrome = tmp_path / "chrome"
+    fake_chrome.write_text("#!/bin/sh\n")
+    fake_chrome.chmod(0o755)
+    profile_dir = tmp_path / "profile"
+    default = profile_dir / "Default"
+    default.mkdir(parents=True)
+    session = {} if restore is None else {"restore_on_startup": restore}
+    (default / "Preferences").write_text(json.dumps({"session": session}))
+    prepared = prelaunch_module._prepare_prelaunch_handle(
+        {"executable_path": str(fake_chrome), "enable_default_extensions": False},
+        user_data_dir=profile_dir,
+        instance_id="test-instance",
+        headless=True,
+        env={},
+    )
+    assert prepared is not None
+    _, launch_args, _, _, _, _, _, lease = prepared
+    try:
+        assert (launch_args[-1] == "about:blank") is expect_blank
+    finally:
+        lease.release()
