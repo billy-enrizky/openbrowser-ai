@@ -7,6 +7,7 @@
 - [2. Current results](#2-current-results)
   - [2.1. Scraping latency](#21-scraping-latency)
   - [2.2. Scraping resource lane](#22-scraping-resource-lane)
+  - [2.3. Latest-version resource sweep, 2026-12-10](#23-latest-version-resource-sweep-2026-12-10)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -128,6 +129,39 @@ Raw data:
 - [results-scraping-resources-all-arms-scoreboard-2026-12-07.json](results/results-scraping-resources-all-arms-scoreboard-2026-12-07.json)
 - [results-scraping-resources-lightpanda-strict-2026-12-07-n5.json](results/results-scraping-resources-lightpanda-strict-2026-12-07-n5.json)
 - [results-scraping-resources-all-arms-strict-scoreboard-2026-12-07.json](results/results-scraping-resources-all-arms-strict-scoreboard-2026-12-07.json)
+
+### 2.3. Latest-version resource sweep, 2026-12-10
+
+This sweep reruns the five scraping tasks with OpenBrowser 0.1.103 native,
+Firecrawl Local 0.1.1, Lightpanda 1.0.7, Playwright CLI 0.1.25, and Playwright
+MCP 0.0.86 on Chrome for Testing 159.0.8154.6. The section 2.1 and 2.2 tables
+are the 0.1.71 cohort and stay unchanged.
+
+Five tasks, seven arms, five scored samples after one warmup. All ordered
+oracles passed. The scoreboard reports 180 of 180 resource comparisons won,
+with 0 losses and 0 unknowns. The strict Lightpanda child audit also reports
+180 of 180 wins.
+
+Per-sample fetch latency, best OpenBrowser mode against the best other
+framework for that task:
+
+| Task | OpenBrowser | Other framework | OpenBrowser p50 / p95 | Other p50 / p95 |
+| --- | --- | --- | ---: | ---: |
+| `static_article` | no-render | Firecrawl Local | 9.6 / 10.3 ms | 11.2 / 11.3 ms |
+| `pagination` | lightweight | Firecrawl Local | 13.2 / 13.3 ms | 16.9 / 17.1 ms |
+| `table` | full | Firecrawl Local | 10.4 / 10.7 ms | 13.6 / 13.6 ms |
+| `js_list` | full | Playwright MCP | 12.9 / 13.1 ms | 41.0 / 41.7 ms |
+| `asset_heavy` | full | Playwright MCP | 11.5 / 11.6 ms | 49.5 / 50.7 ms |
+
+Resources on `asset_heavy`: OpenBrowser service-tree RSS is 6.1 MiB and CPU
+2.1 s. Firecrawl Local is 2087.8 MiB and 218.6 s; Playwright MCP is 992.2 MiB
+and 111.3 s. OpenBrowser wins every task on latency, RSS, and CPU.
+
+Raw files:
+`results-scraping-resources-seven-arm-latest-2026-12-10.json`,
+`results-scraping-resources-lightpanda-strict-2026-12-10-n5.json`, and the
+two `results-scraping-resources-all-arms-*-scoreboard-2026-12-10.json`
+scoreboards.
 
 ## 3. Arms
 
