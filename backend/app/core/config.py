@@ -87,7 +87,16 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str | None = Field(default=None, description="Anthropic API key")
 
     # Authentication settings
-    AUTH_ENABLED: bool = Field(default=False, description="Enable Cognito authentication")
+    AUTH_ENABLED: bool = Field(
+        default=True,
+        description="Require Cognito JWT authentication. Disable only for loopback-only local use.",
+    )
+    # Local development escape hatch. Safe only when the host publishes the
+    # backend and VNC ports on loopback. Never set this on a reachable host.
+    ALLOW_INSECURE_LOCAL: bool = Field(
+        default=False,
+        description="Allow AUTH_ENABLED=false on a non-loopback HOST for loopback-published local stacks.",
+    )
     COGNITO_REGION: str | None = Field(default=None, description="AWS region of the Cognito User Pool")
     COGNITO_USER_POOL_ID: str | None = Field(default=None, description="Cognito User Pool ID")
     COGNITO_APP_CLIENT_ID: str | None = Field(default=None, description="Cognito App Client ID")
@@ -171,3 +180,28 @@ def get_settings() -> Settings:
 
 
 settings = get_settings()
+
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def validate_security_posture() -> None:
+    """Fail closed unless auth is enabled or the bind is explicitly local.
+
+    A public bind with authentication disabled exposes browser automation,
+    VNC, and task history to anyone who can reach the port. The only allowed
+    exceptions are a loopback bind, or the explicit ALLOW_INSECURE_LOCAL
+    override for a stack whose host ports are published on loopback.
+    """
+    if settings.AUTH_ENABLED:
+        return
+    if settings.HOST.strip().lower() in LOOPBACK_HOSTS:
+        return
+    if settings.ALLOW_INSECURE_LOCAL:
+        return
+    raise RuntimeError(
+        "Refusing to start with AUTH_ENABLED=false on HOST="
+        f"{settings.HOST!r}. Set HOST=127.0.0.1 for local single-user mode, "
+        "publish ports on 127.0.0.1 and set ALLOW_INSECURE_LOCAL=true for a "
+        "local container stack, or enable Cognito authentication."
+    )

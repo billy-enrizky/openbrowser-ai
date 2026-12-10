@@ -3,8 +3,10 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.api.deps import principal_to_identity
+from app.core.auth import AuthPrincipal, get_current_user
 from app.models.schemas import (
     TaskListItem,
     TaskListResponse,
@@ -24,12 +26,16 @@ async def list_tasks(
     page_size: int = Query(default=20, ge=1, le=100),
     status: Optional[TaskStatus] = None,
     project_id: Optional[str] = None,
+    principal: AuthPrincipal | None = Depends(get_current_user),
 ):
-    """List all tasks with pagination and filtering."""
+    """List the caller's tasks with pagination and filtering."""
+    owner = principal_to_identity(principal)[0]
     # For now, return tasks from active sessions
     # In production, this would query a database
     tasks = []
     for task_id, session in agent_manager.sessions.items():
+        if getattr(session, "owner", "anonymous-local-user") != owner:
+            continue
         status_val = TaskStatus(session.task_status)
         if status and status_val != status:
             continue
@@ -57,10 +63,13 @@ async def list_tasks(
 
 
 @router.get("/{task_id}", response_model=TaskResponse)
-async def get_task(task_id: str):
-    """Get details of a specific task."""
+async def get_task(
+    task_id: str,
+    principal: AuthPrincipal | None = Depends(get_current_user),
+):
+    """Get details of a task owned by the caller."""
     session = await agent_manager.get_session(task_id)
-    if not session:
+    if not session or getattr(session, "owner", "anonymous-local-user") != principal_to_identity(principal)[0]:
         raise HTTPException(status_code=404, detail="Task not found")
     
     status = TaskStatus(session.task_status)
@@ -80,10 +89,13 @@ async def get_task(task_id: str):
 
 
 @router.delete("/{task_id}")
-async def cancel_task(task_id: str):
-    """Cancel a running task."""
+async def cancel_task(
+    task_id: str,
+    principal: AuthPrincipal | None = Depends(get_current_user),
+):
+    """Cancel a running task owned by the caller."""
     session = await agent_manager.get_session(task_id)
-    if not session:
+    if not session or getattr(session, "owner", "anonymous-local-user") != principal_to_identity(principal)[0]:
         raise HTTPException(status_code=404, detail="Task not found")
     
     if session.completed_at is not None:

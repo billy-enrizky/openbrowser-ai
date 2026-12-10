@@ -18,6 +18,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
+from app.api.deps import principal_to_identity
 from app.core.auth import AuthPrincipal, get_current_user, verify_token_string
 from app.core.config import settings
 from app.db.session import get_session_factory, is_database_configured
@@ -97,6 +98,16 @@ async def _load_conversation_history(
         return ""
 
 router = APIRouter()
+
+
+def _session_owner(session: Any) -> str:
+    """Return the owner recorded on a task session."""
+    return getattr(session, "owner", "anonymous-local-user")
+
+
+def _owner_matches(principal: AuthPrincipal | None, session: Any) -> bool:
+    """Return True when the caller owns the task session."""
+    return principal_to_identity(principal)[0] == _session_owner(session)
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +204,7 @@ async def start_task(
         on_error_callback=on_error,
         on_log_callback=on_log,
         on_vnc_info_callback=on_vnc_info,
+        owner=principal_to_identity(principal)[0],
     )
 
     # ---- persist user message ----
@@ -345,7 +357,7 @@ async def _run_agent(
 async def poll_task_events(
     task_id: str,
     since: int = Query(default=0),
-    _user: AuthPrincipal | None = Depends(get_current_user),
+    principal: AuthPrincipal | None = Depends(get_current_user),
 ):
     """Return new events for a task since the given event ID.
 
@@ -365,7 +377,8 @@ async def poll_task_events(
             "complete": false
         }
     """
-    if not event_buffer.has_task(task_id):
+    session = await agent_manager.get_session(task_id)
+    if not session or not _owner_matches(principal, session) or not event_buffer.has_task(task_id):
         from fastapi.responses import JSONResponse
         return JSONResponse(
             status_code=404,
@@ -403,6 +416,7 @@ async def stream_task_events(
     position (the browser does this automatically via ``Last-Event-ID``).
     """
     # Authenticate via query-string token
+    principal: AuthPrincipal | None = None
     if settings.AUTH_ENABLED:
         if not token:
             from fastapi.responses import JSONResponse
@@ -411,7 +425,7 @@ async def stream_task_events(
                 content={"detail": "Missing token query parameter"},
             )
         try:
-            await verify_token_string(token)
+            principal = await verify_token_string(token)
         except Exception:
             from fastapi.responses import JSONResponse
             return JSONResponse(
@@ -427,7 +441,8 @@ async def stream_task_events(
         except ValueError:
             pass
 
-    if not event_buffer.has_task(task_id):
+    session = await agent_manager.get_session(task_id)
+    if not session or not _owner_matches(principal, session) or not event_buffer.has_task(task_id):
         from fastapi.responses import JSONResponse
         return JSONResponse(
             status_code=404,
@@ -467,11 +482,11 @@ async def stream_task_events(
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_task(
     task_id: str,
-    _user: AuthPrincipal | None = Depends(get_current_user),
+    principal: AuthPrincipal | None = Depends(get_current_user),
 ):
     """Cancel a running task."""
     session = await agent_manager.get_session(task_id)
-    if not session:
+    if not session or not _owner_matches(principal, session):
         from fastapi.responses import JSONResponse
         return JSONResponse(
             status_code=404,
