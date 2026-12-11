@@ -44,3 +44,27 @@ def test_dockerignore_keeps_build_metadata_readable() -> None:
     ignore = (ROOT / ".dockerignore").read_text()
     assert "!README.md" in ignore
     assert "!backend/README.md" in ignore
+
+
+def test_static_api_image_has_no_python_or_package_surface() -> None:
+    dockerfile = (ROOT / "backend/Dockerfile.api").read_text()
+    assert "FROM scratch AS runtime" in dockerfile
+    assert "/openbrowser-api" in dockerfile
+    assert "USER 65532:65532" in dockerfile
+    assert "pip install" not in dockerfile
+    assert "site-packages" not in dockerfile
+    assert "apt-get" not in dockerfile
+
+    compose = (ROOT / "docker-compose.api.yml").read_text()
+    assert "dockerfile: backend/Dockerfile.api" in compose
+    assert "dockerfile: backend/Dockerfile" in compose
+    assert '127.0.0.1:8000:8000' in compose
+    assert "OPENBROWSER_WORKER_URL=http://worker:8000" in compose
+
+
+def test_container_security_workflow_scans_the_static_api() -> None:
+    workflow = (ROOT / ".github/workflows/container-security.yml").read_text()
+    assert "openbrowser-api:scan" in workflow
+    assert "backend/Dockerfile.api" in workflow
+    assert "unexpected package surface in the API image" in workflow
+    assert "OPENBROWSER_WORKER_URL=http://127.0.0.1:18000" in workflow
