@@ -1394,8 +1394,11 @@ async def test_public_deadline_includes_event_bus_queue_time():
         task = asyncio.create_task(session.navigate_to('https://expired.example/', timeout_ms=20))
         done, _ = await asyncio.wait({task}, timeout=0.2)
         assert task in done, 'Public navigation deadline did not include event bus queue time'
-        with pytest.raises(NavigationTimeoutError):
+        with pytest.raises(NavigationTimeoutError) as exc_info:
             await asyncio.wait_for(task, timeout=5.0)
+        assert 'https://expired.example/' in str(exc_info.value)
+        assert 'waiting for load' in str(exc_info.value)
+        assert 'The page may still be loading' in str(exc_info.value)
         assert session.lifecycle_snapshot()['navigation']['phase'] == 'timed_out'
         client.send.Page.navigate.assert_not_awaited()
         release.set()

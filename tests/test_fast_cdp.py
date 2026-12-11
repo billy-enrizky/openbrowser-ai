@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import inspect
 import json
 import struct
 from typing import Any
@@ -116,11 +117,29 @@ async def test_fast_cdp_loopback_roundtrip_events_and_fragmentation() -> None:
             assert result == {"frameId": "F1"}
             assert received_events == [({"name": "load"}, "S1")]
 
+            callable_result = await client.send("Page.navigate", {"url": "https://example.com/2"}, session_id="S2")
+            assert callable_result == {"frameId": "F1"}
+            assert received_events == [({"name": "load"}, "S1"), ({"name": "load"}, "S2")]
+
             with pytest.raises(RuntimeError, match="boom"):
                 await client.send.Runtime.fail()
     finally:
         server.close()
         await server.wait_closed()
+
+
+def test_fast_cdp_send_is_callable_and_introspectable() -> None:
+    client = FastCDPClient("ws://127.0.0.1:1")
+
+    assert callable(client.send)
+    signature = inspect.signature(client.send)
+    assert list(signature.parameters) == ["method", "params", "session_id"]
+
+    with pytest.raises(RuntimeError, match="Client is not started"):
+        asyncio.run(client.send("Page.navigate", {"url": "about:blank"}))
+
+    with pytest.raises(TypeError, match="non-empty CDP method string"):
+        asyncio.run(client.send("", {}))
 
 
 @pytest.mark.asyncio
