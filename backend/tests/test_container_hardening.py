@@ -68,3 +68,20 @@ def test_container_security_workflow_scans_the_static_api() -> None:
     assert "backend/Dockerfile.api" in workflow
     assert "unexpected package surface in the API image" in workflow
     assert "OPENBROWSER_WORKER_URL=http://127.0.0.1:18000" in workflow
+
+
+def test_supervised_worker_target_keeps_the_default_unsupervised() -> None:
+    dockerfile = (ROOT / "backend/Dockerfile").read_text()
+    assert "AS supervisor-builder" in dockerfile
+    assert "AS runtime-supervised" in dockerfile
+    assert "/usr/local/bin/openbrowser-worker-supervisor" in dockerfile
+    assert "FROM runtime AS runtime-default" in dockerfile
+    assert dockerfile.rstrip().endswith("FROM runtime AS runtime-default")
+
+    compose = (ROOT / "docker-compose.api.yml").read_text()
+    assert "target: runtime-supervised" in compose
+
+    workflow = (ROOT / ".github/workflows/container-security.yml").read_text()
+    assert "runtime-supervised" in workflow
+    assert "openbrowser-worker-supervisor" in workflow
+    assert "cargo test --manifest-path backend/rust_api/Cargo.toml --locked" in workflow
