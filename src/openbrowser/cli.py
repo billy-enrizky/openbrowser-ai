@@ -92,91 +92,27 @@ def _unsupported_warm_options(params: dict[str, Any]) -> list[str]:
 
 
 def _print_daemon_error(resp) -> None:
-	print(resp.output or resp.error, file=sys.stderr)
-	if resp.error_code:
-		print(f'Error code: {resp.error_code}', file=sys.stderr)
-	if resp.hint:
-		print(f'Hint: {resp.hint}', file=sys.stderr)
+	from openbrowser.daemon.warm import print_daemon_error
+
+	print_daemon_error(resp)
 
 
 def _requested_headless() -> bool | None:
-	import os
+	from openbrowser.daemon.config_match import requested_headless
 
-	raw = os.environ.get('OPENBROWSER_HEADLESS')
-	if raw is None:
-		return None
-	return raw.lower() not in ('false', '0', 'no')
+	return requested_headless()
 
 
 def _status_matches_request(resp) -> bool:
-	import hashlib
-	import json
-	import os
-	from pathlib import Path
+	from openbrowser.daemon.config_match import status_matches_request
 
-	from openbrowser.daemon import get_socket_path
-
-	if not resp.success:
-		return False
-	try:
-		payload = json.loads(resp.output)
-	except (TypeError, json.JSONDecodeError):
-		return True
-	if not isinstance(payload, dict):
-		return True
-	profile = payload.get('profile') or {}
-	requested_headless = _requested_headless()
-	if requested_headless is not None and profile.get('headless') != requested_headless:
-		return False
-	requested_profile = os.environ.get('OPENBROWSER_USER_DATA_DIR') or os.environ.get('OPENBROWSER_DAEMON_PROFILE_DIR')
-	if requested_profile:
-		current_profile = profile.get('user_data_dir')
-		if not current_profile:
-			return False
-		try:
-			if Path(current_profile).expanduser().resolve() != Path(requested_profile).expanduser().resolve():
-				return False
-		except OSError:
-			return False
-	custom_socket = os.environ.get('OPENBROWSER_SOCKET')
-	isolate = os.environ.get('OPENBROWSER_DAEMON_PROFILE_ISOLATION', '').lower() in ('true', '1', 'yes')
-	if not requested_profile and custom_socket and isolate:
-		current_profile = profile.get('user_data_dir')
-		if not current_profile:
-			return False
-		expected_name = f'daemon-{hashlib.sha256(str(get_socket_path()).encode("utf-8")).hexdigest()[:12]}'
-		if Path(current_profile).name != expected_name:
-			return False
-	return True
+	return status_matches_request(resp)
 
 
 async def _warm_daemon(*, force_restart: bool = False) -> None:
-	import json
-	import time
+	from openbrowser.daemon.warm import warm_daemon
 
-	from openbrowser.daemon.client import DaemonClient, execute_code_via_daemon
-
-	client = DaemonClient()
-	status = await client.status()
-	if status.success and (force_restart or not _status_matches_request(status)):
-		stop = await client.force_stop()
-		if not stop.success:
-			_print_daemon_error(stop)
-			raise SystemExit(1)
-	started = time.monotonic()
-	resp = await execute_code_via_daemon(
-		'from openbrowser.browser.events import prebuild_warm_event_schemas; '
-		'prebuild_warm_event_schemas(); '
-		'summary = await browser.get_browser_state_summary(include_screenshot=False); print(summary.url)'
-	)
-	elapsed_ms = (time.monotonic() - started) * 1000.0
-	if not resp.success:
-		_print_daemon_error(resp)
-		raise SystemExit(1)
-	output = (resp.output or '').strip()
-	url = output.splitlines()[-1].strip() if output else ''
-	print(json.dumps({'ok': True, 'elapsed_ms': round(elapsed_ms, 1), 'url': url}, indent=2))
-
+	await warm_daemon(force_restart=force_restart)
 
 _RUN_FAST_PATHS = __name__ in {'__main__', '__test__'}
 _mode = select_cli_mode(sys.argv[1:]) if _RUN_FAST_PATHS else None

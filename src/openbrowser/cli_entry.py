@@ -181,6 +181,58 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
     return True
 
 
+def _daemon_ensure_fast_path(argv: list[str]) -> bool:
+    """Ensure a matching daemon without importing the Click command tree."""
+    if argv[1:] != ["daemon", "ensure"]:
+        return False
+
+    from openbrowser.daemon.client import DaemonClient
+    from openbrowser.daemon.config_match import status_matches_request
+    from openbrowser.daemon.warm import print_daemon_error
+
+    _load_dotenv_if_present()
+    client = DaemonClient()
+
+    async def _ensure() -> None:
+        status = await client.status()
+        if status.success and status_matches_request(status):
+            print("Daemon already matches the requested configuration")
+            return
+        if status.success:
+            print("Daemon configuration differs; restarting")
+            stop = await client.force_stop()
+            if not stop.success:
+                print_daemon_error(stop)
+                raise SystemExit(1)
+        try:
+            await client._start_daemon()
+        except (TimeoutError, OSError) as error:
+            print(f"Daemon failed to start: {error}", file=sys.stderr)
+            raise SystemExit(1) from error
+        print("Daemon started")
+
+    _run_async(_ensure)
+    return True
+
+
+def _warm_fast_path(argv: list[str]) -> bool:
+    """Warm the daemon without importing the Click command tree."""
+    args = argv[1:]
+    if args in (["warm", "--help"], ["warm", "-h"]):
+        print("Usage: openbrowser-ai warm")
+        print()
+        print("Start the daemon and browser, then print the current URL as JSON.")
+        return True
+    if args not in (["warm"], ["daemon", "warm"]):
+        return False
+
+    from openbrowser.daemon.warm import warm_daemon
+
+    _load_dotenv_if_present()
+    _run_async(warm_daemon)
+    return True
+
+
 def _execute_code_fast_path(argv: list[str]) -> bool:
     """Run `-c` against a warm daemon without importing the Click tree."""
     if select_cli_mode(argv[1:]) is not CliMode.EXECUTE_CODE:
@@ -684,6 +736,10 @@ def cli() -> None:
     if _mcp_fast_path(sys.argv):
         return
     if _daemon_stop_fast_path(sys.argv):
+        return
+    if _daemon_ensure_fast_path(sys.argv):
+        return
+    if _warm_fast_path(sys.argv):
         return
     if _execute_code_fast_path(sys.argv):
         return
