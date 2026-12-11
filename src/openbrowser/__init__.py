@@ -61,7 +61,7 @@ if _should_setup_logging(sys.argv, os.environ):
 		# logging_config loads .env before this point. OldConfig reads the same
 		# environment values, so avoid importing openbrowser.config here.
 		logger = setup_logging(
-			log_level=os.environ.get('OPENBROWSER_LOGGING_LEVEL', 'info'),
+			log_level=(os.environ.get('OPENBROWSER_LOGGING_LEVEL') or 'info').lower(),
 			debug_log_file=os.environ.get('OPENBROWSER_DEBUG_LOG_FILE') or None,
 			info_log_file=os.environ.get('OPENBROWSER_INFO_LOG_FILE') or None,
 		)

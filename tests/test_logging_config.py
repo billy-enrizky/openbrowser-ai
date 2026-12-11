@@ -388,7 +388,7 @@ def test_setup_logging_resolves_level_from_environment():
 
     code = (
         "import logging, os\n"
-        "os.environ['OPENBROWSER_LOGGING_LEVEL'] = 'result'\n"
+        "os.environ['OPENBROWSER_LOGGING_LEVEL'] = 'RESULT'\n"
         "from openbrowser.logging_config import _RESULT_LEVEL, setup_logging\n"
         "setup_logging(force_setup=True)\n"
         "print(logging.getLogger('openbrowser').level == _RESULT_LEVEL)\n"
@@ -396,3 +396,19 @@ def test_setup_logging_resolves_level_from_environment():
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "True", result.stdout + result.stderr
+
+
+def test_base_import_with_empty_log_level_does_not_load_config():
+    """An empty level defaults to info without importing config."""
+    import subprocess
+    import sys
+
+    code = (
+        "import os, sys\n"
+        "os.environ['OPENBROWSER_LOGGING_LEVEL'] = ''\n"
+        "import openbrowser\n"
+        "print('openbrowser.config' in sys.modules)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False", result.stdout + result.stderr
