@@ -44,6 +44,7 @@ Include the affected surface (CLI, MCP, Python package, scraper, deep research, 
 - `.github/workflows/container-security.yml` builds `base` on backend changes, on every push to main, and on a weekly schedule. The blocking gate is any fixable HIGH or CRITICAL vulnerability. A full SARIF report and an SPDX SBOM are attached to every run, so unfixed findings stay visible.
 - `scripts/security/scan-container.sh` runs the same gate locally with Docker, Trivy, and optionally Syft.
 - The runtime image has no OS package database for a scanner to read. Chromium, Python, and their dependencies are still present and are intentionally listed in the SBOM. Binary catalogers can still identify them.
+- The static `backend/Dockerfile.api` image contains only the Rust edge binary, with no Python or OS package surface. The worker image still contains Python and Chromium, is scanned separately, and binary catalogers can identify Chromium even without an OS package database.
 - The project does not claim permanent CVE-free status. The claim is zero known fixable HIGH or CRITICAL findings at build time, a full report for everything else, and a rebuild at least weekly so the exposure window stays bounded.
 
 ## 6. Disclosure
