@@ -25,12 +25,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
     PATH=/opt/venv/bin:$PATH
 
-# Chromium dependencies for Debian 12 from the Playwright registry, plus the
-# VNC stack. Builder-only tools are never installed here.
+# Headless Chromium dependencies for Debian 12 from the Playwright registry.
+# The public image does not install Xvfb, x11vnc, openbox, noVNC, websockify, or
+# xdg-utils. VNC belongs in a separate deployment.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
     ca-certificates \
-    xdg-utils \
     fonts-liberation \
     fonts-noto-color-emoji \
     fonts-unifont \
@@ -63,11 +63,7 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     libxfixes3 \
     libxkbcommon0 \
     libxrandr2 \
-    xvfb \
-    x11vnc \
-    openbox \
-    novnc \
-    websockify \
+    && apt-get purge -y --auto-remove --allow-remove-essential wget systemd systemd-sysv \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -102,14 +98,17 @@ COPY backend /app/backend
 RUN mkdir -p /etc/chromium/policies/managed \
     && cp /app/backend/kiosk/chromium-policies.json /etc/chromium/policies/managed/kiosk.json \
     && chmod 644 /etc/chromium/policies/managed/kiosk.json \
+    && rm -rf /opt/venv/lib/python3.12/site-packages/pip* /opt/venv/bin/pip* \
+        /usr/local/lib/python3.12/site-packages/pip* /usr/local/bin/pip* \
     && useradd --create-home --uid 1000 --shell /usr/sbin/nologin appuser \
     && chown -R appuser:appuser /app /opt/venv /opt/ms-playwright /home/appuser
 
 USER appuser
 ENV HOME=/home/appuser
+ENV VNC_ENABLED=false
+ENV BROWSER_HEADLESS=true
 WORKDIR /app/backend
 EXPOSE 8000
-EXPOSE 6080-6090
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD ["/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
 CMD ["/opt/venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

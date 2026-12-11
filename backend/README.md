@@ -106,7 +106,7 @@ Connect to `/ws` or `/ws/{client_id}` for real-time communication.
 
 ### Docker Compose (Development)
 
-The backend requires VNC support for live browser viewing, which needs special Docker privileges. Use Docker Compose from the repository root:
+The public image runs headless. VNC live viewing is optional and requires a custom image with Xvfb, x11vnc, and websockify. Use Docker Compose from the repository root:
 
 ```bash
 # Development
@@ -115,18 +115,18 @@ docker-compose up --build
 
 Compose interpolates `${POSTGRES_PASSWORD}` from the shell or a root `.env`, while `backend/.env` supplies the service environment. Put `POSTGRES_PASSWORD` in the root `.env` or export it before running Compose. If an existing PostgreSQL volume already has a password, reuse that password; changing it here does not rotate the database password.
 
-The repository `docker-compose.yml` is a development configuration. It sets `DEBUG=true`, `AUTH_ENABLED=false` with `ALLOW_INSECURE_LOCAL=true`, publishes the API and VNC ports on `127.0.0.1` only, and bind-mounts the source. Do not use it unchanged for production. Create a production override that disables debug, enables auth, sets `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true`, removes source mounts, and supplies secrets.
+The repository `docker-compose.yml` is a development configuration. It sets `DEBUG=true`, `AUTH_ENABLED=false` with `ALLOW_INSECURE_LOCAL=true`, publishes the API port on `127.0.0.1` only, and bind-mounts the source. Do not use it unchanged for production. Create a production override that disables debug, enables auth, sets `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true`, removes source mounts, and supplies secrets.
 
-This starts both the backend (port 8000) and frontend (port 3000) with proper VNC configuration.
+This starts the headless backend (port 8000) and frontend (port 3000).
 
 ### VNC Requirements
 
-The backend uses VNC for live browser streaming, which requires:
+A custom VNC image needs these extra system requirements:
 - `shm_size: 2gb` - Shared memory for Chromium
 - `seccomp:unconfined` - Security context for X11
 - Xvfb, x11vnc, websockify - Display server and VNC tools
 
-These requirements mean **PaaS platforms like Railway/Render are not compatible** with VNC mode.
+The public Dockerfile does not install these tools, so the default image does not carry the VNC and X11 packages.
 
 ### Production Deployment
 
@@ -137,8 +137,8 @@ These requirements mean **PaaS platforms like Railway/Render are not compatible*
    - Configure nginx reverse proxy with SSL
    - Point api.openbrowser.me to the server
 
-2. **Headless Mode (No VNC)**
-   - Set `VNC_ENABLED=false` in environment
+2. **Headless Mode (default public image)**
+   - The image sets `VNC_ENABLED=false` and `BROWSER_HEADLESS=true`
    - Can deploy to Railway/Render without VNC live viewing
 - Screenshots still work. Real-time browser streaming is unavailable.
 
@@ -186,7 +186,7 @@ See `env.example` for all available configuration options:
 
 ### VNC Configuration
 
-- `VNC_ENABLED` - Enable VNC live browser streaming (default: true)
+- `VNC_ENABLED` - Enable VNC live browser streaming (default: false in the public image; requires a custom image with the VNC tools)
 - `VNC_WIDTH` - Browser viewport width (default: 1920)
 - `VNC_HEIGHT` - Browser viewport height (default: 1080)
 - `VNC_PASSWORD` - Optional VNC password for security
