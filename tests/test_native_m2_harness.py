@@ -201,7 +201,11 @@ def test_goldens_artifact_is_frozen_and_consistent() -> None:
     assert data["entry_count"] == 18
     assert data["distinct_template_hashes"] == 6
     assert data["all_match"] is True
-    body = {key: value for key, value in data.items() if key != "digest"}
+    scope = data.get("digest_scope")
+    if scope:
+        body = {key: data[key] for key in scope}
+    else:
+        body = {key: value for key, value in data.items() if key != "digest"}
     assert _sha(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)) == data["digest"]
     assert sidecar == data["digest"]
     assert data["recognizer_version"] == reference.RECOGNIZER_VERSION

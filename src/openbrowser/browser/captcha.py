@@ -355,7 +355,7 @@ CAPTCHA_PROBE_JS = """(() => {
     'iframe[src*="/_sec/cp_challenge/"], iframe[src*="sec-if-cpt"]'
   );
   const akamaiScript = Boolean(document.querySelector(
-    'script[src*="sec-if-cpt"], script[src*="/_sec/"]'
+    'script[src*="sec-if-cpt"], script[src*="/_sec/"], script[src*="/akam/"]'
   ));
   const akamaiWidget = document.querySelector(
     '#sec-if-cpt-container, #sec-if-cpt, [data-akamai-challenge]'
