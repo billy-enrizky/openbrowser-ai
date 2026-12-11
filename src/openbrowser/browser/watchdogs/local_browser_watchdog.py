@@ -1067,7 +1067,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			expected_start_time = float(recorded_start)
 		except psutil.NoSuchProcess:
 			return 'gone'
-		except (psutil.AccessDenied, psutil.ZombieProcess, TypeError, ValueError, OSError):
+		except (psutil.AccessDenied, TypeError, ValueError, OSError):
 			return 'unknown'
 
 		if current_pid == expected_pid and current_start_time == expected_start_time:
@@ -1134,7 +1134,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				descendants = process.children(recursive=True)
 			except psutil.NoSuchProcess:
 				descendants = []
-			except (psutil.AccessDenied, psutil.ZombieProcess):
+			except psutil.AccessDenied:
 				return False
 
 			for child in descendants:
@@ -1152,7 +1152,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 						owned_children.append((child, child_record))
 				except psutil.NoSuchProcess:
 					continue
-				except (psutil.AccessDenied, psutil.ZombieProcess, TypeError, ValueError, OSError):
+				except (psutil.AccessDenied, TypeError, ValueError, OSError):
 					return False
 
 			root_state = LocalBrowserWatchdog._recorded_process_state(process, browser_record)
@@ -1256,7 +1256,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 			if browser_record and not LocalBrowserWatchdog._merge_owned_descendants(owned_children, browser_record):
 				return False
 			return await LocalBrowserWatchdog._cleanup_owned_descendants(owned_children, force_kill=not IS_WINDOWS)
-		except (psutil.AccessDenied, psutil.ZombieProcess):
+		except psutil.AccessDenied:
 			return False
 		except Exception:
 			return False
@@ -1339,7 +1339,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 							owned.append((process, child_record))
 					except psutil.NoSuchProcess:
 						continue
-					except (psutil.AccessDenied, psutil.ZombieProcess, TypeError, ValueError, OSError):
+					except (psutil.AccessDenied, TypeError, ValueError, OSError):
 						return [], False
 				return owned, True
 
@@ -1370,9 +1370,11 @@ class LocalBrowserWatchdog(BaseWatchdog):
 						owned.append((process, child_record))
 				except psutil.NoSuchProcess:
 					continue
-				except (psutil.AccessDenied, psutil.ZombieProcess, TypeError, ValueError, OSError):
+				except (psutil.AccessDenied, TypeError, ValueError, OSError):
 					return [], False
-		except (psutil.AccessDenied, psutil.ZombieProcess, TypeError, ValueError, OSError):
+		except psutil.NoSuchProcess:
+			return owned, True
+		except (psutil.AccessDenied, TypeError, ValueError, OSError):
 			return [], False
 		return owned, True
 
@@ -1404,7 +1406,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 						return False
 			except psutil.NoSuchProcess:
 				return True
-			except (psutil.AccessDenied, psutil.ZombieProcess):
+			except psutil.AccessDenied:
 				return False
 			return True
 
@@ -1429,16 +1431,25 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		delay = initial_delay
 		for _ in range(attempts):
 			try:
+				# psutil can report a zombie as running; status is the authoritative exit check.
+				status = getattr(process, 'status', None)
+				if callable(status) and status() == psutil.STATUS_ZOMBIE:
+					return True
 				if not process.is_running():
 					return True
 			except psutil.NoSuchProcess:
 				return True
+			except (psutil.AccessDenied, OSError, AttributeError):
+				pass
 			await asyncio.sleep(delay)
 			delay = min(delay * 2, 0.1)
 		try:
-			return not process.is_running()
+			status = getattr(process, 'status', None)
+			return (callable(status) and status() == psutil.STATUS_ZOMBIE) or not process.is_running()
 		except psutil.NoSuchProcess:
 			return True
+		except (psutil.AccessDenied, OSError, AttributeError):
+			return False
 
 	@staticmethod
 	async def _close_browser_via_cdp(
@@ -1607,7 +1618,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				if not scan_succeeded:
 					return False
 				return await cls._cleanup_owned_descendants(descendants, force_kill=not IS_WINDOWS)
-			except (psutil.AccessDenied, psutil.ZombieProcess, TypeError, ValueError, OSError):
+			except (psutil.AccessDenied, TypeError, ValueError, OSError):
 				return False
 
 			if not ProfileLease.process_matches_browser(proc, browser):
@@ -1658,7 +1669,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				)
 			except psutil.NoSuchProcess:
 				continue
-			except (psutil.AccessDenied, psutil.ZombieProcess, TypeError, ValueError, OSError):
+			except (psutil.AccessDenied, TypeError, ValueError, OSError):
 				return False
 
 		return True
