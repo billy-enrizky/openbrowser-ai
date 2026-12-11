@@ -77,9 +77,13 @@ class OpenBrowserMcpArm:
         timeout: float,
         *,
         role: str | None = "execute",
+        reset_before: bool | None = None,
     ) -> str:
         self._result.tool_calls += 1
-        output = client.call_tool_text("execute_code", {"context_id": context_id, "code": code}, timeout=timeout)
+        arguments: dict[str, object] = {"context_id": context_id, "code": code}
+        if reset_before is not None:
+            arguments["reset_before"] = reset_before
+        output = client.call_tool_text("execute_code", arguments, timeout=timeout)
         if role is not None:
             self._result.invocation_roles.append(role)
         return output
@@ -90,16 +94,6 @@ class OpenBrowserMcpArm:
         payload = json.loads(client.call_tool_text("close_context", {"context_id": context_id}, timeout=120))
         if payload.get("status") != "closed":
             raise ModernMcpError(f"close_context returned {payload!r}")
-
-    def _reset_browser(self, client: ModernStdioMcpClient, context_id: str) -> None:
-        self._launch_proof = None
-        self._result.tool_calls += 1
-        payload = json.loads(client.call_tool_text("reset_browser", {"context_id": context_id}, timeout=120))
-        browser = payload.get("browser") if isinstance(payload, dict) else None
-        if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(browser, dict):
-            raise ModernMcpError("reset_browser did not verify a stopped browser")
-        if browser.get("phase") != "stopped":
-            raise ModernMcpError("reset_browser did not verify a stopped browser")
 
     def _program(self, task: str, url: str, state_path: str | None = None) -> str:
         fast = self.fast_selectors
@@ -148,9 +142,13 @@ class OpenBrowserMcpArm:
                 )
                 if restart_for_auth:
                     browser_launch_checkpoint(self._mock_keychain_profile(ctx))
-                    self._reset_browser(client, context_id)
                 account_output = self._execute(
-                    client, context_id, _read_account(ctx.base_url + "/account"), 120, role="read"
+                    client,
+                    context_id,
+                    _read_account(ctx.base_url + "/account"),
+                    120,
+                    role="read",
+                    reset_before=restart_for_auth,
                 )
                 # MCP tool text carries no trailing newline; keep the two payloads on separate lines so the
                 # receipt parser and the oracle can read the read-phase JSON.
