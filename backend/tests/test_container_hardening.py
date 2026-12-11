@@ -36,6 +36,8 @@ def test_container_security_workflow_enforces_scan_and_sbom() -> None:
     assert "exit-code: \"1\"" in workflow
     assert "anchore/sbom-action" in workflow
     assert "residual package surface" in workflow
+    assert "--read-only" in workflow
+    assert "read-only import ok" in workflow
 
 
 def test_dockerignore_keeps_build_metadata_readable() -> None:
