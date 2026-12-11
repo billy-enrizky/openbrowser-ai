@@ -3,6 +3,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+      target: runtime-supervised
     environment:
       - AUTH_ENABLED=false
       - ALLOW_INSECURE_LOCAL=true
