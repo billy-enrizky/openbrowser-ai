@@ -16,33 +16,9 @@ permissions:
   contents: read
 
 jobs:
-  publish-to-pypi:
-    name: Publish to PyPI without attestations
-    runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/openbrowser-ai
-    permissions:
-      id-token: write
-      actions: read
-    steps:
-      - name: Download verified distributions
-        uses: actions/download-artifact@v4
-        with:
-          name: python-verified-distributions
-          path: dist/
-          run-id: ${{ inputs.run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          attestations: false
-          skip-existing: true
-
   publish-to-mcp-registry:
     name: Publish to MCP Registry
-    needs: publish-to-pypi
+    needs: []
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -95,7 +71,7 @@ jobs:
 
   update-homebrew-formula:
     name: Update Homebrew Formula
-    needs: publish-to-pypi
+    needs: []
     runs-on: ubuntu-latest
     steps:
       - name: Wait for PyPI availability
