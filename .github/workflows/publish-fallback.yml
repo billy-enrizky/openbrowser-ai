@@ -1,0 +1,212 @@
+name: Publish Fallback
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version without the leading v
+        required: true
+        default: 0.1.122
+      run_id:
+        description: Publish workflow run that holds python-verified-distributions
+        required: true
+        default: "48741618504"
+
+permissions:
+  contents: read
+
+jobs:
+  publish-to-pypi:
+    name: Publish to PyPI without attestations
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/openbrowser-ai
+    permissions:
+      id-token: write
+      actions: read
+    steps:
+      - name: Download verified distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: python-verified-distributions
+          path: dist/
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          attestations: false
+          skip-existing: true
+
+  publish-to-mcp-registry:
+    name: Publish to MCP Registry
+    needs: publish-to-pypi
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+
+      - name: Install mcp-publisher
+        run: |
+          curl -sSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+          chmod +x mcp-publisher
+          ./mcp-publisher --help
+
+      - name: Update server.json version
+        run: |
+          VERSION=${{ inputs.version }}
+          python3 -c "
+          import json
+          with open('server.json') as f:
+              data = json.load(f)
+          data['version'] = '${VERSION}'
+          for pkg in data.get('packages', []):
+              pkg['version'] = '${VERSION}'
+          with open('server.json', 'w') as f:
+              json.dump(data, f, indent=2)
+          "
+          cat server.json
+
+      - name: Wait for PyPI availability
+        run: |
+          VERSION=${{ inputs.version }}
+          for i in $(seq 1 30); do
+            if curl -sf "https://pypi.org/pypi/openbrowser-ai/$VERSION/json" > /dev/null 2>&1; then
+              echo "Package available on PyPI (attempt $i)"
+              exit 0
+            fi
+            echo "Attempt $i/30 -- not available yet, waiting 10s..."
+            sleep 10
+          done
+          echo "ERROR: Package not available on PyPI after 5 minutes"
+          exit 1
+
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login dns --domain=openbrowser.me --private-key=${{ secrets.MCP_DNS_PRIVATE_KEY }}
+
+      - name: Publish to MCP Registry
+        run: ./mcp-publisher publish
+
+  update-homebrew-formula:
+    name: Update Homebrew Formula
+    needs: publish-to-pypi
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for PyPI availability
+        run: |
+          VERSION=${{ inputs.version }}
+          for i in $(seq 1 30); do
+            if curl -sf "https://pypi.org/pypi/openbrowser-ai/$VERSION/json" > /dev/null 2>&1; then
+              echo "Package available on PyPI (attempt $i)"
+              exit 0
+            fi
+            echo "Attempt $i/30 -- not available yet, waiting 10s..."
+            sleep 10
+          done
+          echo "ERROR: Package not available on PyPI after 5 minutes"
+          exit 1
+
+      - name: Fetch PyPI metadata and update formula
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          VERSION=${{ inputs.version }}
+          python3 << PYEOF
+          import json, subprocess, sys, base64, urllib.request
+
+          version = "${VERSION}"
+
+          with urllib.request.urlopen(f"https://pypi.org/pypi/openbrowser-ai/{version}/json") as resp:
+              data = json.load(resp)
+
+          sdist_url = None
+          sdist_sha = None
+          for url_info in data["urls"]:
+              if url_info["packagetype"] == "sdist":
+                  sdist_url = url_info["url"]
+                  sdist_sha = url_info["digests"]["sha256"]
+                  break
+
+          if not sdist_url or not sdist_sha:
+              print("ERROR: Could not find sdist in PyPI response")
+              sys.exit(1)
+
+          print(f"Version: {version}")
+          print(f"URL: {sdist_url}")
+          print(f"SHA: {sdist_sha}")
+
+          FORMULA_TEMPLATE = '''\\
+          class OpenbrowserAi < Formula
+            desc "AI-powered browser automation using CodeAgent and CDP"
+            homepage "https://docs.openbrowser.me"
+            url "URL_PLACEHOLDER"
+            sha256 "SHA_PLACEHOLDER"
+            license "MIT"
+
+            depends_on "python@3.12"
+
+            def install
+              python3 = Formula["python@3.12"].opt_bin/"python3.12"
+              venv = Utils.safe_popen_read(python3, "-c", "import venv; print('ok')").strip
+              if venv != "ok"
+                odie "Python venv module not available"
+              end
+
+              system python3, "-m", "venv", libexec
+              system libexec/"bin/pip", "install", "--no-cache-dir", "openbrowser-ai==#{version}"
+              bin.install_symlink Dir[libexec/"bin/openbrowser*"]
+            end
+
+            def post_install
+              system bin/"openbrowser-ai", "install"
+            rescue StandardError
+              opoo "Chromium install skipped. Run 'openbrowser-ai install' manually."
+            end
+
+            test do
+              assert_match "usage", shell_output("#{bin}/openbrowser-ai --help 2>&1", 0).downcase
+            end
+          end
+          '''
+          import textwrap
+          formula = textwrap.dedent(FORMULA_TEMPLATE)
+          formula = formula.replace("URL_PLACEHOLDER", sdist_url)
+          formula = formula.replace("SHA_PLACEHOLDER", sdist_sha)
+
+          content_b64 = base64.b64encode(formula.encode()).decode()
+
+          import os
+          token = os.environ["GH_TOKEN"]
+          req = urllib.request.Request(
+              "https://api.github.com/repos/billy-enrizky/homebrew-openbrowser/contents/Formula/openbrowser-ai.rb",
+              headers={"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"},
+          )
+          with urllib.request.urlopen(req) as resp:
+              current_sha = json.load(resp)["sha"]
+
+          update_data = json.dumps({
+              "message": f"chore: bump openbrowser-ai to {version}",
+              "content": content_b64,
+              "sha": current_sha,
+          }).encode()
+
+          req = urllib.request.Request(
+              "https://api.github.com/repos/billy-enrizky/homebrew-openbrowser/contents/Formula/openbrowser-ai.rb",
+              data=update_data,
+              method="PUT",
+              headers={
+                  "Authorization": f"token {token}",
+                  "Accept": "application/vnd.github.v3+json",
+                  "Content-Type": "application/json",
+              },
+          )
+          with urllib.request.urlopen(req) as resp:
+              result = json.load(resp)
+              print(f"Formula updated: {result['content']['html_url']}")
+          PYEOF
