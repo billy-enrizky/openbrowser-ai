@@ -351,6 +351,30 @@ class TestCDPSessionAttach:
 
 
 @pytest.mark.asyncio
+class TestCDPSessionSend:
+    """CDPSession.send scopes page-target domains to the session."""
+
+    async def test_send_property_injects_session_id(self):
+        client = _MockCDPClient()
+        calls = []
+
+        async def send_raw(method, params=None, session_id=None):
+            calls.append((method, params, session_id))
+            return {}
+
+        client.send_raw = send_raw
+        s = CDPSession(cdp_client=client, target_id="t1", session_id="s1")
+        assert await s.send.Network.setUserAgentOverride({"userAgent": "x"}) == {}
+        assert await s.send.Browser.getVersion() == {}
+        assert await s.send("Runtime.evaluate", {"expression": "1"}) == {}
+        assert calls == [
+            ("Network.setUserAgentOverride", {"userAgent": "x"}, "s1"),
+            ("Browser.getVersion", None, None),
+            ("Runtime.evaluate", {"expression": "1"}, "s1"),
+        ]
+
+
+@pytest.mark.asyncio
 class TestCDPSessionDisconnect:
     """Tests for CDPSession.disconnect (line 141)."""
 
