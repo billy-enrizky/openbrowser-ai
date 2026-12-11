@@ -90,3 +90,11 @@ jobs:
           print("residual package surface:", residual)
           sys.exit(1 if residual else 0)
           '
+
+      - name: Verify runtime imports with a read-only root filesystem
+        run: |
+          docker run --rm --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --tmpfs /home/appuser:rw,nosuid,size=64m \
+            --entrypoint /opt/venv/bin/python openbrowser-backend:runtime \
+            -c "import app.main; print('read-only import ok')"
