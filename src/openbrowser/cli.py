@@ -949,8 +949,6 @@ def get_llm(config: dict[str, Any]):
 
 async def run_prompt_mode(prompt: str, ctx: click.Context, debug: bool = False):
 	"""Run openbrowser in non-interactive mode with a single prompt."""
-	_load_agent_dependencies()
-
 	# Import and call setup_logging to ensure proper initialization
 	from openbrowser.logging_config import setup_logging
 
@@ -967,6 +965,8 @@ async def run_prompt_mode(prompt: str, ctx: click.Context, debug: bool = False):
 	telemetry = ProductTelemetry()
 	start_time = time.time()
 	error_msg = None
+	browser_session = None
+	load_task = None
 
 	try:
 		# Freeze one config result for the gate and for the browser settings.
@@ -988,9 +988,6 @@ async def run_prompt_mode(prompt: str, ctx: click.Context, debug: bool = False):
 			)
 		)
 
-		# Get agent settings from config
-		agent_settings = AgentSettings.model_validate(config.get('agent', {}))
-
 		# Create browser session with config parameters
 		browser_config = config.get('browser', {})
 		# Remove None values from browser_config
@@ -1000,6 +997,23 @@ async def run_prompt_mode(prompt: str, ctx: click.Context, debug: bool = False):
 		browser_session = BrowserSession(
 			browser_profile=profile,
 		)
+
+		# Start the browser while the agent stack imports. Chrome startup is
+		# I/O-bound, so the import and the launch overlap instead of running in
+		# series on the prompt critical path.
+		load_task = asyncio.create_task(asyncio.to_thread(_load_agent_dependencies))
+		try:
+			await browser_session.start()
+		except BaseException:
+			load_task.cancel()
+			with contextlib.suppress(BaseException):
+				await load_task
+			raise
+		await load_task
+		load_task = None
+
+		# Get agent settings from config after the lazy import completes.
+		agent_settings = AgentSettings.model_validate(config.get('agent', {}))
 
 		# Create and run agent
 		agent = Agent(
@@ -1011,14 +1025,6 @@ async def run_prompt_mode(prompt: str, ctx: click.Context, debug: bool = False):
 		)
 
 		await agent.run()
-
-		# Ensure the browser session is fully stopped
-		# The agent's close() method only kills the browser if keep_alive=False,
-		# but we need to ensure all background tasks are stopped regardless
-		if browser_session:
-			# Kill the browser session to stop all background tasks
-			with contextlib.suppress(Exception):
-				await browser_session.kill()
 
 		# Capture telemetry for successful completion
 		telemetry.capture(
@@ -1071,6 +1077,15 @@ async def run_prompt_mode(prompt: str, ctx: click.Context, debug: bool = False):
 			print(f'Error: {str(e)}', file=sys.stderr)
 		sys.exit(1)
 	finally:
+		if load_task is not None and not load_task.done():
+			load_task.cancel()
+			with contextlib.suppress(BaseException):
+				await load_task
+		if browser_session is not None:
+			# Kill the browser session to stop all background tasks.
+			with contextlib.suppress(Exception):
+				await browser_session.kill()
+
 		# Ensure telemetry is flushed
 		telemetry.flush()
 
