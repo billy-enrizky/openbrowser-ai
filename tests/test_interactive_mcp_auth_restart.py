@@ -1,4 +1,4 @@
-"""Auth uses a browser reset inside one native context and persistent profile."""
+"""Auth uses execute_code reset_before inside one native context and profile."""
 
 from __future__ import annotations
 
@@ -40,18 +40,20 @@ def context(tmp_path):
     )
 
 
-def setup_arm(monkeypatch, ctx, reset):
+def setup_arm(monkeypatch, ctx, *, read_error=None):
     events = []
 
     def call(name, args, **kwargs):
         events.append((name, dict(args)))
         if name == "create_context":
             return json.dumps({"context_id": "context"})
-        if name == "reset_browser":
-            return json.dumps(reset)
         if name == "close_context":
             return json.dumps({"status": "closed"})
-        return json.dumps({"secret": ACCOUNT_SECRET})
+        if name == "execute_code":
+            if args.get("reset_before") is True and read_error is not None:
+                raise openbrowser_mcp.ModernMcpError(read_error)
+            return json.dumps({"secret": ACCOUNT_SECRET})
+        raise AssertionError(f"unexpected tool {name}")
 
     client = SimpleNamespace(process=None, call_tool_text=call)
     arm = openbrowser_mcp.OpenBrowserMcpArm(binary="/fake/openbrowser-ai", fast_selectors=True)
@@ -65,28 +67,35 @@ def setup_arm(monkeypatch, ctx, reset):
 
 def test_auth_resets_browser_in_same_context(tmp_path, monkeypatch):
     ctx = context(tmp_path)
-    arm, events = setup_arm(monkeypatch, ctx, {"ok": True, "browser": {"phase": "stopped"}})
+    arm, events = setup_arm(monkeypatch, ctx)
     result = arm.run(ctx, cleanup=False)
     assert result.ok is True
     names = [name for name, _ in events]
-    assert names == ["create_context", "execute_code", "checkpoint", "reset_browser", "execute_code"]
+    assert names == ["create_context", "execute_code", "checkpoint", "execute_code"]
+    executes = [args for name, args in events if name == "execute_code"]
+    assert [args["context_id"] for args in executes] == ["context", "context"]
+    assert "reset_before" not in executes[0]
+    assert executes[1]["reset_before"] is True
     assert arm._context_id == "context"
-    assert [args["context_id"] for name, args in events if name in {"execute_code", "reset_browser"}] == ["context"] * 3
-    assert result.tool_calls == 4
+    assert result.tool_calls == 3
 
 
-@pytest.mark.parametrize(
-    "reset",
-    [
-        {"ok": False},
-        {"ok": True, "browser": {"phase": "running"}},
-        {"ok": "true", "browser": {"phase": "stopped"}},
-        {"ok": True, "browser": None},
-    ],
-)
-def test_auth_rejects_unverified_browser_reset(tmp_path, monkeypatch, reset):
+def test_auth_without_restart_does_not_set_reset_before(tmp_path, monkeypatch):
     ctx = context(tmp_path)
-    arm, events = setup_arm(monkeypatch, ctx, reset)
+    arm, events = setup_arm(monkeypatch, ctx)
+    result = arm.run(ctx, cleanup=False, restart_for_auth=False)
+    assert result.ok is True
+    names = [name for name, _ in events]
+    assert names == ["create_context", "execute_code", "execute_code"]
+    executes = [args for name, args in events if name == "execute_code"]
+    assert executes[1]["reset_before"] is False
+    assert result.tool_calls == 3
+
+
+def test_auth_rejects_failed_reset_before(tmp_path, monkeypatch):
+    ctx = context(tmp_path)
+    arm, events = setup_arm(monkeypatch, ctx, read_error="reset_before failed")
     result = arm.run(ctx, cleanup=False)
     assert result.ok is False
-    assert sum(name == "execute_code" for name, _ in events) == 1
+    assert "reset_before failed" in result.error
+    assert sum(name == "execute_code" for name, _ in events) == 2
