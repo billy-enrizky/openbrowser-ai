@@ -606,6 +606,7 @@ async def _run(args: argparse.Namespace) -> int:
     records: list[dict] = []
     environments: dict[str, dict] = {}
     cleanup_errors: list[str] = []
+    load_average_start = list(os.getloadavg()) if hasattr(os, "getloadavg") else None
     try:
         for arm_name in args.arms:
             firecrawl_server: FirecrawlServer | None = None
@@ -708,6 +709,7 @@ async def _run(args: argparse.Namespace) -> int:
         thread.join(timeout=5)
 
     groups = _group(records)
+    load_average_end = list(os.getloadavg()) if hasattr(os, "getloadavg") else None
     output = {
         "samples": args.samples,
         "warmups": args.warmups,
@@ -724,7 +726,9 @@ async def _run(args: argparse.Namespace) -> int:
             "openbrowser_native_browser_path": getattr(args, "ob_native_browser", None),
             "openbrowser_native_browser_version": _chrome_version(getattr(args, "ob_native_browser", None)),
             "source_commit": os.environ.get("OPENBROWSER_SOURCE_COMMIT", ""),
-            "load_average": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
+            "load_average": load_average_end,
+            "load_average_start": load_average_start,
+            "load_average_end": load_average_end,
             "arms": environments,
             "method": METHOD_IN_PROCESS if args.ob_in_process else METHOD_EXTERNAL,
             "ob_surface": "in-process" if args.ob_in_process else "worker-process",
