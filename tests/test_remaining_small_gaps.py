@@ -700,12 +700,9 @@ class TestLoggingConfig:
         from openbrowser.logging_config import setup_logging
 
         with patch.dict(os.environ, {"OPENBROWSER_SETUP_LOGGING": "true"}):
-            with patch("openbrowser.logging_config.CONFIG") as mock_config:
-                mock_config.OPENBROWSER_LOGGING_LEVEL = "warning"
-                mock_config.CDP_LOGGING_LEVEL = "warning"
-                with patch.dict("sys.modules", {"cdp_use.logging": None}):
-                    # Should not raise even if cdp_use.logging import fails
-                    setup_logging()
+            with patch.dict("sys.modules", {"cdp_use.logging": None}):
+                # Should not raise even if cdp_use.logging import fails
+                setup_logging(log_level="warning", force_setup=True)
 
 
 # ===========================================================================

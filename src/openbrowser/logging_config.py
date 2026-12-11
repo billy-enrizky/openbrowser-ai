@@ -16,8 +16,6 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from openbrowser.config import CONFIG
-
 # Cache the RESULT level number
 _RESULT_LEVEL = 35
 
@@ -164,11 +162,16 @@ def setup_logging(stream=None, log_level=None, force_setup=False, debug_log_file
 		except AttributeError:
 			_result_level_added = True  # Level already exists, which is fine
 
-	log_type = log_level or CONFIG.OPENBROWSER_LOGGING_LEVEL
-
-	# Check if handlers are already set up
+	# Check if handlers are already set up before resolving configuration.
 	if logging.getLogger().hasHandlers() and not force_setup:
 		return logging.getLogger('openbrowser')
+
+	if log_level:
+		log_type = log_level
+	else:
+		from openbrowser.config import CONFIG
+
+		log_type = CONFIG.OPENBROWSER_LOGGING_LEVEL
 
 	# Clear existing handlers
 	root = logging.getLogger()
