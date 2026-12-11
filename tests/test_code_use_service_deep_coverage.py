@@ -263,6 +263,35 @@ class TestRunMethodDeep:
 
         assert result is not None
 
+    async def test_initial_navigation_state_error_retries_one_fresh_read(self):
+        """A failed navigation-cell state read falls back to one fresh initial read."""
+        agent = _create_agent(task="Go to https://example.com")
+        _setup_agent_for_run(agent, {
+            "navigate": AsyncMock(),
+            "_task_done": True,
+            "_task_result": "done",
+        })
+
+        agent._get_browser_state = AsyncMock(side_effect=[
+            ("Error getting browser state: boom", None),
+            ("recovered state", "shot"),
+        ])
+        agent._get_code_from_llm = AsyncMock(return_value=('done("done")', "finishing"))
+        agent._execute_code = AsyncMock(return_value=("done", None, None))
+
+        with patch("asyncio.sleep", new_callable=AsyncMock), \
+             patch("openbrowser.code_use.service.extract_url_from_task",
+                   return_value="https://example.com"), \
+             patch("openbrowser.code_use.service.create_namespace",
+                   return_value=agent.namespace), \
+             patch("openbrowser.code_use.service.truncate_message_content",
+                   side_effect=lambda x, **kw: x):
+            await agent.run(max_steps=1)
+
+        assert agent._get_browser_state.await_count == 2
+        assert agent._get_browser_state.await_args_list[0].args == ()
+        assert agent._get_browser_state.await_args_list[1].args == ()
+
     async def test_run_initial_browser_state_fails(self):
         """Lines 289-290: initial browser state fetch fails."""
         agent = _create_agent(task="Do something")
