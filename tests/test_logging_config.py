@@ -412,3 +412,31 @@ def test_base_import_with_empty_log_level_does_not_load_config():
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "False", result.stdout + result.stderr
+
+
+def test_working_directory_dotenv_configures_log_level(tmp_path):
+    """A cwd .env still supplies logging settings without importing config."""
+    import subprocess
+    import sys
+
+    (tmp_path / ".env").write_text("OPENBROWSER_LOGGING_LEVEL=DEBUG\n", encoding="utf-8")
+    root = Path(__file__).parents[1]
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    for key in (
+        "OPENBROWSER_SETUP_LOGGING",
+        "OPENBROWSER_LOGGING_LEVEL",
+        "OPENBROWSER_DEBUG_LOG_FILE",
+        "OPENBROWSER_INFO_LOG_FILE",
+    ):
+        env.pop(key, None)
+    code = "import logging; import openbrowser; print(logging.getLogger('openbrowser').level)"
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "10", result.stdout + result.stderr

@@ -58,12 +58,21 @@ if _should_setup_logging(sys.argv, os.environ):
 	try:
 		from openbrowser.logging_config import setup_logging
 
-		# logging_config loads .env before this point. OldConfig reads the same
-		# environment values, so avoid importing openbrowser.config here.
+		# Process environment wins, then the working-directory .env. This
+		# matches the old CONFIG path without importing it.
+		cwd_env = {}
+		if os.path.isfile('.env'):
+			from dotenv import dotenv_values
+
+			cwd_env = dotenv_values('.env')
+
+		def _setting(name: str) -> str | None:
+			return os.environ.get(name) or cwd_env.get(name) or None
+
 		logger = setup_logging(
-			log_level=(os.environ.get('OPENBROWSER_LOGGING_LEVEL') or 'info').lower(),
-			debug_log_file=os.environ.get('OPENBROWSER_DEBUG_LOG_FILE') or None,
-			info_log_file=os.environ.get('OPENBROWSER_INFO_LOG_FILE') or None,
+			log_level=(_setting('OPENBROWSER_LOGGING_LEVEL') or 'info').lower(),
+			debug_log_file=_setting('OPENBROWSER_DEBUG_LOG_FILE'),
+			info_log_file=_setting('OPENBROWSER_INFO_LOG_FILE'),
 		)
 	except Exception as e:
 		import warnings
