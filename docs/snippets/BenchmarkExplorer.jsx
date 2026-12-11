@@ -161,7 +161,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
             {...chipHandlers(arm.id)}
             className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 sm:gap-2 sm:px-3 sm:py-1.5 sm:text-sm ${
               activeArm === arm.id
-                ? "border-sky-500 bg-sky-50 text-gray-900 dark:bg-sky-950 dark:text-gray-100"
+                ? "border-sky-500 bg-sky-50 text-gray-900 dark:bg-sky-950 dark:text-white"
                 : "border-gray-200 text-gray-700 hover:border-gray-300 dark:border-gray-800 dark:text-gray-300"
             }`}
           >
