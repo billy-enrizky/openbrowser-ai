@@ -363,3 +363,80 @@ def test_daemon_module_import_does_not_load_pydantic_settings():
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "False", result.stdout + result.stderr
+
+
+def test_base_import_does_not_load_config_or_settings():
+    """The base package must not pay the config or pydantic_settings import."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "import openbrowser\n"
+        "print('openbrowser.config' in sys.modules)\n"
+        "print('pydantic_settings' in sys.modules)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["False", "False"], result.stdout + result.stderr
+
+
+def test_setup_logging_resolves_level_from_environment():
+    """The lazy config fallback keeps OPENBROWSER_LOGGING_LEVEL behavior."""
+    import subprocess
+    import sys
+
+    code = (
+        "import logging, os\n"
+        "os.environ['OPENBROWSER_LOGGING_LEVEL'] = 'RESULT'\n"
+        "from openbrowser.logging_config import _RESULT_LEVEL, setup_logging\n"
+        "setup_logging(force_setup=True)\n"
+        "print(logging.getLogger('openbrowser').level == _RESULT_LEVEL)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "True", result.stdout + result.stderr
+
+
+def test_base_import_with_empty_log_level_does_not_load_config():
+    """An empty level defaults to info without importing config."""
+    import subprocess
+    import sys
+
+    code = (
+        "import os, sys\n"
+        "os.environ['OPENBROWSER_LOGGING_LEVEL'] = ''\n"
+        "import openbrowser\n"
+        "print('openbrowser.config' in sys.modules)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False", result.stdout + result.stderr
+
+
+def test_working_directory_dotenv_configures_log_level(tmp_path):
+    """A cwd .env still supplies logging settings without importing config."""
+    import subprocess
+    import sys
+
+    (tmp_path / ".env").write_text("OPENBROWSER_LOGGING_LEVEL=DEBUG\n", encoding="utf-8")
+    root = Path(__file__).parents[1]
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    for key in (
+        "OPENBROWSER_SETUP_LOGGING",
+        "OPENBROWSER_LOGGING_LEVEL",
+        "OPENBROWSER_DEBUG_LOG_FILE",
+        "OPENBROWSER_INFO_LOG_FILE",
+    ):
+        env.pop(key, None)
+    code = "import logging; import openbrowser; print(logging.getLogger('openbrowser').level)"
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "10", result.stdout + result.stderr
