@@ -15,6 +15,14 @@ on:
         default: ""
 
 jobs:
+  fallback-probe:
+    name: Fallback probe
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print dispatch inputs
+        run: echo '${{ toJSON(github.event.inputs) }}'
+
   build:
     name: Build distribution
     if: github.event_name == 'release'
@@ -131,7 +139,7 @@ jobs:
   publish-to-pypi:
     name: Publish to PyPI
     needs: assemble
-    if: (github.event_name == 'release' && needs.assemble.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.fallback_run_id != '')
+    if: (github.event_name == 'release' && needs.assemble.result == 'success') || (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != '')
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -146,20 +154,20 @@ jobs:
         with:
           name: python-verified-distributions
           path: dist/
-          run-id: ${{ inputs.fallback_run_id || github.run_id }}
+          run-id: ${{ github.event.inputs.fallback_run_id || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          attestations: ${{ inputs.fallback_run_id == '' }}
-          skip-existing: ${{ inputs.fallback_run_id != '' }}
+          attestations: ${{ github.event.inputs.fallback_run_id == '' }}
+          skip-existing: ${{ github.event.inputs.fallback_run_id != '' }}
 
   publish-to-testpypi:
     name: Publish to TestPyPI
     needs: assemble
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && inputs.fallback_run_id == ''
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id == ''
     environment:
       name: testpypi
       url: https://test.pypi.org/p/openbrowser-ai
@@ -181,17 +189,17 @@ jobs:
   publish-to-mcp-registry:
     name: Publish to MCP Registry
     needs: publish-to-pypi
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.fallback_run_id != '')
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != '')
     runs-on: ubuntu-latest
     env:
-      RELEASE_VERSION: ${{ inputs.fallback_version || github.ref_name }}
+      RELEASE_VERSION: ${{ github.event.inputs.fallback_version || github.ref_name }}
     permissions:
       id-token: write
       contents: read
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.fallback_version != '' && format('v{0}', inputs.fallback_version) || github.ref }}
+          ref: ${{ github.event.inputs.fallback_version != '' && format('v{0}', github.event.inputs.fallback_version) || github.ref }}
 
       - name: Install mcp-publisher
         run: |
@@ -239,9 +247,9 @@ jobs:
     name: Update Homebrew Formula
     needs: publish-to-pypi
     runs-on: ubuntu-latest
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.fallback_run_id != '')
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != '')
     env:
-      RELEASE_VERSION: ${{ inputs.fallback_version || github.ref_name }}
+      RELEASE_VERSION: ${{ github.event.inputs.fallback_version || github.ref_name }}
     steps:
       - name: Wait for PyPI availability
         run: |
@@ -396,9 +404,9 @@ jobs:
     name: Sync Claude Code Plugin Version
     needs: publish-to-pypi
     runs-on: ubuntu-latest
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.fallback_run_id != '')
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != '')
     env:
-      RELEASE_VERSION: ${{ inputs.fallback_version || github.ref_name }}
+      RELEASE_VERSION: ${{ github.event.inputs.fallback_version || github.ref_name }}
     permissions:
       contents: write
     steps:
