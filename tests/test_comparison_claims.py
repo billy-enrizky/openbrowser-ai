@@ -227,7 +227,7 @@ def test_scraping_latency_counts_and_strict_ranges_match_the_artifacts():
     root = ROOT / "benchmarks/scraping/results"
     rows = [
         json.loads(line)
-        for line in (root / "results-scraping-latency-seven-arm-ob119-2026-12-10.jsonl").read_text().splitlines()
+        for line in (root / "results-scraping-latency-seven-arm-ob121-2026-12-10.jsonl").read_text().splitlines()
         if line.strip()
     ]
     samples = [row for row in rows if row.get("record_type") == "sample"]
@@ -248,36 +248,30 @@ def test_scraping_latency_counts_and_strict_ranges_match_the_artifacts():
                     pairs += 1
                     wins += left < right
     assert pairs == 600
-    assert wins == 599
+    assert wins == 598
     text = (ROOT / "benchmarks/scraping/README.md").read_text()
     assert "All 350 measured samples" in text
-    assert "599 of 600 paired samples" in text
-    assert "at least 49 of 50 pairs" in text
-    strict = json.loads((root / "results-scraping-resources-lightpanda-strict-ob119-2026-12-10-n5.json").read_text())
+    assert "598 of 600 paired samples" in text
+    assert "at least 48 of 50 pairs" in text
+    strict = json.loads((root / "results-scraping-resources-lightpanda-strict-ob121-2026-12-10-n5.json").read_text())
     medians = [group["rss_median"] for group in strict["groups"]]
     maxima = [group["rss_max"] for group in strict["groups"]]
-    assert min(medians) == 25.0
-    assert max(medians) == 27.141
-    assert max(maxima) == 27.375
-    assert "`25.000` to `27.141 MiB` median RSS" in text
-    assert "`27.375 MiB` sample maximum" in text
+    assert min(medians) == 25.094
+    assert max(medians) == 27.312
+    assert max(maxima) == 27.328
+    assert "`25.094` to `27.312 MiB` median RSS" in text
+    assert "`27.328 MiB` sample maximum" in text
 
 
 def test_webmcp_capability_evidence_has_eight_passes():
     path = ROOT / "benchmarks/interactive/results/results-webmcp-capability-2026-12-06.json"
     payload = json.loads(path.read_text())
     assert len(payload["rows"]) == 4
-    passes = [
-        passed
-        for row in payload["rows"]
-        for passed in row["tasks"].values()
-    ]
+    passes = [passed for row in payload["rows"] for passed in row["tasks"].values()]
     assert len(passes) == 8
     assert all(passed is True for passed in passes)
     assert "results-webmcp-capability-2026-12-06.json" in _page("comparison.mdx")
-    assert "results-webmcp-capability-2026-12-06.json" in (
-        ROOT / "benchmarks/interactive/README.md"
-    ).read_text()
+    assert "results-webmcp-capability-2026-12-06.json" in (ROOT / "benchmarks/interactive/README.md").read_text()
 
 
 def test_http_memory_artifact_has_five_complete_observations_per_series():
@@ -307,7 +301,7 @@ def test_http_memory_artifact_has_five_complete_observations_per_series():
 def test_public_benchmark_markdown_uses_the_current_release():
     for name in ("benchmarks/interactive/README.md", "benchmarks/scraping/README.md", "docs/comparison.mdx"):
         text = (ROOT / name).read_text()
-        assert "OpenBrowser `0.1.119`" in text, name
+        assert "OpenBrowser `0.1.121`" in text, name
         assert "0.1.71.dev1" not in text, name
         assert "OpenBrowser `0.1.71`" not in text, name
     for name in ("benchmarks/scraping/README.md", "docs/comparison.mdx"):
@@ -328,9 +322,7 @@ def test_public_benchmark_markdown_uses_the_current_release():
         assert "unreleased candidate" not in text, path.relative_to(ROOT)
         assert "measured candidate" not in text, path.relative_to(ROOT)
         text = "\n".join(
-            line
-            for line in path.read_text().splitlines()
-            if "On 2026-12-03, OpenBrowser `0.1.62`" not in line
+            line for line in path.read_text().splitlines() if "On 2026-12-03, OpenBrowser `0.1.62`" not in line
         )
         match = previous.search(text)
         if match:
