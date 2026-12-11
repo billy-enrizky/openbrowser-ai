@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+MCP_PUBLISHER_VERSION = "v1.8.24"
 TAGS = {
     "py3-none-any",
     "py3-none-macosx_11_0_arm64",
@@ -20,6 +21,19 @@ TAGS = {
 
 def workflow():
     return yaml.load((ROOT / ".github/workflows/publish.yml").read_text(), Loader=yaml.BaseLoader)
+
+
+def test_mcp_publisher_download_is_pinned_to_a_release_with_assets():
+    expected = (
+        f"https://github.com/modelcontextprotocol/registry/releases/download/"
+        f"{MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+    )
+    for path in (".github/workflows/publish.yml", ".github/workflows/publish-fallback.yml"):
+        text = (ROOT / path).read_text()
+        assert expected in text, f"{path} must download the pinned mcp-publisher archive"
+        assert "/releases/latest/download/mcp-publisher" not in text, (
+            f"{path} must not follow a release tag that can publish without assets"
+        )
 
 
 def assembly():
