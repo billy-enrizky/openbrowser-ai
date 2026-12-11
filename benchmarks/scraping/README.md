@@ -78,7 +78,7 @@ HTTP handles the static article, pagination, and table tasks. The browser handle
 
 All 60 p50 groups and 60 p95 groups are wins. OpenBrowser wins 599 of 600 paired samples. Each OpenBrowser mode wins at least 49 of 50 pairs against each of Firecrawl Local, Playwright MCP, Lightpanda, and Playwright CLI. The single pair loss is `openbrowser-no-render` against Playwright MCP on `js_list` sample 6: `33.445` against `25.500 ms`.
 
-Interleaving rotates arm order so slow host-load changes affect all arms. The raw run record pins the browser, comparator binaries, cleanup proof, and source commit.
+Host load was 5.185, 4.772, and 4.808 at lane start and 6.318, 5.018, and 4.885 at the end. Interleaving rotates arm order so slow host-load changes affect all arms. The raw run record pins the browser, comparator binaries, cleanup proof, and source commit.
 
 `asset_heavy` contains 20 images, 2 stylesheets, a web font, and 20 JavaScript-rendered headlines. Its oracle checks only the 20 headlines. The OpenBrowser full mode averaged 23.5 requests, lightweight 3.1, and no-render 1.3. Firecrawl Local and both Playwright arms averaged 24.0. The table measures task completion under each configured render policy. It makes no claim of equal subresource loading.
 
@@ -107,7 +107,7 @@ The published scoreboard uses the declared method fields. OpenBrowser, Firecrawl
 
 Under those fields OpenBrowser wins 180 of 180 published comparisons, with 0 losses, 0 unknowns, and 0 validation errors. Against each other arm the scoreboard contains 45 comparisons: 45 against Firecrawl Local, 45 against Lightpanda, 45 against Playwright CLI, and 45 against Playwright MCP. Against Playwright combined, all 90 comparisons win.
 
-Every one of the 175 resource rows passed its exact oracle. Every group is 5/5, and cleanup completed. A per-sample audit shows every OpenBrowser sample was below every corresponding other-arm sample under the published fields.
+Every one of the 175 resource rows passed its exact oracle. Every group is 5/5, and cleanup completed. The resource report recorded host load 3.463, 4.595, and 4.769 at report time. A per-sample audit shows every OpenBrowser sample was below every corresponding other-arm sample under the published fields.
 
 A resource comparison is one OpenBrowser mode, one task, one comparator arm, and one metric. The 180 published comparisons are 3 modes, 5 tasks, 4 comparator arms, and 3 metrics. The metrics are median RSS, maximum RSS, and median CPU.
 
