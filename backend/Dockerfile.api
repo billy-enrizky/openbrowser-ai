@@ -7,7 +7,7 @@ RUN apk add --no-cache build-base musl-dev ca-certificates
 WORKDIR /build
 COPY backend/rust_api/Cargo.toml backend/rust_api/Cargo.lock ./
 COPY backend/rust_api/src ./src
-RUN cargo build --release --locked
+RUN cargo build --release --locked && strip target/release/openbrowser-api
 
 FROM scratch AS runtime
 COPY --from=builder /build/target/release/openbrowser-api /openbrowser-api

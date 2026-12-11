@@ -165,7 +165,7 @@ jobs:
           mkdir -p /tmp/api-root
           tar -xf /tmp/api-image.tar -C /tmp/api-root openbrowser-api
           file /tmp/api-root/openbrowser-api | tee /tmp/api-file.txt
-          grep -q "statically linked" /tmp/api-file.txt
+          grep -Eq "static-pie linked|statically linked" /tmp/api-file.txt
 
       - name: Smoke the edge against a fake worker
         run: |
