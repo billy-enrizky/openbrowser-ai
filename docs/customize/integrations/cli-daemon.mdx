@@ -34,7 +34,7 @@ The daemon starts automatically on first use, persists variables across calls, a
 
 ## 2. Quick Start
 
-Before a sequence of `-c` calls, run `openbrowser-ai warm` once to start the daemon and browser. Global options before `warm`, such as `--proxy-url`, `--headless`, and `--user-data-dir`, use the Python backend and apply to the daemon environment. OpenBrowser 0.1.119 compatible wheels use the native frontend for the exact form `openbrowser-ai -c CODE`. Source and editable installs use the Python thin client. Cold startup and the remaining CLI commands use the Python backend. The [CLI frontend reference](/customize/integrations/native-cli) describes platform tags and output limits.
+Before a sequence of `-c` calls, run `openbrowser-ai warm` once to start the daemon and browser. Global options before `warm`, such as `--proxy-url`, `--headless`, and `--user-data-dir`, use the Python backend and apply to the daemon environment. OpenBrowser 0.1.120 compatible wheels use the native frontend for the exact form `openbrowser-ai -c CODE`. Source and editable installs use the Python thin client. Cold startup and the remaining CLI commands use the Python backend. The [CLI frontend reference](/customize/integrations/native-cli) describes platform tags and output limits.
 
 ```bash
 # Navigate to a page
@@ -57,7 +57,7 @@ print(f'{len(state.dom_state.selector_map)} interactive elements')
 Use `openbrowser-ai web-search` to find source URLs without starting Chromium. The command prints a compact table by default.
 
 <Note>
-Use `openbrowser-ai web-search` for CLI source discovery, `openbrowser.web_search` in Python, and `web_search` in MCP or CodeAgent. These are the canonical names in OpenBrowser 0.1.119.
+Use `openbrowser-ai web-search` for CLI source discovery, `openbrowser.web_search` in Python, and `web_search` in MCP or CodeAgent. These are the canonical names in OpenBrowser 0.1.120.
 </Note>
 
 ```bash
