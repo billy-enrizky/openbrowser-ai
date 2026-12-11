@@ -206,7 +206,7 @@ Seven arms, five tasks, one sample per cell, published OpenBrowser `0.1.128`. Th
 
 All 35 rows passed the exact oracle and the mock-keychain check. OpenBrowser MCP had the lowest p50 on `wizard` (584 ms), `modal` (702 ms), `download` (867 ms), and `tabs` (621 ms). Playwright MCP had the lowest `auth` p50 (956 ms against OpenBrowser MCP 981 ms).
 
-A six-sample auth A/B on the same host gave OpenBrowser MCP 931 / 1070 ms against Playwright MCP 973 / 1075 ms on `0.1.127`, and 995 / 1286 ms against 962 / 1082 ms on `0.1.128`. The Python MCP path is unchanged between those releases. Record the auth difference as host variance and a watch item. The evidence does not establish a product regression.
+A six-sample auth A/B on the same host gave OpenBrowser MCP 931 / 1070 ms against Playwright MCP 973 / 1075 ms on `0.1.127`, and 995 / 1286 ms against 962 / 1082 ms on `0.1.128`. The `0.1.128` result included one 1286 ms outlier. A 10-sample repeat at host load about 3 resolved the watch item: OpenBrowser MCP measured 976 / 1016 ms against Playwright MCP 1016 / 1083 ms. OpenBrowser wins the quiet-host auth p50 and p95.
 
 Raw evidence:
 
@@ -215,6 +215,9 @@ Raw evidence:
 - [results-latest-smoke-ob128-2026-12-11.meta.json](results/results-latest-smoke-ob128-2026-12-11.meta.json)
 - [results-auth-ab-ob127-2026-12-11.jsonl](results/results-auth-ab-ob127-2026-12-11.jsonl)
 - [results-auth-ab-ob128-2026-12-11.jsonl](results/results-auth-ab-ob128-2026-12-11.jsonl)
+- [results-auth-quiet-ob128-2026-12-11.jsonl](results/results-auth-quiet-ob128-2026-12-11.jsonl)
+- [results-auth-quiet-ob128-2026-12-11.summary.json](results/results-auth-quiet-ob128-2026-12-11.summary.json)
+- [results-auth-quiet-ob128-2026-12-11.meta.json](results/results-auth-quiet-ob128-2026-12-11.meta.json)
 
 ### 2.7. Managed-profile blank startup, 0.1.106
 
