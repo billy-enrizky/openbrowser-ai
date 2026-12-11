@@ -56,9 +56,19 @@ def test_native_matrix_is_reused_and_blocks_assembly_on_failure():
     assert jobs.get("build-native", {}).get("uses") == "./.github/workflows/native-wheels.yml"
     assert set(assembly()["needs"]) == {"build", "build-native"}
     assert "continue-on-error" not in assembly()
-    assert assembly()["if"] == "github.event_name == 'release'"
-    assert jobs["build"]["if"] == "github.event_name == 'release'"
-    assert jobs["build-native"]["if"] == "github.event_name == 'release'"
+    expected = (
+        "github.event_name == 'release' "
+        "|| (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id == '')"
+    )
+    assert assembly()["if"] == expected
+    assert jobs["build"]["if"] == expected
+    assert jobs["build-native"]["if"] == expected
+
+
+def test_testpypi_dispatch_still_builds_and_assembles():
+    job = workflow()["jobs"]["publish-to-testpypi"]
+    assert job["needs"] == "assemble"
+    assert job["if"] == "github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id == ''"
 
 
 def test_distribution_and_evidence_artifacts_stay_separate():

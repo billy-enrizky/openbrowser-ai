@@ -25,7 +25,7 @@ jobs:
 
   build:
     name: Build distribution
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id == '')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +55,7 @@ jobs:
 
   build-native:
     name: Build verified native wheels
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id == '')
     uses: ./.github/workflows/native-wheels.yml
     permissions:
       contents: read
@@ -63,7 +63,7 @@ jobs:
   assemble:
     name: Verify complete release distributions
     needs: [build, build-native]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id == '')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
