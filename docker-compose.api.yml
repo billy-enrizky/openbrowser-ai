@@ -1,0 +1,28 @@
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      - AUTH_ENABLED=false
+      - ALLOW_INSECURE_LOCAL=true
+      - HOST=0.0.0.0
+      - VNC_ENABLED=true
+      - DEBUG=false
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.api
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - OPENBROWSER_WORKER_URL=http://worker:8000
+      - OPENBROWSER_API_BIND=0.0.0.0:8000
+      - RUST_LOG=info
+    depends_on:
+      - worker
+    restart: unless-stopped
