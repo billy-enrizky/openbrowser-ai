@@ -348,6 +348,14 @@ def test_daemon_ensure_fast_path_reuses_matching_daemon(monkeypatch, capsys):
             calls.append('start')
             raise AssertionError('matching daemon must not start')
 
+    for key in (
+        'OPENBROWSER_USER_DATA_DIR',
+        'OPENBROWSER_DAEMON_PROFILE_DIR',
+        'OPENBROWSER_SOCKET',
+        'OPENBROWSER_DAEMON_PROFILE_ISOLATION',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda: None)
     monkeypatch.setenv('OPENBROWSER_HEADLESS', 'true')
     monkeypatch.setattr(client, 'DaemonClient', FakeClient)
     assert cli_entry._daemon_ensure_fast_path(['openbrowser-ai', 'daemon', 'ensure']) is True
@@ -376,6 +384,14 @@ def test_daemon_ensure_fast_path_restarts_mismatched_daemon(monkeypatch, capsys)
         async def _start_daemon(self):
             calls.append('start')
 
+    for key in (
+        'OPENBROWSER_USER_DATA_DIR',
+        'OPENBROWSER_DAEMON_PROFILE_DIR',
+        'OPENBROWSER_SOCKET',
+        'OPENBROWSER_DAEMON_PROFILE_ISOLATION',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda: None)
     monkeypatch.setenv('OPENBROWSER_HEADLESS', 'true')
     monkeypatch.setattr(client, 'DaemonClient', FakeClient)
     assert cli_entry._daemon_ensure_fast_path(['openbrowser-ai', 'daemon', 'ensure']) is True
@@ -412,6 +428,14 @@ def test_daemon_ensure_fast_path_stops_when_force_stop_fails(monkeypatch, capsys
         async def _start_daemon(self):
             calls.append('start')
 
+    for key in (
+        'OPENBROWSER_USER_DATA_DIR',
+        'OPENBROWSER_DAEMON_PROFILE_DIR',
+        'OPENBROWSER_SOCKET',
+        'OPENBROWSER_DAEMON_PROFILE_ISOLATION',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda: None)
     monkeypatch.setenv('OPENBROWSER_HEADLESS', 'true')
     monkeypatch.setattr(client, 'DaemonClient', FakeClient)
     with pytest.raises(SystemExit) as error:
@@ -449,7 +473,11 @@ def test_warm_fast_path_declines_global_options():
 
 def test_daemon_ensure_fast_path_avoids_full_cli():
     result = _run_python(
-        "import os, sys\n"
+        "import os, sys, tempfile\n"
+        "os.chdir(tempfile.mkdtemp())\n"
+        "for key in ('OPENBROWSER_USER_DATA_DIR', 'OPENBROWSER_DAEMON_PROFILE_DIR',\n"
+        "            'OPENBROWSER_SOCKET', 'OPENBROWSER_DAEMON_PROFILE_ISOLATION'):\n"
+        "    os.environ.pop(key, None)\n"
         "os.environ['OPENBROWSER_HEADLESS'] = 'true'\n"
         "from openbrowser.daemon import client\n"
         "class FakeClient:\n"
@@ -468,7 +496,8 @@ def test_daemon_ensure_fast_path_avoids_full_cli():
 
 def test_warm_fast_path_avoids_full_cli():
     result = _run_python(
-        "import os, sys\n"
+        "import os, sys, tempfile\n"
+        "os.chdir(tempfile.mkdtemp())\n"
         "for key in ('OPENBROWSER_HEADLESS', 'OPENBROWSER_USER_DATA_DIR',\n"
         "            'OPENBROWSER_DAEMON_PROFILE_DIR', 'OPENBROWSER_DAEMON_PROFILE_ISOLATION',\n"
         "            'OPENBROWSER_SOCKET'):\n"
