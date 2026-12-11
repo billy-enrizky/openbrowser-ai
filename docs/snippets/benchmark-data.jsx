@@ -3,8 +3,8 @@
 
 export const benchmarkData = {
   "lastUpdated": "December 10, 2026",
-  "releaseVersion": "0.1.119",
-  "sourceCommit": "a933a667c3d00e553667788f876243e0dc8e4407",
+  "releaseVersion": "0.1.121",
+  "sourceCommit": "14f22359e46642ebe09b2f3efa8cc576ffdad291",
   "lanes": [
     {
       "id": "cold",
