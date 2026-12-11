@@ -1,8 +1,8 @@
 """Lightweight Chrome DevTools Protocol client without eager domain codegen imports.
 
 Provides the exact runtime surface used by OpenBrowser (``start``, ``stop``,
-``send.<Domain>.<method>``, ``register.<Domain>.<event>``, ``send_raw``,
-``ws``, ``pending_requests``, ``_event_registry``) while avoiding:
+``send.<Domain>.<method>``, ``send(method, params)``, ``register.<Domain>.<event>``,
+``send_raw``, ``ws``, ``pending_requests``, ``_event_registry``) while avoiding:
 - importing hundreds of generated ``cdp_use.cdp.<domain>.*`` TypedDict modules,
 - importing ``websockets`` (21 modules, ~20ms CPU) for loopback ``ws://`` CDP URLs,
 - attaching regex log filters to every WebSocket frame.
@@ -300,6 +300,17 @@ class _DynamicSendLibrary:
     def __init__(self, client: FastCDPClient) -> None:
         object.__setattr__(self, "_client", client)
         object.__setattr__(self, "_domains", {})
+
+    async def __call__(
+        self,
+        method: str,
+        params: Any = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Send a raw CDP command through the callable client.send(method, params) form."""
+        if not isinstance(method, str) or not method:
+            raise TypeError("send() requires a non-empty CDP method string")
+        return await self._client.send_raw(method, params, session_id=session_id)
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name.startswith("_"):
