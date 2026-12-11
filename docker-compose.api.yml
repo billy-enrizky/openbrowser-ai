@@ -8,7 +8,8 @@ services:
       - AUTH_ENABLED=false
       - ALLOW_INSECURE_LOCAL=true
       - HOST=0.0.0.0
-      - VNC_ENABLED=true
+      - VNC_ENABLED=false
+      - BROWSER_HEADLESS=true
       - DEBUG=false
     expose:
       - "8000"

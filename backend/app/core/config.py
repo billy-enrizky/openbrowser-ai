@@ -79,6 +79,10 @@ class Settings(BaseSettings):
     WEBSOCKIFY_BASE_PORT: int = Field(default=6080, description="Base websockify port for WebSocket-to-VNC bridging")
     VNC_WIDTH: int = Field(default=1920, description="Default VNC display width")
     VNC_HEIGHT: int = Field(default=1080, description="Default VNC display height")
+    BROWSER_HEADLESS: bool | None = Field(
+        default=None,
+        description="Force headless browser mode. Defaults to true when VNC is disabled.",
+    )
     
     # LLM API Keys (optional - can be set via environment)
     GOOGLE_API_KEY: str | None = Field(default=None, description="Google API key for Gemini")

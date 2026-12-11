@@ -1,0 +1,3 @@
+# CVE-2023-45853 is a minizip issue. Debian zlib1g ships only libz.so and
+# no minizip files, which is the vulnerable component.
+CVE-2023-45853
