@@ -17,7 +17,7 @@ label { display: block; margin: 20px 0 6px; font-size: 13px; font-weight: 700; }
 input { width: 100%; box-sizing: border-box; padding: 11px 12px; border: 1px solid #dce2e7; border-radius: 9px; font: inherit; font-size: 16px; }
 input:focus, button:focus-visible { border-color: #e35d3f; outline: 3px solid rgba(227,93,63,.24); outline-offset: 2px; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
-button { margin-top: 14px; border: 1px solid #e35d3f; border-radius: 9px; padding: 10px 15px; color: white; background: #e35d3f; font: inherit; font-weight: 700; cursor: pointer; }
+button { margin-top: 14px; border: 1px solid #b9432a; border-radius: 9px; padding: 10px 15px; color: white; background: #b9432a; font: inherit; font-weight: 700; cursor: pointer; }
 button.secondary { border-color: #dce2e7; color: #18222d; background: white; }
 button:disabled { cursor: not-allowed; opacity: .55; }
 #status { min-height: 20px; color: #65717d; font-size: 13px; }
