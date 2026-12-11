@@ -4,10 +4,20 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      fallback_version:
+        description: Version for a fallback publish, without the leading v
+        required: false
+        default: ""
+      fallback_run_id:
+        description: Run ID that holds the verified distributions
+        required: false
+        default: ""
 
 jobs:
   build:
     name: Build distribution
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +47,7 @@ jobs:
 
   build-native:
     name: Build verified native wheels
+    if: github.event_name == 'release'
     uses: ./.github/workflows/native-wheels.yml
     permissions:
       contents: read
@@ -44,6 +55,7 @@ jobs:
   assemble:
     name: Verify complete release distributions
     needs: [build, build-native]
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -119,13 +131,14 @@ jobs:
   publish-to-pypi:
     name: Publish to PyPI
     needs: assemble
-    if: github.event_name == 'release'
+    if: (github.event_name == 'release' && needs.assemble.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.fallback_run_id != '')
     runs-on: ubuntu-latest
     environment:
       name: pypi
       url: https://pypi.org/p/openbrowser-ai
     permissions:
       id-token: write
+      actions: read
 
     steps:
       - name: Download distribution packages
@@ -133,15 +146,20 @@ jobs:
         with:
           name: python-verified-distributions
           path: dist/
+          run-id: ${{ inputs.fallback_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          attestations: ${{ inputs.fallback_run_id == '' }}
+          skip-existing: ${{ inputs.fallback_run_id != '' }}
 
   publish-to-testpypi:
     name: Publish to TestPyPI
     needs: assemble
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.fallback_run_id == ''
     environment:
       name: testpypi
       url: https://test.pypi.org/p/openbrowser-ai
@@ -163,13 +181,17 @@ jobs:
   publish-to-mcp-registry:
     name: Publish to MCP Registry
     needs: publish-to-pypi
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.fallback_run_id != '')
     runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ inputs.fallback_version || github.ref_name }}
     permissions:
       id-token: write
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.fallback_version != '' && format('v{0}', inputs.fallback_version) || github.ref }}
 
       - name: Install mcp-publisher
         run: |
@@ -179,7 +201,7 @@ jobs:
 
       - name: Update server.json version
         run: |
-          VERSION=${GITHUB_REF_NAME#v}
+          VERSION=${RELEASE_VERSION#v}
           python3 -c "
           import json
           with open('server.json') as f:
@@ -194,7 +216,7 @@ jobs:
 
       - name: Wait for PyPI availability
         run: |
-          VERSION=${GITHUB_REF_NAME#v}
+          VERSION=${RELEASE_VERSION#v}
           echo "Waiting for openbrowser-ai $VERSION on PyPI..."
           for i in $(seq 1 30); do
             if curl -sf "https://pypi.org/pypi/openbrowser-ai/$VERSION/json" > /dev/null 2>&1; then
@@ -217,11 +239,13 @@ jobs:
     name: Update Homebrew Formula
     needs: publish-to-pypi
     runs-on: ubuntu-latest
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.fallback_run_id != '')
+    env:
+      RELEASE_VERSION: ${{ inputs.fallback_version || github.ref_name }}
     steps:
       - name: Wait for PyPI availability
         run: |
-          VERSION=${GITHUB_REF_NAME#v}
+          VERSION=${RELEASE_VERSION#v}
           echo "Waiting for openbrowser-ai $VERSION on PyPI..."
           for i in $(seq 1 30); do
             if curl -sf "https://pypi.org/pypi/openbrowser-ai/$VERSION/json" > /dev/null 2>&1; then
@@ -238,7 +262,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          VERSION=${GITHUB_REF_NAME#v}
+          VERSION=${RELEASE_VERSION#v}
           python3 << PYEOF
           import json, subprocess, sys, base64, urllib.request
 
@@ -372,7 +396,9 @@ jobs:
     name: Sync Claude Code Plugin Version
     needs: publish-to-pypi
     runs-on: ubuntu-latest
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.fallback_run_id != '')
+    env:
+      RELEASE_VERSION: ${{ inputs.fallback_version || github.ref_name }}
     permissions:
       contents: write
     steps:
@@ -383,7 +409,7 @@ jobs:
 
       - name: Update plugin and marketplace versions to match release
         run: |
-          VERSION=${GITHUB_REF_NAME#v}
+          VERSION=${RELEASE_VERSION#v}
           python3 << PYEOF
           import json, sys
 
