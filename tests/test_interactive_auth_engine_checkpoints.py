@@ -73,8 +73,14 @@ def build_arm(name, ctx, events, monkeypatch):
         monkeypatch.setattr(arm, "_start", lambda *a: SimpleNamespace(process=None))
         monkeypatch.setattr(arm, "_create_context", lambda *a: "context")
         monkeypatch.setattr(arm, "_ensure_context", lambda *a: "context")
-        monkeypatch.setattr(arm, "_execute", lambda *a, **k: events.append(("native", None)) or "{}\n")
-        monkeypatch.setattr(arm, "_reset_browser", lambda *a: events.append(("reset", None)))
+
+        def execute(*args, **kwargs):
+            if kwargs.get("reset_before"):
+                events.append(("reset", None))
+            events.append(("native", None))
+            return "{}\n"
+
+        monkeypatch.setattr(arm, "_execute", execute)
         monkeypatch.setattr(arm, "_parse_last_json", dict)
         monkeypatch.setattr(arm, "_mock_keychain_profile", lambda *a: str(ctx.profile))
     elif name in {"playwright_cli", "playwright_mcp"}:
