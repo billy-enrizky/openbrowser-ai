@@ -143,6 +143,51 @@ def test_fast_cdp_send_is_callable_and_introspectable() -> None:
 
 
 @pytest.mark.asyncio
+async def test_session_send_library_scopes_page_domains_and_skips_browser_domains() -> None:
+    calls: list[tuple[str, Any, str | None]] = []
+
+    class _Client:
+        async def send_raw(self, method: str, params: Any = None, session_id: str | None = None) -> dict[str, Any]:
+            calls.append((method, params, session_id))
+            return {"ok": True}
+
+    from openbrowser.browser.fast_cdp import SessionSendLibrary
+
+    send = SessionSendLibrary(_Client(), "SID")  # type: ignore[arg-type]
+    assert await send.Network.setUserAgentOverride({"userAgent": "x"}) == {"ok": True}
+    assert await send.Browser.getVersion() == {"ok": True}
+    assert await send.SystemInfo.getProcessInfo() == {"ok": True}
+    assert await send("Runtime.evaluate", {"expression": "1"}) == {"ok": True}
+    assert await send("Browser.getVersion") == {"ok": True}
+    assert calls == [
+        ("Network.setUserAgentOverride", {"userAgent": "x"}, "SID"),
+        ("Browser.getVersion", None, None),
+        ("SystemInfo.getProcessInfo", None, None),
+        ("Runtime.evaluate", {"expression": "1"}, "SID"),
+        ("Browser.getVersion", None, None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_dynamic_send_hints_missing_session_for_page_domain() -> None:
+    class _Client:
+        async def send_raw(self, method: str, params: Any = None, session_id: str | None = None) -> dict[str, Any]:
+            if session_id is None:
+                raise RuntimeError(f"{{'code': -32601, 'message': \"'{method}' wasn't found\"}}")
+            return {"ok": True}
+
+    from openbrowser.browser.fast_cdp import _DynamicSendLibrary
+
+    send = _DynamicSendLibrary(_Client())  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="page-target scoped"):
+        await send.Network.setUserAgentOverride({"userAgent": "x"})
+    assert await send.Network.setUserAgentOverride({"userAgent": "x"}, session_id="SID") == {"ok": True}
+    with pytest.raises(RuntimeError) as browser_error:
+        await send.Browser.getVersion()
+    assert "page-target scoped" not in str(browser_error.value)
+
+
+@pytest.mark.asyncio
 async def test_fast_event_registry_sync_and_async() -> None:
     reg = FastEventRegistry()
     seen: list[str] = []

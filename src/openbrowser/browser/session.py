@@ -252,6 +252,18 @@ class CDPSession(BaseModel):
 		self.url = target_info['url']
 		return self
 
+	@property
+	def send(self) -> Any:
+		"""CDP send bound to this session.
+
+		Page-target domains carry session_id automatically; Browser, Target, and
+		SystemInfo commands stay on the browser-level connection. Prefer this over calling
+		cdp_client.send.Domain.method without a session_id.
+		"""
+		from openbrowser.browser.fast_cdp import SessionSendLibrary
+
+		return SessionSendLibrary(self.cdp_client, self.session_id)
+
 	async def disconnect(self) -> None:
 		"""Disconnect session (no-op since we use shared WebSocket)."""
 		# With event-driven approach, all sessions share the root WebSocket

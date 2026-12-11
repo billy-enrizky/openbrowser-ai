@@ -23,13 +23,27 @@ import os
 import socket
 import struct
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
 _WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+# Chrome exposes these domains on the browser target only; a sessionId makes them fail.
+_BROWSER_LEVEL_DOMAINS = frozenset({"Browser", "Target", "SystemInfo"})
+
+
+def _session_id_for_method(method: str, session_id: str) -> str | None:
+    """Return the session id a CDP method needs, or None for browser-level domains."""
+    domain = method.split(".", 1)[0]
+    return None if domain in _BROWSER_LEVEL_DOMAINS else session_id
+
+
+class _RawSender(Protocol):
+    """The send_raw surface shared by FastCDPClient and cdp_use.CDPClient."""
+
+    async def send_raw(self, method: str, params: Any = None, session_id: str | None = None) -> dict[str, Any]: ...
 
 
 def _mask_payload(payload: bytes, mask: bytes) -> bytes:
@@ -286,7 +300,19 @@ class _DynamicSendDomain:
             client = self._client
 
             async def _call(params: Any = None, session_id: str | None = None) -> Any:
-                return await client.send_raw(full_method, params, session_id=session_id)
+                try:
+                    return await client.send_raw(full_method, params, session_id=session_id)
+                except RuntimeError as error:
+                    if (
+                        session_id is None
+                        and self._domain not in _BROWSER_LEVEL_DOMAINS
+                        and "wasn't found" in str(error)
+                    ):
+                        raise RuntimeError(
+                            f"{error}. The {self._domain} domain is page-target scoped; pass "
+                            "session_id=<CDPSession.session_id> or call it through CDPSession.send."
+                        ) from error
+                    raise
 
             _call.__name__ = method
             self._methods[method] = _call
@@ -330,6 +356,65 @@ class _DynamicSendLibrary:
         dom = self._domains.get(domain)
         if dom is None:
             dom = _DynamicSendDomain(self._client, domain)
+            self._domains[domain] = dom
+        return dom
+
+
+class _SessionSendDomain:
+    """A single CDP domain bound to one session id."""
+
+    __slots__ = ("_client", "_domain", "_methods", "_session_id")
+
+    def __init__(self, client: _RawSender, domain: str, session_id: str) -> None:
+        object.__setattr__(self, "_client", client)
+        object.__setattr__(self, "_domain", domain)
+        object.__setattr__(self, "_session_id", session_id)
+        object.__setattr__(self, "_methods", {})
+
+    def __getattr__(self, method: str) -> Callable[..., Any]:
+        if method.startswith("__") and method.endswith("__"):
+            raise AttributeError(method)
+        fn = self._methods.get(method)
+        if fn is None:
+            full_method = f"{self._domain}.{method}"
+            client = self._client
+            session_id = _session_id_for_method(full_method, self._session_id)
+
+            async def _call(params: Any = None) -> Any:
+                return await client.send_raw(full_method, params, session_id=session_id)
+
+            _call.__name__ = method
+            self._methods[method] = _call
+            fn = _call
+        return fn
+
+
+class SessionSendLibrary:
+    """CDP send bound to one CDPSession.
+
+    Page-target domains carry the session id automatically. Browser, Target, and
+    SystemInfo commands stay on the browser-level connection, where Chrome exposes them.
+    """
+
+    __slots__ = ("_client", "_domains", "_session_id")
+
+    def __init__(self, client: _RawSender, session_id: str) -> None:
+        object.__setattr__(self, "_client", client)
+        object.__setattr__(self, "_session_id", session_id)
+        object.__setattr__(self, "_domains", {})
+
+    async def __call__(self, method: str, params: Any = None) -> dict[str, Any]:
+        """Send a raw CDP command, scoped by domain."""
+        if not isinstance(method, str) or not method:
+            raise TypeError("send() requires a non-empty CDP method string")
+        return await self._client.send_raw(method, params, session_id=_session_id_for_method(method, self._session_id))
+
+    def __getattr__(self, domain: str) -> _SessionSendDomain:
+        if domain.startswith("__") and domain.endswith("__"):
+            raise AttributeError(domain)
+        dom = self._domains.get(domain)
+        if dom is None:
+            dom = _SessionSendDomain(self._client, domain, self._session_id)
             self._domains[domain] = dom
         return dom
 

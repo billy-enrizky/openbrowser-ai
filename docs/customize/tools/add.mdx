@@ -56,7 +56,7 @@ The Agent fills your function parameters based on their names, type hints, & def
 Your function has access to these objects:
 
 - **`browser_session: BrowserSession`** - Current browser session for CDP access
-- **`cdp_client`** - Direct Chrome DevTools Protocol client
+- **`cdp_client`** - Direct Chrome DevTools Protocol client. For a target-scoped session, use `CDPSession.send` (for example `session.send.Network.setUserAgentOverride(...)`); it injects the session id for page domains and leaves `Browser`, `Target`, and `SystemInfo` browser-level
 - **`page_extraction_llm: BaseChatModel`** - The LLM you pass into agent. This can be used to do a custom llm call here.
 - **`file_system: FileSystem`** - File system access
 - **`available_file_paths: list[str]`** - Available files for upload/processing
