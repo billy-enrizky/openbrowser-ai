@@ -223,6 +223,11 @@ jobs:
             if [ ${#group[@]} -eq 0 ]; then
               return 0
             fi
+            local budget_flag=""
+            if [ "$name" = "test-parallel" ] && [ "${{ matrix.os }}" = "macos-latest" ]; then
+              # macOS runners are slower; 150 matches the declared test-shard budget.
+              budget_flag="--budget 150"
+            fi
             local collect_status
             uv run --locked pytest "${group[@]}" -q -m "not integration" \
               --collect-only > "/tmp/collect-${name}.txt" 2>&1
@@ -235,11 +240,11 @@ jobs:
               return "$collect_status"
             fi
             if [ "$workers" = "0" ]; then
-              uv run --locked python scripts/ci/budget.py --name "$name" -- \
+              uv run --locked python scripts/ci/budget.py --name "$name" $budget_flag -- \
                 uv run --locked pytest "${group[@]}" -q -m "not integration" \
                 -n 0 --tb=short --junitxml="$junit"
             else
-              uv run --locked python scripts/ci/budget.py --name "$name" -- \
+              uv run --locked python scripts/ci/budget.py --name "$name" $budget_flag -- \
                 uv run --locked pytest "${group[@]}" -q -m "not integration" \
                 -n "$workers" --dist load --tb=short --junitxml="$junit"
             fi
