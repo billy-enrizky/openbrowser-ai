@@ -325,3 +325,199 @@ def test_web_search_table_fast_path_skips_click_and_logging():
     assert result.returncode == 0, result.stderr
     assert 'Table title' in result.stdout
     assert 'https://table.example/' in result.stdout
+
+def test_daemon_ensure_fast_path_reuses_matching_daemon(monkeypatch, capsys):
+    from openbrowser import cli_entry
+    from openbrowser.daemon import client
+
+    calls: list[str] = []
+
+    class FakeClient:
+        async def status(self):
+            return client.DaemonResponse(
+                success=True,
+                output='{"profile": {"headless": true}}',
+                error=None,
+            )
+
+        async def force_stop(self):
+            calls.append('force_stop')
+            raise AssertionError('matching daemon must not restart')
+
+        async def _start_daemon(self):
+            calls.append('start')
+            raise AssertionError('matching daemon must not start')
+
+    for key in (
+        'OPENBROWSER_USER_DATA_DIR',
+        'OPENBROWSER_DAEMON_PROFILE_DIR',
+        'OPENBROWSER_SOCKET',
+        'OPENBROWSER_DAEMON_PROFILE_ISOLATION',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda: None)
+    monkeypatch.setenv('OPENBROWSER_HEADLESS', 'true')
+    monkeypatch.setattr(client, 'DaemonClient', FakeClient)
+    assert cli_entry._daemon_ensure_fast_path(['openbrowser-ai', 'daemon', 'ensure']) is True
+    assert calls == []
+    assert 'already matches' in capsys.readouterr().out
+
+
+def test_daemon_ensure_fast_path_restarts_mismatched_daemon(monkeypatch, capsys):
+    from openbrowser import cli_entry
+    from openbrowser.daemon import client
+
+    calls: list[str] = []
+
+    class FakeClient:
+        async def status(self):
+            return client.DaemonResponse(
+                success=True,
+                output='{"profile": {"headless": false}}',
+                error=None,
+            )
+
+        async def force_stop(self):
+            calls.append('force_stop')
+            return client.DaemonResponse(success=True, output='stopped', error=None)
+
+        async def _start_daemon(self):
+            calls.append('start')
+
+    for key in (
+        'OPENBROWSER_USER_DATA_DIR',
+        'OPENBROWSER_DAEMON_PROFILE_DIR',
+        'OPENBROWSER_SOCKET',
+        'OPENBROWSER_DAEMON_PROFILE_ISOLATION',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda: None)
+    monkeypatch.setenv('OPENBROWSER_HEADLESS', 'true')
+    monkeypatch.setattr(client, 'DaemonClient', FakeClient)
+    assert cli_entry._daemon_ensure_fast_path(['openbrowser-ai', 'daemon', 'ensure']) is True
+    assert calls == ['force_stop', 'start']
+    output = capsys.readouterr().out
+    assert 'configuration differs; restarting' in output
+    assert 'Daemon started' in output
+
+
+def test_daemon_ensure_fast_path_stops_when_force_stop_fails(monkeypatch, capsys):
+    from openbrowser import cli_entry
+    from openbrowser.daemon import client
+
+    calls: list[str] = []
+
+    class FakeClient:
+        async def status(self):
+            return client.DaemonResponse(
+                success=True,
+                output='{"profile": {"headless": false}}',
+                error=None,
+            )
+
+        async def force_stop(self):
+            calls.append('force_stop')
+            return client.DaemonResponse(
+                success=False,
+                output='',
+                error='cleanup failed',
+                error_code='browser_cleanup_failed',
+                hint='Retry after the browser closes.',
+            )
+
+        async def _start_daemon(self):
+            calls.append('start')
+
+    for key in (
+        'OPENBROWSER_USER_DATA_DIR',
+        'OPENBROWSER_DAEMON_PROFILE_DIR',
+        'OPENBROWSER_SOCKET',
+        'OPENBROWSER_DAEMON_PROFILE_ISOLATION',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda: None)
+    monkeypatch.setenv('OPENBROWSER_HEADLESS', 'true')
+    monkeypatch.setattr(client, 'DaemonClient', FakeClient)
+    with pytest.raises(SystemExit) as error:
+        cli_entry._daemon_ensure_fast_path(['openbrowser-ai', 'daemon', 'ensure'])
+    assert error.value.code == 1
+    assert calls == ['force_stop']
+    stderr = capsys.readouterr().err
+    assert 'cleanup failed' in stderr
+    assert 'browser_cleanup_failed' in stderr
+
+
+def test_daemon_ensure_fast_path_declines_other_daemon_commands():
+    from openbrowser import cli_entry
+
+    assert cli_entry._daemon_ensure_fast_path(['openbrowser-ai', 'daemon', 'status']) is False
+    assert cli_entry._daemon_ensure_fast_path(['openbrowser-ai', 'daemon', 'ensure', '--help']) is False
+
+
+def test_warm_fast_path_prints_help_without_starting(monkeypatch, capsys):
+    from openbrowser import cli_entry
+
+    monkeypatch.setattr(cli_entry, '_run_async', lambda _operation: pytest.fail('help must not warm'))
+    assert cli_entry._warm_fast_path(['openbrowser-ai', 'warm', '--help']) is True
+    output = capsys.readouterr().out
+    assert 'Usage: openbrowser-ai warm' in output
+    assert 'Start the daemon and browser' in output
+
+
+def test_warm_fast_path_declines_global_options():
+    from openbrowser import cli_entry
+
+    assert cli_entry._warm_fast_path(['openbrowser-ai', '--headless', 'warm']) is False
+    assert cli_entry._warm_fast_path(['openbrowser-ai', 'warm', 'extra']) is False
+
+
+def test_daemon_ensure_fast_path_avoids_full_cli():
+    result = _run_python(
+        "import os, sys, tempfile\n"
+        "os.chdir(tempfile.mkdtemp())\n"
+        "for key in ('OPENBROWSER_USER_DATA_DIR', 'OPENBROWSER_DAEMON_PROFILE_DIR',\n"
+        "            'OPENBROWSER_SOCKET', 'OPENBROWSER_DAEMON_PROFILE_ISOLATION'):\n"
+        "    os.environ.pop(key, None)\n"
+        "os.environ['OPENBROWSER_HEADLESS'] = 'true'\n"
+        "from openbrowser.daemon import client\n"
+        "class FakeClient:\n"
+        "    async def status(self):\n"
+        "        return client.DaemonResponse(True, '{\"profile\": {\"headless\": true}}', None)\n"
+        "client.DaemonClient = FakeClient\n"
+        "sys.argv = ['openbrowser-ai', 'daemon', 'ensure']\n"
+        "from openbrowser import cli_entry\n"
+        "cli_entry.cli()\n"
+        "print('full_cli=' + str('openbrowser.cli' in sys.modules))\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'already matches' in result.stdout
+    assert 'full_cli=False' in result.stdout
+
+
+def test_warm_fast_path_avoids_full_cli():
+    result = _run_python(
+        "import os, sys, tempfile\n"
+        "os.chdir(tempfile.mkdtemp())\n"
+        "for key in ('OPENBROWSER_HEADLESS', 'OPENBROWSER_USER_DATA_DIR',\n"
+        "            'OPENBROWSER_DAEMON_PROFILE_DIR', 'OPENBROWSER_DAEMON_PROFILE_ISOLATION',\n"
+        "            'OPENBROWSER_SOCKET'):\n"
+        "    os.environ.pop(key, None)\n"
+        "from openbrowser.daemon import client, warm\n"
+        "class FakeClient:\n"
+        "    async def status(self):\n"
+        "        return client.DaemonResponse(True, '{}', None)\n"
+        "    async def force_stop(self):\n"
+        "        raise AssertionError('matching daemon must not restart')\n"
+        "async def fake_execute(code):\n"
+        "    return client.DaemonResponse(True, 'https://example.test/\\n', None)\n"
+        "warm.DaemonClient = FakeClient\n"
+        "warm.execute_code_via_daemon = fake_execute\n"
+        "sys.argv = ['openbrowser-ai', 'warm']\n"
+        "from openbrowser import cli_entry\n"
+        "cli_entry.cli()\n"
+        "print('full_cli=' + str('openbrowser.cli' in sys.modules))\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert '"ok": true' in result.stdout
+    assert 'https://example.test/' in result.stdout
+    assert 'full_cli=False' in result.stdout
