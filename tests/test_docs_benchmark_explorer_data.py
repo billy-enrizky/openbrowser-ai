@@ -155,3 +155,12 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert 'import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"' in page
     assert 'defaultLane="cold"' in page
     assert 'defaultLane="scraping"' in page
+
+
+def test_docs_provenance_matches_the_public_manifest():
+    generated = module()
+    data = generated["build_dataset"]()
+    public = json.loads(generated["PUBLIC_NUMBERS"].read_text(encoding="utf-8"))
+    assert data["releaseVersion"] == public["release_version"]
+    assert data["sourceCommit"] == public["measured_source_commit"]
+    assert data["lastUpdated"] == public["last_updated"]
