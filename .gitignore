@@ -93,3 +93,5 @@ feature-store-ui/
 
 # Local hk overrides
 hk.local.pkl
+
+backend/rust_api/target/

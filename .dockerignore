@@ -20,3 +20,4 @@ docs
 *.md
 !backend/README.md
 !README.md
+backend/rust_api/target
