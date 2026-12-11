@@ -63,7 +63,7 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     libxfixes3 \
     libxkbcommon0 \
     libxrandr2 \
-    && apt-get purge -y --auto-remove wget systemd systemd-sysv \
+    && apt-get purge -y --auto-remove --allow-remove-essential wget systemd systemd-sysv \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
