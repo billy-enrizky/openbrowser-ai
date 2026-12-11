@@ -45,7 +45,7 @@ Include the affected surface (CLI, MCP, Python package, scraper, deep research, 
 - `scripts/security/scan-container.sh` runs the same gate locally with Docker, Trivy, and optionally Syft.
 - The runtime image has no OS package database for a scanner to read. Chromium, Python, and their dependencies are still present and are intentionally listed in the SBOM. Binary catalogers can still identify them.
 - The public worker runs headless. Xvfb, x11vnc, openbox, noVNC, websockify, and xdg-utils are not installed; VNC belongs to a separate deployment.
-- The blocking gate fails on every HIGH or CRITICAL finding, not only findings with a vendor fix. `CVE-2023-45853` is narrowly VEX'd for `zlib1g`: Debian `zlib1g` `1:1.2.13.dfsg-1+deb12u1` contains only `libz.so.1.2.13` and no minizip files, which is the vulnerable component.
+- The blocking gate fails on every HIGH or CRITICAL finding, not only findings with a vendor fix. `CVE-2023-45853` is narrowly VEX'd for `zlib1g`: Debian `zlib1g` ships only `libz.so` and no minizip files, which is the vulnerable component.
 - The static `backend/Dockerfile.api` image contains only the Rust edge binary, with no Python or OS package surface. The worker image still contains Python and Chromium, is scanned separately, and binary catalogers can identify Chromium even without an OS package database.
 - The project does not claim permanent CVE-free status. The claim is zero known HIGH or CRITICAL findings at build time, with the single documented zlib VEX, a full report for everything else, and a rebuild at least weekly so the exposure window stays bounded.
 
