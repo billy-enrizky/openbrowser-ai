@@ -139,7 +139,7 @@ jobs:
   publish-to-pypi:
     name: Publish to PyPI
     needs: assemble
-    if: (github.event_name == 'release' && needs.assemble.result == 'success') || (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != '')
+    if: always() && ((github.event_name == 'release' && needs.assemble.result == 'success') || (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != ''))
     runs-on: ubuntu-latest
     environment:
       name: pypi
