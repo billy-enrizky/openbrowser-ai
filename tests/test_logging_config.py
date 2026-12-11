@@ -363,3 +363,36 @@ def test_daemon_module_import_does_not_load_pydantic_settings():
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "False", result.stdout + result.stderr
+
+
+def test_base_import_does_not_load_config_or_settings():
+    """The base package must not pay the config or pydantic_settings import."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "import openbrowser\n"
+        "print('openbrowser.config' in sys.modules)\n"
+        "print('pydantic_settings' in sys.modules)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["False", "False"], result.stdout + result.stderr
+
+
+def test_setup_logging_resolves_level_from_environment():
+    """The lazy config fallback keeps OPENBROWSER_LOGGING_LEVEL behavior."""
+    import subprocess
+    import sys
+
+    code = (
+        "import logging, os\n"
+        "os.environ['OPENBROWSER_LOGGING_LEVEL'] = 'result'\n"
+        "from openbrowser.logging_config import _RESULT_LEVEL, setup_logging\n"
+        "setup_logging(force_setup=True)\n"
+        "print(logging.getLogger('openbrowser').level == _RESULT_LEVEL)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "True", result.stdout + result.stderr
