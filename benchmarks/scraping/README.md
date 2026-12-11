@@ -9,6 +9,7 @@
   - [2.2. Scraping resource lane](#22-scraping-resource-lane)
   - [2.3. Latest-version resource sweep, 2026-12-10](#23-latest-version-resource-sweep-2026-12-10)
   - [2.4. Latest-version latency sweep, 0.1.106](#24-latest-version-latency-sweep-01106)
+  - [2.5. Latest comparator smoke, 2026-12-11](#25-latest-comparator-smoke-2026-12-11)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -24,7 +25,7 @@
 
 The benchmark measures OpenBrowser render modes on deterministic local pages. The harness uses no external network, cloud browser, or LLM.
 
-Last updated: December 10, 2026.
+Cohort last updated: December 10, 2026. Latest comparator smoke: December 11, 2026.
 
 Current scraping lanes use OpenBrowser `0.1.121`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`.
 
@@ -192,6 +193,27 @@ OpenBrowser wins all five tasks on p50 and p95. Raw data:
 
 - [results-scraping-latency-seven-arm-ob106-2026-12-10.json](results/results-scraping-latency-seven-arm-ob106-2026-12-10.json)
 - [results-scraping-latency-seven-arm-ob106-2026-12-10.jsonl](results/results-scraping-latency-seven-arm-ob106-2026-12-10.jsonl)
+
+### 2.5. Latest comparator smoke, 2026-12-11
+
+Lightpanda 1.0.8 is the latest release. A two-arm smoke reran the five scraping
+tasks on OpenBrowser 0.1.125 source commit `313dab81` with five interleaved
+samples after one warmup and exact correctness checks. Both arms passed 5/5 on
+every task. OpenBrowser no-render won every task:
+
+| Task | OpenBrowser no-render p50 / p95 | Lightpanda 1.0.8 p50 / p95 | p50 advantage |
+| --- | --- | --- | ---: |
+| `asset_heavy` | 17.9 / 20.6 ms | 260.3 / 387.5 ms | 14.5x |
+| `js_list` | 16.1 / 19.1 ms | 216.2 / 296.5 ms | 13.4x |
+| `pagination` | 6.2 / 7.8 ms | 1216.2 / 1386.7 ms | 196.2x |
+| `static_article` | 3.5 / 3.6 ms | 270.3 / 388.2 ms | 77.2x |
+| `table` | 2.1 / 2.7 ms | 240.0 / 251.6 ms | 114.3x |
+
+The full 0.1.121 cohort tables in sections 2.1 and 2.2 remain pinned to
+Lightpanda 1.0.7. The next full cohort should use 1.0.8. Raw data:
+[results-scraping-lightpanda-1.0.8-smoke-ob125-2026-12-11.json](results/results-scraping-lightpanda-1.0.8-smoke-ob125-2026-12-11.json)
+and
+[results-scraping-lightpanda-1.0.8-smoke-ob125-2026-12-11.jsonl](results/results-scraping-lightpanda-1.0.8-smoke-ob125-2026-12-11.jsonl).
 
 ## 3. Arms
 
