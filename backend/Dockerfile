@@ -6,7 +6,7 @@
 #                        manager, pip, or bash.
 #   runtime-supervised - runtime plus the Rust worker supervisor POC.
 #   runtime-default    - default `docker build` target; identical to runtime.
-ARG PYTHON_IMAGE=python:3.12-slim-trixie
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 
 FROM rust:1.100-alpine AS supervisor-builder
 RUN apk add --no-cache build-base musl-dev
@@ -25,7 +25,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
     PATH=/opt/venv/bin:$PATH
 
-# Headless Chromium dependencies for Debian 13 from the Playwright registry.
+# Headless Chromium dependencies for Debian 12 from the Playwright registry.
 # The public image does not install Xvfb, x11vnc, openbox, noVNC, websockify, or
 # xdg-utils. VNC belongs in a separate deployment.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
@@ -41,17 +41,17 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     fonts-freefont-ttf \
     libfontconfig1 \
     libfreetype6 \
-    libasound2t64 \
-    libatk-bridge2.0-0t64 \
-    libatk1.0-0t64 \
-    libatspi2.0-0t64 \
+    libasound2 \
+    libatk-bridge2.0-0 \
+    libatk1.0-0 \
+    libatspi2.0-0 \
     libcairo2 \
-    libcups2t64 \
+    libcups2 \
     libdbus-1-3 \
     libdrm2 \
     libgbm1 \
-    libglib2.0-0t64 \
-    libgtk-3-0t64 \
+    libglib2.0-0 \
+    libgtk-3-0 \
     libnspr4 \
     libnss3 \
     libpango-1.0-0 \
