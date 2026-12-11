@@ -51,7 +51,7 @@ jobs:
           image-ref: openbrowser-backend:scan
           scanners: vuln
           severity: HIGH,CRITICAL
-          ignore-unfixed: true
+          trivyignores: .trivyignore
           exit-code: "1"
           format: table
 
@@ -62,6 +62,7 @@ jobs:
           image-ref: openbrowser-backend:scan
           scanners: vuln
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          trivyignores: .trivyignore
           exit-code: "0"
           format: sarif
           output: trivy-results.sarif
@@ -127,7 +128,7 @@ jobs:
           image-ref: openbrowser-api:scan
           scanners: vuln
           severity: HIGH,CRITICAL
-          ignore-unfixed: true
+          trivyignores: .trivyignore
           exit-code: "1"
           format: table
 
@@ -138,6 +139,7 @@ jobs:
           image-ref: openbrowser-api:scan
           scanners: vuln
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          trivyignores: .trivyignore
           exit-code: "0"
           format: sarif
           output: trivy-api-results.sarif

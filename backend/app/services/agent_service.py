@@ -30,6 +30,13 @@ KIOSK_CHROME_ARGS = [
 ]
 
 
+def _resolve_headless(enable_vnc: bool, configured: bool | None) -> bool:
+    """Resolve the browser mode without requiring an X server for headless work."""
+    if configured is not None:
+        return configured
+    return not enable_vnc
+
+
 class AgentSession:
     """Manages a single agent session."""
 
@@ -62,6 +69,7 @@ class AgentSession:
         self.use_current_browser = use_current_browser
         # Disable VNC when using current browser (agent controls user's browser directly)
         self.enable_vnc = (not use_current_browser) and enable_vnc and settings.VNC_ENABLED and VNC_AVAILABLE
+        self.headless = _resolve_headless(self.enable_vnc, settings.BROWSER_HEADLESS)
 
         # Callbacks for real-time updates
         self.on_step_callback = on_step_callback
@@ -217,12 +225,11 @@ class AgentSession:
     async def _setup_new_browser(self, BrowserSession, BrowserProfile):
         """Set up a new browser instance (standard flow)."""
         # Create browser session with profile
-        # When VNC is enabled, we need headless=False and set DISPLAY.
-        # Kiosk flags prevent users from closing the browser or accessing
-        # browser chrome when they take interactive control via VNC.
+        # Headless is the default when VNC is unavailable or disabled. VNC
+        # needs a real display and kiosk flags for interactive control.
         extra_args = KIOSK_CHROME_ARGS if self.enable_vnc else []
         browser_profile = BrowserProfile(
-            headless=False,  # Always headful when VNC is enabled
+            headless=self.headless,
             keep_alive=False,
             args=extra_args,
         )

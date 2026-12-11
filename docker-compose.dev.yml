@@ -1,6 +1,6 @@
 version: '3.8'
 
-# Development compose: backend with VNC + PostgreSQL for chat persistence.
+# Development compose: backend headless + PostgreSQL for chat persistence.
 # Frontend runs locally with `cd frontend && npm run dev`.
 
 services:
@@ -30,13 +30,11 @@ services:
       # disabled only with the explicit ALLOW_INSECURE_LOCAL escape hatch.
       # Never publish these ports on a reachable host.
       - "127.0.0.1:8000:8000"      # FastAPI backend
-      - "127.0.0.1:6080-6090:6080-6090"  # VNC websockify ports
     env_file:
       - ./backend/.env
     environment:
-      - VNC_ENABLED=true
-      - VNC_WIDTH=1920
-      - VNC_HEIGHT=1080
+      - VNC_ENABLED=false
+      - BROWSER_HEADLESS=true
       - DEBUG=true
       - AUTH_ENABLED=false
       - ALLOW_INSECURE_LOCAL=true

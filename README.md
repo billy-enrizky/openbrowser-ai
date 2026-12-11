@@ -902,10 +902,9 @@ cd frontend && npm install && npm run dev
 
 | Service | URL | Description |
 |---------|-----|-------------|
-| Backend | http://localhost:8000 | FastAPI + WebSocket + VNC |
+| Backend | http://localhost:8000 | FastAPI + WebSocket (headless) |
 | Frontend | http://localhost:3000 | Next.js dev server |
 | PostgreSQL | localhost:5432 | Chat persistence |
-| VNC | ws://localhost:6080 | Live browser view |
 
 The dev compose mounts `backend/app/` and `src/` as volumes for hot-reload. API keys are loaded from `backend/.env` via `env_file`. The `POSTGRES_PASSWORD` is read from the root `.env` file.
 
@@ -924,14 +923,14 @@ The backend is a FastAPI application in `backend/` with a multi-stage Dockerfile
 
 - REST API on port 8000
 - WebSocket endpoint at `/ws` for real-time agent communication
-- VNC support (Xvfb + x11vnc + websockify) for live browser viewing on ports 6080-6090
-- Kiosk security: Openbox window manager, Chromium enterprise policies, X11 key grabber daemon
+- Headless Chromium worker. The public image does not include Xvfb, x11vnc, or websockify; VNC remains in the production backend.
+- Kiosk security: Chromium enterprise policies. The public image does not ship the Openbox/X11 kiosk stack.
 - Health check at `/health`
 
 > Security note: authentication is enabled by default. The backend refuses
 > to start with `AUTH_ENABLED=false` on a non-loopback host unless
 > `ALLOW_INSECURE_LOCAL=true` is explicitly set for a stack whose host ports
-> are published on `127.0.0.1` only. Tasks, projects, event streams, and VNC
+> are published on `127.0.0.1` only. Tasks, projects, and event streams
 > are scoped to the authenticated owner. For any remote deployment, enable
 > Cognito auth and set `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true`.
 >
@@ -944,9 +943,10 @@ docker build -f backend/Dockerfile -t openbrowser-backend .
 # Run standalone for local single-user use only.
 # Ports are published on 127.0.0.1 so the unauthenticated stack is not
 # reachable from the network.
-docker run -p 127.0.0.1:8000:8000 -p 127.0.0.1:6080:6080 \
+docker run -p 127.0.0.1:8000:8000 \
   --env-file backend/.env \
-  -e VNC_ENABLED=true \
+  -e VNC_ENABLED=false \
+  -e BROWSER_HEADLESS=true \
   -e AUTH_ENABLED=false \
   -e ALLOW_INSECURE_LOCAL=true \
   --shm-size=2g \
@@ -980,7 +980,8 @@ Key environment variables for the backend (see `backend/env.example` for the ful
 | `ALLOW_INSECURE_LOCAL` | Allow auth-off on a non-loopback bind for loopback-published local stacks | `false` |
 | `OPENBROWSER_BLOCK_PRIVATE_NETWORKS` | Block browser navigation to private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations. Rechecked on redirects and new tabs. Enable for remote or multi-user deployments | `false` |
 | `OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS` | Opt-in interception of every document and subresource request. Requires `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true` | `false` |
-| `VNC_ENABLED` | Enable VNC browser viewing | `true` |
+| `VNC_ENABLED` | Enable VNC browser viewing. The public image does not include the VNC tools | `false` |
+| `BROWSER_HEADLESS` | Force headless browser mode. Defaults to true when VNC is disabled | `true` |
 | `DATABASE_URL` | PostgreSQL connection string | (optional) |
 | `POSTGRES_PASSWORD` | PostgreSQL password (root `.env`) | (required for compose) |
 

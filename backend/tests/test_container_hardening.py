@@ -32,7 +32,8 @@ def test_container_security_workflow_enforces_scan_and_sbom() -> None:
     workflow = (ROOT / ".github/workflows/container-security.yml").read_text()
     assert "schedule:" in workflow
     assert "aquasecurity/trivy-action" in workflow
-    assert "ignore-unfixed: true" in workflow
+    assert "ignore-unfixed" not in workflow
+    assert "trivyignores: .trivyignore" in workflow
     assert "exit-code: \"1\"" in workflow
     assert "anchore/sbom-action" in workflow
     assert "residual package surface" in workflow
@@ -85,3 +86,21 @@ def test_supervised_worker_target_keeps_the_default_unsupervised() -> None:
     assert "runtime-supervised" in workflow
     assert "openbrowser-worker-supervisor" in workflow
     assert "cargo test --manifest-path backend/rust_api/Cargo.toml --locked" in workflow
+
+def test_headless_worker_drops_vnc_and_unused_packages() -> None:
+    dockerfile = (ROOT / "backend/Dockerfile").read_text().lower()
+    for package in ("xvfb", "x11vnc", "openbox", "novnc", "websockify", "xdg-utils"):
+        assert f"    {package} \\\n" not in dockerfile
+    assert "vnc_enabled=false" in dockerfile
+    assert "browser_headless=true" in dockerfile
+    assert "expose 6080" not in dockerfile
+    assert "apt-get purge -y --auto-remove wget systemd systemd-sysv" in dockerfile
+
+    ignore = (ROOT / ".trivyignore").read_text()
+    assert "CVE-2023-45853" in ignore
+    assert "minizip" in ignore
+
+    compose = (ROOT / "docker-compose.yml").read_text()
+    assert "VNC_ENABLED=false" in compose
+    assert "BROWSER_HEADLESS=true" in compose
+    assert "6080-6090" not in compose

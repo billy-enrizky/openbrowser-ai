@@ -16,6 +16,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.api import projects, tasks
 from app.api.deps import principal_to_identity
 from app.api.stream import _owner_matches, _session_owner
+from app.services.agent_service import _resolve_headless
 from app.core.auth import AuthPrincipal, get_current_user
 from app.core.config import LOOPBACK_HOSTS, Settings, settings, validate_security_posture
 from app.models.schemas import CreateProjectRequest, UpdateProjectRequest
@@ -198,7 +199,9 @@ def test_public_surfaces_are_fail_closed() -> None:
 
     compose = (ROOT / "docker-compose.yml").read_text()
     assert "127.0.0.1:8000:8000" in compose
-    assert "127.0.0.1:6080-6090:6080-6090" in compose
+    assert "127.0.0.1:6080-6090:6080-6090" not in compose
+    assert "VNC_ENABLED=false" in compose
+    assert "BROWSER_HEADLESS=true" in compose
     assert "ALLOW_INSECURE_LOCAL=true" in compose
 
 
@@ -208,3 +211,10 @@ def test_anonymous_local_identity_is_stable() -> None:
     assert _session_owner(local) == "anonymous-local-user"
     assert _owner_matches(None, local)
     assert not _owner_matches(None, SimpleNamespace(owner="alice"))
+
+
+def test_headless_is_the_default_when_vnc_is_off() -> None:
+    assert _resolve_headless(False, None) is True
+    assert _resolve_headless(True, None) is False
+    assert _resolve_headless(False, False) is False
+    assert _resolve_headless(True, True) is True
