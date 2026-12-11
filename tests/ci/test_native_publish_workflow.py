@@ -113,8 +113,8 @@ def test_normal_release_keeps_attestations_and_fallback_is_dispatch_only():
     )
     publish = next(step for step in job["steps"] if step.get("name") == "Publish to PyPI")
     assert publish["with"] == {
-        "attestations": "${{ github.event.inputs.fallback_run_id == '' }}",
-        "skip-existing": "${{ github.event.inputs.fallback_run_id != '' }}",
+        "attestations": "${{ github.event_name != 'workflow_dispatch' || github.event.inputs.fallback_run_id == '' }}",
+        "skip-existing": "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != '' }}",
     }
     for name in ("publish-to-mcp-registry", "update-homebrew-formula"):
         fallback = workflow()["jobs"][name]
