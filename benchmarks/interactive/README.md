@@ -10,7 +10,8 @@
   - [2.3. Pair results](#23-pair-results)
   - [2.4. Timer and cleanup boundary](#24-timer-and-cleanup-boundary)
   - [2.5. Latest-version sweep, 2026-12-10](#25-latest-version-sweep-2026-12-10)
-  - [2.6. Managed-profile blank startup, 0.1.106](#26-managed-profile-blank-startup-01106)
+  - [2.6. Latest-version smoke, 2026-12-11](#26-latest-version-smoke-2026-12-11)
+  - [2.7. Managed-profile blank startup, 0.1.106](#27-managed-profile-blank-startup-01106)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
   - [3.2. Warm resource results](#32-warm-resource-results)
@@ -32,7 +33,7 @@ Deterministic local benchmark for scripted interactive browser tasks. No LLM, no
 
 Last updated: December 10, 2026.
 
-Versions compared: OpenBrowser `0.1.121`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Section 2.5 adds a 2026-12-10 sweep with OpenBrowser `0.1.102`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
+Versions compared: OpenBrowser `0.1.121`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Section 2.5 adds a 2026-12-10 sweep with OpenBrowser `0.1.102`. Section 2.7 adds the 2026-12-11 latest-comparator smoke with OpenBrowser `0.1.128`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
 
 The benchmark runs the published `0.1.121` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `14f22359`.
 
@@ -199,7 +200,23 @@ is 1100/1116 against 1019/1025. Warm: OpenBrowser MCP wins every task, wizard
 `results-warm-seven-arm-ob105-2026-12-10.jsonl`.
 
 
-### 2.6. Managed-profile blank startup, 0.1.106
+### 2.6. Latest-version smoke, 2026-12-11
+
+Seven arms, five tasks, one sample per cell, published OpenBrowser `0.1.128`. The comparators are agent-browser `0.45.0`, browser-use `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`.
+
+All 35 rows passed the exact oracle and the mock-keychain check. OpenBrowser MCP had the lowest p50 on `wizard` (584 ms), `modal` (702 ms), `download` (867 ms), and `tabs` (621 ms). Playwright MCP had the lowest `auth` p50 (956 ms against OpenBrowser MCP 981 ms).
+
+A six-sample auth A/B on the same host gave OpenBrowser MCP 931 / 1070 ms against Playwright MCP 973 / 1075 ms on `0.1.127`, and 995 / 1286 ms against 962 / 1082 ms on `0.1.128`. The Python MCP path is unchanged between those releases. Record the auth difference as host variance and a watch item. The evidence does not establish a product regression.
+
+Raw evidence:
+
+- [results-latest-smoke-ob128-2026-12-11.jsonl](results/results-latest-smoke-ob128-2026-12-11.jsonl)
+- [results-latest-smoke-ob128-2026-12-11.summary.json](results/results-latest-smoke-ob128-2026-12-11.summary.json)
+- [results-latest-smoke-ob128-2026-12-11.meta.json](results/results-latest-smoke-ob128-2026-12-11.meta.json)
+- [results-auth-ab-ob127-2026-12-11.jsonl](results/results-auth-ab-ob127-2026-12-11.jsonl)
+- [results-auth-ab-ob128-2026-12-11.jsonl](results/results-auth-ab-ob128-2026-12-11.jsonl)
+
+### 2.7. Managed-profile blank startup, 0.1.106
 
 The section 2 tables are the OpenBrowser 0.1.121 cohort and stay unchanged. This
 sweep runs the 0.1.106 release candidate native wheel (`0.1.106.dev4+g3571780a8`)
@@ -406,7 +423,7 @@ UV_PROJECT_ENVIRONMENT=~/.cache/openbrowser-interactive-bench/openbrowser-env \
   uv sync --locked --all-extras
 ```
 
-The local `chrome-devtools-mcp` binary is the same 1.15.0 package that `npx -y chrome-devtools-mcp@1.15.0` downloads. The harness uses the local install to remove network and npx startup jitter.
+The local `chrome-devtools-mcp` binary is the same 1.16.0 package that `npx -y chrome-devtools-mcp@1.16.0` downloads. The harness uses the local install to remove network and npx startup jitter.
 
 The Playwright adapters use pinned local binaries. Override their paths with `PLAYWRIGHT_MCP_BIN` and `PLAYWRIGHT_CLI_BIN` when needed. Both adapters use the same pinned Chrome for Testing executable, 1280x800 viewport, and mock-keychain flag.
 
