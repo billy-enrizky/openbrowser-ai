@@ -502,6 +502,10 @@ async fn dispatch_tool(
             if code.len() > CODE_LIMIT {
                 return ("Error: code exceeds 1 MiB".to_string(), true, None);
             }
+            let reset_before = arguments
+                .get("reset_before")
+                .and_then(|item| item.as_bool())
+                .unwrap_or(false);
             let context_id = match context_id_of(arguments, &state).await {
                 Ok(id) => id,
                 Err(error) => return (error, true, None),
@@ -511,6 +515,18 @@ async fn dispatch_tool(
                 Err(error) => return (format!("Error: {error}"), true, None),
             }
             if code.trim() == "pass" {
+                if reset_before {
+                    match service_request(
+                        socket,
+                        &json!({"action": "reset", "prewarm": false}),
+                        SHUTDOWN_TIMEOUT,
+                    )
+                    .await
+                    {
+                        Ok(_) => {}
+                        Err(error) => return (format!("Error: {error}"), true, None),
+                    }
+                }
                 // Warmup parity: a no-op program still starts the browser.
                 match service_request(socket, &json!({"action": "warm"}), EXECUTE_TIMEOUT).await {
                     Ok(_) => return (String::new(), false, None),
@@ -519,7 +535,7 @@ async fn dispatch_tool(
             }
             match service_request(
                 socket,
-                &json!({"action": "execute", "code": code, "context_id": context_id}),
+                &execute_payload(code, &context_id, reset_before),
                 EXECUTE_TIMEOUT,
             )
             .await
@@ -622,6 +638,18 @@ fn closed_payload(context_id: &str) -> Value {
         "error_code": null,
         "retryable": false,
     })
+}
+
+fn execute_payload(code: &str, context_id: &str, reset_before: bool) -> Value {
+    let mut payload = json!({
+        "action": "execute",
+        "code": code,
+        "context_id": context_id,
+    });
+    if reset_before {
+        payload["reset_before"] = json!(true);
+    }
+    payload
 }
 
 async fn context_id_of(arguments: &Value, state: &SharedState) -> Result<String, String> {
@@ -896,4 +924,20 @@ fn random_hex(bytes: usize) -> String {
         let _ = file.read_exact(&mut data);
     }
     hex::encode(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::execute_payload;
+
+    #[test]
+    fn execute_payload_marks_reset_before_only_when_requested() {
+        let plain = execute_payload("print(1)", "abc", false);
+        assert_eq!(plain["action"], "execute");
+        assert_eq!(plain["context_id"], "abc");
+        assert!(plain.get("reset_before").is_none());
+
+        let reset = execute_payload("print(1)", "abc", true);
+        assert_eq!(reset["reset_before"], true);
+    }
 }

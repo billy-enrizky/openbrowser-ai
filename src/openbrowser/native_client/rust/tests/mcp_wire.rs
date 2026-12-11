@@ -182,6 +182,16 @@ fn discover_and_catalog_match_the_pinned_hash() {
     let expected = serde_json::to_string(&catalog["tools"]).unwrap();
     assert_eq!(tools, expected);
     assert_eq!(catalog["hash"].as_str().unwrap().len(), 64);
+    let execute = catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "execute_code")
+        .unwrap();
+    assert_eq!(
+        execute["inputSchema"]["properties"]["reset_before"]["type"],
+        "boolean"
+    );
 }
 
 #[test]
