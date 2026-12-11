@@ -1,10 +1,20 @@
 # syntax=docker/dockerfile:1.7
 
-# Two runtime targets:
-#   base    - installable, scannable image with OS package metadata intact. CI scans this.
-#   runtime - production image with the package database, package manager, pip, and
-#             bash removed. Default `docker build` target.
+# Targets:
+#   base               - installable, scannable image with OS package metadata intact. CI scans this.
+#   runtime            - stripped production image with no package database, package
+#                        manager, pip, or bash.
+#   runtime-supervised - runtime plus the Rust worker supervisor POC.
+#   runtime-default    - default `docker build` target; identical to runtime.
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm
+
+FROM rust:1.100-alpine AS supervisor-builder
+RUN apk add --no-cache build-base musl-dev
+WORKDIR /build
+COPY backend/rust_api/Cargo.toml backend/rust_api/Cargo.lock ./
+COPY backend/rust_api/src ./src
+RUN cargo build --release --locked --bin openbrowser-worker-supervisor \
+    && strip target/release/openbrowser-worker-supervisor
 
 FROM ${PYTHON_IMAGE} AS runtime-base
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -114,3 +124,10 @@ RUN rm -rf /var/lib/apt /var/lib/dpkg /var/cache/apt /var/log/apt /usr/share/doc
     && rm -f /bin/bash /usr/bin/bash \
     && rm -rf /opt/venv/bin/pip /opt/venv/bin/pip3 /opt/venv/bin/pip3.12
 USER appuser
+
+FROM runtime AS runtime-supervised
+COPY --from=supervisor-builder /build/target/release/openbrowser-worker-supervisor /usr/local/bin/openbrowser-worker-supervisor
+ENTRYPOINT ["/usr/local/bin/openbrowser-worker-supervisor"]
+CMD []
+
+FROM runtime AS runtime-default
