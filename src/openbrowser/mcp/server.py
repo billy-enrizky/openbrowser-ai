@@ -577,6 +577,14 @@ def _tool_catalog(description: str, *, modern: bool) -> tuple[Any, ...]:
 			'type': 'string',
 			'description': 'Python code to execute. All browser functions are async (use await).',
 		},
+		'reset_before': {
+			'type': 'boolean',
+			'description': (
+				'Close the current browser and restart it on the same profile before running the code. '
+				'Use after a stuck browser. Login state is preserved.'
+			),
+			'default': False,
+		},
 	}
 	if modern:
 		execute_properties = {'context_id': context_property, **execute_properties}
@@ -1064,7 +1072,9 @@ class _BrowserOwner:
 			code = arguments.get('code', '')
 			if not code.strip():
 				return ToolCallOutcome.text('Error: No code provided', is_error=True)
-			return await self._execute_code_outcome(code)
+			return await self._execute_code_outcome(
+				code, reset_before=bool(arguments.get('reset_before', False))
+			)
 		if name == 'get_status':
 			return json.dumps(self._status_payload(), indent=2)
 		if name == 'reset_browser':
@@ -1648,7 +1658,7 @@ class _BrowserOwner:
 			text = f'{type(exc_or_text).__name__}: {exc_or_text}'.lower()
 		return any(kw in text for kw in keywords)
 
-	async def _execute_code_outcome(self, code: str) -> ToolCallOutcome:
+	async def _execute_code_outcome(self, code: str, *, reset_before: bool = False) -> ToolCallOutcome:
 		"""Serialize execution and return the explicit tool-call outcome."""
 		server = self._server()
 		loop = asyncio.get_running_loop()
@@ -1685,7 +1695,9 @@ class _BrowserOwner:
 					)
 				try:
 					self._last_execute_outcome = None
-					locked_result = await self._execute_code_locked(code, deadline=deadline)
+					locked_result = await self._execute_code_locked(
+						code, deadline=deadline, reset_before=reset_before
+					)
 					if isinstance(locked_result, ToolCallOutcome):
 						return locked_result
 					outcome = self._last_execute_outcome
@@ -1700,19 +1712,23 @@ class _BrowserOwner:
 		finally:
 			self._execution_lock.release()
 
-	async def _execute_code(self, code: str) -> str:
+	async def _execute_code(self, code: str, *, reset_before: bool = False) -> str:
 		"""Return execute_code text for direct callers; use the outcome at the tool boundary."""
-		outcome = await self._execute_code_outcome(code)
+		outcome = await self._execute_code_outcome(code, reset_before=reset_before)
 		return outcome.content[0]['text']
 
-	async def _execute_code_locked(self, code: str, *, deadline: float | None = None) -> str:
+	async def _execute_code_locked(
+		self, code: str, *, deadline: float | None = None, reset_before: bool = False
+	) -> str:
 		"""Execute Python and retain the structured outcome for the tool boundary."""
-		outcome = await self._execute_code_locked_outcome(code, deadline=deadline)
+		outcome = await self._execute_code_locked_outcome(
+			code, deadline=deadline, reset_before=reset_before
+		)
 		self._last_execute_outcome = outcome
 		return outcome.content[0]['text']
 
 	async def _execute_code_locked_outcome(
-		self, code: str, *, deadline: float | None = None
+		self, code: str, *, deadline: float | None = None, reset_before: bool = False
 	) -> ToolCallOutcome:
 		"""Execute Python in the persistent namespace."""
 		now = time.monotonic()
@@ -1721,6 +1737,30 @@ class _BrowserOwner:
 				'Error: Execution timed out before browser startup. Run get_status before retrying.',
 				is_error=True,
 			)
+		if reset_before:
+			try:
+				reset_text = await self._reset_browser_locked(clear_variables=False)
+			except Exception as reset_error:
+				from openbrowser.browser.cdp_connection import sanitize_error_detail
+
+				safe_reset_error = sanitize_error_detail(reset_error) or type(reset_error).__name__
+				return ToolCallOutcome.text(
+					f'Error: reset_before failed: {type(reset_error).__name__}: {safe_reset_error}\n\n'
+					'Run get_status before retrying.',
+					is_error=True,
+				)
+			try:
+				reset_payload = json.loads(reset_text)
+			except (TypeError, ValueError):
+				reset_payload = None
+			if not isinstance(reset_payload, dict) or reset_payload.get('ok') is not True:
+				return ToolCallOutcome.text(reset_text, is_error=True)
+			now = time.monotonic()
+			if deadline is not None and now >= deadline:
+				return ToolCallOutcome.text(
+					'Error: Execution timed out during reset_before. Run get_status before retrying.',
+					is_error=True,
+				)
 		start_timeout = min(_start_timeout_seconds(), deadline - now) if deadline is not None else None
 		had_session = self.browser_session is not None
 		try:
@@ -2008,61 +2048,65 @@ class _BrowserOwner:
 	async def _reset_browser(self, *, clear_variables: bool = False) -> str:
 		"""Close the current browser and preserve scalar user variables by default."""
 		async with self._execution_lock:
-			async with self._lifecycle_lock:
-				session = self.browser_session
-				old_namespace = self._namespace or {}
-				cleanup = _CleanupOutcome(True)
+			return await self._reset_browser_locked(clear_variables=clear_variables)
 
-				if session is not None:
-					cleanup = await self._kill_session_safely(session)
-					if not cleanup.succeeded:
-						self._browser_lifecycle.fail(
-							'Unable to close the browser session during reset',
-							reason='browser reset failed',
-						)
-						if cleanup.caller_cancellation is not None:
-							raise cleanup.caller_cancellation
-						return json.dumps(
-							{
-								'ok': False,
-								'error': 'Unable to close the browser session during reset',
-								'browser': self._browser_status_snapshot(),
-							},
-							indent=2,
-						)
-					if self.browser_session is session:
-						self.browser_session = None
+	async def _reset_browser_locked(self, *, clear_variables: bool = False) -> str:
+		"""Reset while the caller holds the execution lock."""
+		async with self._lifecycle_lock:
+			session = self.browser_session
+			old_namespace = self._namespace or {}
+			cleanup = _CleanupOutcome(True)
 
-				self._namespace = None
-				self._tools = None
-				self._tools_generation = None
-				if clear_variables:
-					self._pending_variables.clear()
-					self._last_namespace_transfer = NamespaceTransfer().to_dict()
-				else:
-					self._merge_pending_variables(self._carry_namespace(old_namespace, session))
-				self._browser_generation += 1
-				try:
-					self._browser_lifecycle.transition(
-						LifecyclePhase.STOPPED,
-						reason='browser reset',
-						increment_generation=True,
+			if session is not None:
+				cleanup = await self._kill_session_safely(session)
+				if not cleanup.succeeded:
+					self._browser_lifecycle.fail(
+						'Unable to close the browser session during reset',
+						reason='browser reset failed',
 					)
-				except LifecycleTransitionError:
-					pass
-				if cleanup.caller_cancellation is not None:
-					raise cleanup.caller_cancellation
+					if cleanup.caller_cancellation is not None:
+						raise cleanup.caller_cancellation
+					return json.dumps(
+						{
+							'ok': False,
+							'error': 'Unable to close the browser session during reset',
+							'browser': self._browser_status_snapshot(),
+						},
+						indent=2,
+					)
+				if self.browser_session is session:
+					self.browser_session = None
 
-				return json.dumps(
-					{
-						'ok': True,
-						'message': 'Browser reset',
-						'preserved_variables': len(self._pending_variables),
-						'namespace_transfer': self._last_namespace_transfer,
-						'browser': self._browser_status_snapshot(),
-					},
-					indent=2,
+			self._namespace = None
+			self._tools = None
+			self._tools_generation = None
+			if clear_variables:
+				self._pending_variables.clear()
+				self._last_namespace_transfer = NamespaceTransfer().to_dict()
+			else:
+				self._merge_pending_variables(self._carry_namespace(old_namespace, session))
+			self._browser_generation += 1
+			try:
+				self._browser_lifecycle.transition(
+					LifecyclePhase.STOPPED,
+					reason='browser reset',
+					increment_generation=True,
 				)
+			except LifecycleTransitionError:
+				pass
+			if cleanup.caller_cancellation is not None:
+				raise cleanup.caller_cancellation
+
+			return json.dumps(
+				{
+					'ok': True,
+					'message': 'Browser reset',
+					'preserved_variables': len(self._pending_variables),
+					'namespace_transfer': self._last_namespace_transfer,
+					'browser': self._browser_status_snapshot(),
+				},
+				indent=2,
+			)
 
 	async def _shutdown(self) -> None:
 		"""Release ownership, separating the shutdown worker from its caller."""
