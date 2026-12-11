@@ -7233,6 +7233,7 @@ class BrowserSession(BaseModel):
 		operation = event.get_navigation_operation(self._lifecycle.generation)
 		event_bus = self.event_bus
 		deadline = self._navigation_deadline(event, operation)
+		started = asyncio.get_running_loop().time()
 		await self._prepare_stealth_permission_for_url(url)
 		self._reserve_navigation(operation)
 		try:
@@ -7241,6 +7242,11 @@ class BrowserSession(BaseModel):
 				await self._normalize_notification_permission_current_target()
 		except (asyncio.CancelledError, TimeoutError) as error:
 			expired = asyncio.get_running_loop().time() >= deadline
+			timeout_detail = (
+				f'Navigation deadline expired for {url} while waiting for {wait_until} '
+				f'after {asyncio.get_running_loop().time() - started:.1f}s. '
+				'The page may still be loading.'
+			)
 			phase = (
 				NavigationPhase.TIMED_OUT
 				if expired
@@ -7248,14 +7254,14 @@ class BrowserSession(BaseModel):
 				if isinstance(error, asyncio.CancelledError)
 				else NavigationPhase.FAILED
 			)
-			operation.finish(phase, 'Navigation deadline expired' if expired else error)
+			operation.finish(phase, timeout_detail if expired else error)
 			tasks = self._cancel_navigation_tasks(operation)
 			if tasks:
 				await asyncio.wait(tasks, timeout=1.0)
 			self._publish_navigation_finished(operation, event_bus)
 			self._retire_navigation(operation)
 			if expired and not isinstance(error, asyncio.CancelledError):
-				raise NavigationTimeoutError('Navigation deadline expired') from error
+				raise NavigationTimeoutError(timeout_detail) from error
 			raise
 		except BaseException as error:
 			operation.finish(NavigationPhase.FAILED, error)
