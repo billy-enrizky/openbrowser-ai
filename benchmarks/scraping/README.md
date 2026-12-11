@@ -221,7 +221,7 @@ and
 | Arm | Resource-lane engine | Render mode |
 | --- | --- | --- |
 | `firecrawl-local` | Firecrawl Local 0.1.1, `waitFor: 1` on `asset_heavy` only | service-managed |
-| `lightpanda` | Lightpanda 1.0.7 | no-render |
+| `lightpanda` | Lightpanda 1.0.8 | no-render |
 | `openbrowser-full` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 1255 fallback, `engine=auto` | full |
 | `openbrowser-lightweight` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 1255 fallback, `engine=auto` | lightweight |
 | `openbrowser-no-render` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 1255 fallback, `engine=auto` | no-render |

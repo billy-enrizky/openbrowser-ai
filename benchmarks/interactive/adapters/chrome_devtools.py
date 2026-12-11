@@ -1,4 +1,4 @@
-"""chrome-devtools-mcp 1.13.0 adapter driven over stdio JSON-RPC."""
+"""chrome-devtools-mcp 1.16.0 adapter driven over stdio JSON-RPC."""
 
 from __future__ import annotations
 
@@ -237,7 +237,7 @@ class ChromeDevToolsArm:
         self._wait_js(
             "[...document.querySelectorAll('#project-list [role=option]')].filter(o => !o.hidden).length === 1"
         )
-        # chrome-devtools-mcp 1.13.0 does not expose the listbox options in
+        # chrome-devtools-mcp 1.16.0 does not expose the listbox options in
         # its accessibility snapshot, so the native fallback is script
         # evaluation. The option click still runs in the page.
         self._call(

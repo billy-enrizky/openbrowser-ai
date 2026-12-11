@@ -1,0 +1,86 @@
+[
+  {
+    "task": "auth",
+    "arm": "agent-browser",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 2316.634001,
+    "p95_ms": 2477.694875,
+    "median_tool_calls": 10.0,
+    "median_process_starts": 11.0,
+    "median_output_bytes": 3866.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "browser-use",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 1517.969917,
+    "p95_ms": 1703.247626,
+    "median_tool_calls": 10.0,
+    "median_process_starts": 2.0,
+    "median_output_bytes": 268.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "chrome-devtools-mcp",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 3352.643374,
+    "p95_ms": 3457.435959,
+    "median_tool_calls": 14.0,
+    "median_process_starts": 2.0,
+    "median_output_bytes": 1342.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "openbrowser-fast",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 938.492083,
+    "p95_ms": 1182.846958,
+    "median_tool_calls": 2.0,
+    "median_process_starts": 2.0,
+    "median_output_bytes": 66.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 995.376042,
+    "p95_ms": 1285.553332,
+    "median_tool_calls": 4.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 64.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "playwright-cli",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 2677.258541,
+    "p95_ms": 2881.35725,
+    "median_tool_calls": 4.0,
+    "median_process_starts": 8.0,
+    "median_output_bytes": 491.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 962.287042,
+    "p95_ms": 1082.156916,
+    "median_tool_calls": 5.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 714.0,
+    "errors": []
+  }
+]

@@ -1,4 +1,4 @@
-"""browser-use 1.0.8 CLI adapter in an isolated uv environment."""
+"""browser-use 1.0.12 CLI adapter in an isolated uv environment."""
 
 from __future__ import annotations
 
