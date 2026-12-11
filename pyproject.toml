@@ -32,7 +32,6 @@ dependencies = [
 # Full agent stack: hosted LLM SDKs, Bedrock, and Modal.
 agent = [
     "google-genai>=0.2.0",
-    "litellm==1.80.0",
     "openai>=1.99.5,<2.0.0",
     "boto3>=1.36.0",
     "modal>=1.4.2",
@@ -60,10 +59,10 @@ dev = [
     "pyright==1.1.414",
     "mcp>=2.3.0,<3.0.0",
     "playwright",
+    "tiktoken",
 ]
 all = [
     "google-genai>=0.2.0",
-    "litellm==1.80.0",
     "openai>=1.99.5,<2.0.0",
     "boto3>=1.36.0",
     "modal>=1.4.2",

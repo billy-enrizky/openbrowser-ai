@@ -920,7 +920,7 @@ This builds and runs both the backend and frontend containers together with Post
 
 ### 17.4. Backend
 
-The backend is a FastAPI application in `backend/` with a Dockerfile at `backend/Dockerfile`. It includes:
+The backend is a FastAPI application in `backend/` with a multi-stage Dockerfile at `backend/Dockerfile`. The default `docker build` target is the hardened runtime, which removes the OS package database, apt, dpkg, pip, and bash. The `base` target keeps package metadata for scanning; `scripts/security/scan-container.sh` and the `container-security` workflow scan it with Trivy and attach an SBOM. It includes:
 
 - REST API on port 8000
 - WebSocket endpoint at `/ws` for real-time agent communication
