@@ -103,6 +103,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust tests
+        run: cargo test --manifest-path backend/rust_api/Cargo.toml --locked
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Build static Rust edge
@@ -203,3 +208,25 @@ jobs:
           cat /tmp/api-models.json
           docker stop openbrowser-api-smoke >/dev/null
           kill "$worker_pid" || true
+
+  supervisor:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build supervised worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          target: runtime-supervised
+          load: true
+          tags: openbrowser-backend:supervised
+          cache-from: type=gha,scope=supervisor
+          cache-to: type=gha,mode=max,scope=supervisor
+
+      - name: Verify supervisor is present
+        run: |
+          docker run --rm --entrypoint /bin/sh openbrowser-backend:supervised \
+            -c 'test -x /usr/local/bin/openbrowser-worker-supervisor && echo supervisor-present'

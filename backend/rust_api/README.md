@@ -53,3 +53,19 @@ The API image is scratch and contains only the Rust binary. The worker image
 still contains Python, Chromium, Xvfb, x11vnc, and noVNC. Trivy and Syft scan
 the worker separately, and binary catalogers can identify Chromium even without
 an OS package database. The edge SBOM is not a statement about the worker.
+
+## Worker supervisor
+
+`openbrowser-worker-supervisor` is a second binary in the same crate. The
+`runtime-supervised` target of `backend/Dockerfile` copies it into the worker
+image and runs it as PID 1. It starts `/opt/venv/bin/uvicorn`, restarts a
+crashing worker with capped exponential backoff, and forwards SIGTERM and
+SIGINT so the worker can clean up Chromium and VNC children.
+
+- `OPENBROWSER_WORKER_COMMAND` defaults to `/opt/venv/bin/uvicorn`.
+- `OPENBROWSER_WORKER_ARGS` defaults to `app.main:app --host 0.0.0.0 --port 8000`.
+- `OPENBROWSER_SUPERVISOR_MAX_RESTARTS` defaults to `5`; `0` means unlimited.
+- `OPENBROWSER_SUPERVISOR_BACKOFF_MS` defaults to `1000`.
+
+The supervisor is a POC for the worker process. It does not remove Python or
+Chromium from the worker image, and binary catalogers can still identify them.
