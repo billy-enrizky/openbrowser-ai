@@ -9,7 +9,7 @@
   - [2.2. Scraping resource lane](#22-scraping-resource-lane)
   - [2.3. Latest-version resource sweep, 2026-12-10](#23-latest-version-resource-sweep-2026-12-10)
   - [2.4. Latest-version latency sweep, 0.1.106](#24-latest-version-latency-sweep-01106)
-- [2.5. Latest comparator smoke, 2026-12-11](#25-latest-comparator-smoke-2026-12-11)
+  - [2.5. Latest comparator smoke, 2026-12-11](#25-latest-comparator-smoke-2026-12-11)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
