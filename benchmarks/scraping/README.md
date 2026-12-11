@@ -14,6 +14,7 @@
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
 - [6. Batch harness](#6-batch-harness)
+  - [6.1. 100-page batch proof](#61-100-page-batch-proof)
 - [7. Firecrawl lane reference procedure](#7-firecrawl-lane-reference-procedure)
   - [7.1. Install and run](#71-install-and-run)
   - [7.2. Fairness rules](#72-fairness-rules)
