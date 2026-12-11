@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 FILM = ROOT / "local_docs/films/openbrowser-benchmark"
-MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.119.json"
+MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.121.json"
 
 
 @pytest.mark.skipif(not FILM.is_dir(), reason="the benchmark film is a local artifact")
