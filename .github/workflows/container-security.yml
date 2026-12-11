@@ -1,0 +1,92 @@
+name: container-security
+
+on:
+  pull_request:
+    paths:
+      - "backend/**"
+      - "src/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".dockerignore"
+      - ".github/workflows/container-security.yml"
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "src/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".dockerignore"
+      - ".github/workflows/container-security.yml"
+  schedule:
+    # Weekly rebuild of the current base image so new CVEs surface without a code change.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build scannable base
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          target: base
+          load: true
+          tags: openbrowser-backend:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Trivy gate (fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: openbrowser-backend:scan
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+      - name: Trivy full report (all severities)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: openbrowser-backend:scan
+          scanners: vuln
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          exit-code: "0"
+          format: sarif
+          output: trivy-results.sarif
+
+      - name: Upload Trivy SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+          category: container
+
+      - name: SBOM
+        if: always()
+        uses: anchore/sbom-action@v0
+        with:
+          image: openbrowser-backend:scan
+          format: spdx-json
+          artifact-name: openbrowser-backend-sbom.spdx.json
+
+      - name: Build runtime and verify no OS package surface
+        run: |
+          docker build --target runtime -t openbrowser-backend:runtime -f backend/Dockerfile .
+          docker run --rm --entrypoint /opt/venv/bin/python openbrowser-backend:runtime -c '
+          import os, sys
+          residual = [p for p in ("/var/lib/dpkg/status", "/var/lib/dpkg", "/var/lib/apt", "/lib/apk/db/installed", "/usr/bin/apt-get", "/usr/bin/dpkg") if os.path.exists(p)]
+          print("residual package surface:", residual)
+          sys.exit(1 if residual else 0)
+          '
