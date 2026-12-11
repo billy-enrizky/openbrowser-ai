@@ -55,7 +55,10 @@ def test_native_matrix_is_reused_and_blocks_assembly_on_failure():
     jobs = workflow()["jobs"]
     assert jobs.get("build-native", {}).get("uses") == "./.github/workflows/native-wheels.yml"
     assert set(assembly()["needs"]) == {"build", "build-native"}
-    assert "continue-on-error" not in assembly() and "if" not in assembly()
+    assert "continue-on-error" not in assembly()
+    assert assembly()["if"] == "github.event_name == 'release'"
+    assert jobs["build"]["if"] == "github.event_name == 'release'"
+    assert jobs["build-native"]["if"] == "github.event_name == 'release'"
 
 
 def test_distribution_and_evidence_artifacts_stay_separate():
@@ -71,7 +74,30 @@ def test_both_indexes_upload_only_after_verified_assembly(name):
     assert job["needs"] == "assemble"
     downloads = [step for step in job["steps"] if step.get("uses") == "actions/download-artifact@v4"]
     assert len(downloads) == 1
-    assert downloads[0]["with"] == {"name": "python-verified-distributions", "path": "dist/"}
+    expected = {"name": "python-verified-distributions", "path": "dist/"}
+    if name == "publish-to-pypi":
+        expected["run-id"] = "${{ github.event.inputs.fallback_run_id || github.run_id }}"
+        expected["github-token"] = "${{ secrets.GITHUB_TOKEN }}"
+    assert downloads[0]["with"] == expected
+
+
+def test_normal_release_keeps_attestations_and_fallback_is_dispatch_only():
+    job = workflow()["jobs"]["publish-to-pypi"]
+    assert job["if"] == (
+        "always() && ((github.event_name == 'release' && needs.assemble.result == 'success') "
+        "|| (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != ''))"
+    )
+    publish = next(step for step in job["steps"] if step.get("name") == "Publish to PyPI")
+    assert publish["with"] == {
+        "attestations": "${{ github.event.inputs.fallback_run_id == '' }}",
+        "skip-existing": "${{ github.event.inputs.fallback_run_id != '' }}",
+    }
+    for name in ("publish-to-mcp-registry", "update-homebrew-formula"):
+        fallback = workflow()["jobs"][name]
+        assert fallback["if"] == (
+            "github.event_name == 'release' "
+            "|| (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != '')"
+        )
 
 
 def test_complete_equal_version_cohort_passes_without_execution(tmp_path, monkeypatch):
