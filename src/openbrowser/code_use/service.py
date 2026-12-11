@@ -497,6 +497,8 @@ class CodeAgent:
 
 		# Extract URL from task and navigate if found
 		initial_url = extract_url_from_task(self.task)
+		initial_state_text: str | None = None
+		initial_state_screenshot: str | None = None
 		if initial_url:
 			try:
 				logger.info(f'Extracted URL from task, navigating to: {initial_url}')
@@ -513,8 +515,13 @@ class CodeAgent:
 				# Get browser state after navigation for the cell
 				if self.dom_service:
 					try:
-						browser_state_text, _ = await self._get_browser_state()
+						browser_state_text, screenshot = await self._get_browser_state()
 						cell.browser_state = browser_state_text
+						if not browser_state_text.startswith(
+							('Error getting browser state:', 'Browser state not available')
+						):
+							initial_state_text = browser_state_text
+							initial_state_screenshot = screenshot
 					except Exception as state_error:
 						logger.debug(f'Failed to capture browser state for initial navigation cell: {state_error}')
 
@@ -529,12 +536,18 @@ class CodeAgent:
 
 		# Get initial browser state before first LLM call
 		if self.browser_session and self.dom_service:
-			try:
-				browser_state_text, screenshot = await self._get_browser_state()
-				self._last_browser_state_text = browser_state_text
-				self._last_screenshot = screenshot
-			except Exception as e:
-				logger.warning(f'Failed to get initial browser state: {e}')
+			if initial_state_text is not None:
+				# Reuse the post-navigation read for the first model turn. No
+				# action ran between the cell capture and this point.
+				self._last_browser_state_text = initial_state_text
+				self._last_screenshot = initial_state_screenshot
+			else:
+				try:
+					browser_state_text, screenshot = await self._get_browser_state()
+					self._last_browser_state_text = browser_state_text
+					self._last_screenshot = screenshot
+				except Exception as e:
+					logger.warning(f'Failed to get initial browser state: {e}')
 
 		# Main execution loop
 		self._phase = CodeAgentPhase.RUNNING

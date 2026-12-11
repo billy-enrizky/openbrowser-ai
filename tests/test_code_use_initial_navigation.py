@@ -150,7 +150,7 @@ async def test_initial_state_and_model_use_matching_readiness_and_observers(init
     finally:
         release_observer.set()
 
-    assert case.state_phases[:2] == ["succeeded", "succeeded"]
+    assert case.state_phases == ["succeeded"]
     assert case.agent.llm.ainvoke.await_count == 1
     navigation, done = notebook.cells
     assert navigation.status == ExecutionStatus.SUCCESS
@@ -228,7 +228,7 @@ async def test_initial_download_handoff_does_not_wait_for_document_or_file_readi
     )
     notebook = await case.first_model_without_delay(case.start())
     assert case.browser.lifecycle_snapshot()["navigation"]["phase"] == "download"
-    assert case.state_phases[:2] == ["download", "download"]
+    assert case.state_phases == ["download"]
     assert notebook.cells[0].status == ExecutionStatus.SUCCESS
     assert notebook.cells[0].output == "Navigated to https://example.com/"
     assert case.agent.llm.ainvoke.await_count == 1

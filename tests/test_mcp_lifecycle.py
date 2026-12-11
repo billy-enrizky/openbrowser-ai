@@ -1353,6 +1353,60 @@ async def test_is_cdp_alive_requires_client_presence_and_health(mcp_server):
 
 
 @pytest.mark.asyncio
+async def test_cdp_probe_is_throttled_on_a_healthy_connection(mcp_server):
+	session = SimpleNamespace(client_present=True, healthy=True)
+
+	def health():
+		return SimpleNamespace(client_present=session.client_present, healthy=session.healthy)
+
+	session.cdp_connection_health = health
+	mcp_server.browser_session = session
+
+	mcp_server._last_cdp_probe_at = None
+	assert mcp_server._cdp_probe_due() is True
+
+	mcp_server._last_cdp_probe_at = time.monotonic()
+	assert mcp_server._cdp_probe_due() is False
+
+	mcp_server._last_cdp_probe_at = time.monotonic() - 2.0
+	assert mcp_server._cdp_probe_due() is True
+
+	session.healthy = False
+	mcp_server._last_cdp_probe_at = time.monotonic()
+	assert mcp_server._cdp_probe_due() is True
+
+
+@pytest.mark.asyncio
+async def test_cdp_probe_timestamp_only_advances_on_success(mcp_server):
+	class _ProbeSession:
+		def __init__(self):
+			self.result = SimpleNamespace(client_present=True, healthy=True)
+			self.error = None
+
+		async def probe_cdp_connection(self, *, timeout_seconds):
+			if self.error is not None:
+				raise self.error
+			return self.result
+
+	session = _ProbeSession()
+	mcp_server.browser_session = session
+
+	mcp_server._last_cdp_probe_at = None
+	assert await mcp_server._is_cdp_alive() is True
+	assert mcp_server._last_cdp_probe_at is not None
+
+	session.result = SimpleNamespace(client_present=True, healthy=False)
+	mcp_server._last_cdp_probe_at = time.monotonic()
+	assert await mcp_server._is_cdp_alive() is False
+	assert mcp_server._last_cdp_probe_at is None
+
+	mcp_server._last_cdp_probe_at = time.monotonic()
+	session.error = RuntimeError('probe failed')
+	assert await mcp_server._is_cdp_alive() is False
+	assert mcp_server._last_cdp_probe_at is None
+
+
+@pytest.mark.asyncio
 async def test_is_cdp_alive_skips_an_expired_deadline(mcp_server):
 	class _ProbeSession:
 		def __init__(self):

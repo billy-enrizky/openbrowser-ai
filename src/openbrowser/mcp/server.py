@@ -499,6 +499,9 @@ _MCP_WORKSPACE_DIR = (
 	else Path.home() / 'Downloads' / 'openbrowser-mcp' / 'workspace'
 )
 _CDP_HEALTH_CHECK_TIMEOUT_SECONDS = 2.0
+# A known-healthy connection is probed at most once per interval. Any
+# unhealthy or missing health claim probes immediately.
+_CDP_HEALTH_CHECK_INTERVAL_SECONDS = 1.0
 
 _DEFAULT_MAX_CONTEXTS = 16
 
@@ -1006,6 +1009,7 @@ class _BrowserOwner:
 		self._execution_lock = asyncio.Lock()
 		self._execution_task: asyncio.Task[Any] | None = None
 		self._last_execute_outcome: ToolCallOutcome | None = None
+		self._last_cdp_probe_at: float | None = None
 
 	def _carry_namespace(
 		self,
@@ -1440,8 +1444,30 @@ class _BrowserOwner:
 		except asyncio.CancelledError:
 			raise
 		except Exception:
+			self._last_cdp_probe_at = None
 			return False
-		return getattr(health, 'client_present', False) is True and getattr(health, 'healthy', False) is True
+		alive = getattr(health, 'client_present', False) is True and getattr(health, 'healthy', False) is True
+		self._last_cdp_probe_at = time.monotonic() if alive else None
+		return alive
+
+	def _cdp_probe_due(self) -> bool:
+		"""Return whether the pre-flight CDP probe is due for this warm call."""
+		session = self.browser_session
+		if session is None:
+			return False
+		snapshot = getattr(session, 'cdp_connection_health', None)
+		if not callable(snapshot):
+			return True
+		try:
+			health = snapshot()
+		except Exception:
+			return True
+		if getattr(health, 'client_present', None) is not True or getattr(health, 'healthy', None) is not True:
+			return True
+		last_probe = self._last_cdp_probe_at
+		if last_probe is None:
+			return True
+		return time.monotonic() - last_probe >= _CDP_HEALTH_CHECK_INTERVAL_SECONDS
 
 	async def _kill_session_safely(self, session: Any) -> _CleanupOutcome:
 		"""Complete owned cleanup without confusing worker and caller cancellation."""
@@ -1715,7 +1741,12 @@ class _BrowserOwner:
 		# Pre-flight: check if CDP is still alive and recover if needed.
 		# Skip the redundant probe when _ensure_namespace just started a fresh
 		# browser session on this call (no session existed beforehand).
-		if had_session and self.browser_session and not await self._is_cdp_alive(deadline=deadline):
+		if (
+			had_session
+			and self.browser_session
+			and self._cdp_probe_due()
+			and not await self._is_cdp_alive(deadline=deadline)
+		):
 			if deadline is not None and time.monotonic() >= deadline:
 				return ToolCallOutcome.text(
 					'Error: Execution timed out during the browser health check. Run get_status before retrying.',
