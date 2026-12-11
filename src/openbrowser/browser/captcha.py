@@ -28,6 +28,11 @@ CAPTCHA_PROBE_JS = """(() => {
   const token = (names) => names.some((name) => fieldsByName(name).some(
     (field) => String(field.value || '').trim().length > 0
   ) || cookieValue(name));
+  // Provider session cookies are set on normal protected pages. A solution
+  // token only counts when it is a form field value.
+  const fieldToken = (names) => names.some((name) => fieldsByName(name).some(
+    (field) => String(field.value || '').trim().length > 0
+  ));
   const allTokens = (names) => names.every((name) => fieldsByName(name).some(
     (field) => String(field.value || '').trim().length > 0
   ));
@@ -305,8 +310,8 @@ CAPTCHA_PROBE_JS = """(() => {
   const dataDomeWidget = document.querySelector(
     '#datadome-captcha, .datadome-captcha, [data-datadome]'
   );
-  const dataDomeToken = tokenFor(['datadome', 'dd-captcha', 'datadome-captcha']);
-  if (dataDomeWidget || dataDomeFrame || dataDomeScript || dataDomeToken) {
+  const dataDomeToken = fieldToken(['datadome', 'dd-captcha', 'datadome-captcha']);
+  if (dataDomeWidget || dataDomeFrame) {
     add('datadome', 'captcha', {
       sitekey: dataDomeWidget ? (dataDomeWidget.getAttribute('data-sitekey') || null) : null,
       token_present: dataDomeToken,
@@ -323,8 +328,8 @@ CAPTCHA_PROBE_JS = """(() => {
   const perimeterWidget = document.querySelector(
     '#px-captcha, .px-captcha, [data-px-captcha], #human-captcha'
   );
-  const perimeterToken = tokenFor(['_pxCaptcha', 'px-captcha-token', 'human-captcha-token']);
-  if (perimeterWidget || perimeterFrame || perimeterScript || perimeterToken) {
+  const perimeterToken = fieldToken(['_pxCaptcha', 'px-captcha-token', 'human-captcha-token']);
+  if (perimeterWidget || perimeterFrame) {
     add('perimeterx', 'captcha', {
       sitekey: perimeterWidget ? (perimeterWidget.getAttribute('data-sitekey') || null) : null,
       token_present: perimeterToken,
@@ -355,8 +360,8 @@ CAPTCHA_PROBE_JS = """(() => {
   const akamaiWidget = document.querySelector(
     '#sec-if-cpt-container, #sec-if-cpt, [data-akamai-challenge]'
   );
-  const akamaiToken = tokenFor(['bm-verify', 'akamai-bm-verify', 'sec-if-cpt-response']);
-  if (akamaiWidget || akamaiFrame || akamaiScript || akamaiToken) {
+  const akamaiToken = fieldToken(['bm-verify', 'akamai-bm-verify', 'sec-if-cpt-response']);
+  if (akamaiWidget || akamaiFrame) {
     add('akamai', 'challenge', {
       token_present: akamaiToken,
       frame_url: akamaiFrame ? akamaiFrame.getAttribute('src') : null,
@@ -370,8 +375,8 @@ CAPTCHA_PROBE_JS = """(() => {
     'script[src*="kpsdk"], script[src*="kasada"]'
   ));
   const kasadaWidget = realWidget('#kasada, [data-kasada]');
-  const kasadaToken = tokenFor(['kpsdk-ct', 'kpsdk-cd', 'kpsdk-h', 'kasada-token']);
-  if (kasadaWidget || kasadaFrame || kasadaScript || kasadaToken) {
+  const kasadaToken = fieldToken(['kpsdk-ct', 'kpsdk-cd', 'kpsdk-h', 'kasada-token']);
+  if (kasadaWidget || kasadaFrame) {
     add('kasada', 'challenge', {
       token_present: kasadaToken,
       frame_url: kasadaFrame ? kasadaFrame.getAttribute('src') : null,
@@ -486,10 +491,14 @@ CAPTCHA_PROBE_JS = """(() => {
   if (captchaFoxWidget || captchaFoxScript || captchaFoxToken) providers.add('captchafox');
   if (prosopoWidget || prosopoScript || prosopoToken) providers.add('prosopo');
   if (tencentScript || tencentFrame || tencentContainer || tencentToken) providers.add('tencent');
+  const dataDomeSolved = (dataDomeWidget || dataDomeFrame) && dataDomeToken;
+  const perimeterSolved = (perimeterWidget || perimeterFrame) && perimeterToken;
+  const akamaiSolved = (akamaiWidget || akamaiFrame) && akamaiToken;
+  const kasadaSolved = (kasadaWidget || kasadaFrame) && kasadaToken;
   const solved = token(['cf-turnstile-response']) || token(['g-recaptcha-response']) || token(['h-captcha-response']) ||
     friendlySolved || geetestV3Token || geetestV4Token || awsWafToken || arkoseToken ||
-    dataDomeToken || perimeterToken || token(['cf-challenge-response']) ||
-    akamaiToken || kasadaToken || impervaToken || altchaToken || mtcaptchaToken ||
+    dataDomeSolved || perimeterSolved || token(['cf-challenge-response']) ||
+    akamaiSolved || kasadaSolved || impervaToken || altchaToken || mtcaptchaToken ||
     captchaFoxToken || prosopoToken || tencentToken;
   const present = details.length > 0 || solved;
   return {present, providers: [...providers], solved, details};
