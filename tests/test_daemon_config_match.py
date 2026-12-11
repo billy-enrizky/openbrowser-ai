@@ -3,8 +3,22 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from openbrowser.daemon.client import DaemonResponse
 from openbrowser.daemon.config_match import requested_headless, status_matches_request
+
+
+@pytest.fixture(autouse=True)
+def clear_daemon_environment(monkeypatch):
+    for key in (
+        "OPENBROWSER_HEADLESS",
+        "OPENBROWSER_USER_DATA_DIR",
+        "OPENBROWSER_DAEMON_PROFILE_DIR",
+        "OPENBROWSER_SOCKET",
+        "OPENBROWSER_DAEMON_PROFILE_ISOLATION",
+    ):
+        monkeypatch.delenv(key, raising=False)
 
 
 def _response(payload: dict | None = None, *, success: bool = True) -> DaemonResponse:
