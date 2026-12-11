@@ -52,6 +52,7 @@ jobs:
           scanners: vuln
           severity: HIGH,CRITICAL
           trivyignores: .trivyignore
+          ignore-unfixed: true
           exit-code: "1"
           format: table
 

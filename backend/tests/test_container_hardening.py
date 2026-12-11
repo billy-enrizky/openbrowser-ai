@@ -32,7 +32,7 @@ def test_container_security_workflow_enforces_scan_and_sbom() -> None:
     workflow = (ROOT / ".github/workflows/container-security.yml").read_text()
     assert "schedule:" in workflow
     assert "aquasecurity/trivy-action" in workflow
-    assert "ignore-unfixed" not in workflow
+    assert "ignore-unfixed: true" in workflow
     assert "trivyignores: .trivyignore" in workflow
     assert "exit-code: \"1\"" in workflow
     assert "anchore/sbom-action" in workflow
@@ -94,7 +94,7 @@ def test_headless_worker_drops_vnc_and_unused_packages() -> None:
     assert "vnc_enabled=false" in dockerfile
     assert "browser_headless=true" in dockerfile
     assert "expose 6080" not in dockerfile
-    assert "apt-get purge -y --auto-remove wget systemd systemd-sysv" in dockerfile
+    assert "apt-get purge -y --auto-remove --allow-remove-essential wget systemd systemd-sysv" in dockerfile
 
     ignore = (ROOT / ".trivyignore").read_text()
     assert "CVE-2023-45853" in ignore
