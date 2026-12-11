@@ -964,6 +964,116 @@ async def test_mcp_failed_execution_respects_small_output_cap():
 
 
 @pytest.mark.asyncio
+async def test_execute_code_reset_before_resets_then_runs_in_order():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	calls: list[str] = []
+	namespace = {'__builtins__': __builtins__}
+
+	async def fake_reset(*, clear_variables: bool = False) -> str:
+		calls.append('reset')
+		assert clear_variables is False
+		return json.dumps({'ok': True, 'message': 'Browser reset'})
+
+	async def fake_ensure(*, start_timeout=None) -> None:
+		calls.append('ensure')
+		server._namespace = namespace
+
+	server._reset_browser_locked = fake_reset
+	server._ensure_namespace = fake_ensure
+	server._executor = MagicMock()
+	server._executor.initialized = True
+	server._executor.execute = AsyncMock(
+		side_effect=lambda code: calls.append('execute')
+		or SimpleNamespace(success=True, output='ran', error=None)
+	)
+	server.browser_session = None
+
+	result = await server._execute_code_locked('print(1)', reset_before=True)
+
+	assert calls == ['reset', 'ensure', 'execute']
+	assert 'ran' in result
+
+
+@pytest.mark.asyncio
+async def test_execute_code_without_reset_before_skips_reset():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	calls: list[str] = []
+	namespace = {'__builtins__': __builtins__}
+
+	async def fake_reset(*, clear_variables: bool = False) -> str:
+		calls.append('reset')
+		return json.dumps({'ok': True})
+
+	async def fake_ensure(*, start_timeout=None) -> None:
+		calls.append('ensure')
+		server._namespace = namespace
+
+	server._reset_browser_locked = fake_reset
+	server._ensure_namespace = fake_ensure
+	server._executor = MagicMock()
+	server._executor.initialized = True
+	server._executor.execute = AsyncMock(
+		side_effect=lambda code: calls.append('execute')
+		or SimpleNamespace(success=True, output='ran', error=None)
+	)
+	server.browser_session = None
+
+	result = await server._execute_code_locked('print(1)')
+
+	assert calls == ['ensure', 'execute']
+	assert 'ran' in result
+
+
+@pytest.mark.asyncio
+async def test_execute_code_reset_before_failure_stops_execution():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	server._reset_browser_locked = AsyncMock(
+		return_value=json.dumps(
+			{'ok': False, 'error': 'Unable to close the browser session during reset'}
+		)
+	)
+	server._ensure_namespace = AsyncMock()
+	server._executor = MagicMock()
+	server._executor.initialized = True
+	server._executor.execute = AsyncMock()
+	server.browser_session = None
+
+	result = await server._execute_code_locked('print(1)', reset_before=True)
+
+	assert 'Unable to close the browser session during reset' in result
+	server._ensure_namespace.assert_not_awaited()
+	server._executor.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_execute_code_reset_before_exception_is_sanitized_and_stops_execution():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	server._reset_browser_locked = AsyncMock(
+		side_effect=RuntimeError('Authorization: Bearer reset-secret')
+	)
+	server._ensure_namespace = AsyncMock()
+	server._executor = MagicMock()
+	server._executor.initialized = True
+	server._executor.execute = AsyncMock()
+	server.browser_session = None
+
+	result = await server._execute_code_locked('print(1)', reset_before=True)
+
+	assert 'reset_before failed' in result
+	assert 'reset-secret' not in result
+	server._ensure_namespace.assert_not_awaited()
+	server._executor.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_mcp_recovery_failure_returns_sanitized_error():
 	from openbrowser.mcp.server import OpenBrowserServer
 

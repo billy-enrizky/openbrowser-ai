@@ -755,6 +755,15 @@ async def test_exact_catalog_input_contracts_and_annotations(monkeypatch):
                 "type": "string",
                 "description": "Python code to execute. All browser functions are async (use await).",
             },
+            "reset_before": {
+                "type": "boolean",
+                "description": (
+                    "Close the current browser and restart it on the same profile "
+                    "before running the code. Use after a stuck browser. "
+                    "Login state is preserved."
+                ),
+                "default": False,
+            },
         },
         "required": ["context_id", "code"],
     }
@@ -911,7 +920,16 @@ async def test_exact_catalog_input_contracts_and_annotations(monkeypatch):
             "code": {
                 "type": "string",
                 "description": "Python code to execute. All browser functions are async (use await).",
-            }
+            },
+            "reset_before": {
+                "type": "boolean",
+                "description": (
+                    "Close the current browser and restart it on the same profile "
+                    "before running the code. Use after a stuck browser. "
+                    "Login state is preserved."
+                ),
+                "default": False,
+            },
         },
         "required": ["code"],
     }
