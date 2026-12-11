@@ -46,3 +46,10 @@ cargo test --manifest-path backend/rust_api/Cargo.toml
 docker build -f backend/Dockerfile.api -t openbrowser-api .
 docker compose -f docker-compose.api.yml up --build
 ```
+
+## Scanner surface
+
+The API image is scratch and contains only the Rust binary. The worker image
+still contains Python, Chromium, Xvfb, x11vnc, and noVNC. Trivy and Syft scan
+the worker separately, and binary catalogers can identify Chromium even without
+an OS package database. The edge SBOM is not a statement about the worker.
