@@ -756,6 +756,7 @@ def _make_prompt_patches(
     mock_telemetry=None,
     config_override=None,
     remaining_tasks=None,
+    loader=None,
 ):
     """Return a list of context managers that set up run_prompt_mode mocks."""
     if mock_llm is None:
@@ -768,6 +769,8 @@ def _make_prompt_patches(
     if mock_session is None:
         mock_session = MagicMock()
         mock_session.kill = AsyncMock()
+    if not isinstance(mock_session.start, AsyncMock):
+        mock_session.start = AsyncMock()
     if mock_telemetry is None:
         mock_telemetry = MagicMock()
 
@@ -793,6 +796,8 @@ def _make_prompt_patches(
         patch("openbrowser.cli.BrowserProfile"),
         patch("openbrowser.cli.BrowserSession", return_value=mock_session),
         patch("openbrowser.cli.Agent", return_value=mock_agent_instance),
+        patch("openbrowser.cli._load_agent_dependencies", side_effect=loader) if loader is not None
+        else patch("openbrowser.cli._load_agent_dependencies"),
         patch("asyncio.sleep", new_callable=AsyncMock),
         patch("asyncio.all_tasks", return_value=remaining_tasks or set()),
         patch("asyncio.current_task", return_value=MagicMock()),
@@ -823,6 +828,64 @@ class TestRunPromptMode:
         with contextlib_exitstack(patches):
             await run_prompt_mode("test prompt", ctx)
             mock_agent.run.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_browser_start_overlaps_agent_import(self):
+        import time
+
+        events = {}
+
+        def slow_loader():
+            events["import_start"] = time.perf_counter()
+            time.sleep(0.05)
+            events["import_end"] = time.perf_counter()
+
+        async def slow_start():
+            events["start_start"] = time.perf_counter()
+            await asyncio.to_thread(time.sleep, 0.05)
+            events["start_end"] = time.perf_counter()
+
+        mock_agent = MagicMock()
+        mock_agent.run = AsyncMock()
+        mock_session = MagicMock()
+        mock_session.kill = AsyncMock()
+        mock_session.start = AsyncMock(side_effect=slow_start)
+        ctx = self._make_ctx()
+
+        patches = _make_prompt_patches(
+            mock_agent_instance=mock_agent,
+            mock_session=mock_session,
+            loader=slow_loader,
+        )
+        patches = [
+            item
+            for item in patches
+            if not (hasattr(item, "attribute") and item.attribute == "sleep")
+        ]
+        with contextlib_exitstack(patches):
+            await run_prompt_mode("test prompt", ctx)
+
+        assert events["import_start"] < events["start_end"]
+        assert events["start_start"] < events["import_end"]
+        mock_session.start.assert_awaited_once()
+        mock_agent.run.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_agent_import_failure_kills_started_browser(self):
+        def failing_loader():
+            raise ImportError("agent extra is not installed")
+
+        mock_session = MagicMock()
+        mock_session.kill = AsyncMock()
+        ctx = self._make_ctx()
+
+        patches = _make_prompt_patches(mock_session=mock_session, loader=failing_loader)
+        with pytest.raises(SystemExit) as exc_info, contextlib_exitstack(patches):
+            await run_prompt_mode("test prompt", ctx)
+
+        assert exc_info.value.code == 1
+        mock_session.start.assert_awaited_once()
+        mock_session.kill.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_run_with_error_debug(self):
