@@ -233,7 +233,7 @@ async def test_server_output_lock_serializes_execute_code_across_contexts(regist
     active = 0
     maximum = 0
 
-    async def fake_execute(self, code, *, deadline=None):
+    async def fake_execute(self, code, *, deadline=None, reset_before=False):
         nonlocal active, maximum
         active += 1
         maximum = max(maximum, active)
@@ -399,7 +399,7 @@ async def test_process_output_lock_is_shared_between_servers(registry):
     first_server, _ = registry
     second_server = module.OpenBrowserServer()
 
-    async def fake_execute(self, code, *, deadline=None):
+    async def fake_execute(self, code, *, deadline=None, reset_before=False):
         return code
 
     first_server._execute_code_locked = MethodType(fake_execute, first_server)
