@@ -1,0 +1,202 @@
+{
+  "verified_at": "2026-12-11T20:27:33Z",
+  "pages": 100,
+  "rows": 2000,
+  "samples_per_arm": 10,
+  "concurrency": 5,
+  "load_before": [
+    15.9501953125,
+    7.07470703125,
+    5.85498046875
+  ],
+  "load_after": [
+    8.11376953125,
+    6.48583984375,
+    5.7216796875
+  ],
+  "samples": [
+    {
+      "arm": "openbrowser",
+      "sample": 0,
+      "ok": true,
+      "latency_ms": 48.261,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 0,
+      "ok": true,
+      "latency_ms": 5354.284,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 1,
+      "ok": true,
+      "latency_ms": 5316.954,
+      "detail": ""
+    },
+    {
+      "arm": "openbrowser",
+      "sample": 1,
+      "ok": true,
+      "latency_ms": 49.121,
+      "detail": ""
+    },
+    {
+      "arm": "openbrowser",
+      "sample": 2,
+      "ok": true,
+      "latency_ms": 46.717,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 2,
+      "ok": true,
+      "latency_ms": 5373.74,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 3,
+      "ok": true,
+      "latency_ms": 5454.996,
+      "detail": ""
+    },
+    {
+      "arm": "openbrowser",
+      "sample": 3,
+      "ok": true,
+      "latency_ms": 47.224,
+      "detail": ""
+    },
+    {
+      "arm": "openbrowser",
+      "sample": 4,
+      "ok": true,
+      "latency_ms": 42.255,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 4,
+      "ok": true,
+      "latency_ms": 5347.096,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 5,
+      "ok": true,
+      "latency_ms": 5635.001,
+      "detail": ""
+    },
+    {
+      "arm": "openbrowser",
+      "sample": 5,
+      "ok": true,
+      "latency_ms": 60.631,
+      "detail": ""
+    },
+    {
+      "arm": "openbrowser",
+      "sample": 6,
+      "ok": true,
+      "latency_ms": 43.306,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 6,
+      "ok": true,
+      "latency_ms": 5648.174,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 7,
+      "ok": true,
+      "latency_ms": 7886.724,
+      "detail": ""
+    },
+    {
+      "arm": "openbrowser",
+      "sample": 7,
+      "ok": true,
+      "latency_ms": 47.82,
+      "detail": ""
+    },
+    {
+      "arm": "openbrowser",
+      "sample": 8,
+      "ok": true,
+      "latency_ms": 42.964,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 8,
+      "ok": true,
+      "latency_ms": 7951.815,
+      "detail": ""
+    },
+    {
+      "arm": "playwright",
+      "sample": 9,
+      "ok": true,
+      "latency_ms": 5302.143,
+      "detail": ""
+    },
+    {
+      "arm": "openbrowser",
+      "sample": 9,
+      "ok": true,
+      "latency_ms": 46.63,
+      "detail": ""
+    }
+  ],
+  "groups": {
+    "openbrowser": {
+      "ok": 10,
+      "runs": 10,
+      "latency": {
+        "count": 10,
+        "p50_ms": 46.971,
+        "p95_ms": 60.631,
+        "mean_ms": 47.493
+      },
+      "errors": []
+    },
+    "playwright": {
+      "ok": 10,
+      "runs": 10,
+      "latency": {
+        "count": 10,
+        "p50_ms": 5414.368,
+        "p95_ms": 7951.815,
+        "mean_ms": 5927.093
+      },
+      "errors": []
+    }
+  },
+  "p50_speedup": 115.27,
+  "paired_ratios": [
+    110.944,
+    108.242,
+    115.028,
+    115.513,
+    126.544,
+    92.939,
+    130.425,
+    164.925,
+    185.081,
+    113.707
+  ],
+  "paired_speedup_p50": 115.27,
+  "paired_speedup_ci95": {
+    "low": 110.944,
+    "high": 145.734
+  },
+  "result": "PASS"
+}
