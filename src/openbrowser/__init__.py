@@ -58,16 +58,13 @@ if _should_setup_logging(sys.argv, os.environ):
 	try:
 		from openbrowser.logging_config import setup_logging
 
-		if not os.path.isfile('.env'):
-			debug_log_file = os.environ.get('OPENBROWSER_DEBUG_LOG_FILE') or None
-			info_log_file = os.environ.get('OPENBROWSER_INFO_LOG_FILE') or None
-		else:
-			from openbrowser.config import CONFIG
-
-			debug_log_file = getattr(CONFIG, 'OPENBROWSER_DEBUG_LOG_FILE', None)
-			info_log_file = getattr(CONFIG, 'OPENBROWSER_INFO_LOG_FILE', None)
-
-		logger = setup_logging(debug_log_file=debug_log_file, info_log_file=info_log_file)
+		# logging_config loads .env before this point. OldConfig reads the same
+		# environment values, so avoid importing openbrowser.config here.
+		logger = setup_logging(
+			log_level=os.environ.get('OPENBROWSER_LOGGING_LEVEL', 'info'),
+			debug_log_file=os.environ.get('OPENBROWSER_DEBUG_LOG_FILE') or None,
+			info_log_file=os.environ.get('OPENBROWSER_INFO_LOG_FILE') or None,
+		)
 	except Exception as e:
 		import warnings
 		warnings.warn(f'Failed to set up openbrowser logging: {e}', stacklevel=2)
