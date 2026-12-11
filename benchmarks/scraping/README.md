@@ -321,6 +321,25 @@ uv run --locked python benchmarks/scraping/batch_firecrawl_compare.py \
   --output /tmp/openbrowser-batch-firecrawl-results.json
 ```
 
+### 6.1. 100-page batch proof
+
+This lane compares OpenBrowser HTTP batch scraping with Playwright CLI on 100 deterministic pagination pages and 2,000 ordered rows. Both arms must return the exact ordered row IDs on every sample. OpenBrowser uses `scrape_pages` at concurrency 5. Playwright CLI follows the fixture next links on one warmed session. Ten samples per arm are interleaved.
+
+```sh
+uv run --locked python benchmarks/scraping/batch_100_page_compare.py --samples 10
+```
+
+On 2026-12-11 with OpenBrowser 0.1.128 and Playwright CLI 0.1.26:
+
+| Arm | p50 | p95 | Samples | Exact-oracle passes |
+| --- | ---: | ---: | ---: | ---: |
+| OpenBrowser HTTP batch | 46.971 ms | 60.631 ms | 10 | 10/10 |
+| Playwright CLI | 5,414.368 ms | 7,951.815 ms | 10 | 10/10 |
+
+The paired p50 speedup is `115.27x` with a 95 percent bootstrap confidence interval of `110.944x` to `145.734x`. Host load was 15.950, 7.075, and 5.855 at lane start and 8.114, 6.486, and 5.722 at the end.
+
+This is a separate 100-page lane. It does not replace the seven-arm static-article numbers in section 2.1 or the published 0.1.121 cohort. Raw artifact: [results-scraping-batch-100p-ob128-2026-12-11.json](results/results-scraping-batch-100p-ob128-2026-12-11.json).
+
 ## 7. Firecrawl lane reference procedure
 
 ### 7.1. Install and run
