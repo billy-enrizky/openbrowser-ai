@@ -11,7 +11,7 @@
     {
       "registryType": "pypi",
       "identifier": "openbrowser-ai",
-      "version": "0.1.129",
+      "version": "0.1.130",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
