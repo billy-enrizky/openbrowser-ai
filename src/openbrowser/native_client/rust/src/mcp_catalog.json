@@ -44,6 +44,11 @@
         "context_id": {
           "description": "Opaque context handle returned by create_context. Pass the same value on every stateful call for that context.",
           "type": "string"
+        },
+        "reset_before": {
+          "default": false,
+          "description": "Close the current browser and restart it on the same profile before running the code. Use after a stuck browser. Login state is preserved.",
+          "type": "boolean"
         }
       },
       "required": [

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from openbrowser.code_use.descriptions import (
     EXECUTE_CODE_DESCRIPTION,
@@ -29,6 +30,22 @@ def _lean_tools(modern: bool):
 def _clear_description_env(monkeypatch):
     monkeypatch.delenv("OPENBROWSER_COMPACT_DESCRIPTION", raising=False)
     monkeypatch.delenv("OPENBROWSER_FULL_DESCRIPTION", raising=False)
+
+
+def test_native_catalog_execute_code_matches_python_modern():
+    native_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "openbrowser"
+        / "native_client"
+        / "rust"
+        / "src"
+        / "mcp_catalog.json"
+    )
+    native = json.loads(native_path.read_text(encoding="utf-8"))
+    native_execute = next(tool for tool in native if tool["name"] == "execute_code")
+    python_execute = _execute_tool(load_tool_definitions(modern=True))
+    assert native_execute["inputSchema"] == python_execute["inputSchema"]
 
 
 def test_default_catalog_uses_compact_description_and_exact_length(monkeypatch):
