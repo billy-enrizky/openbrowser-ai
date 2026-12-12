@@ -587,6 +587,7 @@ class BrowserSession(BaseModel):
 	_private_network_host_cache: dict[str, tuple[bool, float]] = PrivateAttr(default_factory=dict)
 	_lifecycle_enabled_sessions: set[tuple[int, str]] = PrivateAttr(default_factory=set)
 	_network_enabled_sessions: set[tuple[int, str]] = PrivateAttr(default_factory=set)
+	_cdp_resumed_sessions: set[str] = PrivateAttr(default_factory=set)
 
 	# Watchdogs
 	_crash_watchdog: Any | None = PrivateAttr(default=None)
@@ -2679,6 +2680,7 @@ class BrowserSession(BaseModel):
 
 		# Clear session pool (all sessions share the root WebSocket, so no disconnect needed)
 		self._cdp_session_pool.clear()
+		self._cdp_resumed_sessions.clear()
 		self._tab_registry.clear()
 		self._watchdogs_attached = False
 		self._local_browser_watchdog_attached = False
@@ -2999,6 +3001,7 @@ class BrowserSession(BaseModel):
 		if not self._cdp_health.cleanup_pending:
 			self._session_manager = None
 		self._cdp_session_pool.clear()
+		self._cdp_resumed_sessions.clear()
 		if not self._cdp_health.cleanup_pending:
 			self._cdp_client_root = None
 			self._health_owned_root_binding = None
@@ -5869,6 +5872,12 @@ class BrowserSession(BaseModel):
 					target_type='page',
 				)
 				if session is not None and session.session_id == snapshot.session_id:
+					if session.session_id in self._cdp_resumed_sessions:
+						self._ensure_session_returnable(
+							session,
+							implicit_snapshot=snapshot if implicit_target else None,
+						)
+						return session
 					try:
 						await self._await_focus_operation(
 							session.cdp_client.send.Runtime.runIfWaitingForDebugger(session_id=session.session_id),
@@ -5877,6 +5886,7 @@ class BrowserSession(BaseModel):
 							phase=FocusPhase.FOCUSED,
 							target_type='page',
 						)
+						self._cdp_resumed_sessions.add(session.session_id)
 					except FocusTargetError:
 						raise
 					except Exception as error:
@@ -5971,6 +5981,7 @@ class BrowserSession(BaseModel):
 					phase=FocusPhase.FOCUSED,
 					target_type='page',
 				)
+				self._cdp_resumed_sessions.add(result.session.session_id)
 			except FocusTargetError:
 				raise
 			except Exception as error:
@@ -6748,6 +6759,7 @@ class BrowserSession(BaseModel):
 		self._abort_navigation()
 		self._navigation_monitor.invalidate()
 		self._cdp_session_pool.clear()
+		self._cdp_resumed_sessions.clear()
 		self._tab_registry.clear()
 
 		if root is not None:
