@@ -922,6 +922,115 @@ async def test_driver_clicks_the_anchor_to_open_the_challenge():
 
 
 @pytest.mark.asyncio
+async def test_trusted_click_walks_enterprise_frame_chain_and_sitekey():
+    offsets = {
+        "https://example.test/wrapper": {"x": 10, "y": 20},
+        "www.google.com/recaptcha/enterprise/anchor": {"x": 30, "y": 40},
+        "www.google.com/recaptcha/enterprise/bframe": {"x": 50, "y": 60},
+    }
+    expressions = []
+    contexts = []
+    mouse_events = []
+    targets = []
+
+    class Runtime:
+        async def evaluate(self, **kwargs):
+            expression = kwargs["params"]["expression"]
+            expressions.append(expression)
+            contexts.append(kwargs["params"].get("contextId"))
+            if "#recaptcha-verify-button" in expression:
+                return {"result": {"value": {"x": 5, "y": 6}}}
+            for marker, offset in offsets.items():
+                if marker in expression:
+                    return {"result": {"value": offset}}
+            raise AssertionError(f"unexpected expression: {expression}")
+
+    class Page:
+        async def createIsolatedWorld(self, **kwargs):
+            return {"executionContextId": 20 + len(contexts)}
+
+    class Input:
+        async def dispatchMouseEvent(self, **kwargs):
+            mouse_events.append(kwargs["params"])
+
+    def session(target):
+        return SimpleNamespace(
+            session_id=f"session-{target}",
+            cdp_client=SimpleNamespace(
+                send=SimpleNamespace(
+                    Runtime=Runtime(),
+                    Page=Page(),
+                    Input=Input(),
+                )
+            ),
+        )
+
+    top = session("top")
+    sessions = {
+        "target-top": top,
+        "target-wrapper": session("wrapper"),
+        "target-anchor": session("anchor"),
+        "target-bframe": session("bframe"),
+    }
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "root": {
+                        "id": "root",
+                        "url": "https://example.test/",
+                        "frameTargetId": "target-top",
+                    },
+                    "wrapper-frame": {
+                        "id": "wrapper-frame",
+                        "url": "https://example.test/wrapper",
+                        "frameTargetId": "target-wrapper",
+                        "parentFrameId": "root",
+                    },
+                    "anchor-frame": {
+                        "id": "anchor-frame",
+                        "url": "https://www.google.com/recaptcha/enterprise/anchor?k=site-a",
+                        "frameTargetId": "target-anchor",
+                        "parentFrameId": "wrapper-frame",
+                    },
+                    "bframe": {
+                        "id": "bframe",
+                        "url": "https://www.google.com/recaptcha/enterprise/bframe?k=site-a",
+                        "frameTargetId": "target-bframe",
+                        "parentFrameId": "anchor-frame",
+                    },
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            if target_id is None:
+                return top
+            targets.append(target_id)
+            return sessions[target_id]
+
+    driver = CdpChallengeDriver(Session(), sitekey="site-a")
+    assert await driver._trusted_click_frame("bframe", "#recaptcha-verify-button") is True
+
+    assert targets == ["target-top", "target-wrapper", "target-anchor", "target-bframe"]
+    pressed = next(event for event in mouse_events if event["type"] == "mousePressed")
+    assert pressed["x"] == 95
+    assert pressed["y"] == 126
+    assert contexts == [None, 21, 22, 23]
+    assert any("enterprise/anchor" in expression and '"sitekey": "site-a"' in expression for expression in expressions)
+    assert any("enterprise/bframe" in expression and '"sitekey": "site-a"' in expression for expression in expressions)
+
+
+def test_frame_marker_recognizes_enterprise_and_api2_urls():
+    driver = CdpChallengeDriver(SimpleNamespace())
+    assert (
+        driver._frame_marker("https://www.google.com/recaptcha/enterprise/anchor?k=a") == "/recaptcha/enterprise/anchor"
+    )
+    assert driver._frame_marker("https://www.google.com/recaptcha/api2/bframe?k=b") == "/recaptcha/api2/bframe"
+
+
+@pytest.mark.asyncio
 async def test_click_play_uses_trusted_click_and_mutes_audio():
     expressions = []
     selectors = []
