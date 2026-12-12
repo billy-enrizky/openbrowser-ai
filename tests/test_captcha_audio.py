@@ -16,6 +16,7 @@ from openbrowser.browser.captcha_audio import (
     CdpChallengeDriver,
     TranscriptConfidence,
     _answer_expression,
+    _select_reset_target,
     _wait_for_audio,
     _wait_for_frame_ready,
     confidence_is_low,
@@ -709,12 +710,166 @@ async def test_driver_resets_between_rounds():
 
 
 @pytest.mark.asyncio
-async def test_driver_reset_widget_calls_top_level_grecaptcha_reset():
+async def test_driver_reset_widget_uses_the_challenge_url_and_standard_api():
+    expressions = []
+
+    class Runtime:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, **kwargs):
+            expressions.append(kwargs["params"]["expression"])
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "result": {
+                        "value": {
+                            "challenge_url": "https://www.google.com/recaptcha/api2/bframe?k=site-key",
+                            "url_matches": ["1"],
+                            "widgets": [
+                                {"id": "0", "sitekey": "other", "source": "config", "order": 0},
+                                {"id": "1", "sitekey": "site-key", "source": "config", "order": 1},
+                            ],
+                            "enterprise": False,
+                            "standard_ready": True,
+                            "enterprise_ready": False,
+                        }
+                    }
+                }
+            return {"result": {"value": True}}
+
+    session = SimpleNamespace(
+        session_id="top",
+        cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=Runtime())),
+    )
+
+    class Session:
+        async def get_or_create_cdp_session(self, focus=True):
+            return session
+
+    driver = CdpChallengeDriver(
+        Session(),
+        sitekey="site-key",
+        challenge_url="https://www.google.com/recaptcha/api2/bframe?k=site-key",
+    )
+
+    assert await driver.reset_widget() is True
+    assert len(expressions) == 2
+    assert "challengeUrl" in expressions[0]
+    assert "___grecaptcha_cfg" in expressions[0]
+    assert '"id":"1"' in expressions[1]
+    assert '"api":"standard"' in expressions[1]
+
+
+@pytest.mark.asyncio
+async def test_driver_reset_widget_uses_the_enterprise_api():
+    expressions = []
+
+    class Runtime:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, **kwargs):
+            expressions.append(kwargs["params"]["expression"])
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "result": {
+                        "value": {
+                            "challenge_url": "https://www.google.com/recaptcha/enterprise/bframe?k=site-key",
+                            "url_matches": ["2"],
+                            "widgets": [],
+                            "enterprise": True,
+                            "standard_ready": True,
+                            "enterprise_ready": True,
+                        }
+                    }
+                }
+            return {"result": {"value": True}}
+
+    session = SimpleNamespace(
+        session_id="top",
+        cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=Runtime())),
+    )
+
+    class Session:
+        async def get_or_create_cdp_session(self, focus=True):
+            return session
+
+    driver = CdpChallengeDriver(
+        Session(),
+        sitekey="site-key",
+        challenge_url="https://www.google.com/recaptcha/enterprise/bframe?k=site-key",
+    )
+
+    assert await driver.reset_widget() is True
+    assert len(expressions) == 2
+    assert '"id":"2"' in expressions[1]
+    assert '"api":"enterprise"' in expressions[1]
+
+
+@pytest.mark.asyncio
+async def test_driver_reset_widget_returns_false_without_a_safe_target():
     expressions = []
 
     class Runtime:
         async def evaluate(self, **kwargs):
             expressions.append(kwargs["params"]["expression"])
+            return {
+                "result": {
+                    "value": {
+                        "challenge_url": "",
+                        "url_matches": [],
+                        "widgets": [
+                            {"id": "0", "sitekey": "one", "source": "dom", "order": 0},
+                            {"id": "1", "sitekey": "two", "source": "dom", "order": 1},
+                        ],
+                        "enterprise": False,
+                        "standard_ready": True,
+                        "enterprise_ready": False,
+                    }
+                }
+            }
+
+    session = SimpleNamespace(
+        session_id="top",
+        cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=Runtime())),
+    )
+
+    class Session:
+        async def get_or_create_cdp_session(self, focus=True):
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="three")
+
+    assert await driver.reset_widget() is False
+    assert len(expressions) == 1
+
+
+@pytest.mark.asyncio
+async def test_driver_reset_widget_single_widget_without_id_uses_no_argument_reset():
+    expressions = []
+
+    class Runtime:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, **kwargs):
+            expressions.append(kwargs["params"]["expression"])
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "result": {
+                        "value": {
+                            "challenge_url": "",
+                            "url_matches": [],
+                            "widgets": [{"id": None, "sitekey": "site-key", "source": "dom", "order": 0}],
+                            "enterprise": False,
+                            "standard_ready": True,
+                            "enterprise_ready": False,
+                        }
+                    }
+                }
             return {"result": {"value": True}}
 
     session = SimpleNamespace(
@@ -729,29 +884,58 @@ async def test_driver_reset_widget_calls_top_level_grecaptcha_reset():
     driver = CdpChallengeDriver(Session(), sitekey="site-key")
 
     assert await driver.reset_widget() is True
-    assert "grecaptcha" in expressions[0]
-    assert '"site-key"' in expressions[0]
-    assert "data-widget-id" in expressions[0]
+    assert len(expressions) == 2
+    assert '"id":null' in expressions[1]
 
 
-@pytest.mark.asyncio
-async def test_driver_reset_widget_returns_false_without_grecaptcha():
-    class Runtime:
-        async def evaluate(self, **kwargs):
-            return {"result": {"value": False}}
+def test_reset_target_generated_matrix_never_crosses_sitekeys():
+    from itertools import product
 
-    session = SimpleNamespace(
-        session_id="top",
-        cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=Runtime())),
-    )
+    def safe(snapshot, sitekey, selector):
+        target = selector(snapshot, sitekey)
+        if target is None:
+            return True
+        widgets = snapshot.get("widgets") or []
+        url_matches = [str(value) for value in snapshot.get("url_matches") or []]
+        if str(target["id"]) in url_matches:
+            return True
+        if target["id"] is None:
+            return len(widgets) == 1
+        selected = next(
+            (widget for widget in widgets if str(widget.get("id")) == str(target["id"])),
+            None,
+        )
+        if selected is None:
+            return False
+        if sitekey and str(selected.get("sitekey") or "") not in ("", str(sitekey)):
+            return False
+        return len(widgets) == 1 or not sitekey or str(selected.get("sitekey")) == str(sitekey)
 
-    class Session:
-        async def get_or_create_cdp_session(self, focus=True):
-            return session
+    def broken(snapshot, sitekey):
+        widgets = snapshot.get("widgets") or []
+        return {"id": "0", "api": "standard"} if widgets else None
 
-    driver = CdpChallengeDriver(Session(), sitekey="site-key")
-
-    assert await driver.reset_widget() is False
+    cases = []
+    for count in range(4):
+        choices = list(product(("A", "B", None), (None, "0", "1")))
+        for widgets in product(choices, repeat=count):
+            snapshot = {
+                "challenge_url": "",
+                "url_matches": [],
+                "widgets": [
+                    {"id": widget_id, "sitekey": key, "source": "dom", "order": index}
+                    for index, (key, widget_id) in enumerate(widgets)
+                ],
+                "enterprise": False,
+                "standard_ready": True,
+                "enterprise_ready": False,
+            }
+            cases.append(snapshot)
+            cases.append({**snapshot, "url_matches": ["0"]})
+    for snapshot in cases:
+        for sitekey in ("A", "B", "C", None):
+            assert safe(snapshot, sitekey, _select_reset_target), (snapshot, sitekey)
+    assert any(not safe(snapshot, "A", broken) for snapshot in cases)
 
 
 @pytest.mark.asyncio
