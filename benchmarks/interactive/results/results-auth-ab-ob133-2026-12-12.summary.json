@@ -1,0 +1,26 @@
+[
+  {
+    "task": "auth",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 10,
+    "ok": 10,
+    "p50_ms": 931.388749,
+    "p95_ms": 1166.395999,
+    "median_tool_calls": 4.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 64.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "playwright-mcp",
+    "runs": 10,
+    "ok": 10,
+    "p50_ms": 971.414917,
+    "p95_ms": 1292.273875,
+    "median_tool_calls": 5.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 708.0,
+    "errors": []
+  }
+]
