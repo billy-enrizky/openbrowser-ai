@@ -341,7 +341,7 @@ The scraping latency rows use the `scrape_page` HTTP and browser paths. The scra
 | Area | Mechanisms in the measured paths | Measured lane |
 | --- | --- | --- |
 | Request grouping and lean runtime | Group several browser actions into one Python request. Open a CDP pipe to Chrome in the native fast path. Use a stdlib loopback WebSocket client. Defer watchdog, event, settings, and namespace imports. Handle warm `-c` in the native CLI client. | Warm and cold interactive |
-| Lean MCP entry | Serve the four measured fast-path MCP tools without loading the full Python tool registry. | Cold and warm interactive, MCP rows |
+| Lean MCP entry | Serve the five measured fast-path MCP tools without loading the full Python tool registry. | Cold and warm interactive, MCP rows |
 | Strict HTTP | Fetch and parse static pages without a browser. Use pooled clients with bounded concurrency in batch and namespace paths. | Scraping latency and resources |
 | Targeted browser work | Use selector and CDP helpers for known targets. Avoid redundant navigation and focus probes. Wake download waits on completion events. Block selected asset types in lightweight and no-render policies. | Warm and cold interactive |
 

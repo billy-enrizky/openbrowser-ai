@@ -1,6 +1,6 @@
 //! Native MCP stdio server for the cold measured surface (M3).
 //!
-//! Lean-parity wire for the modern 2026-07-28 protocol with the four measured
+//! Lean-parity wire for the modern 2026-07-28 protocol with the five measured
 //! tools. One lazy context owns the native service; the service is stopped by
 //! close_context, stdin EOF, or the parent-death pipe.
 
@@ -26,7 +26,9 @@ const SERVER_INFO_META: &str = "io.modelcontextprotocol/serverInfo";
 const SERVER_NAME: &str = "openbrowser";
 const CACHE_TTL_MS: u64 = 60_000;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+const IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
 const EXECUTE_TIMEOUT: Duration = Duration::from_secs(110);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
 const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 const REQUEST_LINE_LIMIT: usize = 4 * 1024 * 1024;
@@ -38,6 +40,13 @@ pub fn catalog() -> Value {
 
 pub fn catalog_hash() -> String {
     canonical_sha256(&catalog())
+}
+
+pub fn is_known_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "create_context" | "execute_code" | "get_status" | "reset_browser" | "close_context"
+    )
 }
 
 struct RpcError {
@@ -286,13 +295,7 @@ pub async fn run() -> Result<(), String> {
                             ));
                             continue;
                         }
-                        if !matches!(
-                            name,
-                            "create_context"
-                                | "execute_code"
-                                | "reset_browser"
-                                | "close_context"
-                        ) {
+                        if !is_known_tool(name) {
                             write_message(&error_response(
                                 request_id,
                                 -32602,
@@ -544,6 +547,54 @@ async fn dispatch_tool(
                 Err(error) => (format!("Error: {error}"), true, None),
             }
         }
+        "get_status" => {
+            let context_id = match context_id_of(arguments, &state).await {
+                Ok(id) => id,
+                Err(error) => return (error, true, None),
+            };
+            let service_live = {
+                let guard = state.lock().await;
+                guard
+                    .context
+                    .as_ref()
+                    .and_then(|context| context.service.as_ref())
+                    .is_some()
+            };
+            let mut payload = if service_live {
+                match service_request(socket, &json!({"action": "status"}), STATUS_TIMEOUT).await {
+                    Ok(output) => serde_json::from_str::<Value>(&output).unwrap_or_else(|_| {
+                        json!({
+                            "service": {"state": "running"},
+                            "browser": {"phase": "unknown"},
+                            "raw_status": output,
+                        })
+                    }),
+                    Err(error) => return (format!("Error: {error}"), true, None),
+                }
+            } else {
+                json!({
+                    "browser": {"phase": "stopped"},
+                    "service": {"state": "not_started"},
+                })
+            };
+            if payload.get("server").is_none() {
+                payload["server"] = json!({
+                    "name": SERVER_NAME,
+                    "version": spec.server_version.clone().unwrap_or_else(|| "unknown".to_string()),
+                    "transport": "native-stdio",
+                    "protocolVersion": MODERN_VERSION,
+                });
+            }
+            payload["context_id"] = json!(context_id);
+            payload["transport"] = json!("native-stdio");
+            payload["service"] = json!({"state": if service_live {"running"} else {"not_started"}});
+            let structured = payload.clone();
+            (
+                serde_json::to_string_pretty(&payload).unwrap_or_default(),
+                false,
+                Some(structured),
+            )
+        }
         "reset_browser" => {
             if let Err(error) = context_id_of(arguments, &state).await {
                 return (error, true, None);
@@ -714,8 +765,7 @@ async fn service_identity(socket: &Path, spec: &LaunchSpec) -> bool {
         return false;
     }
     let mut chunk = [0u8; 4096];
-    let read = match tokio::time::timeout(Duration::from_millis(500), stream.read(&mut chunk)).await
-    {
+    let read = match tokio::time::timeout(IDENTITY_TIMEOUT, stream.read(&mut chunk)).await {
         Ok(Ok(read)) => read,
         _ => return false,
     };
