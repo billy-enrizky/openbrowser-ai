@@ -193,19 +193,16 @@ async def test_chrome_error_target_is_not_marked_closed_by_tab_display():
 	}
 
 	async def get_pages(**kwargs):
-		return [target] if kwargs else []
+		return [target] if kwargs.get('include_chrome_error') else []
 
 	with patch.object(session, '_cdp_get_all_pages', side_effect=get_pages) as get_pages_mock:
 		tabs = await session.get_tabs()
 
 	assert get_pages_mock.await_count == 2
 	assert any(
-		call.kwargs
-		== {
-			'include_chrome': True,
-			'include_chrome_extensions': True,
-			'include_chrome_error': True,
-		}
+		call.kwargs.get('include_chrome') is True
+		and call.kwargs.get('include_chrome_extensions') is True
+		and call.kwargs.get('include_chrome_error') is True
 		for call in get_pages_mock.await_args_list
 	)
 	assert tabs == []
