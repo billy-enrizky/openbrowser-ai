@@ -454,6 +454,55 @@ def test_daemon_ensure_fast_path_declines_other_daemon_commands():
     assert cli_entry._daemon_ensure_fast_path(['openbrowser-ai', 'daemon', 'ensure', '--help']) is False
 
 
+def test_daemon_help_fast_path_prints_ensure_help_without_starting(monkeypatch, capsys):
+    from openbrowser import cli_entry
+
+    monkeypatch.setattr(cli_entry, '_run_async', lambda _operation: pytest.fail('help must not start'))
+    assert cli_entry._daemon_help_fast_path(['openbrowser-ai', 'daemon', 'ensure', '--help']) is True
+    output = capsys.readouterr().out
+    assert 'Usage: openbrowser-ai daemon ensure' in output
+    assert 'Ensure a daemon with the requested configuration' in output
+    assert 'Daemon started' not in output
+
+
+def test_daemon_help_fast_path_prints_daemon_help(monkeypatch, capsys):
+    from openbrowser import cli_entry
+
+    monkeypatch.setattr(cli_entry, '_run_async', lambda _operation: pytest.fail('help must not start'))
+    assert cli_entry._daemon_help_fast_path(['openbrowser-ai', 'daemon', '--help']) is True
+    output = capsys.readouterr().out
+    assert 'Usage: openbrowser-ai daemon <command>' in output
+    assert 'ensure' in output
+    assert 'force-stop' in output
+
+
+def test_daemon_help_fast_path_help_wins_over_extra_tokens(monkeypatch, capsys):
+    from openbrowser import cli_entry
+
+    monkeypatch.setattr(cli_entry, '_run_async', lambda _operation: pytest.fail('help must not start'))
+    assert cli_entry._daemon_help_fast_path(['openbrowser-ai', 'daemon', '--help', 'extra']) is True
+    output = capsys.readouterr().out
+    assert 'Usage: openbrowser-ai daemon <command>' in output
+
+
+def test_daemon_help_fast_path_supports_help_after_options(monkeypatch, capsys):
+    from openbrowser import cli_entry
+
+    monkeypatch.setattr(cli_entry, '_run_async', lambda _operation: pytest.fail('help must not start'))
+    assert cli_entry._daemon_help_fast_path(['openbrowser-ai', 'daemon', 'reset', '--prewarm', '--help']) is True
+    output = capsys.readouterr().out
+    assert 'Usage: openbrowser-ai daemon reset' in output
+    assert '--prewarm' in output
+
+
+def test_daemon_help_fast_path_declines_non_help_commands():
+    from openbrowser import cli_entry
+
+    assert cli_entry._daemon_help_fast_path(['openbrowser-ai', 'daemon', 'ensure']) is False
+    assert cli_entry._daemon_help_fast_path(['openbrowser-ai', 'daemon', 'status']) is False
+    assert cli_entry._daemon_help_fast_path(['openbrowser-ai', 'warm', '--help']) is False
+
+
 def test_warm_fast_path_prints_help_without_starting(monkeypatch, capsys):
     from openbrowser import cli_entry
 
@@ -491,6 +540,33 @@ def test_daemon_ensure_fast_path_avoids_full_cli():
     )
     assert result.returncode == 0, result.stderr
     assert 'already matches' in result.stdout
+    assert 'full_cli=False' in result.stdout
+
+
+def test_daemon_ensure_help_avoids_full_cli():
+    result = _run_python(
+        "import sys\n"
+        "sys.argv = ['openbrowser-ai', 'daemon', 'ensure', '--help']\n"
+        "from openbrowser import cli_entry\n"
+        "cli_entry.cli()\n"
+        "print('full_cli=' + str('openbrowser.cli' in sys.modules))\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'Usage: openbrowser-ai daemon ensure' in result.stdout
+    assert 'Daemon started' not in result.stdout
+    assert 'full_cli=False' in result.stdout
+
+
+def test_daemon_help_avoids_full_cli():
+    result = _run_python(
+        "import sys\n"
+        "sys.argv = ['openbrowser-ai', 'daemon', '--help']\n"
+        "from openbrowser import cli_entry\n"
+        "cli_entry.cli()\n"
+        "print('full_cli=' + str('openbrowser.cli' in sys.modules))\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'Usage: openbrowser-ai daemon <command>' in result.stdout
     assert 'full_cli=False' in result.stdout
 
 
