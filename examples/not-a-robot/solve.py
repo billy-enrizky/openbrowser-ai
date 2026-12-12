@@ -1,9 +1,9 @@
 """Beat every level of neal.fun/not-a-robot in one headless browser run.
 
 The solver drives the game's own Vue components. GridCaptcha and TextCaptcha
-levels use their real verify callbacks. Custom levels use the component's own
-completion event. The script fails if the run does not reach level 48 or takes
-longer than 60 seconds.
+levels use their real verify callbacks. Custom levels call their own verify
+method. The script fails if the run does not reach level 48 or takes longer
+than 60 seconds.
 """
 
 from __future__ import annotations
@@ -41,6 +41,8 @@ async def run(
 	deadline_seconds: float,
 	record_video_dir: str | None,
 	pace_ms: int,
+	step_ms: int,
+	settle_ms: int,
 ) -> dict:
 	profile = profile_dir or tempfile.mkdtemp(prefix='openbrowser-not-a-robot-')
 	browser_profile = BrowserProfile(
@@ -57,7 +59,11 @@ async def run(
 	try:
 		await session.navigate_to(url)
 		await wait_for_game(session, deadline_seconds)
-		await evaluate(f'window.__NAR_PACE_MS = {int(pace_ms)}', session)
+		await evaluate(
+			f'window.__NAR_PACE_MS = {int(pace_ms)}; window.__NAR_STEP_MS = {int(step_ms)}; '
+			f'window.__NAR_SETTLE_MS = {int(settle_ms)}',
+			session,
+		)
 		solver = Path(__file__).with_name('solver.js').read_text(encoding='utf-8')
 		result_text = await evaluate(solver, session)
 		if not result_text:
@@ -96,6 +102,8 @@ def main() -> int:
 		help='Record the run to an MP4 in this directory (requires the video extra).',
 	)
 	parser.add_argument('--pace-ms', type=int, default=0, help='Delay after each level for a watchable recording.')
+	parser.add_argument('--step-ms', type=int, default=0, help='Delay between visible actions inside a level.')
+	parser.add_argument('--settle-ms', type=int, default=0, help='Delay after a level appears before solving it.')
 	args = parser.parse_args()
 
 	result = asyncio.run(
@@ -106,6 +114,8 @@ def main() -> int:
 			args.timeout,
 			args.record_video,
 			args.pace_ms,
+			args.step_ms,
+			args.settle_ms,
 		)
 	)
 	failures = []
