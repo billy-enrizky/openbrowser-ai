@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from openbrowser.browser.focus import FocusChangeReason, FocusTargetError, FocusTransitionBudget
 from openbrowser.browser.navigation import NavigationError
 from openbrowser.browser.session import BrowserSession
+from openbrowser.dom.views import TargetInfo
 
 _CACHED_EVENT_CLASSES_KEY: tuple[int, tuple[str, ...]] | None = None
 _CACHED_EVENT_CLASSES: dict[str, type[BaseEvent[Any]]] | None = None
@@ -63,6 +64,17 @@ class BaseWatchdog(BaseModel):
 	def logger(self):
 		"""Get the logger from the browser session."""
 		return self.browser_session.logger
+
+	async def _get_target_snapshot(self) -> list[TargetInfo] | None:
+		"""Return one raw Target.getTargets snapshot, or None when unavailable."""
+		try:
+			targets = await self.browser_session.get_target_infos()
+		except Exception as e:
+			self.logger.debug(f'Target snapshot unavailable: {type(e).__name__}: {e}')
+			return None
+		if not isinstance(targets, list):
+			return None
+		return targets
 
 	@staticmethod
 	def attach_handler_to_session(

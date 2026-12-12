@@ -152,7 +152,8 @@ class DownloadsWatchdog(BaseWatchdog):
 		if not cdp_session:
 			return
 
-		url = await self.browser_session.get_current_page_url()
+		targets = await self._get_target_snapshot()
+		url = await self.browser_session.get_current_page_url(targets=targets)
 		if not url:
 			return
 

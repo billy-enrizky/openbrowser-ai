@@ -7103,8 +7103,19 @@ class BrowserSession(BaseModel):
 		except Exception as e:
 			self.logger.debug(f'Skipping Fetch interception setup: {type(e).__name__}: {e}')
 
-	async def get_tabs(self) -> list[TabInfo]:
-		"""Get information about all open tabs using CDP Target.getTargetInfo for speed."""
+	async def get_target_infos(self) -> list[TargetInfo]:
+		"""Return the raw CDP target list without filtering."""
+		if not self._cdp_client_root:
+			return []
+		result = await self.cdp_client.send.Target.getTargets()
+		return result.get('targetInfos', [])
+
+	async def get_tabs(self, targets: list[TargetInfo] | None = None) -> list[TabInfo]:
+		"""Get information about all open tabs using CDP Target.getTargetInfo for speed.
+
+		When ``targets`` is provided, reuse that one Target.getTargets snapshot
+		instead of listing targets twice.
+		"""
 		tabs = []
 
 		# Safety check - return empty list if browser not connected yet
@@ -7119,13 +7130,14 @@ class BrowserSession(BaseModel):
 			include_chrome=True,
 			include_chrome_extensions=True,
 			include_chrome_error=True,
+			targets=targets,
 		)
 		self._tab_registry.sync_from_pages(
 			authoritative_pages,
 			allow_reopen=True,
 			state_revisions=registry_revisions,
 		)
-		pages = await self._cdp_get_all_pages()
+		pages = await self._cdp_get_all_pages(targets=targets)
 
 		for i, page_target in enumerate(pages):
 			target_id = page_target['targetId']
@@ -7186,28 +7198,33 @@ class BrowserSession(BaseModel):
 	# endregion - ========== Helper Methods ==========
 
 	# region - ========== ID Lookup Methods ==========
-	async def get_current_target_info(self) -> TargetInfo | None:
-		"""Get info about the current active target using CDP."""
+	async def get_current_target_info(self, targets: list[TargetInfo] | None = None) -> TargetInfo | None:
+		"""Get info about the current active target using CDP.
+
+		When ``targets`` is provided, search that snapshot instead of issuing
+		another Target.getTargets request.
+		"""
 		if not self.agent_focus or not self.agent_focus.target_id:
 			return None
 
-		targets = await self.cdp_client.send.Target.getTargets()
-		for target in targets.get('targetInfos', []):
+		if targets is None:
+			targets = await self.get_target_infos()
+		for target in targets:
 			if target.get('targetId') == self.agent_focus.target_id:
 				# Still return even if it's not a "valid" target since we're looking for a specific ID
 				return target
 		return None
 
-	async def get_current_page_url(self) -> str:
+	async def get_current_page_url(self, targets: list[TargetInfo] | None = None) -> str:
 		"""Get the URL of the current page using CDP."""
-		target = await self.get_current_target_info()
+		target = await self.get_current_target_info(targets=targets)
 		if target:
 			return target.get('url', '')
 		return 'about:blank'
 
-	async def get_current_page_title(self) -> str:
+	async def get_current_page_title(self, targets: list[TargetInfo] | None = None) -> str:
 		"""Get the title of the current page using CDP."""
-		target_info = await self.get_current_target_info()
+		target_info = await self.get_current_target_info(targets=targets)
 		if target_info:
 			return target_info.get('title', 'Unknown page title')
 		return 'Unknown page title'
@@ -8212,16 +8229,23 @@ class BrowserSession(BaseModel):
 		include_chrome: bool = False,
 		include_chrome_extensions: bool = False,
 		include_chrome_error: bool = False,
+		targets: list[TargetInfo] | None = None,
 	) -> list[TargetInfo]:
-		"""Get all browser pages/tabs using CDP Target.getTargets."""
+		"""Get all browser pages/tabs using CDP Target.getTargets.
+
+		Pass ``targets`` to filter an existing Target.getTargets snapshot without
+		making another CDP request.
+		"""
 		# Safety check - return empty list if browser not connected yet
-		if not self._cdp_client_root:
-			return []
-		targets = await self.cdp_client.send.Target.getTargets()
+		if targets is None:
+			if not self._cdp_client_root:
+				return []
+			result = await self.cdp_client.send.Target.getTargets()
+			targets = result.get('targetInfos', [])
 		# Filter for valid page/tab targets only
 		return [
 			t
-			for t in targets.get('targetInfos', [])
+			for t in targets
 			if self._is_valid_target(
 				t,
 				include_http=include_http,
