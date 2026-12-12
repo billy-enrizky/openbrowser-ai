@@ -81,7 +81,7 @@ openbrowser-ai scrape <url> --format markdown
 openbrowser-ai scrape <url> --format json --selector "article"
 ```
 
-`--engine auto` (default) uses HTTP first and falls back to Chromium for thin JavaScript shells. Use `--engine browser` when JavaScript is required. The browser fallback uses the Playwright headless shell by default; set `OPENBROWSER_USE_HEADLESS_SHELL=0` to force full Chrome.
+`--engine auto` (default) uses HTTP first and falls back to Chromium for thin JavaScript shells. Use `--engine browser` when JavaScript is required. The browser fallback uses the Playwright headless shell by default. Interactive CLI and MCP sessions use full Chrome; set `OPENBROWSER_USE_HEADLESS_SHELL=0` to force full Chrome on the browser fallback.
 
 Add `--only-main-content` to drop navigation, headers, footers, cookie banners, and ad blocks before extraction. `--include-tag` keeps the first matching selector, and `--exclude-tag` removes matches before extraction. They work on the HTTP path and on the browser fallback.
 

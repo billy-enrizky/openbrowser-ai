@@ -266,11 +266,9 @@ Every interactive claim refers to the measured native fast-path arms. The defaul
 
 ### 4.3. Startup modes and deep research
 
-The product default for a headless extension-free profile is the Playwright headless shell. The opt-in low-memory mode adds `--single-process`.
+Interactive CLI and MCP sessions use full Chrome by default. The Playwright headless shell is an explicit opt-in for scraping, headless text work, and memory-constrained runs. Full Chrome used `639.4` to `645.3 MiB` warm process-tree RSS on the four interactive tasks; the shell used `356.3` to `359.8 MiB` and was `123` to `372 ms` faster cold, but failed five of six public anti-bot detectors. Set `OPENBROWSER_USE_HEADLESS_SHELL=1` to opt in, or `0` to force full Chrome.
 
-A retained runtime check measured base child-tree RSS of `554.0 MiB` and a `tabs` p50 of `511.5 ms` in full Chrome. It measured `324.9 MiB` and `373.6 ms` in the headless shell, and `183.7 MiB` and `344.9 ms` in the low-memory mode.
-
-The low-memory mode is opt-in because single-process Chromium removes site isolation.
+The opt-in single-process low-memory mode remains available. It is opt-in because single-process Chromium removes site isolation.
 
 Retained checks record the deep-research fallback at `164.0 MiB` at rest, `194.4 MiB` after three tabs, and `43.9 MiB` scrape peak.
 
@@ -280,7 +278,7 @@ The fast search chain has a `2.02 s` median and zero zero-result runs in the con
 
 Use `openbrowser-ai web-search "your query"` to search with the package-native DDGS client without starting a browser. The command runs the package DDGS client in process. Use `--json` for a JSON array or `--urls-only` for one URL per line. Search snippets are discovery previews. Scrape and read source pages before you cite them.
 
-OpenBrowser `0.1.135` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.136` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json
@@ -323,7 +321,7 @@ For static pages, `openbrowser-ai scrape URL1 URL2 --no-browser --jsonl` uses Op
 
 Use `--text-only` on `scrape` to block external CSS, images, fonts, media, and text tracks. It keeps scripts and screenshots.
 
-For browser-fallback control, use `--no-css`, `--no-images`, `--no-fonts`, `--no-media`, or `--render-mode`. `--no-scripts` applies to the one-shot prompt interface. `scrape` uses the asset flags. The scrape browser fallback uses the Playwright headless shell by default. Set `OPENBROWSER_USE_HEADLESS_SHELL=0` to force full Chrome.
+For browser-fallback control, use `--no-css`, `--no-images`, `--no-fonts`, `--no-media`, or `--render-mode`. `--no-scripts` applies to the one-shot prompt interface. `scrape` uses the asset flags. The scrape browser fallback uses the Playwright headless shell by default. Interactive CLI and MCP sessions use full Chrome. Set `OPENBROWSER_USE_HEADLESS_SHELL=1` to opt into the shell outside scrape, or `0` to force full Chrome.
 
 The CLI daemon uses `~/.config/openbrowser/profiles/daemon` as its default browser profile. Saved logins survive daemon restarts through Chrome's user-data directory.
 
