@@ -117,6 +117,58 @@ fn identity(socket: &Path) -> Value {
     serde_json::from_str(response["output"].as_str().unwrap()).unwrap()
 }
 
+fn request(socket: &Path, payload: Value) -> Value {
+    let mut stream = UnixStream::connect(socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stream
+        .write_all((payload.to_string() + "\n").as_bytes())
+        .unwrap();
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = stream.read(&mut chunk).unwrap();
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if buffer.contains(&b'\n') {
+            break;
+        }
+    }
+    serde_json::from_slice(&buffer).unwrap()
+}
+
+#[test]
+fn status_reports_idle_service_without_starting_a_browser() {
+    let temp = TempDir::new("status");
+    let spec = build_spec(temp.path());
+    let socket = temp.path().join("daemon.sock");
+    let mut service = spawn_service(temp.path(), &socket, &spec);
+    wait_for(
+        || UnixStream::connect(&socket).ok(),
+        Duration::from_secs(5),
+        "service socket",
+    );
+    let response = request(&socket, json!({"id": 7, "action": "status"}));
+    assert_eq!(response["success"], json!(true));
+    let status: Value = serde_json::from_str(response["output"].as_str().unwrap()).unwrap();
+    assert_eq!(status["initialized"], json!(false));
+    assert_eq!(status["browser"]["phase"], "stopped");
+    assert_eq!(status["service"]["state"], "running");
+
+    unsafe {
+        libc::kill(service.id() as i32, libc::SIGTERM);
+    }
+    let status = wait_for(
+        || service.try_wait().ok().flatten(),
+        Duration::from_secs(10),
+        "service exit",
+    );
+    assert!(status.success(), "SIGTERM shutdown must exit cleanly");
+}
+
 #[test]
 fn second_service_fails_the_owner_lock_and_the_first_serves_identity() {
     let temp = TempDir::new("owner");

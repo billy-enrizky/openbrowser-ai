@@ -61,6 +61,29 @@
   },
   {
     "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Return native MCP server, context, service, browser, profile, tab, and recovery state as JSON. Read-only and does not start a browser or service. Requires context_id from create_context. Use this before retrying a failed task.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "context_id": {
+          "description": "Opaque context handle returned by create_context. Pass the same value on every stateful call for that context.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "context_id"
+      ],
+      "type": "object"
+    },
+    "name": "get_status"
+  },
+  {
+    "annotations": {
       "destructiveHint": true,
       "idempotentHint": true,
       "openWorldHint": false,
