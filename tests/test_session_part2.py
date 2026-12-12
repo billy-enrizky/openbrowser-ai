@@ -890,6 +890,22 @@ class TestGetTargetInfos:
 
 
 # ===========================================================================
+# get_or_create_cdp_session resume cache
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+class TestGetOrCreateCdpSessionResumeCache:
+    async def test_skips_second_resume_for_cached_session(self):
+        session, mocks = _make_session_with_mocks()
+        await session.get_or_create_cdp_session(focus=True)
+        await session.get_or_create_cdp_session(focus=True)
+        mocks["cdp_root"].send.Runtime.runIfWaitingForDebugger.assert_awaited_once_with(
+            session_id=mocks["cdp_session"].session_id
+        )
+
+
+# ===========================================================================
 # get_tabs (lines 1629-1691)
 # ===========================================================================
 

@@ -803,11 +803,10 @@ class DefaultActionWatchdog(BaseWatchdog):
 				# Always re-focus back to original top-level page session context in case click opened a new tab/popup/window/dialog/etc.
 				# Use timeout to prevent hanging if dialog is blocking
 				try:
-					cdp_session = await asyncio.wait_for(self.browser_session.get_or_create_cdp_session(focus=True), timeout=3.0)
-					await asyncio.wait_for(
-						cdp_session.cdp_client.send.Runtime.runIfWaitingForDebugger(session_id=cdp_session.session_id),
-						timeout=2.0,
-					)
+					# get_or_create_cdp_session resumes a newly attached session. An
+					# already-focused session was resumed once and does not need a second
+					# runIfWaitingForDebugger round-trip here.
+					await asyncio.wait_for(self.browser_session.get_or_create_cdp_session(focus=True), timeout=3.0)
 				except TimeoutError:
 					self.logger.debug('⏱️ Refocus after click timed out (page may be blocked by dialog). Continuing...')
 				except Exception as e:
