@@ -242,7 +242,7 @@ All 210 cold rows and 168 warm rows passed their task oracles and keychain check
 
 All lanes use pinned Chrome for Testing `159.0.8154.59` (revision 1739869).
 
-Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness native configuration. The path implements four MCP tools with one context. It does not persist `-c` variables across calls and does not honor `reset_browser` `clear_variables`.
+Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the native fast path enabled by the harness native configuration. The path implements five MCP tools with one context. It does not persist `-c` variables across calls and does not honor `reset_browser` `clear_variables`.
 
 The full Python server remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior.
 

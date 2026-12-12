@@ -48,6 +48,27 @@ def test_native_catalog_execute_code_matches_python_modern():
     assert native_execute["inputSchema"] == python_execute["inputSchema"]
 
 
+def test_native_catalog_status_matches_python_modern():
+    native_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "openbrowser"
+        / "native_client"
+        / "rust"
+        / "src"
+        / "mcp_catalog.json"
+    )
+    native = json.loads(native_path.read_text(encoding="utf-8"))
+    native_names = {tool["name"] for tool in native}
+    python_tools = load_tool_definitions(modern=True)
+    python_names = {tool["name"] for tool in python_tools}
+    native_status = next(tool for tool in native if tool["name"] == "get_status")
+    python_status = next(tool for tool in python_tools if tool["name"] == "get_status")
+
+    assert native_names <= python_names
+    assert native_status["inputSchema"] == python_status["inputSchema"]
+
+
 def test_default_catalog_uses_compact_description_and_exact_length(monkeypatch):
     _clear_description_env(monkeypatch)
 
