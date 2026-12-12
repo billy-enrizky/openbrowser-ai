@@ -420,6 +420,110 @@ LOW_CONFIDENCE = TranscriptConfidence(avg_logprob=-2.0, no_speech_prob=0.1, segm
 HIGH_CONFIDENCE = TranscriptConfidence(avg_logprob=-0.2, no_speech_prob=0.1, segments=1)
 
 
+class LanguageDriver(FakeDriver):
+    def __init__(self, responses, language="de"):
+        super().__init__(responses)
+        self.language = language
+
+    def resolve_audio_language(self):
+        return self.language
+
+
+class LanguageTranscriber:
+    def __init__(self, results):
+        self.results = results
+        self.languages = []
+        self.last_confidence = None
+
+    async def transcribe(self, audio, *, language=None):
+        self.languages.append(language)
+        text, confidence = self.results[language]
+        self.last_confidence = confidence
+        return text
+
+
+@pytest.mark.asyncio
+async def test_empty_transcript_retries_with_english(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK", raising=False)
+    driver = LanguageDriver(one_round_responses())
+    transcriber = LanguageTranscriber({"de": ("", HIGH_CONFIDENCE), "en": ("hello", HIGH_CONFIDENCE)})
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=1,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["state"] == "solved"
+    assert transcriber.languages == ["de", "en"]
+    assert any('input.value = "hello"' in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_english_fallback_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK", "false")
+    driver = LanguageDriver(one_round_responses()[:4])
+    transcriber = LanguageTranscriber({"de": ("", HIGH_CONFIDENCE), "en": ("hello", HIGH_CONFIDENCE)})
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=1,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["error"]["code"] == "captcha_audio_transcription_empty"
+    assert transcriber.languages == ["de"]
+
+
+@pytest.mark.asyncio
+async def test_good_non_english_transcript_does_not_retry_english(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK", raising=False)
+    driver = LanguageDriver(one_round_responses())
+    transcriber = LanguageTranscriber({"de": ("hallo", HIGH_CONFIDENCE), "en": ("hello", HIGH_CONFIDENCE)})
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["state"] == "solved"
+    assert transcriber.languages == ["de"]
+    assert any('input.value = "hallo"' in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_transcript_retries_with_english(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE", "1")
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK", raising=False)
+    driver = LanguageDriver(one_round_responses())
+    transcriber = LanguageTranscriber({"de": ("hallo", LOW_CONFIDENCE), "en": ("hello", HIGH_CONFIDENCE)})
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["state"] == "solved"
+    assert transcriber.languages == ["de", "en"]
+    assert any('input.value = "hello"' in expression for expression in driver.expressions)
+
+
 @pytest.mark.asyncio
 async def test_confidence_is_reported_without_a_gate(monkeypatch):
     monkeypatch.delenv("OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE", raising=False)
@@ -815,6 +919,220 @@ async def test_driver_clicks_the_anchor_to_open_the_challenge():
     assert await driver.evaluate("1 + 1") is True
     assert sessions == ["target-anchor", "target-bframe"]
     assert any("#recaptcha-anchor" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_click_play_uses_trusted_click_and_mutes_audio():
+    expressions = []
+    selectors = []
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+
+        async def evaluate(self, expression):
+            expressions.append(expression)
+            if "has_play_button" in expression:
+                return {"has_play_button": True, "audio_src": ""}
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            selectors.append(selector)
+            return True
+
+    driver = Driver()
+
+    assert await driver.click_play_if_available() is True
+    assert selectors == [".rc-audiochallenge-play-button > button"]
+    assert any("audio.muted = true" in expression for expression in expressions)
+    assert not any("button.click()" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_click_play_is_skipped_without_a_play_button():
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+
+        async def evaluate(self, expression):
+            return {"has_play_button": False}
+
+        async def _trusted_click_cross_origin(self, selector):
+            raise AssertionError("trusted click must not run without a play button")
+
+    driver = Driver()
+
+    assert await driver.click_play_if_available() is False
+
+
+@pytest.mark.asyncio
+async def test_click_play_falls_back_to_javascript_after_trusted_failure():
+    expressions = []
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+
+        async def evaluate(self, expression):
+            expressions.append(expression)
+            if "has_play_button" in expression:
+                return {"has_play_button": True}
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return False
+
+    driver = Driver()
+
+    assert await driver.click_play_if_available() is True
+    assert any("button.click()" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_click_audio_calls_the_play_step_after_a_trusted_audio_click():
+    selectors = []
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self.play_calls = 0
+
+        async def evaluate(self, expression):
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            selectors.append(selector)
+            return True
+
+        async def click_play_if_available(self):
+            self.play_calls += 1
+            return True
+
+    driver = Driver()
+
+    assert await driver.click_audio() is True
+    assert selectors == ["#recaptcha-audio-button"]
+    assert driver.play_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_submit_answer_fills_then_trusted_clicks_verify():
+    expressions = []
+    selectors = []
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+
+        async def evaluate(self, expression):
+            expressions.append(expression)
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            selectors.append(selector)
+            return True
+
+    driver = Driver()
+
+    assert await driver.submit_answer("hello") is True
+    assert any('input.value = "hello"' in expression for expression in expressions)
+    assert selectors == ["#recaptcha-verify-button"]
+    assert not any("verify.click()" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_submit_answer_falls_back_to_javascript_click():
+    expressions = []
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+
+        async def evaluate(self, expression):
+            expressions.append(expression)
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return False
+
+    driver = Driver()
+
+    assert await driver.submit_answer("hello") is True
+    assert any("verify.click()" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_submit_answer_returns_false_without_an_input():
+    selectors = []
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+
+        async def evaluate(self, expression):
+            return False
+
+        async def _trusted_click_cross_origin(self, selector):
+            selectors.append(selector)
+            return True
+
+    driver = Driver()
+
+    assert await driver.submit_answer("hello") is False
+    assert selectors == []
+
+
+@pytest.mark.asyncio
+async def test_solve_uses_submit_answer_when_available():
+    class SubmitAwareDriver(FakeDriver):
+        def __init__(self, responses):
+            super().__init__(responses)
+            self.submitted = []
+
+        async def submit_answer(self, answer):
+            self.submitted.append(answer)
+            return True
+
+    driver = SubmitAwareDriver([probe("https://example.test/audio.mp3"), audio_payload()])
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=FakeTranscriber("hello"),
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["state"] == "solved"
+    assert driver.submitted == ["hello"]
+    assert all("input.value =" not in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_solve_calls_play_when_the_audio_source_is_already_present():
+    class PlayAwareDriver(FakeDriver):
+        def __init__(self, responses):
+            super().__init__(responses)
+            self.play_calls = 0
+
+        async def click_play_if_available(self):
+            self.play_calls += 1
+            return True
+
+    driver = PlayAwareDriver([probe("https://example.test/audio.mp3"), audio_payload(), True])
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=FakeTranscriber("answer"),
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result["state"] == "solved"
+    assert driver.play_calls == 1
 
 
 @pytest.mark.asyncio
