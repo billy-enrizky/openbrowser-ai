@@ -906,6 +906,35 @@ class TestGetOrCreateCdpSessionResumeCache:
 
 
 # ===========================================================================
+# document identity and frame tree capture
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+class TestDocumentIdentityAndTree:
+    async def test_capture_identity_and_tree_uses_one_frame_tree_read(self):
+        session, mocks = _make_session_with_mocks()
+        tid = mocks["cdp_session"].target_id
+        tree = {
+            "frameTree": {
+                "frame": {
+                    "id": "frame-1",
+                    "loaderId": "loader-1",
+                    "url": "https://example.com",
+                }
+            }
+        }
+        mocks["cdp_root"].send.Page.getFrameTree = AsyncMock(return_value=tree)
+
+        identity, captured_tree = await session.dom_cache_capture_identity_and_tree(tid)
+
+        assert identity is not None
+        assert identity.loader_id == "loader-1"
+        assert captured_tree is tree
+        mocks["cdp_root"].send.Page.getFrameTree.assert_awaited_once()
+
+
+# ===========================================================================
 # get_tabs (lines 1629-1691)
 # ===========================================================================
 
