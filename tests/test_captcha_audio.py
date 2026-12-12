@@ -141,6 +141,13 @@ class FakeDriver:
         self.responses = list(responses)
         self.expressions = []
         self.force_calls = []
+        self.mute_state = {
+            "armed": True,
+            "playing": True,
+            "ended": False,
+            "fallback": False,
+            "muted": True,
+        }
 
     async def evaluate(self, expression):
         self.expressions.append(expression)
@@ -154,6 +161,9 @@ class FakeDriver:
     async def force_language(self, language="en"):
         self.force_calls.append(language)
         return {"forced": True, "reason": "navigated", "from": "de", "to": language}
+
+    async def audio_mute_state(self):
+        return dict(self.mute_state)
 
 
 class FakeTranscriber:
@@ -1255,6 +1265,29 @@ async def test_driver_force_language_keeps_an_english_frame():
 
 
 @pytest.mark.asyncio
+async def test_solve_reports_the_audio_mute_state():
+    driver = FakeDriver(one_round_responses())
+    transcriber = FakeTranscriber("hello world")
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=1,
+        audio_source_timeout=1.0,
+        timeout=10.0,
+    )
+
+    assert result["mute_state"] == {
+        "armed": True,
+        "playing": True,
+        "ended": False,
+        "fallback": False,
+        "muted": True,
+    }
+
+
+@pytest.mark.asyncio
 async def test_solve_forces_english_when_enabled(monkeypatch):
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_FORCE_ENGLISH", "1")
     driver = FakeDriver(one_round_responses())
@@ -1458,7 +1491,7 @@ def test_frame_marker_recognizes_enterprise_and_api2_urls():
 
 
 @pytest.mark.asyncio
-async def test_click_play_uses_trusted_click_and_mutes_audio():
+async def test_click_play_uses_trusted_click_and_mutes_audio(monkeypatch):
     expressions = []
     selectors = []
 
@@ -1476,12 +1509,59 @@ async def test_click_play_uses_trusted_click_and_mutes_audio():
             selectors.append(selector)
             return True
 
+    from openbrowser.browser import captcha_audio
+
+    monkeypatch.setattr(captcha_audio, "AUDIO_MUTE_FALLBACK_MS", 25)
     driver = Driver()
 
     assert await driver.click_play_if_available() is True
     assert selectors == [".rc-audiochallenge-play-button > button"]
     assert any("audio.muted = true" in expression for expression in expressions)
+    assert any("addEventListener('playing'" in expression for expression in expressions)
+    assert any("addEventListener('ended'" in expression for expression in expressions)
+    assert any("setTimeout" in expression and "25" in expression for expression in expressions)
     assert not any("button.click()" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_driver_audio_mute_state_reads_the_frame_hook():
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+
+        async def evaluate(self, expression):
+            assert "__openbrowserAudioMute" in expression
+            return {
+                "armed": True,
+                "playing": True,
+                "ended": False,
+                "fallback": False,
+                "muted": True,
+            }
+
+    driver = Driver()
+
+    assert await driver.audio_mute_state() == {
+        "armed": True,
+        "playing": True,
+        "ended": False,
+        "fallback": False,
+        "muted": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_driver_audio_mute_state_returns_none_after_frame_loss():
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+
+        async def evaluate(self, expression):
+            raise CaptchaAudioError("captcha_audio_frame_error", "gone")
+
+    driver = Driver()
+
+    assert await driver.audio_mute_state() is None
 
 
 @pytest.mark.asyncio
