@@ -71,7 +71,10 @@ def test_stealth_window_geometry_keeps_a_realistic_desktop_nesting(viewport, exp
 
 
 def test_stealth_omits_automation_only_chrome_defaults(tmp_path, monkeypatch):
-    from openbrowser.browser.chrome_args import CHROME_STEALTH_UNSAFE_DEFAULT_ARGS
+    from openbrowser.browser.chrome_args import (
+        CHROME_STEALTH_UNSAFE_DEFAULT_ARGS,
+        CHROME_STEALTH_UNSAFE_FEATURES,
+    )
 
     monkeypatch.delenv("OPENBROWSER_STEALTH", raising=False)
     stealth_args = BrowserProfile(
@@ -80,6 +83,14 @@ def test_stealth_omits_automation_only_chrome_defaults(tmp_path, monkeypatch):
     ).get_args()
     for unsafe_arg in CHROME_STEALTH_UNSAFE_DEFAULT_ARGS:
         assert unsafe_arg not in stealth_args
+    stealth_disabled_features = {
+        feature
+        for argument in stealth_args
+        if argument.startswith("--disable-features=")
+        for feature in argument.split("=", 1)[1].split(",")
+    }
+    for unsafe_feature in CHROME_STEALTH_UNSAFE_FEATURES:
+        assert unsafe_feature not in stealth_disabled_features
 
     explicit_non_stealth = BrowserProfile(
         headless=True,
@@ -88,13 +99,32 @@ def test_stealth_omits_automation_only_chrome_defaults(tmp_path, monkeypatch):
     ).get_args()
     for unsafe_arg in CHROME_STEALTH_UNSAFE_DEFAULT_ARGS:
         assert unsafe_arg in explicit_non_stealth
+    non_stealth_disabled_features = {
+        feature
+        for argument in explicit_non_stealth
+        if argument.startswith("--disable-features=")
+        for feature in argument.split("=", 1)[1].split(",")
+    }
+    for unsafe_feature in CHROME_STEALTH_UNSAFE_FEATURES:
+        assert unsafe_feature in non_stealth_disabled_features
 
     explicit_user_arg = BrowserProfile(
         headless=True,
-        args=["--disable-popup-blocking"],
+        args=[
+            "--disable-popup-blocking",
+            *[f"--disable-features={feature}" for feature in CHROME_STEALTH_UNSAFE_FEATURES],
+        ],
         user_data_dir=str(tmp_path / "explicit"),
     ).get_args()
     assert "--disable-popup-blocking" in explicit_user_arg
+    explicit_features = {
+        feature
+        for argument in explicit_user_arg
+        if argument.startswith("--disable-features=")
+        for feature in argument.split("=", 1)[1].split(",")
+    }
+    for unsafe_feature in CHROME_STEALTH_UNSAFE_FEATURES:
+        assert unsafe_feature in explicit_features
 
 
 @pytest.mark.asyncio
@@ -338,3 +368,34 @@ async def test_prepare_stealth_permission_skips_non_http_and_opt_out(monkeypatch
     monkeypatch.setenv("OPENBROWSER_STEALTH_NOTIFICATIONS", "0")
     await session._prepare_stealth_permission_for_url("https://example.com/")
     root.send.Browser.setPermission.assert_not_awaited()
+
+
+def test_without_stealth_unsafe_features_matrix_keeps_safe_features():
+    from itertools import product
+
+    from openbrowser.browser.chrome_args import (
+        CHROME_STEALTH_UNSAFE_FEATURES,
+        without_stealth_unsafe_features,
+    )
+
+    def broken(args):
+        return [arg for arg in args if not arg.startswith("--disable-features=")]
+
+    safe = ("Alpha", "Beta", "Translate")
+    for mask in product((False, True), repeat=len(safe) + len(CHROME_STEALTH_UNSAFE_FEATURES)):
+        features = [
+            feature for feature, present in zip(safe + CHROME_STEALTH_UNSAFE_FEATURES, mask, strict=True) if present
+        ]
+        args = [f"--disable-features={','.join(features)}", "--no-first-run"]
+        result = without_stealth_unsafe_features(args)
+        disabled = {
+            feature
+            for argument in result
+            if argument.startswith("--disable-features=")
+            for feature in argument.split("=", 1)[1].split(",")
+        }
+        assert not (disabled & set(CHROME_STEALTH_UNSAFE_FEATURES))
+        assert disabled == set(features) - set(CHROME_STEALTH_UNSAFE_FEATURES)
+        assert "--no-first-run" in result
+        if set(features) - set(CHROME_STEALTH_UNSAFE_FEATURES):
+            assert result != broken(args)

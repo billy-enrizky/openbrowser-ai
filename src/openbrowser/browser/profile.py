@@ -22,6 +22,7 @@ from openbrowser.browser.chrome_args import (
 	headless_disabled_feature_args,
 	headless_gpu_args,
 	without_stealth_unsafe_defaults,
+	without_stealth_unsafe_features,
 )
 from openbrowser.browser.chrome_args import (
 	CHROME_DEBUG_PORT as CHROME_DEBUG_PORT,
@@ -908,6 +909,7 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			default_args = CHROME_DEFAULT_ARGS
 		if self.stealth_enabled():
 			default_args = without_stealth_unsafe_defaults(default_args)
+			default_args = without_stealth_unsafe_features(default_args)
 
 		assert self.user_data_dir is not None, 'user_data_dir must be set to a non-default path'
 		container_detected = self._validate_container_sandbox()
