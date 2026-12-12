@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 	from cdp_use.cdp.accessibility.commands import GetFullAXTreeReturns
 	from cdp_use.cdp.accessibility.types import AXNode
 	from cdp_use.cdp.dom.types import Node
-	from cdp_use.cdp.page.commands import GetFrameTreeReturns
+	from cdp_use.cdp.page.commands import GetFrameTreeReturns, GetLayoutMetricsReturns
 	from cdp_use.cdp.target import TargetID
 
 	from openbrowser.browser.session import BrowserSession
@@ -33,6 +33,7 @@ else:
 	AXNode = Any
 	Node = Any
 	GetFrameTreeReturns = Any
+	GetLayoutMetricsReturns = Any
 	TargetID = str
 
 # Note: iframe limits are now configurable via BrowserProfile.max_iframes and BrowserProfile.max_iframe_depth
@@ -64,6 +65,10 @@ class DomService:
 		self.paint_order_filtering = paint_order_filtering
 		self.max_iframes = max_iframes
 		self.max_iframe_depth = max_iframe_depth
+		self._last_layout_metrics: GetLayoutMetricsReturns | None = None
+		self._last_layout_session_id: str | None = None
+		self._last_layout_build_token: int | None = None
+		self._current_layout_build_token: int | None = None
 
 	async def __aenter__(self):
 		return self
@@ -149,6 +154,9 @@ class DomService:
 		try:
 			# Get the layout metrics which includes the visual viewport
 			metrics = await cdp_session.cdp_client.send.Page.getLayoutMetrics(session_id=cdp_session.session_id)
+			self._last_layout_metrics = metrics
+			self._last_layout_session_id = cdp_session.session_id
+			self._last_layout_build_token = self._current_layout_build_token
 
 			visual_viewport = metrics.get('visualViewport', {})
 
@@ -170,6 +178,25 @@ class DomService:
 			self.logger.debug(f'Viewport size detection failed: {e}')
 			# Fallback to default viewport size
 			return 1.0
+
+	def clear_layout_metrics(self) -> None:
+		"""Discard the layout metrics from a previous build."""
+		self._last_layout_metrics = None
+		self._last_layout_session_id = None
+		self._last_layout_build_token = None
+		self._current_layout_build_token = None
+
+	def cached_layout_metrics(
+		self, session_id: str | None = None, build_token: int | None = None
+	) -> GetLayoutMetricsReturns | None:
+		"""Return the layout metrics from the current build when the session and token match."""
+		if self._last_layout_metrics is None:
+			return None
+		if session_id is not None and self._last_layout_session_id != session_id:
+			return None
+		if build_token is not None and self._last_layout_build_token != build_token:
+			return None
+		return self._last_layout_metrics
 
 	@classmethod
 	def is_element_visible_according_to_all_parents(
@@ -744,6 +771,7 @@ class DomService:
 		previous_cached_state: SerializedDOMState | None = None,
 		*,
 		frame_tree: GetFrameTreeReturns | None = None,
+		build_token: int | None = None,
 	) -> tuple[SerializedDOMState, EnhancedDOMTreeNode, dict[str, float]]:
 		"""Get the serialized DOM tree representation for LLM consumption.
 
@@ -753,6 +781,8 @@ class DomService:
 
 		# Use current target (None means use current)
 		assert self.browser_session.current_target_id is not None
+		self.clear_layout_metrics()
+		self._current_layout_build_token = build_token
 		enhanced_dom_tree = await self.get_dom_tree(
 			target_id=self.browser_session.current_target_id, frame_tree=frame_tree
 		)

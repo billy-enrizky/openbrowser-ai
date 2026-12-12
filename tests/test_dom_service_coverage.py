@@ -343,6 +343,26 @@ class TestGetViewportRatio:
 
 
 # ────────────────────────────────────────────────────────────────────
+# Layout metrics cache
+# ────────────────────────────────────────────────────────────────────
+
+class TestLayoutMetricsCache:
+    def test_requires_matching_session_and_build_token(self):
+        svc = DomService(_make_browser_session())
+        metrics = {"layoutViewport": {"clientWidth": 1280, "clientHeight": 720}}
+        svc._last_layout_metrics = metrics
+        svc._last_layout_session_id = "s1"
+        svc._last_layout_build_token = 7
+
+        assert svc.cached_layout_metrics("s1", 7) is metrics
+        assert svc.cached_layout_metrics("s2", 7) is None
+        assert svc.cached_layout_metrics("s1", 8) is None
+
+        svc.clear_layout_metrics()
+        assert svc.cached_layout_metrics("s1", 7) is None
+
+
+# ────────────────────────────────────────────────────────────────────
 # is_element_visible_according_to_all_parents (class method)
 # ────────────────────────────────────────────────────────────────────
 

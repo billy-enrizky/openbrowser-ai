@@ -473,7 +473,13 @@ class DOMWatchdog(BaseWatchdog):
 			# Get comprehensive page info from CDP with timeout
 			try:
 				self.logger.debug('🔍 DOMWatchdog.on_BrowserStateRequestEvent: Getting page info from CDP...')
-				page_info = await asyncio.wait_for(self._get_page_info(), timeout=1.0)
+				layout_build_token = dom_sequence if event.include_dom else None
+				page_info = await asyncio.wait_for(
+					self._get_page_info(
+						use_cached_layout=event.include_dom, layout_build_token=layout_build_token
+					),
+					timeout=1.0,
+				)
 				self.logger.debug(f'🔍 DOMWatchdog.on_BrowserStateRequestEvent: Got page info from CDP: {page_info}')
 			except Exception as e:
 				self.logger.debug(
@@ -592,6 +598,8 @@ class DOMWatchdog(BaseWatchdog):
 			captured = epoch if epoch is not None else self.browser_session.dom_cache_epoch()
 			if sequence is None:
 				sequence = self.browser_session.dom_cache_build_token()
+			if self._dom_service is not None:
+				self._dom_service.clear_layout_metrics()
 			identity, frame_tree = await self.browser_session.dom_cache_capture_identity_and_tree()
 			self.logger.debug('🔍 DOMWatchdog._build_dom_tree_without_highlights: STARTING DOM tree build')
 
@@ -612,6 +620,7 @@ class DOMWatchdog(BaseWatchdog):
 			self.current_dom_state, self.enhanced_dom_tree, timing_info = await self._dom_service.get_serialized_dom_tree(
 				previous_cached_state=previous_state,
 				frame_tree=frame_tree,
+				build_token=sequence,
 			)
 			end = time.time()
 			self.logger.debug(
@@ -723,7 +732,9 @@ class DOMWatchdog(BaseWatchdog):
 
 		return pagination_buttons_data
 
-	async def _get_page_info(self) -> 'PageInfo':
+	async def _get_page_info(
+		self, *, use_cached_layout: bool = False, layout_build_token: int | None = None
+	) -> 'PageInfo':
 		"""Get comprehensive page information using a single CDP call.
 
 		TODO: should we make this an event as well?
@@ -743,9 +754,15 @@ class DOMWatchdog(BaseWatchdog):
 		)
 
 		# Get layout metrics which includes all the information we need
-		metrics = await asyncio.wait_for(
-			cdp_session.cdp_client.send.Page.getLayoutMetrics(session_id=cdp_session.session_id), timeout=10.0
-		)
+		metrics = None
+		if use_cached_layout and self._dom_service is not None:
+			metrics = self._dom_service.cached_layout_metrics(
+				session_id=cdp_session.session_id, build_token=layout_build_token
+			)
+		if metrics is None:
+			metrics = await asyncio.wait_for(
+				cdp_session.cdp_client.send.Page.getLayoutMetrics(session_id=cdp_session.session_id), timeout=10.0
+			)
 
 		# Extract different viewport types
 		layout_viewport = metrics.get('layoutViewport', {})

@@ -784,6 +784,57 @@ class TestDOMWatchdog:
         with pytest.raises(RuntimeError, match="No active CDP session"):
             await watchdog._get_page_info()
 
+    @pytest.mark.asyncio
+    async def test_get_page_info_uses_cached_layout_metrics(self):
+        session = _make_mock_browser_session()
+        cdp_session = MagicMock()
+        cdp_session.session_id = "s1"
+        cdp_session.cdp_client.send.Page.getLayoutMetrics = AsyncMock()
+        session.get_or_create_cdp_session = AsyncMock(return_value=cdp_session)
+        metrics = {
+            "layoutViewport": {"clientWidth": 1280, "clientHeight": 720},
+            "visualViewport": {"clientWidth": 1280, "clientHeight": 720},
+            "cssVisualViewport": {"clientWidth": 1280, "clientHeight": 720},
+            "cssLayoutViewport": {"clientWidth": 1280, "clientHeight": 720},
+            "contentSize": {"width": 1280, "height": 1440},
+        }
+        watchdog = self._make_watchdog(session=session)
+        watchdog._dom_service = MagicMock()
+        watchdog._dom_service.cached_layout_metrics = MagicMock(return_value=metrics)
+
+        page_info = await watchdog._get_page_info(use_cached_layout=True, layout_build_token=7)
+
+        assert page_info.viewport_width == 1280
+        assert page_info.page_height == 1440
+        assert page_info.pixels_below == 720
+        cdp_session.cdp_client.send.Page.getLayoutMetrics.assert_not_called()
+        watchdog._dom_service.cached_layout_metrics.assert_called_once_with(
+            session_id="s1", build_token=7
+        )
+
+    @pytest.mark.asyncio
+    async def test_get_page_info_fetches_when_cached_layout_missing(self):
+        session = _make_mock_browser_session()
+        cdp_session = MagicMock()
+        cdp_session.session_id = "s1"
+        metrics = {
+            "layoutViewport": {"clientWidth": 1280, "clientHeight": 720},
+            "visualViewport": {"clientWidth": 1280, "clientHeight": 720},
+            "cssVisualViewport": {"clientWidth": 1280, "clientHeight": 720},
+            "cssLayoutViewport": {"clientWidth": 1280, "clientHeight": 720},
+            "contentSize": {"width": 1280, "height": 1440},
+        }
+        cdp_session.cdp_client.send.Page.getLayoutMetrics = AsyncMock(return_value=metrics)
+        session.get_or_create_cdp_session = AsyncMock(return_value=cdp_session)
+        watchdog = self._make_watchdog(session=session)
+        watchdog._dom_service = MagicMock()
+        watchdog._dom_service.cached_layout_metrics = MagicMock(return_value=None)
+
+        page_info = await watchdog._get_page_info(use_cached_layout=True, layout_build_token=7)
+
+        assert page_info.viewport_width == 1280
+        cdp_session.cdp_client.send.Page.getLayoutMetrics.assert_awaited_once()
+
     # -- __del__ --
 
     def test_dom_watchdog_del(self):
