@@ -50,6 +50,7 @@ def _make_mock_browser_session():
     session.is_file_input = MagicMock(return_value=False)
     session.get_current_page_url = AsyncMock(return_value="https://example.com")
     session.get_current_page_title = AsyncMock(return_value="Example")
+    session.cached_dom_layout_metrics = MagicMock(return_value=None)
     session.id = "test-session"
     session.is_local = True
     session.browser_profile = MagicMock()
@@ -1537,6 +1538,33 @@ class TestClickElementNodeImpl:
         ):
             node = _make_element_node()
             result = await watchdog._click_element_node_impl(node)
+
+    @pytest.mark.asyncio
+    async def test_click_reuses_document_scoped_layout_metrics(self):
+        session = _make_mock_browser_session()
+        cdp_session = _make_cdp_session_mock()
+        session.cdp_client_for_node = AsyncMock(return_value=cdp_session)
+        session.cached_dom_layout_metrics = MagicMock(return_value={
+            "layoutViewport": {"clientWidth": 1280, "clientHeight": 720}
+        })
+
+        rect = MagicMock()
+        rect.x = 100
+        rect.y = 50
+        rect.width = 80
+        rect.height = 30
+        session.get_element_coordinates = AsyncMock(return_value=rect)
+
+        watchdog = _make_watchdog(session=session)
+        with (
+            patch.object(watchdog, "_check_element_occlusion", new_callable=AsyncMock, return_value=False),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            node = _make_element_node(target_id="target-1")
+            await watchdog._click_element_node_impl(node)
+
+        session.cached_dom_layout_metrics.assert_called_once_with("target-1", cdp_session.session_id)
+        cdp_session.cdp_client.send.Page.getLayoutMetrics.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

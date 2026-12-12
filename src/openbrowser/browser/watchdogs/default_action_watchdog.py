@@ -505,8 +505,18 @@ class DefaultActionWatchdog(BaseWatchdog):
 			# Get element bounds
 			backend_node_id = element_node.backend_node_id
 
-			# Get viewport dimensions for visibility checks
-			layout_metrics = await cdp_session.cdp_client.send.Page.getLayoutMetrics(session_id=session_id)
+			# Get viewport dimensions for visibility checks, reusing the DOM build's
+			# document-scoped metrics when the element still belongs to that document.
+			layout_metrics = None
+			if element_node.target_id:
+				try:
+					layout_metrics = self.browser_session.cached_dom_layout_metrics(
+						element_node.target_id, session_id
+					)
+				except Exception as e:
+					self.logger.debug(f'Cached layout metrics unavailable: {e}')
+			if not isinstance(layout_metrics, dict) or not isinstance(layout_metrics.get('layoutViewport'), dict):
+				layout_metrics = await cdp_session.cdp_client.send.Page.getLayoutMetrics(session_id=session_id)
 			viewport_width = layout_metrics['layoutViewport']['clientWidth']
 			viewport_height = layout_metrics['layoutViewport']['clientHeight']
 
