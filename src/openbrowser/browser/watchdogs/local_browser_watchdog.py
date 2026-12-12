@@ -267,9 +267,19 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				spawned_subprocess=self._live_subprocess,
 			)
 			if not cleanup_succeeded:
+				# A startup cancelled before the identity record was written cannot
+				# pass the identity check. Fall back to the exact subprocess handles
+				# owned by this watchdog before declaring cleanup unverified.
+				for candidate in (self._spawned_subprocess, self._live_subprocess):
+					if candidate is not None:
+						cleanup_succeeded = await self._cleanup_spawned_subprocess(candidate)
+						if cleanup_succeeded:
+							break
+			if not cleanup_succeeded:
 				raise RuntimeError('Unable to safely close the owned browser process')
 			self._subprocess = None
 			self._live_subprocess = None
+			self._spawned_subprocess = None
 			self._browser_record = None
 		elif self._spawned_subprocess:
 			cleanup_succeeded = await self._cleanup_spawned_subprocess(self._spawned_subprocess)
