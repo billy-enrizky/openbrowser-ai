@@ -109,6 +109,104 @@ _PROBE_JS = """(() => {
   });
 })()"""
 
+_WAIT_PROBE_JS = """(async () => {
+  const mode = __MODE__;
+  const previous = __PREVIOUS_SRC__;
+  const timeoutMs = Math.max(0, Number(__TIMEOUT_MS__) || 0);
+  const deadline = Date.now() + timeoutMs;
+  const read = () => {
+    const audio = document.querySelector('audio#audio-source');
+    const button = document.querySelector('#recaptcha-audio-button');
+    const input = document.querySelector('#audio-response');
+    const verify = document.querySelector('#recaptcha-verify-button');
+    return {
+      frame_url: location.href,
+      audio_src: audio && audio.src ? audio.src : null,
+      has_audio_button: Boolean(button),
+      has_play_button: Boolean(document.querySelector('.rc-audiochallenge-play-button > button')),
+      has_response: Boolean(input),
+      has_verify: Boolean(verify),
+      body: (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 1500)
+    };
+  };
+  const failed = (value) => {
+    const text = String(value.body || '').toLowerCase();
+    return text.includes('automated queries')
+      || text.includes("we can't process your request right now")
+      || text.includes('try again later')
+      || text.includes('verification challenge expired');
+  };
+  const ready = (value) => {
+    if (failed(value)) return true;
+    if (mode === 'audio') return Boolean(value.audio_src && value.audio_src !== previous);
+    return Boolean(value.has_audio_button || value.audio_src);
+  };
+  const first = read();
+  if (ready(first) || timeoutMs <= 0) return JSON.stringify(first);
+  return await new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    let observer = null;
+    const listeners = [];
+    const cleanup = () => {
+      if (observer) observer.disconnect();
+      if (timer !== null) clearTimeout(timer);
+      for (const [target, event, handler] of listeners) target.removeEventListener(event, handler);
+    };
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(JSON.stringify(value));
+    };
+    const check = () => {
+      if (settled) return;
+      const value = read();
+      if (ready(value)) finish(value);
+    };
+    observer = new MutationObserver(check);
+    observer.observe(document.documentElement || document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['src', 'disabled', 'style', 'class', 'value'],
+      characterData: true
+    });
+    const audio = document.querySelector('audio#audio-source');
+    if (audio) {
+      for (const event of ['loadstart', 'loadedmetadata', 'canplay', 'play']) {
+        const handler = () => check();
+        audio.addEventListener(event, handler);
+        listeners.push([audio, event, handler]);
+      }
+    }
+    timer = setTimeout(() => finish(read()), Math.max(0, deadline - Date.now()));
+    check();
+  });
+})()"""
+
+_RESET_WIDGET_JS = """(() => {
+  const api = globalThis.grecaptcha;
+  if (!api || typeof api.reset !== 'function') return false;
+  try {
+    const sitekey = __SITEKEY__;
+    const elements = Array.from(document.querySelectorAll('.g-recaptcha'));
+    const matchKey = (item, name) => item.getAttribute(name) === sitekey;
+    const element = elements.find(
+      (item) => !sitekey || matchKey(item, 'data-sitekey') || matchKey(item, 'data-site-key')
+    ) || elements[0];
+    const widgetId = element && element.getAttribute('data-widget-id');
+    if (widgetId !== null && widgetId !== '' && Number.isFinite(Number(widgetId))) {
+      api.reset(Number(widgetId));
+      return true;
+    }
+    api.reset();
+    return true;
+  } catch (error) {
+    return false;
+  }
+})()"""
+
 _CLICK_ANCHOR_JS = """(() => {
   const box = document.querySelector('#recaptcha-anchor');
   if (!box) return false;
@@ -599,6 +697,45 @@ class CdpChallengeDriver:
                 self.reset()
                 await asyncio.sleep(0.2)
 
+    async def wait_for_probe(
+        self,
+        *,
+        mode: str,
+        previous_src: str | None,
+        timeout_seconds: float,
+    ) -> dict[str, Any]:
+        """Wait for a probe condition with a MutationObserver inside the frame."""
+        expression = (
+            _WAIT_PROBE_JS.replace("__MODE__", json.dumps(mode))
+            .replace("__PREVIOUS_SRC__", json.dumps(previous_src or ""))
+            .replace("__TIMEOUT_MS__", str(max(0, int(timeout_seconds * 1000))))
+        )
+        value = await self.evaluate(expression)
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+        return {}
+
+    async def reset_widget(self) -> bool:
+        """Reset the top-page reCAPTCHA widget before a retry."""
+        expression = _RESET_WIDGET_JS.replace("__SITEKEY__", json.dumps(self.sitekey or ""))
+        try:
+            session = await self.browser_session.get_or_create_cdp_session(focus=False)
+            result = await session.cdp_client.send.Runtime.evaluate(
+                params={"expression": expression, "returnByValue": True, "awaitPromise": True},
+                session_id=session.session_id,
+            )
+        except Exception:
+            LOGGER.debug("could not reset the reCAPTCHA widget", exc_info=True)
+            return False
+        value = result.get("result", {}).get("value") if isinstance(result, dict) else None
+        return value is True
+
     async def _evaluate_once(self, expression: str) -> Any:
         session = await self._get_session()
         params: dict[str, Any] = {
@@ -883,6 +1020,24 @@ def _challenge_failure(body: str) -> CaptchaAudioError | None:
     return None
 
 
+async def _wait_with_driver(
+    driver: ChallengeDriver,
+    *,
+    mode: str,
+    previous_src: str | None,
+    deadline: float,
+    clock: Callable[[], float],
+) -> dict[str, Any] | None:
+    wait_for_probe = getattr(driver, "wait_for_probe", None)
+    if not callable(wait_for_probe):
+        return None
+    remaining = max(0.0, deadline - clock())
+    value = wait_for_probe(mode=mode, previous_src=previous_src, timeout_seconds=remaining)
+    if inspect.isawaitable(value):
+        value = await value
+    return value if isinstance(value, dict) and value else None
+
+
 async def _wait_for_frame_ready(
     driver: ChallengeDriver,
     *,
@@ -891,6 +1046,18 @@ async def _wait_for_frame_ready(
     sleep: Callable[[float], Awaitable[Any]],
     clock: Callable[[], float],
 ) -> dict[str, Any]:
+    observed = await _wait_with_driver(
+        driver,
+        mode="frame_ready",
+        previous_src=None,
+        deadline=deadline,
+        clock=clock,
+    )
+    if observed is not None:
+        failure = _challenge_failure(str(observed.get("body") or ""))
+        if failure is not None:
+            raise failure
+        return observed
     probe = await _probe(driver)
     while not (probe.get("has_audio_button") or probe.get("audio_src")) and clock() < deadline:
         failure = _challenge_failure(str(probe.get("body") or ""))
@@ -915,6 +1082,21 @@ async def _wait_for_audio(
     timeout_code: str = "captcha_audio_timeout",
     timeout_message: str = "timed out waiting for the reCAPTCHA audio source",
 ) -> dict[str, Any]:
+    observed = await _wait_with_driver(
+        driver,
+        mode="audio",
+        previous_src=previous_src,
+        deadline=deadline,
+        clock=clock,
+    )
+    if observed is not None:
+        audio_src = str(observed.get("audio_src") or "")
+        failure = _challenge_failure(str(observed.get("body") or ""))
+        if failure is not None:
+            raise failure
+        if audio_src and audio_src != previous_src:
+            return observed
+        raise CaptchaAudioError(timeout_code, timeout_message)
     while clock() < deadline:
         probe = await _probe(driver)
         audio_src = str(probe.get("audio_src") or "")
@@ -1047,6 +1229,13 @@ async def solve_recaptcha_audio(
         previous_audio_src: str | None = None
         for rounds in range(1, max(1, max_rounds) + 1):
             if rounds > 1:
+                reset_widget = getattr(driver, "reset_widget", None)
+                if callable(reset_widget):
+                    reset = reset_widget()
+                    if inspect.isawaitable(reset):
+                        reset = await reset
+                    if reset is True:
+                        LOGGER.info("captcha audio widget reset through grecaptcha.reset")
                 await _maybe_reset(driver)
                 try:
                     reloaded = await driver.evaluate(_CLICK_RELOAD_JS)
