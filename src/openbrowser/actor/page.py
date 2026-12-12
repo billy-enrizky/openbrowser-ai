@@ -425,6 +425,7 @@ class Page:
 			params,
 			session_id=session_id,
 		)
+		self._browser_session.clear_dom_layout_metrics()
 
 	# Target properties (from CDP getTargetInfo)
 	async def get_target_info(self) -> 'TargetInfo':

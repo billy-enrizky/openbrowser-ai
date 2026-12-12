@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from openbrowser.browser.dom_cache import DocumentIdentity
 from openbrowser.dom.service import DomService
 from openbrowser.dom.views import (
     DOMRect,
@@ -341,18 +342,40 @@ class TestGetViewportRatio:
         ratio = await svc._get_viewport_ratio("target-1")
         assert ratio == 1.0
 
+    @pytest.mark.asyncio
+    async def test_viewport_ratio_reuses_matching_document_identity(self):
+        session = _make_browser_session()
+        cdp_session = MagicMock()
+        cdp_session.session_id = "s1"
+        cdp_session.cdp_client.send.Page.getLayoutMetrics = AsyncMock(return_value={
+            "visualViewport": {"clientWidth": 1920},
+            "cssVisualViewport": {"clientWidth": 960},
+            "cssLayoutViewport": {"clientWidth": 960},
+        })
+        session.get_or_create_cdp_session = AsyncMock(return_value=cdp_session)
+        svc = DomService(session)
+        identity = DocumentIdentity("loader-1", "https://example.com")
+        changed = DocumentIdentity("loader-2", "https://example.com")
+
+        assert await svc._get_viewport_ratio("target-1", document_identity=identity) == 2.0
+        assert await svc._get_viewport_ratio("target-1", document_identity=identity) == 2.0
+        cdp_session.cdp_client.send.Page.getLayoutMetrics.assert_awaited_once()
+
+        assert await svc._get_viewport_ratio("target-1", document_identity=changed) == 2.0
+        assert cdp_session.cdp_client.send.Page.getLayoutMetrics.await_count == 2
+
 
 # ────────────────────────────────────────────────────────────────────
 # Layout metrics cache
 # ────────────────────────────────────────────────────────────────────
 
 class TestLayoutMetricsCache:
-    def test_requires_matching_session_and_build_token(self):
+    def test_page_info_requires_matching_session_and_build_token(self):
         svc = DomService(_make_browser_session())
         metrics = {"layoutViewport": {"clientWidth": 1280, "clientHeight": 720}}
-        svc._last_layout_metrics = metrics
-        svc._last_layout_session_id = "s1"
-        svc._last_layout_build_token = 7
+        svc._page_info_layout_metrics = metrics
+        svc._page_info_layout_session_id = "s1"
+        svc._page_info_layout_build_token = 7
 
         assert svc.cached_layout_metrics("s1", 7) is metrics
         assert svc.cached_layout_metrics("s2", 7) is None
@@ -360,6 +383,74 @@ class TestLayoutMetricsCache:
 
         svc.clear_layout_metrics()
         assert svc.cached_layout_metrics("s1", 7) is None
+
+    def test_document_snapshot_requires_matching_target_session_and_identity(self):
+        svc = DomService(_make_browser_session())
+        identity = DocumentIdentity("loader-1", "https://example.com")
+        metrics = {"layoutViewport": {"clientWidth": 1280, "clientHeight": 720}}
+        svc._store_layout_snapshot(
+            target_id="target-1",
+            session_id="s1",
+            identity=identity,
+            metrics=metrics,
+            viewport_ratio=1.0,
+        )
+
+        assert svc.cached_layout_metrics(
+            "s1", target_id="target-1", document_identity=identity
+        ) is metrics
+        assert svc.cached_layout_metrics(
+            "s2", target_id="target-1", document_identity=identity
+        ) is None
+        assert svc.cached_layout_metrics(
+            "s1", target_id="target-2", document_identity=identity
+        ) is None
+        assert svc.cached_layout_metrics(
+            "s1",
+            target_id="target-1",
+            document_identity=DocumentIdentity("loader-2", "https://example.com"),
+        ) is None
+
+    def test_page_info_overlays_snapshot_scroll_and_content(self):
+        svc = DomService(_make_browser_session())
+        identity = DocumentIdentity("loader-1", "https://example.com")
+        metrics = {
+            "layoutViewport": {"pageX": 0, "pageY": 0, "clientWidth": 1280, "clientHeight": 720},
+            "visualViewport": {"pageX": 0, "pageY": 0, "clientWidth": 1280, "clientHeight": 720},
+            "cssLayoutViewport": {"pageX": 0, "pageY": 0, "clientWidth": 1280, "clientHeight": 720},
+            "cssVisualViewport": {"pageX": 0, "pageY": 0, "clientWidth": 1280, "clientHeight": 720},
+            "contentSize": {"width": 1280, "height": 720},
+        }
+        svc._store_layout_snapshot(
+            target_id="target-1",
+            session_id="s1",
+            identity=identity,
+            metrics=metrics,
+            viewport_ratio=1.0,
+        )
+        svc._record_page_info_layout_metrics(
+            snapshot={
+                "documents": [
+                    {
+                        "scrollOffsetX": 3,
+                        "scrollOffsetY": 400,
+                        "contentWidth": 1280,
+                        "contentHeight": 2016,
+                    }
+                ]
+            },
+            target_id="target-1",
+            session_id="s1",
+            document_identity=identity,
+            build_token=7,
+        )
+
+        page_metrics = svc.cached_layout_metrics("s1", 7)
+        assert page_metrics is not None
+        assert page_metrics["cssVisualViewport"]["pageX"] == 3
+        assert page_metrics["cssVisualViewport"]["pageY"] == 400
+        assert page_metrics["cssLayoutViewport"]["pageY"] == 400
+        assert page_metrics["contentSize"] == {"width": 1280, "height": 2016, "x": 0, "y": 0}
 
 
 # ────────────────────────────────────────────────────────────────────

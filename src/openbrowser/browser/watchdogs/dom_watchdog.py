@@ -598,8 +598,6 @@ class DOMWatchdog(BaseWatchdog):
 			captured = epoch if epoch is not None else self.browser_session.dom_cache_epoch()
 			if sequence is None:
 				sequence = self.browser_session.dom_cache_build_token()
-			if self._dom_service is not None:
-				self._dom_service.clear_layout_metrics()
 			identity, frame_tree = await self.browser_session.dom_cache_capture_identity_and_tree()
 			self.logger.debug('🔍 DOMWatchdog._build_dom_tree_without_highlights: STARTING DOM tree build')
 
@@ -621,6 +619,7 @@ class DOMWatchdog(BaseWatchdog):
 				previous_cached_state=previous_state,
 				frame_tree=frame_tree,
 				build_token=sequence,
+				document_identity=identity,
 			)
 			end = time.time()
 			self.logger.debug(
@@ -837,6 +836,8 @@ class DOMWatchdog(BaseWatchdog):
 		self.current_dom_state = None
 		self.enhanced_dom_tree = None
 		# Keep the DOM service instance to reuse its CDP client connection
+		if self._dom_service is not None:
+			self._dom_service.clear_layout_metrics()
 
 	def is_file_input(self, element: EnhancedDOMTreeNode) -> bool:
 		"""Check if element is a file input."""
