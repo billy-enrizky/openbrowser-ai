@@ -13,6 +13,7 @@
   - [2.6. Latest-version smoke, 2026-12-11](#26-latest-version-smoke-2026-12-11)
   - [2.7. Managed-profile blank startup, 0.1.106](#27-managed-profile-blank-startup-01106)
   - [2.8. Latest-version smoke, published 0.1.133](#28-latest-version-smoke-published-01133)
+  - [2.9. Quiet-host seven-arm cohort, published 0.1.135](#29-quiet-host-seven-arm-cohort-published-01135)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
   - [3.2. Warm resource results](#32-warm-resource-results)
@@ -32,9 +33,9 @@
 
 Deterministic local benchmark for scripted interactive browser tasks. No LLM, no cloud browser, no AWS, and no external network. Every task is scored by a server-side oracle.
 
-Cohort last updated: December 10, 2026. Section 2.8 added December 12, 2026.
+Cohort last updated: December 10, 2026. Sections 2.8 and 2.9 added December 12, 2026.
 
-Versions compared: OpenBrowser `0.1.121`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Section 2.5 adds a 2026-12-10 sweep with OpenBrowser `0.1.102`. Section 2.7 adds the 2026-12-11 latest-comparator smoke with OpenBrowser `0.1.128`. Section 2.8 adds the 2026-12-12 latest-comparator smoke with published OpenBrowser `0.1.133`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
+Versions compared: OpenBrowser `0.1.121`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Section 2.5 adds a 2026-12-10 sweep with OpenBrowser `0.1.102`. Section 2.7 adds the 2026-12-11 latest-comparator smoke with OpenBrowser `0.1.128`. Section 2.8 adds the 2026-12-12 latest-comparator smoke with published OpenBrowser `0.1.133`. Section 2.9 adds the 2026-12-12 quiet-host seven-arm cohort on published OpenBrowser `0.1.135`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
 
 The benchmark runs the published `0.1.121` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `14f22359`.
 
@@ -318,6 +319,41 @@ Raw data:
 - [results-download-ab-ob133-2026-12-12.jsonl](results/results-download-ab-ob133-2026-12-12.jsonl)
 - [results-download-ab-ob133-2026-12-12.summary.json](results/results-download-ab-ob133-2026-12-12.summary.json)
 - [results-download-ab-ob133-2026-12-12.meta.json](results/results-download-ab-ob133-2026-12-12.meta.json)
+
+### 2.9. Quiet-host seven-arm cohort, published 0.1.135
+
+Seven arms, five cold tasks, four warm tasks, six samples per cell, published OpenBrowser `0.1.135`. The comparators are the latest published releases as of 2026-12-12: agent-browser `0.45.0`, browser-use `1.0.12` (`browser-harness 0.1.16`), Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. Chrome is Chrome for Testing `159.0.8154.59`, revision 1739869.
+
+All 210 cold rows and all 168 warm rows passed the exact oracle and the mock-keychain check. Cold latency, p50 / p95 in milliseconds:
+
+| Task | OpenBrowser MCP | OpenBrowser CLI | Best other framework | Other p50 / p95 | Winner |
+| --- | ---: | ---: | --- | ---: | --- |
+| `wizard` | 534 / 579 | **533 / 546** | `playwright-mcp` | 836 / 879 | OpenBrowser CLI |
+| `modal` | **679 / 690** | 683 / 694 | `playwright-mcp` | 797 / 817 | OpenBrowser MCP |
+| `download` | **806 / 824** | 816 / 820 | `playwright-mcp` | 881 / 925 | OpenBrowser MCP |
+| `tabs` | **542 / 570** | 550 / 564 | `playwright-mcp` | 614 / 642 | OpenBrowser MCP |
+| `auth` | **881 / 892** | 881 / 893 | `playwright-mcp` | 952 / 991 | OpenBrowser MCP |
+
+Warm-session readiness latency, p50 / p95 in milliseconds:
+
+| Task | OpenBrowser MCP | OpenBrowser CLI | Best other framework | Other p50 / p95 | Winner |
+| --- | ---: | ---: | --- | ---: | --- |
+| `wizard` | **51 / 78** | 72 / 83 | `playwright-mcp` | 368 / 385 | OpenBrowser MCP |
+| `modal` | **206 / 215** | 218 / 227 | `playwright-mcp` | 299 / 318 | OpenBrowser MCP |
+| `download` | **338 / 347** | 349 / 374 | `playwright-mcp` | 402 / 407 | OpenBrowser MCP |
+| `tabs` | **73 / 85** | 100 / 121 | `playwright-mcp` | 137 / 141 | OpenBrowser MCP |
+
+Both OpenBrowser surfaces beat every comparator on every task. OpenBrowser MCP had the lowest cold p50 on `modal`, `download`, `tabs`, and `auth`, with `auth` tied at 881 ms with the CLI. The CLI had the lowest cold p50 on `wizard` by 1 ms and the lower cold p95 on `download` and `tabs`. OpenBrowser MCP won every warm p50 and p95 group.
+
+Cold-lane load was `3.002`, `2.648`, and `3.010` before, and `4.090`, `4.246`, and `3.694` after. Warm-lane load was `2.459`, `3.558`, and `3.487` before, and `2.989`, `3.533`, and `3.501` after. The host has 18 logical CPUs.
+
+This cohort reruns the 0.1.134 cold lane that exposed one 30.2-second `openbrowser-mcp-fast` startup timeout. The 0.1.135 startup retry and watchdog live-handle cleanup are covered by the release runtime and formal checks. Raw data:
+
+- [results-cold-seven-arm-ob135-2026-12-12.jsonl](results/results-cold-seven-arm-ob135-2026-12-12.jsonl)
+- [results-cold-seven-arm-ob135-2026-12-12.summary.json](results/results-cold-seven-arm-ob135-2026-12-12.summary.json)
+- [results-cold-seven-arm-ob135-2026-12-12.meta.json](results/results-cold-seven-arm-ob135-2026-12-12.meta.json)
+- [results-warm-seven-arm-ob135-2026-12-12.jsonl](results/results-warm-seven-arm-ob135-2026-12-12.jsonl)
+- [results-warm-seven-arm-ob135-2026-12-12.summary.json](results/results-warm-seven-arm-ob135-2026-12-12.summary.json)
 
 ## 3. Interactive resource lane
 
