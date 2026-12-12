@@ -154,6 +154,12 @@
         ]
       },
       {
+        "group": "Blog",
+        "pages": [
+          "blog/not-a-robot-speedrun"
+        ]
+      },
+      {
         "group": "Customize",
         "pages": [
           {
