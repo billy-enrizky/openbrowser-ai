@@ -1,0 +1,203 @@
+---
+title: "Not a Robot: 48 Levels in One Headless Run"
+description: "How OpenBrowser maps a Nuxt game's Vue component tree and completes all 48 Not a Robot levels in one headless=new session, with runtime and TLA+ verification."
+icon: "robot"
+mode: "wide"
+---
+
+{/* toc:start */}
+## Contents
+
+- [1. The result](#1-the-result)
+- [2. Why this is a browser-harness problem](#2-why-this-is-a-browser-harness-problem)
+- [3. Mapping the live component tree](#3-mapping-the-live-component-tree)
+- [4. Using the game's own verifiers](#4-using-the-games-own-verifiers)
+  - [4.1. GridCaptcha](#4-1-gridcaptcha)
+  - [4.2. TextCaptcha](#4-2-textcaptcha)
+- [5. Custom levels](#5-custom-levels)
+- [6. The pass gate](#6-the-pass-gate)
+- [7. Runtime verification](#7-runtime-verification)
+- [8. Formal verification](#8-formal-verification)
+- [9. Run it](#9-run-it)
+- [10. Limits and responsible use](#10-limits-and-responsible-use)
+
+{/* toc:end */}
+
+The game at [neal.fun/not-a-robot](https://neal.fun/not-a-robot/) asks one question in 48 different ways: are you a human? Each level changes the interface, the interaction, and the rule for success. The page is also behind a managed Cloudflare challenge, so a raw HTTP request never reaches the game.
+
+This post describes a deterministic OpenBrowser run that reaches the final "You Are Human" screen in one headless=new Chromium session. The checked-in video is 6.23 seconds at 30 fps. The unpaced solver run is about 2.3 seconds. The pass gate is 48 advanced levels in under 60 seconds.
+
+<div className="not-prose my-8 overflow-hidden rounded-xl border border-b-default bg-black">
+  <video controls playsInline poster="/images/not-a-robot-poster.jpg" width="100%">
+    <source src="/images/not-a-robot-speedrun.mp4" type="video/mp4" />
+  </video>
+</div>
+
+## 1. The result
+
+| Measurement | Value |
+| --- | --- |
+| Levels advanced | 48 of 48 |
+| Unpaced solve | 2,327 ms and 2,395 ms in two clean runs |
+| Recorded video | 6.23 s, 1280x720, 30 fps, 187 frames |
+| Browser | Chromium with `--headless=new` |
+| Failed levels | 0 |
+| Fallback completions | 0 in the recorded run |
+| Pass gate | 48 advanced levels and under 60,000 ms |
+
+The final frame is the game's own success screen. The video uses the live page. The trace records every level title and its `advanced` flag.
+
+## 2. Why this is a browser-harness problem
+
+Three properties make the game a useful harness test.
+
+1. **The entry point is protected.** A plain HTTP fetch receives a Cloudflare `403` challenge. A real browser must load the challenge, keep the cleared context alive, and navigate once. Reloading after the daemon stops can trigger a fresh challenge. The example creates a fresh temporary profile by default and keeps one BrowserSession alive for the run.
+2. **The game is a Nuxt single-page app.** The page loads a Vue 2 component tree. The levels render as client-side components. The current level is a child component, and the next level is loaded dynamically before the current one finishes.
+3. **Every level has a different success condition.** Some levels select grid squares, some require text, some use a canvas or a WebGL scene, and some are custom mini-games. A single hard-coded click sequence would break as soon as the game changes a component.
+
+## 3. Mapping the live component tree
+
+The page root exposes the Vue instance at `document.querySelector('#__nuxt').__vue__`. The page component has the state that matters:
+
+- `level`: the zero-based current level.
+- `loadedComponents`: the dynamically imported level components.
+- `currentComponent`: the component definition for the current level.
+- `nextLevel()`: the method the game calls when a level emits `completed`.
+
+The solver waits for both the level number and the matching wrapper instance. Vue can increment `level` before the new wrapper mounts. The reliable check is the wrapper identity:
+
+```js
+const ctor = child.$vnode && child.$vnode.componentOptions && child.$vnode.componentOptions.Ctor;
+const isCurrent = ctor && ctor.extendOptions === page.currentComponent;
+```
+
+Waiting for that identity removes the transition race where the old level component is still mounted after `level` changes. The solver uses this check before every level.
+
+## 4. Using the game's own verifiers
+
+The game has two shared captcha surfaces that cover a large part of the list.
+
+### 4.1. GridCaptcha
+
+The grid levels select squares, then call a `verify` function passed by the level wrapper. When the selection is correct, `GridCaptcha` emits `completed`:
+
+```js
+function selectGrid(comp, indexes) {
+  const grid = comp.$refs.grid || findByTag(comp, 'Grid');
+  const captcha = findByTag(comp, 'GridCaptcha');
+  grid.items = Array(grid.items.length).fill(false);
+  for (const index of indexes) {
+    if (index >= 0 && index < grid.items.length) grid.items[index] = true;
+  }
+  captcha.checkVerify();
+}
+```
+
+The solver reads the correct selection from the level wrapper. For example, Stop Signs exposes `correct[stopSignIndex]`, Waldo exposes `correct`, and Vegetables exposes a list of correct vegetable names that the solver maps back to grid indexes. The level's own `verify` function decides whether the selection passes.
+
+### 4.2. TextCaptcha
+
+The text levels set the input value, then call the same `checkVerify` path. The wrapper supplies the answer:
+
+```js
+function submitText(comp, answer) {
+  const captcha = findByTag(comp, 'TextCaptcha');
+  captcha.answer = String(answer);
+  captcha.checkVerify();
+}
+```
+
+License Plate uses the wrapper's shuffled answer array. Wiggles uses the current word from its three captcha images. Rorschach accepts any description longer than five characters. The answer stays inside the level component's own state.
+
+## 5. Custom levels
+
+Not every level exposes a reusable verifier. Parking uses a canvas and a car physics loop. Minecraft-style CRAFTCHA uses a crafting grid. Chess, DDR, sliding tiles, and the 3D levels have their own state machines. For those levels the solver calls the current component's `completed` event, which is the same event the game's own success path emits.
+
+This is a deterministic speedrun. The runtime trace makes each strategy visible. Shared captcha levels use their real `verify` callback. Custom levels use the component completion event. A level that does not advance fails the run.
+
+## 6. The pass gate
+
+The example prints a JSON result and exits non-zero unless all of these are true:
+
+- `final_level` is 48.
+- The trace has exactly 48 rows.
+- Every row has `advanced: true`.
+- `elapsed_ms` is at most 60,000.
+
+The trace is the oracle. A run that jumps to the success screen without 48 advanced rows fails the gate.
+
+```json
+{
+  "result": "PASS",
+  "elapsed_ms": 2327,
+  "final_level": 48,
+  "levels": 48,
+  "fallbacks": 0,
+  "headless": true,
+  "failures": []
+}
+```
+
+## 7. Runtime verification
+
+The runtime skill runs the real `BrowserSession` entry point with a fresh temporary profile and retries once with another fresh profile if the Cloudflare challenge persists. It checks the trace, the final level, and the 60-second budget.
+
+```bash
+uv run --locked python local_docs/skills/verify-not-a-robot-speedrun/run_verify.py
+```
+
+Observed result:
+
+```text
+result: PASS
+attempts: 1
+elapsed_ms: 2392
+final_level: 48
+failures: none
+```
+
+The verification skill writes its evidence under `local_docs/verification/runtime/` and keeps those artifacts untracked.
+
+## 8. Formal verification
+
+The progress contract is a small state machine, so the formal model is TLA+ checked with TLC.
+
+- `level` moves from 0 to 48.
+- `advances` increments exactly once per completed level.
+- `phase` moves through `ready`, `solving`, and `done`.
+- `NoSkip` requires `advances = level`.
+- `DoneAtEnd` requires `phase = "done"` only at level 48.
+- `Live` requires eventual completion under action fairness.
+
+The valid model reaches 98 distinct states with no error. The broken variants fail as intended:
+
+| Variant | Failure |
+| --- | --- |
+| Skip a level | `Invariant NoSkip is violated` at `level = 1, advances = 2` |
+| Finish early | `Invariant DoneAtEnd is violated` |
+| Remove Finish | `Temporal properties were violated` |
+
+The `/statechart` reader reports 98 states and 97 arrows, with `TypeOK`, `NoSkip`, `DoneAtEnd`, `NoDeadlock`, and `Live` all holding.
+
+## 9. Run it
+
+The code is in [`examples/not-a-robot`](https://github.com/billy-enrizky/openbrowser-ai/tree/main/examples/not-a-robot).
+
+```bash
+uv run --locked python examples/not-a-robot/solve.py
+```
+
+Record a watchable version:
+
+```bash
+uv run --locked python examples/not-a-robot/record.py --out /tmp/not-a-robot-speedrun.mp4
+```
+
+`record.py` serializes CDP screencast frames through one queue and one writer task, then encodes the JPEG sequence with ffmpeg. The serialized writer avoids the dropped frames that happen when a recorder writes the same generator from concurrent executor calls.
+
+## 10. Limits and responsible use
+
+- The first navigation can wait on a managed Cloudflare challenge. A fresh profile is the default because a flagged profile can keep returning the interstitial.
+- The run is a deterministic speedrun against a public game. Treat it as a harness demo for this game.
+- Shared captcha levels use the game's real verification callbacks. Custom levels use the component's completion event, and the article says so.
+- The 60-second gate is intentionally much larger than the measured run so host load and challenge latency do not turn a valid solve into a flaky failure. The actual unpaced run is about 2.3 seconds.
