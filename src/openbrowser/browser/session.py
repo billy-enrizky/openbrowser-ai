@@ -115,6 +115,7 @@ if TYPE_CHECKING:
 	from cdp_use import CDPClient as CDPClientType
 	from cdp_use.cdp.fetch import AuthRequiredEvent, RequestPausedEvent
 	from cdp_use.cdp.network import Cookie
+	from cdp_use.cdp.page.commands import GetFrameTreeReturns
 	from cdp_use.cdp.target import AttachedToTargetEvent, SessionID, TargetID
 
 	from openbrowser.actor.page import Page
@@ -124,6 +125,7 @@ else:
 	AuthRequiredEvent = Any
 	RequestPausedEvent = Any
 	Cookie = Any
+	GetFrameTreeReturns = Any
 	AttachedToTargetEvent = Any
 	SessionID = str
 	TargetID = str
@@ -7505,25 +7507,32 @@ class BrowserSession(BaseModel):
 		if callable(clear_cache):
 			clear_cache()
 
-	async def _read_document_identity(self, target_id: str) -> DocumentIdentity | None:
+	async def _read_document_identity_and_tree(
+		self, target_id: str
+	) -> tuple[DocumentIdentity | None, GetFrameTreeReturns | None]:
 		root = self._cdp_client_root
 		focus = self.agent_focus
 		if root is None or focus is None or focus.target_id != target_id:
-			return None
+			return None, None
 		try:
 			tree = await root.send.Page.getFrameTree(session_id=focus.session_id)
 		except Exception as error:
 			self.logger.debug('DOM cache revalidation could not read the document identity: %s', error)
-			return None
+			return None, None
 		frame = ((tree or {}).get('frameTree') or {}).get('frame')
 		if not isinstance(frame, dict):
-			return None
+			return None, tree
 		frame_id = frame.get('id')
 		if isinstance(frame_id, str) and frame_id:
 			self._dom_cache.note_main_frame(target_id, frame_id)
 		loader_id = frame.get('loaderId')
 		url = str(frame.get('url') or '') + str(frame.get('urlFragment') or '')
-		return DocumentIdentity(loader_id if isinstance(loader_id, str) and loader_id else None, url)
+		identity = DocumentIdentity(loader_id if isinstance(loader_id, str) and loader_id else None, url)
+		return identity, tree
+
+	async def _read_document_identity(self, target_id: str) -> DocumentIdentity | None:
+		identity, _ = await self._read_document_identity_and_tree(target_id)
+		return identity
 
 	# Alias for backwards compatibility
 	async def get_element_by_index(self, index: int) -> EnhancedDOMTreeNode | None:
@@ -7665,16 +7674,23 @@ class BrowserSession(BaseModel):
 			return False
 		return True
 
+	async def dom_cache_capture_identity_and_tree(
+		self, target_id: str | None = None
+	) -> tuple[DocumentIdentity | None, GetFrameTreeReturns | None]:
+		"""Read and record the live document identity and its frame tree for a build."""
+		target = target_id or self.current_target_id
+		if target is None:
+			return None, None
+		identity, tree = await self._read_document_identity_and_tree(target)
+		if identity is not None:
+			self._dom_cache.note_identity(target, identity)
+		return identity, tree
+
 	async def dom_cache_capture_identity(
 		self, target_id: str | None = None
 	) -> DocumentIdentity | None:
 		"""Read and record the live document identity for a build."""
-		target = target_id or self.current_target_id
-		if target is None:
-			return None
-		identity = await self._read_document_identity(target)
-		if identity is not None:
-			self._dom_cache.note_identity(target, identity)
+		identity, _ = await self.dom_cache_capture_identity_and_tree(target_id=target_id)
 		return identity
 
 	async def get_index_by_id(self, element_id: str) -> int | None:

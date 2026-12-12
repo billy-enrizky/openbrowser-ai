@@ -479,6 +479,23 @@ class TestGetAxTreeForAllFrames:
         assert len(result["nodes"]) == 1
 
     @pytest.mark.asyncio
+    async def test_uses_provided_frame_tree_without_refetch(self):
+        session = _make_browser_session()
+        cdp_session = MagicMock()
+        cdp_session.session_id = "s1"
+        cdp_session.cdp_client.send.Page.getFrameTree = AsyncMock()
+        cdp_session.cdp_client.send.Accessibility.getFullAXTree = AsyncMock(return_value={
+            "nodes": [{"nodeId": "n1", "ignored": False}]
+        })
+        session.get_or_create_cdp_session = AsyncMock(return_value=cdp_session)
+        svc = DomService(session)
+        result = await svc._get_ax_tree_for_all_frames(
+            "target-1", frame_tree={"frameTree": {"frame": {"id": "frame-1"}}}
+        )
+        assert len(result["nodes"]) == 1
+        cdp_session.cdp_client.send.Page.getFrameTree.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_nested_frames(self):
         session = _make_browser_session()
         cdp_session = MagicMock()

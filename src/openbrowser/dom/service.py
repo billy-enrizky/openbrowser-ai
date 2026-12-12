@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 	from cdp_use.cdp.accessibility.commands import GetFullAXTreeReturns
 	from cdp_use.cdp.accessibility.types import AXNode
 	from cdp_use.cdp.dom.types import Node
+	from cdp_use.cdp.page.commands import GetFrameTreeReturns
 	from cdp_use.cdp.target import TargetID
 
 	from openbrowser.browser.session import BrowserSession
@@ -31,6 +32,7 @@ else:
 	GetFullAXTreeReturns = Any
 	AXNode = Any
 	Node = Any
+	GetFrameTreeReturns = Any
 	TargetID = str
 
 # Note: iframe limits are now configurable via BrowserProfile.max_iframes and BrowserProfile.max_iframe_depth
@@ -256,11 +258,15 @@ class DomService:
 		# If we reach here, element is visible in main viewport and all containing iframes
 		return True
 
-	async def _get_ax_tree_for_all_frames(self, target_id: TargetID) -> GetFullAXTreeReturns:
+	async def _get_ax_tree_for_all_frames(
+		self, target_id: TargetID, *, frame_tree: GetFrameTreeReturns | None = None
+	) -> GetFullAXTreeReturns:
 		"""Recursively collect all frames and merge their accessibility trees into a single array."""
 
 		cdp_session = await self.browser_session.get_or_create_cdp_session(target_id=target_id, focus=False)
-		frame_tree = await cdp_session.cdp_client.send.Page.getFrameTree(session_id=cdp_session.session_id)
+		if frame_tree is None:
+			frame_tree = await cdp_session.cdp_client.send.Page.getFrameTree(session_id=cdp_session.session_id)
+		assert frame_tree is not None
 
 		def collect_all_frame_ids(frame_tree_node) -> list[str]:
 			"""Recursively collect all frame IDs from the frame tree."""
@@ -293,7 +299,9 @@ class DomService:
 
 		return {'nodes': merged_nodes}
 
-	async def _get_all_trees(self, target_id: TargetID) -> TargetAllTrees:
+	async def _get_all_trees(
+		self, target_id: TargetID, *, frame_tree: GetFrameTreeReturns | None = None
+	) -> TargetAllTrees:
 		cdp_session = await self.browser_session.get_or_create_cdp_session(target_id=target_id, focus=False)
 
 		# Wait for the page to be ready first
@@ -368,7 +376,7 @@ class DomService:
 		tasks = {
 			'snapshot': asyncio.create_task(create_snapshot_request()),
 			'dom_tree': asyncio.create_task(create_dom_tree_request()),
-			'ax_tree': asyncio.create_task(self._get_ax_tree_for_all_frames(target_id)),
+			'ax_tree': asyncio.create_task(self._get_ax_tree_for_all_frames(target_id, frame_tree=frame_tree)),
 			'device_pixel_ratio': asyncio.create_task(self._get_viewport_ratio(target_id)),
 		}
 
@@ -384,7 +392,9 @@ class DomService:
 			retry_map = {
 				tasks['snapshot']: lambda: asyncio.create_task(create_snapshot_request()),
 				tasks['dom_tree']: lambda: asyncio.create_task(create_dom_tree_request()),
-				tasks['ax_tree']: lambda: asyncio.create_task(self._get_ax_tree_for_all_frames(target_id)),
+				tasks['ax_tree']: lambda: asyncio.create_task(
+					self._get_ax_tree_for_all_frames(target_id, frame_tree=frame_tree)
+				),
 				tasks['device_pixel_ratio']: lambda: asyncio.create_task(self._get_viewport_ratio(target_id)),
 			}
 
@@ -459,6 +469,8 @@ class DomService:
 		initial_html_frames: list[EnhancedDOMTreeNode] | None = None,
 		initial_total_frame_offset: DOMRect | None = None,
 		iframe_depth: int = 0,
+		*,
+		frame_tree: GetFrameTreeReturns | None = None,
 	) -> EnhancedDOMTreeNode:
 		"""Get the DOM tree for a specific target.
 
@@ -469,7 +481,7 @@ class DomService:
 			iframe_depth: Current depth of iframe nesting to prevent infinite recursion
 		"""
 
-		trees = await self._get_all_trees(target_id)
+		trees = await self._get_all_trees(target_id, frame_tree=frame_tree)
 
 		dom_tree = trees.dom_tree
 		ax_tree = trees.ax_tree
@@ -728,7 +740,10 @@ class DomService:
 
 	@observe_debug(ignore_input=True, ignore_output=True, name='get_serialized_dom_tree')
 	async def get_serialized_dom_tree(
-		self, previous_cached_state: SerializedDOMState | None = None
+		self,
+		previous_cached_state: SerializedDOMState | None = None,
+		*,
+		frame_tree: GetFrameTreeReturns | None = None,
 	) -> tuple[SerializedDOMState, EnhancedDOMTreeNode, dict[str, float]]:
 		"""Get the serialized DOM tree representation for LLM consumption.
 
@@ -738,7 +753,9 @@ class DomService:
 
 		# Use current target (None means use current)
 		assert self.browser_session.current_target_id is not None
-		enhanced_dom_tree = await self.get_dom_tree(target_id=self.browser_session.current_target_id)
+		enhanced_dom_tree = await self.get_dom_tree(
+			target_id=self.browser_session.current_target_id, frame_tree=frame_tree
+		)
 
 		start = time.time()
 		serialized_dom_state, serializer_timing = DOMTreeSerializer(
