@@ -1,8 +1,20 @@
 # Not a Robot speedrun
 
-This example drives every level of [neal.fun/not-a-robot](https://neal.fun/not-a-robot/) in one headless=new Chromium session. It reaches level 48 in about 1.6 seconds on the current checkout.
+<!-- toc:start -->
+## Contents
 
-## Run
+- [1. Run](#1-run)
+- [2. How it works](#2-how-it-works)
+- [3. Expected output](#3-expected-output)
+- [4. Record a video](#4-record-a-video)
+- [5. Notes](#5-notes)
+- [6. Files](#6-files)
+
+<!-- toc:end -->
+
+This example drives every level of [neal.fun/not-a-robot](https://neal.fun/not-a-robot/) in one headless=new Chromium session. It reaches level 48 in about 2.3 seconds on the current checkout.
+
+## 1. Run
 
 ```bash
 uv run --locked python examples/not-a-robot/solve.py
@@ -10,7 +22,7 @@ uv run --locked python examples/not-a-robot/solve.py
 
 The script creates a fresh temporary Chrome profile by default so the first Cloudflare challenge is clean. Pass `--profile /path/to/profile` to reuse a profile, or `--headful` to watch the browser.
 
-## How it works
+## 2. How it works
 
 OpenBrowser loads the real game, then evaluates `solver.js` in the page. The solver walks the Vue component tree and uses the same completion paths as the game:
 
@@ -20,12 +32,12 @@ OpenBrowser loads the real game, then evaluates `solver.js` in the page. The sol
 
 The solver records every level, its title, its component name, and whether it advanced. It stops if a level does not advance, so a partial run cannot report success.
 
-## Expected output
+## 3. Expected output
 
 ```json
 {
   "result": "PASS",
-  "elapsed_ms": 1626,
+  "elapsed_ms": 2327,
   "final_level": 48,
   "levels": 48,
   "fallbacks": 0,
@@ -36,7 +48,7 @@ The solver records every level, its title, its component name, and whether it ad
 
 The exact elapsed time depends on host load and Cloudflare challenge latency. The pass gate is 48 advanced levels in under 60 seconds.
 
-## Record a video
+## 4. Record a video
 
 ```bash
 uv run --locked python examples/not-a-robot/record.py --out /tmp/not-a-robot-speedrun.mp4
@@ -44,14 +56,14 @@ uv run --locked python examples/not-a-robot/record.py --out /tmp/not-a-robot-spe
 
 `record.py` uses a serialized CDP screencast so no frames are dropped by concurrent writers. It captures at 1280x720, paces the levels for a watchable edit, and encodes the JPEG sequence with ffmpeg. The checked-in demo is 6.23 seconds at 30 fps and ends on the game's "You Are Human" screen.
 
-## Notes
+## 5. Notes
 
 - The script uses `--headless=new` through OpenBrowser's `BrowserProfile(headless=True)`.
 - It does not use an LLM key.
 - The first navigation may wait on a managed Cloudflare challenge. A fresh profile is the default for that reason.
 - The code is intentionally explicit about the fallback count. A run that completes by skipping a level without advancing the component tree is rejected.
 
-## Files
+## 6. Files
 
 - `solve.py`: the BrowserSession entry point and pass gate.
 - `solver.js`: the 48-level component-tree solver.
