@@ -16,6 +16,8 @@ from openbrowser.browser.captcha_audio import (
     CdpChallengeDriver,
     TranscriptConfidence,
     _answer_expression,
+    _wait_for_audio,
+    _wait_for_frame_ready,
     confidence_is_low,
     is_audio_provider,
     normalize_language,
@@ -671,11 +673,16 @@ class ResettableDriver(FakeDriver):
     def __init__(self, responses):
         super().__init__(responses)
         self.resets = 0
+        self.widget_resets = 0
         self.round = 0
 
     async def reset(self):
         self.resets += 1
         self.round += 1
+
+    async def reset_widget(self):
+        self.widget_resets += 1
+        return True
 
 
 @pytest.mark.asyncio
@@ -698,6 +705,53 @@ async def test_driver_resets_between_rounds():
     assert result["state"] == "solved"
     assert result["rounds"] == 2
     assert driver.resets == 1
+    assert driver.widget_resets == 1
+
+
+@pytest.mark.asyncio
+async def test_driver_reset_widget_calls_top_level_grecaptcha_reset():
+    expressions = []
+
+    class Runtime:
+        async def evaluate(self, **kwargs):
+            expressions.append(kwargs["params"]["expression"])
+            return {"result": {"value": True}}
+
+    session = SimpleNamespace(
+        session_id="top",
+        cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=Runtime())),
+    )
+
+    class Session:
+        async def get_or_create_cdp_session(self, focus=True):
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="site-key")
+
+    assert await driver.reset_widget() is True
+    assert "grecaptcha" in expressions[0]
+    assert '"site-key"' in expressions[0]
+    assert "data-widget-id" in expressions[0]
+
+
+@pytest.mark.asyncio
+async def test_driver_reset_widget_returns_false_without_grecaptcha():
+    class Runtime:
+        async def evaluate(self, **kwargs):
+            return {"result": {"value": False}}
+
+    session = SimpleNamespace(
+        session_id="top",
+        cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=Runtime())),
+    )
+
+    class Session:
+        async def get_or_create_cdp_session(self, focus=True):
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="site-key")
+
+    assert await driver.reset_widget() is False
 
 
 @pytest.mark.asyncio
@@ -1601,3 +1655,128 @@ async def test_solver_uses_a_driver_trusted_audio_click_when_available():
     assert result["state"] == "solved"
     assert driver.trusted_clicks == 1
     assert _CLICK_AUDIO_JS not in driver.expressions
+
+
+class ObserverDriver:
+    def __init__(self, value):
+        self.value = value
+        self.calls = []
+
+    async def wait_for_probe(self, *, mode, previous_src, timeout_seconds):
+        self.calls.append((mode, previous_src, timeout_seconds))
+        return self.value
+
+
+async def fail_sleep(_seconds):
+    raise AssertionError("sleep must not be used when wait_for_probe is available")
+
+
+@pytest.mark.asyncio
+async def test_frame_ready_prefers_mutation_observer_wait():
+    driver = ObserverDriver({"has_audio_button": True, "audio_src": "", "body": ""})
+
+    result = await _wait_for_frame_ready(
+        driver,
+        deadline=10.0,
+        poll=0.5,
+        sleep=fail_sleep,
+        clock=lambda: 0.0,
+    )
+
+    assert result["has_audio_button"] is True
+    assert driver.calls == [("frame_ready", None, 10.0)]
+
+
+@pytest.mark.asyncio
+async def test_audio_wait_prefers_mutation_observer_wait():
+    driver = ObserverDriver({"has_audio_button": True, "audio_src": "https://example.test/new.mp3", "body": ""})
+
+    result = await _wait_for_audio(
+        driver,
+        deadline=10.0,
+        poll=0.5,
+        sleep=fail_sleep,
+        clock=lambda: 0.0,
+        previous_src="https://example.test/old.mp3",
+    )
+
+    assert result["audio_src"].endswith("new.mp3")
+    assert driver.calls == [("audio", "https://example.test/old.mp3", 10.0)]
+
+
+@pytest.mark.asyncio
+async def test_audio_wait_rejects_stale_source_from_observer():
+    driver = ObserverDriver({"has_audio_button": True, "audio_src": "https://example.test/old.mp3", "body": ""})
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await _wait_for_audio(
+            driver,
+            deadline=10.0,
+            poll=0.5,
+            sleep=fail_sleep,
+            clock=lambda: 0.0,
+            previous_src="https://example.test/old.mp3",
+        )
+
+    assert error.value.code == "captcha_audio_timeout"
+
+
+@pytest.mark.asyncio
+async def test_frame_ready_observer_raises_blocked_body():
+    driver = ObserverDriver({"has_audio_button": False, "audio_src": "", "body": "automated queries"})
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await _wait_for_frame_ready(
+            driver,
+            deadline=10.0,
+            poll=0.5,
+            sleep=fail_sleep,
+            clock=lambda: 0.0,
+        )
+
+    assert error.value.code == "captcha_audio_blocked"
+
+
+@pytest.mark.asyncio
+async def test_driver_wait_for_probe_embeds_observer_contract():
+    class CaptureDriver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self.expression = None
+
+        async def evaluate(self, expression):
+            self.expression = expression
+            return '{"audio_src": "https://example.test/new.mp3", "has_audio_button": true, "body": ""}'
+
+    driver = CaptureDriver()
+
+    result = await driver.wait_for_probe(
+        mode="audio",
+        previous_src="https://example.test/old.mp3",
+        timeout_seconds=1.234,
+    )
+
+    assert result["audio_src"].endswith("new.mp3")
+    assert "new MutationObserver" in driver.expression
+    assert '"audio"' in driver.expression
+    assert '"https://example.test/old.mp3"' in driver.expression
+    assert "1234" in driver.expression
+
+
+@pytest.mark.asyncio
+async def test_driver_wait_for_probe_zero_timeout_is_bounded():
+    class CaptureDriver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self.expression = None
+
+        async def evaluate(self, expression):
+            self.expression = expression
+            return '{"audio_src": null, "has_audio_button": false, "body": ""}'
+
+    driver = CaptureDriver()
+
+    result = await driver.wait_for_probe(mode="audio", previous_src=None, timeout_seconds=-1.0)
+
+    assert result["audio_src"] is None
+    assert "Number(0)" in driver.expression
