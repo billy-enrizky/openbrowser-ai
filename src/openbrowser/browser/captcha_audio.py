@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import inspect
 import json
 import logging
@@ -44,6 +45,7 @@ DEFAULT_AUDIO_LANGUAGE = "en"
 AUDIO_LANGUAGE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_LANGUAGE"
 CONFIDENCE_GATE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE"
 AUDIO_SOURCE_TIMEOUT_ENV = "OPENBROWSER_CAPTCHA_AUDIO_SOURCE_TIMEOUT"
+ENGLISH_FALLBACK_ENV = "OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK"
 MIN_AVG_LOGPROB_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MIN_AVG_LOGPROB"
 MAX_NO_SPEECH_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MAX_NO_SPEECH"
 DEFAULT_MIN_AVG_LOGPROB = -1.5
@@ -74,6 +76,23 @@ class CaptchaAudioPhase(StrEnum):
     FAILED = "failed"
 
 
+_FILL_ANSWER_JS = """(() => {
+  const input = document.querySelector('#audio-response');
+  if (!input) return false;
+  input.focus();
+  input.value = __ANSWER__;
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  input.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})()"""
+
+_CLICK_VERIFY_JS = """(() => {
+  const verify = document.querySelector('#recaptcha-verify-button');
+  if (!verify) return false;
+  verify.click();
+  return true;
+})()"""
+
 _PROBE_JS = """(() => {
   const audio = document.querySelector('audio#audio-source');
   const button = document.querySelector('#recaptcha-audio-button');
@@ -83,6 +102,7 @@ _PROBE_JS = """(() => {
     frame_url: location.href,
     audio_src: audio && audio.src ? audio.src : null,
     has_audio_button: Boolean(button),
+    has_play_button: Boolean(document.querySelector('.rc-audiochallenge-play-button > button')),
     has_response: Boolean(input),
     has_verify: Boolean(verify),
     body: (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 1500)
@@ -107,6 +127,21 @@ _CLICK_RELOAD_JS = """(() => {
   const button = document.querySelector('#recaptcha-reload-button');
   if (!button || button.disabled) return false;
   button.click();
+  return true;
+})()"""
+
+_PLAY_BUTTON_SELECTOR = ".rc-audiochallenge-play-button > button"
+_CLICK_PLAY_JS = """(() => {
+  const button = document.querySelector('.rc-audiochallenge-play-button > button');
+  if (!button || button.disabled) return false;
+  button.click();
+  return true;
+})()"""
+
+_MUTE_AUDIO_JS = """(() => {
+  const audio = document.querySelector('audio#audio-source');
+  if (!audio) return false;
+  audio.muted = true;
   return true;
 })()"""
 
@@ -387,10 +422,27 @@ class CdpChallengeDriver:
             LOGGER.debug("cross-origin trusted anchor click failed", exc_info=True)
             return False
 
+    async def click_play_if_available(self) -> bool:
+        """Click the challenge play button with a trusted click, then JS fallback."""
+        try:
+            probe = await _probe(self)
+        except CaptchaAudioError:
+            return False
+        if probe.get("has_play_button") is not True:
+            return False
+        with contextlib.suppress(CaptchaAudioError):
+            await self.evaluate(_MUTE_AUDIO_JS)
+        if await self._trusted_click_cross_origin(_PLAY_BUTTON_SELECTOR):
+            return True
+        try:
+            return await self.evaluate(_CLICK_PLAY_JS) is True
+        except CaptchaAudioError:
+            return False
+
     async def click_audio(self) -> bool:
         """Open the audio challenge with a top-page trusted click, falling back to JS."""
         if await self._trusted_click_cross_origin("#recaptcha-audio-button"):
-            try:
+            with contextlib.suppress(CaptchaAudioError):
                 state = await self.evaluate(
                     "(() => {"
                     " const button = document.querySelector('#recaptcha-audio-button');"
@@ -399,10 +451,23 @@ class CdpChallengeDriver:
                     "})()"
                 )
                 if state is True:
+                    await self.click_play_if_available()
                     return True
-            except CaptchaAudioError:
-                pass
-        return await self.evaluate(_CLICK_AUDIO_JS) is True
+        clicked = await self.evaluate(_CLICK_AUDIO_JS) is True
+        if clicked:
+            await self.click_play_if_available()
+        return clicked
+
+    async def submit_answer(self, answer: str) -> bool:
+        """Fill the answer and submit with a trusted verify click, then JS fallback."""
+        if await self.evaluate(_FILL_ANSWER_JS.replace("__ANSWER__", json.dumps(answer))) is not True:
+            return False
+        if await self._trusted_click_cross_origin("#recaptcha-verify-button"):
+            return True
+        try:
+            return await self.evaluate(_CLICK_VERIFY_JS) is True
+        except CaptchaAudioError:
+            return False
 
     async def _open_challenge(self, target_id: str, frame_id: str) -> None:
         """Click the reCAPTCHA checkbox so the challenge frame opens."""
@@ -656,6 +721,35 @@ def _env_float(name: str, default: float) -> float:
 def confidence_gate_enabled() -> bool:
     """Return True when the opt-in low-confidence retry gate is enabled."""
     return os.environ.get(CONFIDENCE_GATE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def english_fallback_enabled() -> bool:
+    """Return True when an empty or low-confidence transcript may retry in English."""
+    raw = os.environ.get(ENGLISH_FALLBACK_ENV, "true").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def needs_english_retry(transcript: str, confidence: TranscriptConfidence | None) -> bool:
+    """Return True when the first transcript is empty or low confidence."""
+    if not transcript:
+        return True
+    return confidence_gate_enabled() and isinstance(confidence, TranscriptConfidence) and confidence_is_low(confidence)
+
+
+def english_retry_is_better(
+    original: str,
+    original_confidence: TranscriptConfidence | None,
+    english: str,
+    english_confidence: TranscriptConfidence | None,
+) -> bool:
+    """Keep the English retry only when it is non-empty and not also low confidence."""
+    if not english:
+        return False
+    if not original:
+        return True
+    if not isinstance(english_confidence, TranscriptConfidence):
+        return True
+    return not confidence_is_low(english_confidence)
 
 
 def confidence_is_low(confidence: TranscriptConfidence) -> bool:
@@ -981,6 +1075,12 @@ async def solve_recaptcha_audio(
                         "captcha_audio_frame_not_ready",
                         "the reCAPTCHA challenge frame has no audio challenge button",
                     )
+            else:
+                click_play = getattr(driver, "click_play_if_available", None)
+                if callable(click_play):
+                    played = click_play()
+                    if inspect.isawaitable(played):
+                        await played
             previous_audio_src = audio_src or previous_audio_src
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
@@ -1007,6 +1107,13 @@ async def solve_recaptcha_audio(
             )
             transcript = normalize_transcript(await transcriber.transcribe(audio, language=language))
             last_confidence = getattr(transcriber, "last_confidence", None)
+            if english_fallback_enabled() and language != "en" and needs_english_retry(transcript, last_confidence):
+                english = normalize_transcript(await transcriber.transcribe(audio, language="en"))
+                english_confidence = getattr(transcriber, "last_confidence", None)
+                if english_retry_is_better(transcript, last_confidence, english, english_confidence):
+                    LOGGER.info("captcha audio English fallback replaced the transcript")
+                    transcript = english
+                    last_confidence = english_confidence
             if not transcript:
                 if rounds < max(1, max_rounds):
                     LOGGER.info("captcha audio empty transcript, retrying round=%s", rounds)
@@ -1029,7 +1136,13 @@ async def solve_recaptcha_audio(
                 )
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
-            submitted = await driver.evaluate(_answer_expression(transcript))
+            submit_answer = getattr(driver, "submit_answer", None)
+            if callable(submit_answer):
+                submitted = submit_answer(transcript)
+                if inspect.isawaitable(submitted):
+                    submitted = await submitted
+            else:
+                submitted = await driver.evaluate(_answer_expression(transcript))
             if submitted is not True:
                 raise CaptchaAudioError(
                     "captcha_audio_answer_failed",
