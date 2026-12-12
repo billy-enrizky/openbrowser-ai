@@ -428,6 +428,7 @@ class TestPageSetViewportSize:
         assert call_args['width'] == 1920
         assert call_args['height'] == 1080
         assert call_args['mobile'] is False
+        session.clear_dom_layout_metrics.assert_called_once_with()
 
 
 @pytest.mark.asyncio

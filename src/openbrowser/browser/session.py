@@ -7684,6 +7684,41 @@ class BrowserSession(BaseModel):
 		identity, _ = await self.dom_cache_capture_identity_and_tree(target_id=target_id)
 		return identity
 
+	def known_document_identity(self, target_id: str | None = None) -> DocumentIdentity | None:
+		"""Return the last identity observed for a target without a browser call."""
+		target = target_id or self.current_target_id
+		if target is None:
+			return None
+		return self._dom_cache.known_identity(target)
+
+	def cached_dom_layout_metrics(self, target_id: str, session_id: str) -> Any | None:
+		"""Return document-scoped layout metrics from the last DOM build."""
+		identity = self.known_document_identity(target_id)
+		if identity is None:
+			return None
+		try:
+			watchdog = self._dom_watchdog
+		except (AttributeError, KeyError, TypeError):
+			return None
+		service = getattr(watchdog, '_dom_service', None)
+		if service is None:
+			return None
+		return service.cached_layout_metrics(
+			session_id=session_id,
+			target_id=target_id,
+			document_identity=identity,
+		)
+
+	def clear_dom_layout_metrics(self) -> None:
+		"""Discard cached viewport metrics without clearing the selector map."""
+		try:
+			watchdog = self._dom_watchdog
+		except (AttributeError, KeyError, TypeError):
+			return
+		service = getattr(watchdog, '_dom_service', None)
+		if service is not None:
+			service.clear_layout_metrics()
+
 	async def get_index_by_id(self, element_id: str) -> int | None:
 		"""Find element index by its id attribute.
 
@@ -8434,6 +8469,7 @@ class BrowserSession(BaseModel):
 			params={'width': width, 'height': height, 'deviceScaleFactor': device_scale_factor, 'mobile': mobile},
 			session_id=cdp_session.session_id,
 		)
+		self.clear_dom_layout_metrics()
 
 	async def _cdp_get_origins(self) -> list[dict[str, Any]]:
 		"""Get origins with localStorage and sessionStorage using CDP."""
