@@ -125,7 +125,7 @@ Optional configuration:
 | `OPENBROWSER_COMPACT_DESCRIPTION` | Set to `0` to keep the full tool descriptions. Compact descriptions are the default | (compact) |
 | `OPENBROWSER_FULL_DESCRIPTION` | Set to `true` for the full tool descriptions. Takes precedence when both description flags are set | `false` |
 | `OPENBROWSER_MAX_OUTPUT` | Maximum output characters per execution | `10000` |
-| `OPENBROWSER_MCP_START_TIMEOUT` | Browser startup bound in seconds for one execution | `30` |
+| `OPENBROWSER_MCP_START_TIMEOUT` | Browser startup bound in seconds for one attempt. A timed-out startup is retried once after verified cleanup | `30` |
 | `OPENBROWSER_MCP_EXEC_TIMEOUT` | Seconds before a tool call returns a structured timeout result | `110` |
 | `OPENBROWSER_MCP_MAX_CONTEXTS` | Maximum open contexts total, including the legacy no-handle context | `16` |
 | `OPENBROWSER_MCP_WORKSPACE_DIR` | Base directory for per-context workspaces | `~/Downloads/openbrowser-mcp/workspace` |
@@ -144,7 +144,7 @@ Optional configuration:
 Modern `2026-07-28` clients see seven tools. The legacy handshakes `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` see four tools. Both catalogs include stateless `web_search`.
 
 <Note>
-OpenBrowser `0.1.134` keeps `web_search` in the modern and legacy MCP catalogs. Upgrade an older install to `0.1.134` or later, and use `web_search` in new integrations.
+OpenBrowser `0.1.135` keeps `web_search` in the modern and legacy MCP catalogs. Upgrade an older install to `0.1.135` or later, and use `web_search` in new integrations.
 </Note>
 
 | Tool | Use |

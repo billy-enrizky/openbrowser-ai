@@ -917,3 +917,45 @@ async def test_bounded_stderr_tail_retains_a_byte_bound_for_multibyte_text():
 
     assert isinstance(capture._tail, bytes)
     assert len(capture._tail) <= 4096
+
+
+@pytest.mark.asyncio
+async def test_kill_falls_back_to_live_subprocess_when_identity_cleanup_fails():
+    watchdog, _session = _make_watchdog()
+    mock_process = MagicMock()
+    live = MagicMock()
+    watchdog._subprocess = mock_process
+    watchdog._spawned_subprocess = None
+    watchdog._live_subprocess = live
+    watchdog._browser_record = None
+
+    with (
+        patch.object(type(watchdog), "_cleanup_process", new_callable=AsyncMock, return_value=False),
+        patch.object(
+            type(watchdog),
+            "_cleanup_spawned_subprocess",
+            new_callable=AsyncMock,
+            return_value=True,
+        ) as mock_spawned,
+    ):
+        await watchdog.on_BrowserKillEvent(MagicMock())
+
+    mock_spawned.assert_awaited_once_with(live)
+    assert watchdog._subprocess is None
+    assert watchdog._live_subprocess is None
+
+
+@pytest.mark.asyncio
+async def test_kill_raises_when_identity_and_live_cleanup_both_fail():
+    watchdog, _session = _make_watchdog()
+    watchdog._subprocess = MagicMock()
+    watchdog._spawned_subprocess = None
+    watchdog._live_subprocess = MagicMock()
+    watchdog._browser_record = None
+
+    with (
+        patch.object(type(watchdog), "_cleanup_process", new_callable=AsyncMock, return_value=False),
+        patch.object(type(watchdog), "_cleanup_spawned_subprocess", new_callable=AsyncMock, return_value=False),
+        pytest.raises(RuntimeError, match="Unable to safely close the owned browser process"),
+    ):
+        await watchdog.on_BrowserKillEvent(MagicMock())
