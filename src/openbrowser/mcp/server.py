@@ -36,11 +36,12 @@ import shutil
 import time
 import uuid
 import weakref
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
 	from openbrowser.mcp.schema import CompiledSchema
@@ -1436,6 +1437,51 @@ class _BrowserOwner:
 						raise cleanup.caller_cancellation
 				raise
 
+	async def _ensure_namespace_with_retry(
+		self, *, start_timeout: float | None, deadline: float | None
+	) -> ToolCallOutcome | None:
+		"""Start the browser, retrying once after a verified cleanup on timeout."""
+		try:
+			await self._ensure_namespace(start_timeout=start_timeout)
+			return None
+		except TimeoutError:
+			attempt_timeout = start_timeout if start_timeout is not None else _start_timeout_seconds()
+			if self.browser_session is not None or self._retained_prelaunched is not None:
+				return ToolCallOutcome.text(
+					'Error: Browser startup timed out and cleanup could not be verified. '
+					'Run get_status before retrying.',
+					is_error=True,
+				)
+			retry_timeout: float | None = None
+			if deadline is not None:
+				remaining = deadline - time.monotonic()
+				if remaining <= 0:
+					return ToolCallOutcome.text(
+						f'Error: Browser startup timed out after {attempt_timeout:g}s and no time remains '
+						'for a retry. Run get_status before retrying.',
+						is_error=True,
+					)
+				retry_timeout = min(_start_timeout_seconds(), remaining)
+			try:
+				await self._ensure_namespace(start_timeout=retry_timeout)
+				return None
+			except TimeoutError:
+				return ToolCallOutcome.text(
+					f'Error: Browser startup timed out after 2 attempts of up to {attempt_timeout:g}s. '
+					'Run get_status before retrying. Set OPENBROWSER_MCP_START_TIMEOUT to a higher value '
+					'on a slow host.',
+					is_error=True,
+				)
+			except Exception as retry_error:
+				from openbrowser.browser.cdp_connection import sanitize_error_detail
+
+				safe_retry_error = sanitize_error_detail(retry_error) or type(retry_error).__name__
+				return ToolCallOutcome.text(
+					f'Error: Browser startup retry failed: {type(retry_error).__name__}: {safe_retry_error}\n\n'
+					'Run get_status before retrying.',
+					is_error=True,
+				)
+
 	async def _is_cdp_alive(self, *, deadline: float | None = None) -> bool:
 		"""Check if the browser session's CDP WebSocket is still connected."""
 		if not self.browser_session:
@@ -1479,6 +1525,32 @@ class _BrowserOwner:
 			return True
 		return time.monotonic() - last_probe >= _CDP_HEALTH_CHECK_INTERVAL_SECONDS
 
+	async def _force_cleanup_after_kill_failure(self, session: Any) -> bool:
+		"""Best-effort force cleanup after a startup-timeout kill failure."""
+		start_task = getattr(session, '_start_task', None)
+		if isinstance(start_task, asyncio.Task) and not start_task.done():
+			logger.warning('Browser kill failed; waiting for the in-flight start task before force cleanup')
+			with contextlib.suppress(BaseException):
+				await asyncio.wait_for(asyncio.shield(start_task), timeout=2.0)
+		force_raw = getattr(session, '_force_stop_retained_browser_bounded', None)
+		if not callable(force_raw):
+			logger.warning('Browser kill failed and the session has no retained-browser force stop')
+			return False
+		force = cast(Callable[[], Awaitable[BaseException | None]], force_raw)
+		with contextlib.suppress(BaseException):
+			error = await force()
+			if error is None:
+				checker = getattr(session, '_watchdog_has_live_resources', None)
+				watchdog = getattr(session, '_local_browser_watchdog', None)
+				if callable(checker):
+					live = bool(checker(watchdog))
+					if live:
+						logger.warning('Retained-browser force cleanup left live resources')
+					return not live
+			else:
+				logger.warning('Retained-browser force cleanup failed: %s: %s', type(error).__name__, error)
+		return False
+
 	async def _kill_session_safely(self, session: Any) -> _CleanupOutcome:
 		"""Complete owned cleanup without confusing worker and caller cancellation."""
 
@@ -1500,8 +1572,9 @@ class _BrowserOwner:
 						if inspect.isawaitable(result):
 							await asyncio.wait_for(result, timeout=timeout)
 				return True
-			except BaseException:
-				return False
+			except BaseException as error:
+				logger.warning('Browser kill failed: %s: %s', type(error).__name__, error)
+				return await self._force_cleanup_after_kill_failure(session)
 
 		cleanup_task = asyncio.create_task(owned_cleanup())
 		completion = asyncio.gather(cleanup_task, return_exceptions=True)
@@ -1763,13 +1836,11 @@ class _BrowserOwner:
 				)
 		start_timeout = min(_start_timeout_seconds(), deadline - now) if deadline is not None else None
 		had_session = self.browser_session is not None
-		try:
-			await self._ensure_namespace(start_timeout=start_timeout)
-		except TimeoutError:
-			return ToolCallOutcome.text(
-				'Error: Browser startup timed out before the code could run. Run get_status before retrying.',
-				is_error=True,
-			)
+		startup_failure = await self._ensure_namespace_with_retry(
+			start_timeout=start_timeout, deadline=deadline
+		)
+		if startup_failure is not None:
+			return startup_failure
 		assert self._namespace is not None
 
 		# Keep executor in sync (namespace may be set externally, e.g. tests)
@@ -2156,93 +2227,91 @@ class _BrowserOwner:
 
 	async def _shutdown_owner_locked(self) -> None:
 		"""Close one owner's browser and namespace while its caller is isolated."""
-		async with self._execution_lock:
-			async with self._lifecycle_lock:
-				session = self.browser_session
-				if not session:
-					self._namespace = None
-					self._tools = None
-					self._tools_generation = None
-					try:
-						self._browser_lifecycle.transition(
-							LifecyclePhase.STOPPED,
-							reason='server shutdown',
-							increment_generation=True,
-						)
-					except LifecycleTransitionError:
-						pass
-					if not self._cleanup_managed_profile():
-						raise RuntimeError(
-							'Managed profile cleanup is pending; retry close_context to finish login-state preservation'
-						)
-					return
+		async with self._execution_lock, self._lifecycle_lock:
+			session = self.browser_session
+			if not session:
+				self._namespace = None
+				self._tools = None
+				self._tools_generation = None
+				try:
+					self._browser_lifecycle.transition(
+						LifecyclePhase.STOPPED,
+						reason='server shutdown',
+						increment_generation=True,
+					)
+				except LifecycleTransitionError:
+					pass
+				if not self._cleanup_managed_profile():
+					raise RuntimeError(
+						'Managed profile cleanup is pending; retry close_context to finish login-state preservation'
+					)
+				return
 
+			cleanup = await self._kill_session_safely(session)
+			if cleanup.succeeded and self.browser_session is session:
+				self.browser_session = None
+				self._namespace = None
+				self._tools = None
+				self._tools_generation = None
+				try:
+					self._browser_lifecycle.transition(
+						LifecyclePhase.STOPPED,
+						reason='server shutdown',
+						increment_generation=True,
+					)
+				except LifecycleTransitionError:
+					pass
+			elif not cleanup.succeeded:
+				self._browser_lifecycle.fail(
+					'Unable to safely close the browser session during shutdown',
+					reason='shutdown failed',
+				)
+				if cleanup.caller_cancellation is not None:
+					raise cleanup.caller_cancellation
+				raise RuntimeError('Unable to safely close the browser session during shutdown')
+			if cleanup.succeeded and not self._cleanup_managed_profile():
+				raise RuntimeError(
+					'Managed profile cleanup is pending; retry close_context to finish login-state preservation'
+				)
+			if cleanup.caller_cancellation is not None:
+				raise cleanup.caller_cancellation
+
+	async def _cleanup_expired_session(self) -> None:
+		"""Close browser session if idle beyond timeout."""
+		async with self._execution_lock, self._lifecycle_lock:
+			session = self.browser_session
+			if not session:
+				return
+
+			current_time = time.time()
+			timeout_seconds = self.session_timeout_minutes * 60
+
+			if current_time - self._last_activity > timeout_seconds:
+				logger.info('Auto-closing idle browser session')
+				old_namespace = self._namespace or {}
 				cleanup = await self._kill_session_safely(session)
 				if cleanup.succeeded and self.browser_session is session:
 					self.browser_session = None
 					self._namespace = None
 					self._tools = None
 					self._tools_generation = None
+					self._merge_pending_variables(self._carry_namespace(old_namespace, session))
+					self._browser_generation += 1
 					try:
 						self._browser_lifecycle.transition(
 							LifecyclePhase.STOPPED,
-							reason='server shutdown',
+							reason='idle timeout',
 							increment_generation=True,
 						)
 					except LifecycleTransitionError:
 						pass
 				elif not cleanup.succeeded:
 					self._browser_lifecycle.fail(
-						'Unable to safely close the browser session during shutdown',
-						reason='shutdown failed',
+						'Unable to close the idle browser session', reason='idle cleanup failed'
 					)
-					if cleanup.caller_cancellation is not None:
-						raise cleanup.caller_cancellation
-					raise RuntimeError('Unable to safely close the browser session during shutdown')
-				if cleanup.succeeded and not self._cleanup_managed_profile():
-					raise RuntimeError(
-						'Managed profile cleanup is pending; retry close_context to finish login-state preservation'
-					)
+					logger.error('Error closing idle session: cleanup failed')
 				if cleanup.caller_cancellation is not None:
 					raise cleanup.caller_cancellation
-
-	async def _cleanup_expired_session(self) -> None:
-		"""Close browser session if idle beyond timeout."""
-		async with self._execution_lock:
-			async with self._lifecycle_lock:
-				session = self.browser_session
-				if not session:
-					return
-
-				current_time = time.time()
-				timeout_seconds = self.session_timeout_minutes * 60
-
-				if current_time - self._last_activity > timeout_seconds:
-					logger.info('Auto-closing idle browser session')
-					old_namespace = self._namespace or {}
-					cleanup = await self._kill_session_safely(session)
-					if cleanup.succeeded and self.browser_session is session:
-						self.browser_session = None
-						self._namespace = None
-						self._tools = None
-						self._tools_generation = None
-						self._merge_pending_variables(self._carry_namespace(old_namespace, session))
-						self._browser_generation += 1
-						try:
-							self._browser_lifecycle.transition(
-								LifecyclePhase.STOPPED,
-								reason='idle timeout',
-								increment_generation=True,
-							)
-						except LifecycleTransitionError:
-							pass
-					elif not cleanup.succeeded:
-						self._browser_lifecycle.fail(
-							'Unable to close the idle browser session', reason='idle cleanup failed'
-						)
-						logger.error('Error closing idle session: cleanup failed')
-					if cleanup.caller_cancellation is not None:
-						raise cleanup.caller_cancellation
 
 
 class ContextPhase(str, Enum):

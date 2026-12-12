@@ -1559,3 +1559,224 @@ async def test_is_cdp_alive_returns_false_when_the_session_probe_raises(mcp_serv
 	mcp_server.browser_session = _ProbeSession()
 
 	assert await mcp_server._is_cdp_alive() is False
+
+
+@pytest.mark.asyncio
+async def test_startup_timeout_retries_once_after_cleanup():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	calls: list[float | None] = []
+	namespace = {'__builtins__': __builtins__}
+
+	async def fake_ensure(*, start_timeout=None) -> None:
+		calls.append(start_timeout)
+		if len(calls) == 1:
+			raise TimeoutError
+		server._namespace = namespace
+
+	server._ensure_namespace = fake_ensure
+	server.browser_session = None
+	server._retained_prelaunched = None
+
+	outcome = await server._ensure_namespace_with_retry(
+		start_timeout=30.0, deadline=time.monotonic() + 110.0
+	)
+
+	assert outcome is None
+	assert len(calls) == 2
+	assert calls[0] == 30.0
+	assert calls[1] is not None and calls[1] <= 30.0
+
+
+@pytest.mark.asyncio
+async def test_startup_timeout_twice_returns_two_attempt_error():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	calls: list[float | None] = []
+
+	async def fake_ensure(*, start_timeout=None) -> None:
+		calls.append(start_timeout)
+		raise TimeoutError
+
+	server._ensure_namespace = fake_ensure
+	server.browser_session = None
+	server._retained_prelaunched = None
+
+	outcome = await server._ensure_namespace_with_retry(
+		start_timeout=30.0, deadline=time.monotonic() + 110.0
+	)
+
+	assert outcome is not None and outcome.is_error is True
+	text = outcome.content[0]['text']
+	assert '2 attempts' in text
+	assert 'OPENBROWSER_MCP_START_TIMEOUT' in text
+	assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_startup_timeout_with_live_session_does_not_retry():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	calls: list[float | None] = []
+
+	async def fake_ensure(*, start_timeout=None) -> None:
+		calls.append(start_timeout)
+		raise TimeoutError
+
+	server._ensure_namespace = fake_ensure
+	server.browser_session = MagicMock()
+	server._retained_prelaunched = None
+
+	outcome = await server._ensure_namespace_with_retry(
+		start_timeout=30.0, deadline=time.monotonic() + 110.0
+	)
+
+	assert outcome is not None and outcome.is_error is True
+	assert 'cleanup could not be verified' in outcome.content[0]['text']
+	assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_startup_timeout_with_expired_deadline_does_not_retry():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	calls: list[float | None] = []
+
+	async def fake_ensure(*, start_timeout=None) -> None:
+		calls.append(start_timeout)
+		raise TimeoutError
+
+	server._ensure_namespace = fake_ensure
+	server.browser_session = None
+	server._retained_prelaunched = None
+
+	outcome = await server._ensure_namespace_with_retry(
+		start_timeout=30.0, deadline=time.monotonic() - 0.1
+	)
+
+	assert outcome is not None and outcome.is_error is True
+	assert 'no time remains' in outcome.content[0]['text']
+	assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_startup_retry_failure_is_typed_and_sanitized():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	calls: list[float | None] = []
+
+	async def fake_ensure(*, start_timeout=None) -> None:
+		calls.append(start_timeout)
+		if len(calls) == 1:
+			raise TimeoutError
+		raise RuntimeError('Authorization: Bearer retry-secret')
+
+	server._ensure_namespace = fake_ensure
+	server.browser_session = None
+	server._retained_prelaunched = None
+
+	outcome = await server._ensure_namespace_with_retry(
+		start_timeout=30.0, deadline=time.monotonic() + 110.0
+	)
+
+	assert outcome is not None and outcome.is_error is True
+	text = outcome.content[0]['text']
+	assert 'retry failed' in text
+	assert 'RuntimeError' in text
+	assert 'retry-secret' not in text
+	assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_startup_success_does_not_retry():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	calls: list[float | None] = []
+	namespace = {'__builtins__': __builtins__}
+
+	async def fake_ensure(*, start_timeout=None) -> None:
+		calls.append(start_timeout)
+		server._namespace = namespace
+
+	server._ensure_namespace = fake_ensure
+	server.browser_session = None
+	server._retained_prelaunched = None
+
+	outcome = await server._ensure_namespace_with_retry(
+		start_timeout=30.0, deadline=time.monotonic() + 110.0
+	)
+
+	assert outcome is None
+	assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_force_cleanup_after_kill_failure_succeeds_when_resources_are_gone():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	session = SimpleNamespace(
+		_start_task=None,
+		_force_stop_retained_browser_bounded=AsyncMock(return_value=None),
+		_watchdog_has_live_resources=MagicMock(return_value=False),
+		_local_browser_watchdog=object(),
+	)
+
+	assert await server._force_cleanup_after_kill_failure(session) is True
+
+
+@pytest.mark.asyncio
+async def test_force_cleanup_after_kill_failure_reports_live_resources():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	session = SimpleNamespace(
+		_start_task=None,
+		_force_stop_retained_browser_bounded=AsyncMock(return_value=None),
+		_watchdog_has_live_resources=MagicMock(return_value=True),
+		_local_browser_watchdog=object(),
+	)
+
+	assert await server._force_cleanup_after_kill_failure(session) is False
+
+
+@pytest.mark.asyncio
+async def test_force_cleanup_after_kill_failure_reports_force_error():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+	session = SimpleNamespace(
+		_start_task=None,
+		_force_stop_retained_browser_bounded=AsyncMock(return_value=RuntimeError('boom')),
+		_watchdog_has_live_resources=MagicMock(return_value=False),
+		_local_browser_watchdog=object(),
+	)
+
+	assert await server._force_cleanup_after_kill_failure(session) is False
+
+
+@pytest.mark.asyncio
+async def test_force_cleanup_after_kill_failure_waits_for_pending_start_task():
+	from openbrowser.mcp.server import OpenBrowserServer
+
+	server = OpenBrowserServer()
+
+	async def pending_start() -> None:
+		await asyncio.sleep(0.01)
+
+	start_task = asyncio.create_task(pending_start())
+	session = SimpleNamespace(
+		_start_task=start_task,
+		_force_stop_retained_browser_bounded=AsyncMock(return_value=None),
+		_watchdog_has_live_resources=MagicMock(return_value=False),
+		_local_browser_watchdog=object(),
+	)
+
+	assert await server._force_cleanup_after_kill_failure(session) is True
+	assert start_task.done()
