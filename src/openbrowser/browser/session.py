@@ -7157,45 +7157,36 @@ class BrowserSession(BaseModel):
 			target_id = page_target['targetId']
 			url = page_target['url']
 
-			# Try to get the title directly from Target.getTargetInfo - much faster!
-			# The initial getTargets() doesn't include title, but getTargetInfo does
-			try:
-				target_info = await self.cdp_client.send.Target.getTargetInfo(params={'targetId': target_id})
-				# The title is directly available in targetInfo
-				title = target_info.get('targetInfo', {}).get('title', '')
+			title = str(page_target.get('title') or '')
 
-				# Skip JS execution for chrome:// pages and new tab pages
-				if is_new_tab_page(url) or url.startswith('chrome://'):
-					# Use URL as title for chrome pages, or mark new tabs as unusable
-					if is_new_tab_page(url):
-						title = ''
-					elif not title:
-						# For chrome:// pages without a title, use the URL itself
-						title = url
+			# Skip JS execution for chrome:// pages and new tab pages.
+			if is_new_tab_page(url):
+				title = ''
+			elif url.startswith('chrome://') and not title:
+				title = url
 
-				# Special handling for PDF pages without titles
-				if (not title or title == '') and (url.endswith('.pdf') or 'pdf' in url):
-					# PDF pages might not have a title, use URL filename
-					try:
-						from urllib.parse import urlparse
+			# Special handling for PDF pages without titles.
+			is_pdf_url = url.endswith('.pdf') or 'pdf' in url
+			if not title and is_pdf_url:
+				try:
+					from urllib.parse import urlparse
 
-						filename = urlparse(url).path.split('/')[-1]
-						if filename:
-							title = filename
-					except Exception:
-						pass
+					filename = urlparse(url).path.split('/')[-1]
+					if filename:
+						title = filename
+				except Exception:
+					pass
 
-			except Exception as e:
-				# Fallback to basic title handling
-				self.logger.debug(
-					f'⚠️ Failed to get target info for tab #{i}: {_log_pretty_url(url)} - {type(e).__name__}'
-				)
-
-				if is_new_tab_page(url):
-					title = ''
-				elif url.startswith('chrome://'):
-					title = url
-				else:
+			# The target snapshot carries the title on modern Chrome. Fall back
+			# to getTargetInfo only when a normal page title is missing.
+			if not title and not is_new_tab_page(url) and not url.startswith('chrome://') and not is_pdf_url:
+				try:
+					target_info = await self.cdp_client.send.Target.getTargetInfo(params={'targetId': target_id})
+					title = target_info.get('targetInfo', {}).get('title', '')
+				except Exception as e:
+					self.logger.debug(
+						f'⚠️ Failed to get target info for tab #{i}: {_log_pretty_url(url)} - {type(e).__name__}'
+					)
 					title = ''
 
 			tab_info = TabInfo(
