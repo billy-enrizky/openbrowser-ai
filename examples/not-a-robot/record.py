@@ -2,7 +2,8 @@
 
 The built-in recorder can drop frames when its writer is called concurrently.
 This example serializes frames through one queue and one writer task, then
-encodes the captured JPEG sequence with ffmpeg.
+encodes the captured JPEG sequence with ffmpeg at the measured capture rate,
+so the uploaded video plays at real time.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import contextlib
 import json
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from solve import GAME_URL, MAX_SECONDS, wait_for_game
@@ -65,6 +67,7 @@ async def record(url: str, output: Path, pace_ms: int, deadline_seconds: float) 
 		await evaluate(f'window.__NAR_PACE_MS = {int(pace_ms)}', session)
 		session.cdp_client.register.Page.screencastFrame(on_frame)
 		cdp_session = await session.get_or_create_cdp_session()
+		capture_started = time.monotonic()
 		await cdp_session.cdp_client.send.Page.startScreencast(
 			params={
 				'format': 'jpeg',
@@ -79,6 +82,8 @@ async def record(url: str, output: Path, pace_ms: int, deadline_seconds: float) 
 		solver = Path(__file__).with_name('solver.js').read_text(encoding='utf-8')
 		result_text = await evaluate(solver, session)
 		await cdp_session.cdp_client.send.Page.stopScreencast(session_id=cdp_session.session_id)
+		capture_ended = time.monotonic()
+		capture_seconds = max(capture_ended - capture_started, 0.001)
 		await asyncio.sleep(0.2)
 		stopped.set()
 		await frames.join()
@@ -88,13 +93,14 @@ async def record(url: str, output: Path, pace_ms: int, deadline_seconds: float) 
 		frame_count = len(list(frames_dir.glob('frame-*.jpg')))
 		if frame_count == 0:
 			raise RuntimeError('No screencast frames were captured')
+		fps = round(frame_count / capture_seconds, 3)
 		await asyncio.to_thread(
 			subprocess.run,
 			[
 				'ffmpeg',
 				'-y',
 				'-framerate',
-				'30',
+				f'{fps:.3f}',
 				'-i',
 				str(frames_dir / 'frame-%05d.jpg'),
 				'-c:v',
@@ -102,13 +108,15 @@ async def record(url: str, output: Path, pace_ms: int, deadline_seconds: float) 
 				'-pix_fmt',
 				'yuv420p',
 				'-r',
-				'30',
+				f'{fps:.3f}',
 				str(output),
 			],
 			check=True,
 			capture_output=True,
 		)
 		result['frames'] = frame_count
+		result['capture_seconds'] = round(capture_seconds, 3)
+		result['fps'] = fps
 		result['video_path'] = str(output)
 		result['profile'] = profile
 		result['headless'] = True
@@ -137,6 +145,8 @@ def main() -> int:
 		'elapsed_ms': result.get('elapsed_ms'),
 		'final_level': result.get('final_level'),
 		'frames': result.get('frames'),
+		'capture_seconds': result.get('capture_seconds'),
+		'fps': result.get('fps'),
 		'video_path': result.get('video_path'),
 		'headless': result.get('headless'),
 		'failures': failures,

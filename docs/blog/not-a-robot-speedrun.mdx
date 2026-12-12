@@ -25,7 +25,7 @@ mode: "wide"
 
 The game at [neal.fun/not-a-robot](https://neal.fun/not-a-robot/) asks one question in 48 different ways: are you a human? Each level changes the interface, the interaction, and the rule for success. The page is also behind a managed Cloudflare challenge, so a raw HTTP request never reaches the game.
 
-This post describes a deterministic OpenBrowser run that reaches the final "You Are Human" screen in one headless=new Chromium session. The checked-in video is 6.23 seconds at 30 fps. The unpaced solver run is about 2.3 seconds. The pass gate is 48 advanced levels in under 60 seconds.
+This post describes a deterministic OpenBrowser run that reaches the final "You Are Human" screen in one headless=new Chromium session. The checked-in video is a real-time capture of the paced demo at 8.83 seconds. The unpaced solver run is about 2.3 seconds. The pass gate is 48 advanced levels in under 60 seconds.
 
 <div className="not-prose my-8 overflow-hidden rounded-xl border border-b-default bg-black">
   <video controls playsInline poster="/images/not-a-robot-poster.jpg" width="100%">
@@ -39,7 +39,7 @@ This post describes a deterministic OpenBrowser run that reaches the final "You 
 | --- | --- |
 | Levels advanced | 48 of 48 |
 | Unpaced solve | 2,327 ms and 2,395 ms in two clean runs |
-| Recorded video | 6.23 s, 1280x720, 30 fps, 187 frames |
+| Recorded video | 8.83 s real time, 1280x720, 25.36 fps, 224 frames |
 | Browser | Chromium with `--headless=new` |
 | Failed levels | 0 |
 | Fallback completions | 0 in the recorded run |
@@ -193,7 +193,7 @@ Record a watchable version:
 uv run --locked python examples/not-a-robot/record.py --out /tmp/not-a-robot-speedrun.mp4
 ```
 
-`record.py` serializes CDP screencast frames through one queue and one writer task, then encodes the JPEG sequence with ffmpeg. The serialized writer avoids the dropped frames that happen when a recorder writes the same generator from concurrent executor calls.
+`record.py` serializes CDP screencast frames through one queue and one writer task, then encodes the JPEG sequence with ffmpeg at the measured capture rate, so playback matches the recorded wall-clock time. The serialized writer avoids the dropped frames that happen when a recorder writes the same generator from concurrent executor calls. Pass `--pace-ms 0` to record the unpaced solver run.
 
 ## 10. Limits and responsible use
 
