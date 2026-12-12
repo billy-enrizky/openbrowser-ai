@@ -79,10 +79,10 @@ def test_lightweight_launch_args_are_preserved():
         assert expected in args
 
 
-def test_headless_shell_is_automatic_for_headless_profiles_without_extensions(monkeypatch):
+def test_headless_shell_requires_explicit_opt_in(monkeypatch):
     monkeypatch.delenv("OPENBROWSER_USE_HEADLESS_SHELL", raising=False)
 
-    assert _profile(headless=True, enable_default_extensions=False).prefers_headless_shell() is True
+    assert _profile(headless=True, enable_default_extensions=False).prefers_headless_shell() is False
     assert _profile(headless=True, enable_default_extensions=True).prefers_headless_shell() is False
     assert _profile(headless=False, enable_default_extensions=False).prefers_headless_shell() is False
     assert (

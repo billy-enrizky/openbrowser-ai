@@ -466,9 +466,10 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 	use_headless_shell: bool = Field(
 		default=False,
 		description=(
-			'Prefer the installed Playwright headless shell over full Chrome when no executable_path is set. '
-			'The shell has no browser UI, no extensions, and a much smaller process tree. '
-			'Use it for scraping and headless text work, not for VNC, extensions, or exact screenshot bytes.'
+			'Explicitly prefer the installed Playwright headless shell over full Chrome. '
+			'The shell has no browser UI, no extensions, and a much smaller process tree, '
+			'but public anti-bot detectors identify it more easily. Use it for scraping and '
+			'headless text work, not interactive browsing, VNC, extensions, or exact screenshot bytes.'
 		),
 	)
 	low_memory: bool = Field(
@@ -770,14 +771,8 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 		The environment override wins over the profile field. A full Chrome
 		launch and an extension bundle keep the normal multi-process tree.
 		"""
-		import os
-
-		override = os.environ.get('OPENBROWSER_LOW_MEMORY', '').strip().lower()
-		if override in ('0', 'false', 'no'):
-			return False
-		enabled = self.low_memory or override in ('1', 'true', 'yes')
 		return bool(
-			enabled
+			self._low_memory_requested()
 			and self.headless
 			and not self.enable_default_extensions
 			and not self.executable_path
@@ -788,13 +783,24 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 		"""Return whether stealth normalization is active for this profile."""
 		return resolve_stealth_enabled(self.stealth_mode, bool(self.headless))
 
+	def _low_memory_requested(self) -> bool:
+		"""Return whether the profile or environment asks for low-memory mode."""
+		import os
+
+		override = os.environ.get('OPENBROWSER_LOW_MEMORY', '').strip().lower()
+		if override in ('0', 'false', 'no'):
+			return False
+		return bool(self.low_memory or override in ('1', 'true', 'yes'))
+
 	def prefers_headless_shell(self) -> bool:
 		"""Return whether to launch the Playwright headless shell.
 
-		An explicit use_headless_shell wins. Otherwise a headless profile with
-		no extensions gets the shell automatically: browser UI and extension
-		support are unused, and the shell uses about half the memory. Set
-		OPENBROWSER_USE_HEADLESS_SHELL=0 to force full Chrome.
+		The shell is an explicit memory optimization for scraping and headless
+		text work. Interactive headless profiles use full Chrome by default
+		because public anti-bot detectors identify the shell more easily. Set
+		OPENBROWSER_USE_HEADLESS_SHELL=1 to opt in, or 0 to force full Chrome.
+		Low-memory mode implies the shell unless the shell is explicitly
+		disabled or an executable_path is set.
 		"""
 		import os
 
@@ -803,9 +809,14 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			return False
 		if override in ('1', 'true', 'yes'):
 			return True
-		if self.use_headless_shell:
+		if (
+			self._low_memory_requested()
+			and self.headless
+			and not self.enable_default_extensions
+			and not self.executable_path
+		):
 			return True
-		return bool(self.headless and not self.enable_default_extensions)
+		return self.use_headless_shell
 
 	def blocked_resource_types(self) -> tuple[str, ...]:
 		"""Return the CDP resource types this profile must not fetch, in stable order."""
