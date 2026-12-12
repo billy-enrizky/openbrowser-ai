@@ -120,6 +120,92 @@ class TestCodeExecutor:
         assert 'TypeError' not in result.output
 
     @pytest.mark.asyncio
+    async def test_missing_page_title_gets_an_actionable_hint(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        namespace = dict(mock_namespace)
+
+        async def evaluate(code: str):
+            return 'Probe Title'
+
+        async def navigate(url: str):
+            return None
+
+        namespace['evaluate'] = evaluate
+        namespace['navigate'] = navigate
+        executor = CodeExecutor()
+        executor._namespace = namespace
+
+        result = await executor.execute('await page_title()')
+
+        assert result.success is False
+        assert '`page_title` is not defined in the CodeAgent namespace' in result.output
+        assert "Suggestion: use `await evaluate('document.title')`" in result.output
+        assert result.error == "NameError: name 'page_title' is not defined"
+        assert 'Traceback' in result.output
+
+        recovery = await executor.execute('print(await evaluate("document.title"))')
+        assert recovery.success is True
+        assert 'Probe Title' in recovery.output
+
+    @pytest.mark.asyncio
+    async def test_missing_page_text_gets_the_inner_text_suggestion(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        namespace = dict(mock_namespace)
+
+        async def evaluate(code: str):
+            return 'Visible text'
+
+        namespace['evaluate'] = evaluate
+        executor = CodeExecutor()
+        executor._namespace = namespace
+
+        result = await executor.execute('await page_text()')
+
+        assert result.success is False
+        assert "Suggestion: use `await evaluate('document.body.innerText')`" in result.output
+
+    @pytest.mark.asyncio
+    async def test_missing_variable_suggests_a_close_namespace_name(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = dict(mock_namespace)
+        await executor.execute('my_variable = 1')
+
+        result = await executor.execute('print(my_varible)')
+
+        assert result.success is False
+        assert '`my_variable`' in result.output
+        assert 'Close namespace names' in result.output
+
+    @pytest.mark.asyncio
+    async def test_unbound_local_error_names_the_assignment_problem(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = dict(mock_namespace)
+
+        result = await executor.execute('def f():\n    print(x)\n    x = 1\nf()')
+
+        assert result.success is False
+        assert 'local variable `x` is used before assignment' in result.output
+        assert 'not defined in the CodeAgent namespace' not in result.output
+
+    @pytest.mark.asyncio
+    async def test_non_name_errors_do_not_get_a_name_hint(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = dict(mock_namespace)
+
+        result = await executor.execute('raise ValueError("test error")')
+
+        assert result.success is False
+        assert 'Hint:' not in result.output
+
+    @pytest.mark.asyncio
     async def test_execute_no_output(self, mock_namespace):
         from openbrowser.code_use.executor import CodeExecutor
 
