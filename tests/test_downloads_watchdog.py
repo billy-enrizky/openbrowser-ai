@@ -217,6 +217,40 @@ class TestOnBrowserStateRequestEvent:
         dispatched_event = watchdog.event_bus.dispatch.call_args[0][0]
         assert hasattr(dispatched_event, 'event_parent_id') or dispatched_event is not None
 
+    async def test_reuses_target_snapshot(self):
+        watchdog, session = _make_watchdog()
+        cdp = MagicMock()
+        cdp.target_id = 'target-1'
+        session.agent_focus = cdp
+        snapshot = [{"targetId": "target-1", "url": "https://example.com/page", "type": "page"}]
+        session.get_target_infos = AsyncMock(return_value=snapshot)
+        session.get_current_page_url = AsyncMock(return_value='https://example.com/page')
+        watchdog.event_bus = MagicMock()
+
+        event = MagicMock()
+        event.event_id = '00000000-0000-0000-0000-000000000002'
+
+        await watchdog.on_BrowserStateRequestEvent(event)
+        assert session.get_target_infos.await_count == 1
+        assert session.get_current_page_url.await_args.kwargs["targets"] is snapshot
+        watchdog.event_bus.dispatch.assert_called_once()
+
+    async def test_snapshot_failure_falls_back_to_url_fetch(self):
+        watchdog, session = _make_watchdog()
+        cdp = MagicMock()
+        cdp.target_id = 'target-1'
+        session.agent_focus = cdp
+        session.get_target_infos = AsyncMock(side_effect=RuntimeError("no targets"))
+        session.get_current_page_url = AsyncMock(return_value='https://example.com/page')
+        watchdog.event_bus = MagicMock()
+
+        event = MagicMock()
+        event.event_id = '00000000-0000-0000-0000-000000000003'
+
+        await watchdog.on_BrowserStateRequestEvent(event)
+        assert session.get_current_page_url.await_args.kwargs["targets"] is None
+        watchdog.event_bus.dispatch.assert_called_once()
+
 
 @pytest.mark.asyncio
 class TestOnNavigationCompleteEvent:
