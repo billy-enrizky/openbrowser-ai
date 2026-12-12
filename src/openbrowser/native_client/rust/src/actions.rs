@@ -1402,8 +1402,8 @@ async fn attach_page(cdp: &Cdp) -> Result<(String, String), String> {
         .ok_or("no sessionId")?
         .to_string();
     cdp.send("Page.enable", json!({}), Some(&session)).await?;
-    cdp.send("Runtime.enable", json!({}), Some(&session))
-        .await?;
+    // Runtime.evaluate works without Runtime.enable. Enabling Runtime serializes
+    // console arguments and is a Rebrowser runtimeEnableLeak signal.
     Ok((target_id, session))
 }
 
@@ -2529,10 +2529,6 @@ impl Browser {
             .and_then(|item| item.as_str())
             .ok_or_else(|| runtime_error("attachToTarget returned no sessionId".to_string()))?
             .to_string();
-        self.cdp
-            .send("Runtime.enable", json!({}), Some(&session))
-            .await
-            .map_err(runtime_error)?;
         if self.spec.stealth.is_some() {
             self.apply_stealth_to_target(target_id, &session).await;
         }
