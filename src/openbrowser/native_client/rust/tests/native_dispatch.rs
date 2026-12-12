@@ -76,6 +76,17 @@ struct FakeService {
 
 impl FakeService {
     fn start(root: &Path, binary_sha: &str, spec_sha: &str, delay: Duration, native: bool) -> Self {
+        Self::start_with_delays(root, binary_sha, spec_sha, delay, Duration::ZERO, native)
+    }
+
+    fn start_with_delays(
+        root: &Path,
+        binary_sha: &str,
+        spec_sha: &str,
+        delay: Duration,
+        identity_delay: Duration,
+        native: bool,
+    ) -> Self {
         let socket = root.join("daemon.sock");
         let marker = root.join("daemon.native.json");
         let listener = UnixListener::bind(&socket).unwrap();
@@ -121,6 +132,9 @@ impl FakeService {
                                 .unwrap_or("");
                             match action {
                                 "identity" => {
+                                    if !identity_delay.is_zero() {
+                                        thread::sleep(identity_delay);
+                                    }
                                     let output = json!({
                                         "pid": pid,
                                         "nonce": nonce,
@@ -350,6 +364,33 @@ fn python_daemon_socket_keeps_the_session_python() {
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("completed"));
     assert_eq!(service.count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn identity_response_within_one_second_uses_native_service() {
+    let temp = TempDir::new("identity-delay");
+    let (spec, spec_sha) = build_spec(temp.path(), false);
+    let service = FakeService::start_with_delays(
+        temp.path(),
+        &binary_sha(),
+        &spec_sha,
+        Duration::ZERO,
+        Duration::from_millis(700),
+        true,
+    );
+    let output = run_client(
+        temp.path(),
+        &spec,
+        &service.socket,
+        &download_program(),
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        service.count.load(Ordering::SeqCst),
+        1,
+        "native service should be selected after a 700 ms identity response"
+    );
 }
 
 #[test]

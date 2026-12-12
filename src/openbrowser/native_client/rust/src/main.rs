@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_CONNECT_TIMEOUT: f64 = 1.0;
 const DEFAULT_READ_TIMEOUT: f64 = 140.0;
+const IDENTITY_TIMEOUT: f64 = 1.0;
 const MIN_TIMEOUT: f64 = 0.05;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const BACKEND_NAME: &str = "openbrowser-ai-py";
@@ -754,17 +755,17 @@ fn native_identity(socket: &Path, marker: &Path, spec: &LaunchSpec) -> bool {
         return false;
     }
     let request = "{\"id\":0,\"action\":\"identity\"}\n".to_string();
-    let Ok(mut stream) = connect(socket, 0.2) else {
+    let Ok(mut stream) = connect(socket, IDENTITY_TIMEOUT) else {
         return false;
     };
-    let duration = Duration::from_millis(500);
+    let duration = Duration::from_secs_f64(IDENTITY_TIMEOUT);
     if stream.set_write_timeout(Some(duration)).is_err() {
         return false;
     }
-    if write_request(&mut stream, request.as_bytes(), duration, 0.5).is_err() {
+    if write_request(&mut stream, request.as_bytes(), duration, IDENTITY_TIMEOUT).is_err() {
         return false;
     }
-    let Ok(raw) = read_frame(&mut stream, 0.5, MAX_RESPONSE_BYTES) else {
+    let Ok(raw) = read_frame(&mut stream, IDENTITY_TIMEOUT, MAX_RESPONSE_BYTES) else {
         return false;
     };
     let Ok(response) = serde_json::from_slice::<Value>(&raw) else {
