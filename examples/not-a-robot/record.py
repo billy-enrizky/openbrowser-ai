@@ -1,9 +1,9 @@
 """Record the Not a Robot speedrun from a headless=new CDP screencast.
 
-The built-in recorder can drop frames when its writer is called concurrently.
-This example serializes frames through one queue and one writer task, then
-encodes the captured JPEG sequence with ffmpeg at the measured capture rate,
-so the uploaded video plays at real time.
+The recorder first runs preload.js to mount every level and cache its media.
+It then serializes frames through one queue and one writer task, and encodes
+the captured JPEG sequence with ffmpeg at the measured capture rate, so the
+uploaded video plays at real time.
 """
 
 from __future__ import annotations
@@ -24,7 +24,9 @@ from openbrowser.browser import BrowserProfile, BrowserSession
 from openbrowser.code_use.namespace import evaluate
 
 
-async def record(url: str, output: Path, pace_ms: int, deadline_seconds: float) -> dict:
+async def record(
+	url: str, output: Path, pace_ms: int, step_ms: int, settle_ms: int, deadline_seconds: float
+) -> dict:
 	profile = tempfile.mkdtemp(prefix='openbrowser-not-a-robot-record-')
 	frames_dir = output.parent / f'{output.stem}-frames'
 	frames_dir.mkdir(parents=True, exist_ok=True)
@@ -64,7 +66,13 @@ async def record(url: str, output: Path, pace_ms: int, deadline_seconds: float) 
 	try:
 		await session.navigate_to(url)
 		await wait_for_game(session, deadline_seconds)
-		await evaluate(f'window.__NAR_PACE_MS = {int(pace_ms)}', session)
+		preload = Path(__file__).with_name('preload.js').read_text(encoding='utf-8')
+		await evaluate(preload, session)
+		await evaluate(
+			f'window.__NAR_PACE_MS = {int(pace_ms)}; window.__NAR_STEP_MS = {int(step_ms)}; '
+			f'window.__NAR_SETTLE_MS = {int(settle_ms)}',
+			session,
+		)
 		session.cdp_client.register.Page.screencastFrame(on_frame)
 		cdp_session = await session.get_or_create_cdp_session()
 		capture_started = time.monotonic()
@@ -117,6 +125,9 @@ async def record(url: str, output: Path, pace_ms: int, deadline_seconds: float) 
 		result['frames'] = frame_count
 		result['capture_seconds'] = round(capture_seconds, 3)
 		result['fps'] = fps
+		result['pace_ms'] = pace_ms
+		result['step_ms'] = step_ms
+		result['settle_ms'] = settle_ms
 		result['video_path'] = str(output)
 		result['profile'] = profile
 		result['headless'] = True
@@ -129,12 +140,16 @@ async def record(url: str, output: Path, pace_ms: int, deadline_seconds: float) 
 def main() -> int:
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument('--out', default='/tmp/not-a-robot-speedrun.mp4')
-	parser.add_argument('--pace-ms', type=int, default=150)
+	parser.add_argument('--pace-ms', type=int, default=300)
+	parser.add_argument('--step-ms', type=int, default=30)
+	parser.add_argument('--settle-ms', type=int, default=80)
 	parser.add_argument('--timeout', type=float, default=45.0)
 	args = parser.parse_args()
 	output = Path(args.out).expanduser().resolve()
 	output.parent.mkdir(parents=True, exist_ok=True)
-	result = asyncio.run(record(GAME_URL, output, args.pace_ms, args.timeout))
+	result = asyncio.run(
+		record(GAME_URL, output, args.pace_ms, args.step_ms, args.settle_ms, args.timeout)
+	)
 	failures = []
 	if result.get('final_level') != 48:
 		failures.append(f"final_level={result.get('final_level')}")
@@ -147,6 +162,9 @@ def main() -> int:
 		'frames': result.get('frames'),
 		'capture_seconds': result.get('capture_seconds'),
 		'fps': result.get('fps'),
+		'pace_ms': result.get('pace_ms'),
+		'step_ms': result.get('step_ms'),
+		'settle_ms': result.get('settle_ms'),
 		'video_path': result.get('video_path'),
 		'headless': result.get('headless'),
 		'failures': failures,
