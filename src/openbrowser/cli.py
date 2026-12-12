@@ -7,7 +7,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, cast
 
-from openbrowser.cli_modes import CliMode, classify_warm_args, select_cli_mode
+from openbrowser.cli_modes import CliMode, classify_warm_args, daemon_help_text, select_cli_mode
 
 
 def parse_daemon_reset_prewarm(args: list[str]) -> bool:
@@ -277,6 +277,11 @@ if _mode is CliMode.CONFIG:
 
 # Check for daemon and warm subcommands early
 if _mode in (CliMode.DAEMON, CliMode.WARM):
+	if _mode is CliMode.DAEMON:
+		help_text = daemon_help_text(sys.argv[1:])
+		if help_text is not None:
+			sys.stdout.write(help_text)
+			sys.exit(0)
 	if _mode is CliMode.WARM:
 		warm_action = classify_warm_args(sys.argv[2:])
 		if warm_action == 'help':

@@ -31,6 +31,52 @@ def classify_warm_args(args: list[str]) -> str:
     return "error"
 
 
+_DAEMON_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("start", "Start the daemon if it is not already running."),
+    ("ensure", "Ensure a daemon with the requested configuration is running."),
+    ("warm", "Start the daemon and browser, then print the current URL as JSON."),
+    ("stop", "Stop the daemon."),
+    ("force-stop", "Force-stop the daemon and its browser."),
+    ("status", "Print daemon status."),
+    ("reset", "Reset the browser session."),
+    ("restart", "Restart the daemon."),
+    ("list", "List daemon sockets and processes."),
+    ("reap", "Reap orphaned daemon processes."),
+    ("doctor", "Diagnose daemon connectivity and cleanup."),
+)
+_DAEMON_HELP_FLAGS = frozenset({"--help", "-h"})
+
+
+def daemon_help_text(args: list[str]) -> str | None:
+    """Return daemon help for a help-only argv tail, or None."""
+    if not args or args[0] != "daemon":
+        return None
+    tail = args[1:]
+    if not tail:
+        return None
+    if tail[0] in _DAEMON_HELP_FLAGS:
+        lines = ["Usage: openbrowser-ai daemon <command>", "", "Commands:"]
+        for command, description in _DAEMON_COMMANDS:
+            lines.append(f"  {command:<11} {description}")
+        lines.extend(
+            [
+                "",
+                "Run `openbrowser-ai daemon <command> --help` for command-specific help.",
+            ]
+        )
+        return "\n".join(lines) + "\n"
+    command = tail[0]
+    descriptions = dict(_DAEMON_COMMANDS)
+    if command not in descriptions:
+        return None
+    if not any(token in _DAEMON_HELP_FLAGS for token in tail[1:]):
+        return None
+    lines = [f"Usage: openbrowser-ai daemon {command}", "", descriptions[command]]
+    if command == "reset":
+        lines.extend(["", "Options:", "  --prewarm  Prepare the browser session after reset."])
+    return "\n".join(lines) + "\n"
+
+
 def _is_explicit_http_scrape(args: list[str]) -> bool:
     """Return True when a scrape command asks for the HTTP-only path."""
     if any(arg == "--no-browser" for arg in args):
