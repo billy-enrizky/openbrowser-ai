@@ -42,6 +42,7 @@ DEFAULT_VERIFY_TIMEOUT = 10.0
 DEFAULT_AUDIO_SOURCE_TIMEOUT = 20.0
 DEFAULT_POLL = 0.5
 DEFAULT_AUDIO_LANGUAGE = "en"
+AUDIO_MUTE_FALLBACK_MS = 10_000
 AUDIO_LANGUAGE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_LANGUAGE"
 FORCE_ENGLISH_ENV = "OPENBROWSER_CAPTCHA_AUDIO_FORCE_ENGLISH"
 CONFIDENCE_GATE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE"
@@ -355,7 +356,61 @@ _MUTE_AUDIO_JS = """(() => {
   const audio = document.querySelector('audio#audio-source');
   if (!audio) return false;
   audio.muted = true;
+  if (window.__openbrowserAudioMute) window.__openbrowserAudioMute.muted = true;
   return true;
+})()"""
+
+_ARM_AUDIO_JS = """(() => {
+  const audio = document.querySelector('audio#audio-source');
+  if (!audio) return false;
+  const previous = window.__openbrowserAudioMute;
+  if (previous && previous.audio === audio && previous.armed) return true;
+  const state = {
+    armed: true,
+    audio: audio,
+    playing: false,
+    ended: false,
+    fallback: false,
+    muted: audio.muted,
+    timer: null
+  };
+  const restore = (reason) => {
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    audio.muted = false;
+    state.muted = false;
+    state.ended = reason === 'ended';
+    state.fallback = reason === 'fallback';
+  };
+  const onPlaying = () => {
+    audio.muted = true;
+    state.muted = true;
+    state.playing = true;
+    state.ended = false;
+    state.fallback = false;
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = setTimeout(() => restore('fallback'), __TIMEOUT_MS__);
+  };
+  const onEnded = () => restore('ended');
+  audio.addEventListener('playing', onPlaying);
+  audio.addEventListener('ended', onEnded);
+  state.handlers = {playing: onPlaying, ended: onEnded};
+  window.__openbrowserAudioMute = state;
+  return true;
+})()"""
+
+_AUDIO_MUTE_STATE_JS = """(() => {
+  const state = window.__openbrowserAudioMute;
+  if (!state) return null;
+  return {
+    armed: Boolean(state.armed),
+    playing: Boolean(state.playing),
+    ended: Boolean(state.ended),
+    fallback: Boolean(state.fallback),
+    muted: Boolean(state.audio ? state.audio.muted : state.muted)
+  };
 })()"""
 
 _IFRAME_OFFSET_JS = """(() => {
@@ -738,6 +793,8 @@ class CdpChallengeDriver:
         if probe.get("has_play_button") is not True:
             return False
         with contextlib.suppress(CaptchaAudioError):
+            await self.evaluate(_ARM_AUDIO_JS.replace("__TIMEOUT_MS__", str(max(1, AUDIO_MUTE_FALLBACK_MS))))
+        with contextlib.suppress(CaptchaAudioError):
             await self.evaluate(_MUTE_AUDIO_JS)
         if await self._trusted_click_cross_origin(_PLAY_BUTTON_SELECTOR):
             return True
@@ -745,6 +802,14 @@ class CdpChallengeDriver:
             return await self.evaluate(_CLICK_PLAY_JS) is True
         except CaptchaAudioError:
             return False
+
+    async def audio_mute_state(self) -> dict[str, Any] | None:
+        """Return the frame-local playback mute state, if the playback hook is armed."""
+        try:
+            value = await self.evaluate(_AUDIO_MUTE_STATE_JS)
+        except CaptchaAudioError:
+            return None
+        return value if isinstance(value, dict) else None
 
     async def click_audio(self) -> bool:
         """Open the audio challenge with a top-page trusted click, falling back to JS."""
@@ -1169,6 +1234,7 @@ def _with_provider(
     state: str | None = None,
     confidence: TranscriptConfidence | None = None,
     language: dict[str, Any] | None = None,
+    mute_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = dict(detected)
     result["provider"] = AUDIO_PROVIDER
@@ -1178,6 +1244,8 @@ def _with_provider(
         result["confidence"] = confidence.as_dict()
     if language is not None:
         result["language"] = language
+    if mute_state is not None:
+        result["mute_state"] = mute_state
     return result
 
 
@@ -1189,6 +1257,7 @@ def _error_result(
     rounds: int = 0,
     confidence: TranscriptConfidence | None = None,
     language: dict[str, Any] | None = None,
+    mute_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = _with_provider(
         detected,
@@ -1196,6 +1265,7 @@ def _error_result(
         state="failed",
         confidence=confidence,
         language=language,
+        mute_state=mute_state,
     )
     result["error"] = {"code": code, "message": message}
     return result
@@ -1386,6 +1456,19 @@ async def _maybe_reset(driver: ChallengeDriver) -> None:
         await result
 
 
+async def _capture_mute_state(driver: ChallengeDriver) -> dict[str, Any] | None:
+    reader = getattr(driver, "audio_mute_state", None)
+    if not callable(reader):
+        return None
+    try:
+        value = reader()
+        if inspect.isawaitable(value):
+            value = await value
+    except Exception:
+        return None
+    return value if isinstance(value, dict) else None
+
+
 async def solve_recaptcha_audio(
     detect: Callable[[], Awaitable[dict[str, Any]]],
     *,
@@ -1415,13 +1498,20 @@ async def solve_recaptcha_audio(
     last_state: dict[str, Any] = {"state": "unknown", "details": []}
     last_confidence: TranscriptConfidence | None = None
     forced_language: dict[str, Any] | None = None
+    mute_state: dict[str, Any] | None = None
     try:
         detected = await detect()
         last_state = detected
         if detected.get("state") != "needs_human":
             state = str(detected.get("state") or "")
             phase_state = "already_solved" if state == "solved" else "already_absent" if state == "absent" else state
-            return _with_provider(detected, rounds=0, state=phase_state, language=forced_language)
+            return _with_provider(
+                detected,
+                rounds=0,
+                state=phase_state,
+                language=forced_language,
+                mute_state=mute_state,
+            )
 
         sitekey = None
         details = detected.get("details")
@@ -1443,6 +1533,7 @@ async def solve_recaptcha_audio(
                     "captcha_audio_not_configured",
                     "a browser session is required for the audio solver",
                     language=forced_language,
+                    mute_state=mute_state,
                 )
             driver = CdpChallengeDriver(browser_session, sitekey=sitekey)
         if transcriber is None:
@@ -1613,11 +1704,13 @@ async def solve_recaptcha_audio(
                 clock=clock,
             )
             if last_state.get("state") in {"solved", "absent"}:
+                mute_state = await _capture_mute_state(driver)
                 return _with_provider(
                     last_state,
                     rounds=rounds,
                     confidence=last_confidence,
                     language=forced_language,
+                    mute_state=mute_state,
                 )
         raise CaptchaAudioError(
             "captcha_audio_rounds_exhausted",
@@ -1625,6 +1718,7 @@ async def solve_recaptcha_audio(
         )
     except CaptchaAudioError as error:
         LOGGER.info("captcha audio solve failed code=%s", error.code)
+        mute_state = await _capture_mute_state(driver) if driver is not None else None
         return _error_result(
             last_state,
             error.code,
@@ -1632,9 +1726,11 @@ async def solve_recaptcha_audio(
             rounds=rounds,
             confidence=last_confidence,
             language=forced_language,
+            mute_state=mute_state,
         )
     except Exception as error:
         LOGGER.info("captcha audio solve failed unexpected=%s", type(error).__name__)
+        mute_state = await _capture_mute_state(driver) if driver is not None else None
         return _error_result(
             last_state,
             "captcha_audio_unexpected_error",
@@ -1642,4 +1738,5 @@ async def solve_recaptcha_audio(
             rounds=rounds,
             confidence=last_confidence,
             language=forced_language,
+            mute_state=mute_state,
         )
