@@ -647,9 +647,13 @@ class TestCdpSetViewport:
         mock_cdp = _make_cdp_session()
         mock_cdp.cdp_client.send.Emulation.setDeviceMetricsOverride = AsyncMock()
 
-        with patch.object(BrowserSession, "get_or_create_cdp_session", new_callable=AsyncMock, return_value=mock_cdp):
+        with (
+            patch.object(BrowserSession, "get_or_create_cdp_session", new_callable=AsyncMock, return_value=mock_cdp),
+            patch.object(BrowserSession, "clear_dom_layout_metrics") as clear_layout,
+        ):
             await session._cdp_set_viewport(width=1920, height=1080, target_id="t-1")
             mock_cdp.cdp_client.send.Emulation.setDeviceMetricsOverride.assert_called_once()
+            clear_layout.assert_called_once_with()
 
     async def test_set_viewport_with_agent_focus(self):
         session = _make_browser_session()
@@ -657,8 +661,10 @@ class TestCdpSetViewport:
         mock_focus.cdp_client.send.Emulation.setDeviceMetricsOverride = AsyncMock()
         session.agent_focus = mock_focus
 
-        await session._cdp_set_viewport(width=1280, height=720)
+        with patch.object(BrowserSession, "clear_dom_layout_metrics") as clear_layout:
+            await session._cdp_set_viewport(width=1280, height=720)
         mock_focus.cdp_client.send.Emulation.setDeviceMetricsOverride.assert_called_once()
+        clear_layout.assert_called_once_with()
 
     async def test_set_viewport_returns_early_when_no_focus(self):
         session = _make_browser_session()

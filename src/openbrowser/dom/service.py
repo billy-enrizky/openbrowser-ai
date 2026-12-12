@@ -1,8 +1,10 @@
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast
 
+from openbrowser.browser.dom_cache import DocumentIdentity
 from openbrowser.dom.enhanced_snapshot import (
 	REQUIRED_COMPUTED_STYLES,
 	build_snapshot_lookup,
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
 	from cdp_use.cdp.accessibility.commands import GetFullAXTreeReturns
 	from cdp_use.cdp.accessibility.types import AXNode
 	from cdp_use.cdp.dom.types import Node
+	from cdp_use.cdp.domsnapshot.commands import CaptureSnapshotReturns
 	from cdp_use.cdp.page.commands import GetFrameTreeReturns, GetLayoutMetricsReturns
 	from cdp_use.cdp.target import TargetID
 
@@ -34,9 +37,19 @@ else:
 	Node = Any
 	GetFrameTreeReturns = Any
 	GetLayoutMetricsReturns = Any
+	CaptureSnapshotReturns = Any
 	TargetID = str
 
 # Note: iframe limits are now configurable via BrowserProfile.max_iframes and BrowserProfile.max_iframe_depth
+
+
+@dataclass(frozen=True)
+class _LayoutSnapshot:
+	target_id: str
+	session_id: str
+	identity: DocumentIdentity
+	metrics: GetLayoutMetricsReturns
+	viewport_ratio: float
 
 
 class DomService:
@@ -65,10 +78,10 @@ class DomService:
 		self.paint_order_filtering = paint_order_filtering
 		self.max_iframes = max_iframes
 		self.max_iframe_depth = max_iframe_depth
-		self._last_layout_metrics: GetLayoutMetricsReturns | None = None
-		self._last_layout_session_id: str | None = None
-		self._last_layout_build_token: int | None = None
-		self._current_layout_build_token: int | None = None
+		self._layout_snapshots: dict[tuple[str, str], _LayoutSnapshot] = {}
+		self._page_info_layout_metrics: GetLayoutMetricsReturns | None = None
+		self._page_info_layout_session_id: str | None = None
+		self._page_info_layout_build_token: int | None = None
 
 	async def __aenter__(self):
 		return self
@@ -147,16 +160,50 @@ class DomService:
 		)
 		return enhanced_ax_node
 
-	async def _get_viewport_ratio(self, target_id: TargetID) -> float:
-		"""Get viewport dimensions, device pixel ratio, and scroll position using CDP."""
+	def _cached_layout_snapshot(
+		self, target_id: TargetID, session_id: str, identity: DocumentIdentity | None
+	) -> _LayoutSnapshot | None:
+		"""Return cached layout metrics for one document view."""
+		if identity is None:
+			return None
+		cached = self._layout_snapshots.get((str(target_id), session_id))
+		if cached is None or cached.identity != identity:
+			return None
+		return cached
+
+	def _store_layout_snapshot(
+		self,
+		*,
+		target_id: TargetID,
+		session_id: str,
+		identity: DocumentIdentity,
+		metrics: GetLayoutMetricsReturns,
+		viewport_ratio: float,
+	) -> None:
+		"""Store the document-scoped viewport facts and bound the cache."""
+		self._layout_snapshots[(str(target_id), session_id)] = _LayoutSnapshot(
+			target_id=str(target_id),
+			session_id=session_id,
+			identity=identity,
+			metrics=metrics,
+			viewport_ratio=viewport_ratio,
+		)
+		while len(self._layout_snapshots) > 16:
+			self._layout_snapshots.pop(next(iter(self._layout_snapshots)))
+
+	async def _get_viewport_ratio(
+		self, target_id: TargetID, document_identity: DocumentIdentity | None = None
+	) -> float:
+		"""Get the device pixel ratio, reusing it only for the same document view."""
 		cdp_session = await self.browser_session.get_or_create_cdp_session(target_id=target_id, focus=False)
 
 		try:
+			cached = self._cached_layout_snapshot(target_id, cdp_session.session_id, document_identity)
+			if cached is not None:
+				return cached.viewport_ratio
+
 			# Get the layout metrics which includes the visual viewport
 			metrics = await cdp_session.cdp_client.send.Page.getLayoutMetrics(session_id=cdp_session.session_id)
-			self._last_layout_metrics = metrics
-			self._last_layout_session_id = cdp_session.session_id
-			self._last_layout_build_token = self._current_layout_build_token
 
 			visual_viewport = metrics.get('visualViewport', {})
 
@@ -173,6 +220,15 @@ class DomService:
 			css_width = css_visual_viewport.get('clientWidth', width)
 			device_pixel_ratio = device_width / css_width if css_width > 0 else 1.0
 
+			if document_identity is not None:
+				self._store_layout_snapshot(
+					target_id=target_id,
+					session_id=cdp_session.session_id,
+					identity=document_identity,
+					metrics=metrics,
+					viewport_ratio=float(device_pixel_ratio),
+				)
+
 			return float(device_pixel_ratio)
 		except Exception as e:
 			self.logger.debug(f'Viewport size detection failed: {e}')
@@ -180,23 +236,78 @@ class DomService:
 			return 1.0
 
 	def clear_layout_metrics(self) -> None:
-		"""Discard the layout metrics from a previous build."""
-		self._last_layout_metrics = None
-		self._last_layout_session_id = None
-		self._last_layout_build_token = None
-		self._current_layout_build_token = None
+		"""Discard every layout metric from previous document views."""
+		self._layout_snapshots.clear()
+		self._page_info_layout_metrics = None
+		self._page_info_layout_session_id = None
+		self._page_info_layout_build_token = None
 
 	def cached_layout_metrics(
-		self, session_id: str | None = None, build_token: int | None = None
+		self,
+		session_id: str | None = None,
+		build_token: int | None = None,
+		*,
+		target_id: str | None = None,
+		document_identity: DocumentIdentity | None = None,
 	) -> GetLayoutMetricsReturns | None:
-		"""Return the layout metrics from the current build when the session and token match."""
-		if self._last_layout_metrics is None:
+		"""Return build metrics or a document-scoped layout snapshot."""
+		if (
+			build_token is not None
+			and self._page_info_layout_metrics is not None
+			and (session_id is None or self._page_info_layout_session_id == session_id)
+			and self._page_info_layout_build_token == build_token
+		):
+			return self._page_info_layout_metrics
+		if target_id is None or session_id is None:
 			return None
-		if session_id is not None and self._last_layout_session_id != session_id:
-			return None
-		if build_token is not None and self._last_layout_build_token != build_token:
-			return None
-		return self._last_layout_metrics
+		cached = self._cached_layout_snapshot(target_id, session_id, document_identity)
+		return cached.metrics if cached is not None else None
+
+	def _record_page_info_layout_metrics(
+		self,
+		*,
+		snapshot: CaptureSnapshotReturns,
+		target_id: TargetID,
+		session_id: str,
+		document_identity: DocumentIdentity | None,
+		build_token: int | None,
+	) -> None:
+		"""Overlay live scroll and content facts from the captured snapshot."""
+		self._page_info_layout_metrics = None
+		self._page_info_layout_session_id = None
+		self._page_info_layout_build_token = None
+		if build_token is None or document_identity is None:
+			return
+		cached = self._cached_layout_snapshot(target_id, session_id, document_identity)
+		if cached is None:
+			return
+		documents = snapshot.get('documents') if isinstance(snapshot, dict) else None
+		document = documents[0] if documents else None
+		if not isinstance(document, dict):
+			return
+		scroll_x = document.get('scrollOffsetX')
+		scroll_y = document.get('scrollOffsetY')
+		content_width = document.get('contentWidth')
+		content_height = document.get('contentHeight')
+		if not all(isinstance(value, (int, float)) for value in (scroll_x, scroll_y, content_width, content_height)):
+			return
+
+		metrics: dict[str, Any] = dict(cached.metrics)
+		for key in ('layoutViewport', 'visualViewport', 'cssLayoutViewport', 'cssVisualViewport'):
+			viewport = metrics.get(key)
+			if isinstance(viewport, dict):
+				updated = dict(viewport)
+				updated['pageX'] = scroll_x
+				updated['pageY'] = scroll_y
+				metrics[key] = updated
+		content_size = metrics.get('contentSize')
+		base_content = dict(content_size) if isinstance(content_size, dict) else {}
+		base_content.update({'x': 0, 'y': 0, 'width': content_width, 'height': content_height})
+		metrics['contentSize'] = base_content
+
+		self._page_info_layout_metrics = cast(GetLayoutMetricsReturns, metrics)
+		self._page_info_layout_session_id = session_id
+		self._page_info_layout_build_token = build_token
 
 	@classmethod
 	def is_element_visible_according_to_all_parents(
@@ -327,7 +438,12 @@ class DomService:
 		return {'nodes': merged_nodes}
 
 	async def _get_all_trees(
-		self, target_id: TargetID, *, frame_tree: GetFrameTreeReturns | None = None
+		self,
+		target_id: TargetID,
+		*,
+		frame_tree: GetFrameTreeReturns | None = None,
+		document_identity: DocumentIdentity | None = None,
+		build_token: int | None = None,
 	) -> TargetAllTrees:
 		cdp_session = await self.browser_session.get_or_create_cdp_session(target_id=target_id, focus=False)
 
@@ -404,7 +520,9 @@ class DomService:
 			'snapshot': asyncio.create_task(create_snapshot_request()),
 			'dom_tree': asyncio.create_task(create_dom_tree_request()),
 			'ax_tree': asyncio.create_task(self._get_ax_tree_for_all_frames(target_id, frame_tree=frame_tree)),
-			'device_pixel_ratio': asyncio.create_task(self._get_viewport_ratio(target_id)),
+			'device_pixel_ratio': asyncio.create_task(
+				self._get_viewport_ratio(target_id, document_identity=document_identity)
+			),
 		}
 
 		# Wait for all tasks with timeout
@@ -422,7 +540,9 @@ class DomService:
 				tasks['ax_tree']: lambda: asyncio.create_task(
 					self._get_ax_tree_for_all_frames(target_id, frame_tree=frame_tree)
 				),
-				tasks['device_pixel_ratio']: lambda: asyncio.create_task(self._get_viewport_ratio(target_id)),
+				tasks['device_pixel_ratio']: lambda: asyncio.create_task(
+					self._get_viewport_ratio(target_id, document_identity=document_identity)
+				),
 			}
 
 			# Create new tasks only for the ones that didn't complete
@@ -481,6 +601,14 @@ class DomService:
 						f'🔍 DEBUG: Iframe #{doc_idx} {doc.get("frameId", "no-frame-id")} {doc.get("url", "no-url")} has {len(doc.get("nodes", []))} nodes'
 					)
 
+		self._record_page_info_layout_metrics(
+			snapshot=snapshot,
+			target_id=target_id,
+			session_id=cdp_session.session_id,
+			document_identity=document_identity,
+			build_token=build_token,
+		)
+
 		return TargetAllTrees(
 			snapshot=snapshot,
 			dom_tree=dom_tree,
@@ -498,6 +626,8 @@ class DomService:
 		iframe_depth: int = 0,
 		*,
 		frame_tree: GetFrameTreeReturns | None = None,
+		document_identity: DocumentIdentity | None = None,
+		build_token: int | None = None,
 	) -> EnhancedDOMTreeNode:
 		"""Get the DOM tree for a specific target.
 
@@ -508,7 +638,12 @@ class DomService:
 			iframe_depth: Current depth of iframe nesting to prevent infinite recursion
 		"""
 
-		trees = await self._get_all_trees(target_id, frame_tree=frame_tree)
+		trees = await self._get_all_trees(
+			target_id,
+			frame_tree=frame_tree,
+			document_identity=document_identity,
+			build_token=build_token,
+		)
 
 		dom_tree = trees.dom_tree
 		ax_tree = trees.ax_tree
@@ -772,6 +907,7 @@ class DomService:
 		*,
 		frame_tree: GetFrameTreeReturns | None = None,
 		build_token: int | None = None,
+		document_identity: DocumentIdentity | None = None,
 	) -> tuple[SerializedDOMState, EnhancedDOMTreeNode, dict[str, float]]:
 		"""Get the serialized DOM tree representation for LLM consumption.
 
@@ -781,10 +917,11 @@ class DomService:
 
 		# Use current target (None means use current)
 		assert self.browser_session.current_target_id is not None
-		self.clear_layout_metrics()
-		self._current_layout_build_token = build_token
 		enhanced_dom_tree = await self.get_dom_tree(
-			target_id=self.browser_session.current_target_id, frame_tree=frame_tree
+			target_id=self.browser_session.current_target_id,
+			frame_tree=frame_tree,
+			document_identity=document_identity,
+			build_token=build_token,
 		)
 
 		start = time.time()

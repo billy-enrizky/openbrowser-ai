@@ -373,7 +373,7 @@ async def test_dom_watchdog_discards_a_build_that_raced_a_commit():
     harness = make_session()
     watchdog = DOMWatchdog(event_bus=EventBus(), browser_session=harness.session)
 
-    async def build(previous_cached_state=None, *, frame_tree=None, build_token=None):
+    async def build(previous_cached_state=None, *, frame_tree=None, build_token=None, document_identity=None):
         harness.session.invalidate_dom_cache(reason="document_commit")
         state = MagicMock()
         state.selector_map = {7: object()}
