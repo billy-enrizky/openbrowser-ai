@@ -19,6 +19,7 @@ from openbrowser.browser.chrome_args import (
     headless_gpu_args,
     merge_and_dedupe_chrome_args,
     without_stealth_unsafe_defaults,
+    without_stealth_unsafe_features,
 )
 from openbrowser.browser.prelaunch import (
     PrelaunchedBrowser,
@@ -46,7 +47,11 @@ def test_chrome_args_match_browser_profile_headless(tmp_path, monkeypatch, steal
         window_size={"width": 1280, "height": 800},
     )
     expected = set(profile.get_args())
-    default_args = CHROME_DEFAULT_ARGS if not stealth_mode else without_stealth_unsafe_defaults(CHROME_DEFAULT_ARGS)
+    default_args = (
+        CHROME_DEFAULT_ARGS
+        if not stealth_mode
+        else without_stealth_unsafe_features(without_stealth_unsafe_defaults(CHROME_DEFAULT_ARGS))
+    )
     actual = set(
         merge_and_dedupe_chrome_args(
             [
@@ -67,7 +72,10 @@ def test_chrome_args_match_browser_profile_headless(tmp_path, monkeypatch, steal
 
 @pytest.mark.parametrize(("stealth_mode", "expect_unsafe"), [(None, False), (False, True)])
 def test_prelaunch_launch_args_follow_stealth_flag_policy(tmp_path, monkeypatch, stealth_mode, expect_unsafe):
-    from openbrowser.browser.chrome_args import CHROME_STEALTH_UNSAFE_DEFAULT_ARGS
+    from openbrowser.browser.chrome_args import (
+        CHROME_STEALTH_UNSAFE_DEFAULT_ARGS,
+        CHROME_STEALTH_UNSAFE_FEATURES,
+    )
 
     monkeypatch.delenv("OPENBROWSER_STEALTH", raising=False)
     fake_chrome = tmp_path / "chrome"
@@ -90,6 +98,15 @@ def test_prelaunch_launch_args_follow_stealth_flag_policy(tmp_path, monkeypatch,
         for unsafe_arg in CHROME_STEALTH_UNSAFE_DEFAULT_ARGS:
             assert (unsafe_arg in base_launch_args) is expect_unsafe
             assert (unsafe_arg in launch_args) is expect_unsafe
+        for args in (base_launch_args, launch_args):
+            disabled = {
+                feature
+                for argument in args
+                if argument.startswith("--disable-features=")
+                for feature in argument.split("=", 1)[1].split(",")
+            }
+            for unsafe_feature in CHROME_STEALTH_UNSAFE_FEATURES:
+                assert (unsafe_feature in disabled) is expect_unsafe
     finally:
         lease.release()
 

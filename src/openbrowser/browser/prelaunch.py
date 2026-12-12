@@ -39,6 +39,7 @@ from openbrowser.browser.chrome_args import (
     stealth_enabled,
     with_stealth_user_agent,
     without_stealth_unsafe_defaults,
+    without_stealth_unsafe_features,
 )
 from openbrowser.browser.parent_death import parent_death_preexec
 from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError, ProfileLease
@@ -346,7 +347,11 @@ def _prepare_prelaunch_handle(
         extra_args.append(ownership_marker)
 
     stealth = stealth_enabled(profile_dict.get("stealth_mode"), headless, env)
-    default_args = without_stealth_unsafe_defaults(CHROME_DEFAULT_ARGS) if stealth else CHROME_DEFAULT_ARGS
+    default_args = (
+        without_stealth_unsafe_features(without_stealth_unsafe_defaults(CHROME_DEFAULT_ARGS))
+        if stealth
+        else CHROME_DEFAULT_ARGS
+    )
     # In headless mode BrowserProfile.detect_display_configuration clears
     # window_size (and sets viewport via CDP instead), so no --window-size flag
     # is passed on the Chrome command line.
