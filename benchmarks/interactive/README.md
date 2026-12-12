@@ -12,6 +12,7 @@
   - [2.5. Latest-version sweep, 2026-12-10](#25-latest-version-sweep-2026-12-10)
   - [2.6. Latest-version smoke, 2026-12-11](#26-latest-version-smoke-2026-12-11)
   - [2.7. Managed-profile blank startup, 0.1.106](#27-managed-profile-blank-startup-01106)
+  - [2.8. Latest-version smoke, published 0.1.133](#28-latest-version-smoke-published-01133)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
   - [3.2. Warm resource results](#32-warm-resource-results)
@@ -31,9 +32,9 @@
 
 Deterministic local benchmark for scripted interactive browser tasks. No LLM, no cloud browser, no AWS, and no external network. Every task is scored by a server-side oracle.
 
-Last updated: December 10, 2026.
+Cohort last updated: December 10, 2026. Section 2.8 added December 12, 2026.
 
-Versions compared: OpenBrowser `0.1.121`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Section 2.5 adds a 2026-12-10 sweep with OpenBrowser `0.1.102`. Section 2.7 adds the 2026-12-11 latest-comparator smoke with OpenBrowser `0.1.128`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
+Versions compared: OpenBrowser `0.1.121`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Section 2.5 adds a 2026-12-10 sweep with OpenBrowser `0.1.102`. Section 2.7 adds the 2026-12-11 latest-comparator smoke with OpenBrowser `0.1.128`. Section 2.8 adds the 2026-12-12 latest-comparator smoke with published OpenBrowser `0.1.133`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
 
 The benchmark runs the published `0.1.121` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `14f22359`.
 
@@ -263,6 +264,60 @@ Raw data:
 - [results-cold-seven-arm-ob106-2026-12-10.meta.json](results/results-cold-seven-arm-ob106-2026-12-10.meta.json)
 - [results-warm-seven-arm-ob106-2026-12-10.jsonl](results/results-warm-seven-arm-ob106-2026-12-10.jsonl)
 - [results-warm-seven-arm-ob106-2026-12-10.summary.json](results/results-warm-seven-arm-ob106-2026-12-10.summary.json)
+
+### 2.8. Latest-version smoke, published 0.1.133
+
+Seven arms, five tasks, one sample per cell, published OpenBrowser `0.1.133`.
+The comparators are the latest published releases as of 2026-12-12:
+agent-browser `0.45.0`, browser-use `1.0.12` (`browser-harness 0.1.16`),
+Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP
+`0.0.87`. Chrome is Chrome for Testing `159.0.8154.59`, revision 1739869.
+
+All 35 rows passed the exact oracle and the mock-keychain check. Cold p50, one
+sample per cell:
+
+| Task | OpenBrowser MCP | OpenBrowser CLI | Best other framework | Other p50 | Winner |
+| --- | ---: | ---: | --- | ---: | --- |
+| `wizard` | 707 ms | 772 ms | `playwright-mcp` | 832 ms | OpenBrowser MCP |
+| `modal` | 679 ms | 815 ms | `playwright-mcp` | 785 ms | OpenBrowser MCP |
+| `download` | 822 ms | 814 ms | `playwright-mcp` | 853 ms | OpenBrowser CLI |
+| `tabs` | 566 ms | 585 ms | `playwright-mcp` | 607 ms | OpenBrowser MCP |
+| `auth` | 902 ms | 918 ms | `playwright-mcp` | 954 ms | OpenBrowser MCP |
+
+OpenBrowser MCP had the lowest p50 on four tasks. OpenBrowser CLI had the lowest
+p50 on `download`. Both OpenBrowser surfaces beat the best comparator on every
+task.
+
+A one-sample smoke is directional, so the two closest cells were repeated with
+interleaved ten-sample cold A/Bs against Playwright MCP:
+
+| Task | OpenBrowser MCP p50 / p95 | Playwright MCP p50 / p95 | p50 winner | p95 winner |
+| --- | ---: | ---: | --- | --- |
+| `auth` | 931 / 1166 ms | 971 / 1292 ms | OpenBrowser | OpenBrowser |
+| `download` | 835 / 1017 ms | 912 / 1060 ms | OpenBrowser | OpenBrowser |
+
+Both repeats passed all 20 rows and confirmed the smoke direction on p50 and
+p95.
+
+Host load was `6.009`, `4.395`, and `3.727` before the smoke, and `4.686`,
+`4.376`, and `3.771` after it. The auth repeat ran at `3.546`, `4.127`, and
+`3.703` before, and `5.456`, `4.490`, and `3.847` after. The download repeat ran
+at `6.541`, `4.730`, and `3.935` before, and `7.783`, `5.194`, and `4.126`
+after. These are load-exposed results. Do not replace the section 2 cohort
+tables or the public landing numbers with them; use a quiet-host six-sample
+cohort for that.
+
+Raw data:
+
+- [results-latest-smoke-ob133-2026-12-12.jsonl](results/results-latest-smoke-ob133-2026-12-12.jsonl)
+- [results-latest-smoke-ob133-2026-12-12.summary.json](results/results-latest-smoke-ob133-2026-12-12.summary.json)
+- [results-latest-smoke-ob133-2026-12-12.meta.json](results/results-latest-smoke-ob133-2026-12-12.meta.json)
+- [results-auth-ab-ob133-2026-12-12.jsonl](results/results-auth-ab-ob133-2026-12-12.jsonl)
+- [results-auth-ab-ob133-2026-12-12.summary.json](results/results-auth-ab-ob133-2026-12-12.summary.json)
+- [results-auth-ab-ob133-2026-12-12.meta.json](results/results-auth-ab-ob133-2026-12-12.meta.json)
+- [results-download-ab-ob133-2026-12-12.jsonl](results/results-download-ab-ob133-2026-12-12.jsonl)
+- [results-download-ab-ob133-2026-12-12.summary.json](results/results-download-ab-ob133-2026-12-12.summary.json)
+- [results-download-ab-ob133-2026-12-12.meta.json](results/results-download-ab-ob133-2026-12-12.meta.json)
 
 ## 3. Interactive resource lane
 

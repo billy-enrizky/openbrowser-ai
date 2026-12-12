@@ -1,0 +1,26 @@
+[
+  {
+    "task": "download",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 10,
+    "ok": 10,
+    "p50_ms": 835.067,
+    "p95_ms": 1016.856958,
+    "median_tool_calls": 3.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 530.0,
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "playwright-mcp",
+    "runs": 10,
+    "ok": 10,
+    "p50_ms": 912.14,
+    "p95_ms": 1059.593584,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 283.0,
+    "errors": []
+  }
+]
