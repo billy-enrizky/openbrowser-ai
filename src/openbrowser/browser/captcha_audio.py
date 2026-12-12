@@ -185,27 +185,141 @@ _WAIT_PROBE_JS = """(async () => {
   });
 })()"""
 
-_RESET_WIDGET_JS = """(() => {
-  const api = globalThis.grecaptcha;
-  if (!api || typeof api.reset !== 'function') return false;
-  try {
-    const sitekey = __SITEKEY__;
-    const elements = Array.from(document.querySelectorAll('.g-recaptcha'));
-    const matchKey = (item, name) => item.getAttribute(name) === sitekey;
-    const element = elements.find(
-      (item) => !sitekey || matchKey(item, 'data-sitekey') || matchKey(item, 'data-site-key')
-    ) || elements[0];
-    const widgetId = element && element.getAttribute('data-widget-id');
-    if (widgetId !== null && widgetId !== '' && Number.isFinite(Number(widgetId))) {
-      api.reset(Number(widgetId));
-      return true;
+_WIDGET_SNAPSHOT_JS = """(() => {
+  const challengeUrl = __CHALLENGE_URL__;
+  const sitekeyOf = (value) => {
+    if (!value || typeof value !== 'object') return null;
+    for (const name of ['sitekey', 'siteKey', 'k']) {
+      if (typeof value[name] === 'string' && value[name]) return value[name];
     }
-    api.reset();
-    return true;
-  } catch (error) {
-    return false;
+    return null;
+  };
+  const widgets = [];
+  const seen = new Set();
+  const add = (id, sitekey, source, order) => {
+    const key = [id == null ? '' : id, sitekey || '', source].join('|');
+    if (seen.has(key) || widgets.length >= 64) return;
+    seen.add(key);
+    widgets.push({id: id == null ? null : String(id), sitekey: sitekey || null, source, order});
+  };
+  Array.from(document.querySelectorAll('.g-recaptcha')).forEach((element, index) => {
+    add(
+      element.getAttribute('data-widget-id'),
+      element.getAttribute('data-sitekey') || element.getAttribute('data-site-key'),
+      'dom',
+      index
+    );
+  });
+  const urlMatches = [];
+  const clients = globalThis.___grecaptcha_cfg && globalThis.___grecaptcha_cfg.clients;
+  if (clients && typeof clients === 'object') {
+    let order = 0;
+    for (const [clientId, client] of Object.entries(clients).slice(0, 32)) {
+      if (!client || typeof client !== 'object') continue;
+      for (const items of Object.values(client).slice(0, 32)) {
+        if (!items || typeof items !== 'object') continue;
+        for (const value of Object.values(items).slice(0, 32)) {
+          if (value instanceof Element && challengeUrl && value.src === challengeUrl) {
+            const found = String(clientId);
+            if (!urlMatches.includes(found)) urlMatches.push(found);
+          }
+        }
+      }
+      for (const [widgetId, widget] of Object.entries(client).slice(0, 32)) {
+        if (!widget || typeof widget !== 'object') continue;
+        const sitekey = sitekeyOf(widget) || sitekeyOf(widget.widget) || sitekeyOf(widget.config);
+        if (sitekey) add(widgetId, sitekey, 'config', order++);
+      }
+    }
   }
+  const enterprise = Array.from(document.querySelectorAll('iframe[src*="recaptcha/enterprise/"]')).length > 0;
+  return {
+    challenge_url: challengeUrl || null,
+    url_matches: urlMatches,
+    widgets,
+    enterprise,
+    standard_ready: Boolean(globalThis.grecaptcha && typeof globalThis.grecaptcha.reset === 'function'),
+    enterprise_ready: Boolean(
+      globalThis.grecaptcha &&
+      globalThis.grecaptcha.enterprise &&
+      typeof globalThis.grecaptcha.enterprise.reset === 'function'
+    ),
+  };
 })()"""
+
+_RESET_WIDGET_JS = """(() => {
+  const target = __TARGET__;
+  const standard = globalThis.grecaptcha;
+  const enterprise = standard && standard.enterprise;
+  const candidates = target.api === 'enterprise' ? [enterprise, standard] : [standard, enterprise];
+  for (const api of candidates) {
+    if (!api || typeof api.reset !== 'function') continue;
+    try {
+      if (target.id === null) api.reset();
+      else api.reset(Number(target.id));
+      return true;
+    } catch (error) {}
+  }
+  return false;
+})()"""
+
+
+def _select_reset_target(snapshot: Any, sitekey: str | None) -> dict[str, Any] | None:
+    """Select one reCAPTCHA widget to reset without crossing sitekeys.
+
+    The challenge frame URL is the exact identity Buster uses. Fall back to a
+    unique sitekey match, and never call a global reset on a multi-widget page.
+    """
+    if not isinstance(snapshot, dict):
+        return None
+    enterprise = bool(snapshot.get("enterprise")) and bool(snapshot.get("enterprise_ready"))
+    if enterprise:
+        api = "enterprise"
+    elif snapshot.get("standard_ready"):
+        api = "standard"
+    elif snapshot.get("enterprise_ready"):
+        api = "enterprise"
+    else:
+        return None
+
+    url_matches = [str(value).strip() for value in (snapshot.get("url_matches") or []) if str(value).strip().isdigit()]
+    if len(url_matches) == 1:
+        return {"id": url_matches[0], "api": api}
+    if len(url_matches) > 1:
+        return None
+
+    widgets = [widget for widget in (snapshot.get("widgets") or []) if isinstance(widget, dict)]
+    if not widgets:
+        return None
+    target = str(sitekey or "").strip()
+
+    def widget_id(widget: dict[str, Any]) -> str | None:
+        raw = widget.get("id")
+        text = str(raw).strip() if raw is not None else ""
+        return text if text.isdigit() else None
+
+    def order(widget: dict[str, Any]) -> int:
+        raw = widget.get("order")
+        return raw if isinstance(raw, int) else 999999
+
+    matches = [widget for widget in widgets if target and str(widget.get("sitekey") or "").strip() == target]
+    if matches:
+        with_id = [widget for widget in matches if widget_id(widget) is not None]
+        if len(with_id) == 1:
+            selected_id = widget_id(with_id[0])
+            if sum(1 for widget in widgets if widget_id(widget) == selected_id) != 1:
+                return None
+            return {"id": selected_id, "api": api}
+        if len(matches) == 1 and len(widgets) == 1:
+            return {"id": None, "api": api}
+        return None
+    if len(widgets) != 1:
+        return None
+    selected = widgets[0]
+    if target and str(selected.get("sitekey") or "").strip() not in ("", target):
+        return None
+    return {"id": widget_id(selected), "api": api}
+
 
 _CLICK_ANCHOR_JS = """(() => {
   const box = document.querySelector('#recaptcha-anchor');
@@ -347,10 +461,12 @@ class CdpChallengeDriver:
         browser_session: Any,
         *,
         sitekey: str | None = None,
+        challenge_url: str | None = None,
         allow_hosts: frozenset[str] | None = None,
     ) -> None:
         self.browser_session = browser_session
         self.sitekey = sitekey
+        self.challenge_url = challenge_url
         if allow_hosts is None:
             self.allowed_hosts = RECAPTCHA_FRAME_HOSTS
         else:
@@ -371,6 +487,7 @@ class CdpChallengeDriver:
         self._frame_id = None
         self._context_id = None
         self.language = None
+        self.challenge_url = None
 
     def resolve_audio_language(self) -> str:
         """Return the explicit override, then the frame ``hl`` value, then English."""
@@ -404,6 +521,7 @@ class CdpChallengeDriver:
             frame_id = frame.get("id") or frame_key
             if target_id and frame_id:
                 if markers == CHALLENGE_URL_MARKERS:
+                    self.challenge_url = url
                     values = parse_qs(urlparse(url).query)
                     raw_language = (values.get("hl") or [""])[0]
                     if raw_language:
@@ -722,10 +840,24 @@ class CdpChallengeDriver:
         return {}
 
     async def reset_widget(self) -> bool:
-        """Reset the top-page reCAPTCHA widget before a retry."""
-        expression = _RESET_WIDGET_JS.replace("__SITEKEY__", json.dumps(self.sitekey or ""))
+        """Reset the exact reCAPTCHA widget before a retry.
+
+        The challenge frame URL binds the reset to one client. The fallback
+        requires a unique sitekey or a single widget and never resets every
+        widget on a multi-widget page.
+        """
+        snapshot_expression = _WIDGET_SNAPSHOT_JS.replace("__CHALLENGE_URL__", json.dumps(self.challenge_url or ""))
         try:
             session = await self.browser_session.get_or_create_cdp_session(focus=False)
+            snapshot_result = await session.cdp_client.send.Runtime.evaluate(
+                params={"expression": snapshot_expression, "returnByValue": True, "awaitPromise": True},
+                session_id=session.session_id,
+            )
+            snapshot = snapshot_result.get("result", {}).get("value") if isinstance(snapshot_result, dict) else None
+            target = _select_reset_target(snapshot, self.sitekey)
+            if target is None:
+                return False
+            expression = _RESET_WIDGET_JS.replace("__TARGET__", json.dumps(target, separators=(",", ":")))
             result = await session.cdp_client.send.Runtime.evaluate(
                 params={"expression": expression, "returnByValue": True, "awaitPromise": True},
                 session_id=session.session_id,
