@@ -85,6 +85,19 @@ fn strip_docstring(body: &[Stmt]) -> &[Stmt] {
 }
 
 pub fn recognize_program(code: &str) -> Result<NativeProgram, String> {
+    recognize_with_print_rule(code, true)
+}
+
+/// Recognize the broader native MCP program shape. The structured final JSON
+/// print is not required because MCP returns the interpreter's text output.
+pub fn recognize_mcp_program(code: &str) -> Result<NativeProgram, String> {
+    recognize_with_print_rule(code, false)
+}
+
+fn recognize_with_print_rule(
+    code: &str,
+    require_structured_print: bool,
+) -> Result<NativeProgram, String> {
     let suite = ast::Suite::parse(code, "<openbrowser-native>")
         .map_err(|error| format!("parse: {error}"))?;
     let mut imports: Vec<(String, String)> = Vec::new();
@@ -120,7 +133,9 @@ pub fn recognize_program(code: &str) -> Result<NativeProgram, String> {
     if body.is_empty() {
         return Err("empty program".to_string());
     }
-    validate_print_rule(&body)?;
+    if require_structured_print {
+        validate_print_rule(&body)?;
+    }
     let defined: HashSet<String> = defs.iter().map(|def| def.name().to_string()).collect();
     let mut reachable: HashSet<String> = HashSet::new();
     let mut referenced = HashSet::new();

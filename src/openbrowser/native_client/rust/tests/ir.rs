@@ -1,4 +1,4 @@
-use openbrowser_native_client::ir::{recognize_program, RECOGNIZER_VERSION};
+use openbrowser_native_client::ir::{recognize_mcp_program, recognize_program, RECOGNIZER_VERSION};
 
 const TABS_PROGRAM: &str = r#"
 import asyncio
@@ -178,6 +178,14 @@ fn rejects_non_ascii_string_literals() {
     let source = "import asyncio\nimport json as _json\n\nawait navigate('http://127.0.0.1:50001/\u{e9}')\nprint(_json.dumps({}))\n";
     let error = recognize_program(source).expect_err("non-ascii literal must reject");
     assert!(error.contains("printable ASCII"), "{error}");
+}
+
+#[test]
+fn mcp_accepts_multiple_prints_while_cli_keeps_structured_output() {
+    let source = "print('alpha')\nprint('beta')\n";
+    assert!(recognize_program(source).is_err());
+    let program = recognize_mcp_program(source).expect("MCP should accept ordinary prints");
+    assert_eq!(program.ir["body"].as_array().unwrap().len(), 2);
 }
 
 #[test]
