@@ -285,20 +285,36 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
         .get("context_id")
         .and_then(|item| item.as_str())
         .map(str::to_string);
-    let program = match ir::recognize_program(code) {
-        Ok(program) => program,
+    let surface_mcp = {
+        let guard = state.lock().await;
+        guard.spec.surface.as_deref() == Some("mcp")
+    };
+    let (program, structured_output) = match ir::recognize_program(code) {
+        Ok(program) => (program, true),
         Err(reason) => {
-            return failure(
-                id,
-                "native_unsupported",
-                &reason,
-                "Run `openbrowser-ai daemon stop` and retry to use the Python runtime.",
-            )
+            if !surface_mcp {
+                return failure(
+                    id,
+                    "native_unsupported",
+                    &reason,
+                    "Run `openbrowser-ai daemon stop` and retry to use the Python runtime.",
+                );
+            }
+            match ir::recognize_mcp_program(code) {
+                Ok(program) => (program, false),
+                Err(_) => {
+                    return failure(
+                        id,
+                        "native_unsupported",
+                        &reason,
+                        "Run `openbrowser-ai daemon stop` and retry to use the Python runtime.",
+                    )
+                }
+            }
         }
     };
     let template_sha256 = ir::program_template_sha256(&program.ir);
     let mut guard = state.lock().await;
-    let surface_mcp = guard.spec.surface.as_deref() == Some("mcp");
     let receipt_context = if surface_mcp {
         context_id.as_deref()
     } else {
@@ -328,24 +344,28 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
     };
     match program::run_program(browser, code, program.reachable.clone()).await {
         Ok(outcome) => {
-            let reported = outcome
-                .output
-                .iter()
-                .rev()
-                .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
-                .unwrap_or_else(|| json!({}));
-            let value = attach_native_receipt(
-                reported,
-                &program.sha256,
-                &template_sha256,
-                ir::RECOGNIZER_VERSION,
-                browser,
-                receipt_context,
-            );
-            success(
-                id,
-                &serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string()),
-            )
+            if structured_output {
+                let reported = outcome
+                    .output
+                    .iter()
+                    .rev()
+                    .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+                    .unwrap_or_else(|| json!({}));
+                let value = attach_native_receipt(
+                    reported,
+                    &program.sha256,
+                    &template_sha256,
+                    ir::RECOGNIZER_VERSION,
+                    browser,
+                    receipt_context,
+                );
+                success(
+                    id,
+                    &serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string()),
+                )
+            } else {
+                success(id, &outcome.output.join("\n"))
+            }
         }
         Err(error) => failure(id, "native_execution_failed", &error, ""),
     }
