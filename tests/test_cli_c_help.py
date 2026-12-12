@@ -312,3 +312,24 @@ class TestCliWarm:
             (tmp_dir / 'd.pid').unlink(missing_ok=True)
             with contextlib.suppress(OSError):
                 tmp_dir.rmdir()
+
+
+class TestDaemonHelp:
+    """Daemon help must never start or mutate a daemon."""
+
+    def test_daemon_help_exits_zero(self):
+        result = _run_cli('daemon', '--help')
+        assert result.returncode == 0, f'stderr: {result.stderr}'
+        assert 'Usage: openbrowser-ai daemon <command>' in result.stdout
+        assert 'ensure' in result.stdout
+
+    def test_daemon_ensure_help_does_not_start(self):
+        result = _run_cli('daemon', 'ensure', '--help')
+        assert result.returncode == 0, f'stderr: {result.stderr}'
+        assert 'Usage: openbrowser-ai daemon ensure' in result.stdout
+        assert 'Daemon started' not in result.stdout
+
+    def test_daemon_status_help_does_not_probe(self):
+        result = _run_cli('daemon', 'status', '--help')
+        assert result.returncode == 0, f'stderr: {result.stderr}'
+        assert 'Usage: openbrowser-ai daemon status' in result.stdout
