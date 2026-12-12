@@ -931,7 +931,12 @@ async def test_kill_falls_back_to_live_subprocess_when_identity_cleanup_fails():
 
     with (
         patch.object(type(watchdog), "_cleanup_process", new_callable=AsyncMock, return_value=False),
-        patch.object(type(watchdog), "_cleanup_spawned_subprocess", new_callable=AsyncMock, return_value=True) as mock_spawned,
+        patch.object(
+            type(watchdog),
+            "_cleanup_spawned_subprocess",
+            new_callable=AsyncMock,
+            return_value=True,
+        ) as mock_spawned,
     ):
         await watchdog.on_BrowserKillEvent(MagicMock())
 
