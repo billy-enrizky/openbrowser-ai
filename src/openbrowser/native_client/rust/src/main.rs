@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_CONNECT_TIMEOUT: f64 = 1.0;
 const DEFAULT_READ_TIMEOUT: f64 = 140.0;
-const IDENTITY_TIMEOUT: f64 = 1.0;
+const IDENTITY_TIMEOUT: f64 = 5.0;
 const MIN_TIMEOUT: f64 = 0.05;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const BACKEND_NAME: &str = "openbrowser-ai-py";
@@ -1295,12 +1295,44 @@ fn connect(path: &Path, timeout: f64) -> Result<std::os::unix::net::UnixStream, 
     use std::os::unix::net::UnixStream;
 
     let duration = duration_from_seconds(timeout).ok_or(())?;
-    let socket = Socket::new(Domain::UNIX, Type::STREAM, None).map_err(|_| ())?;
-    let address = SockAddr::unix(path).map_err(|_| ())?;
-    socket.connect_timeout(&address, duration).map_err(|_| ())?;
-    socket.set_nonblocking(false).map_err(|_| ())?;
-    let owned: std::os::fd::OwnedFd = socket.into();
-    Ok(UnixStream::from(owned))
+    let deadline = Instant::now() + duration;
+    loop {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or(())?;
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None).map_err(|_| ())?;
+        let address = SockAddr::unix(path).map_err(|_| ())?;
+        match socket.connect_timeout(&address, remaining) {
+            Ok(()) => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::TimedOut
+                    || error.kind() == io::ErrorKind::WouldBlock =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            Err(_) => return Err(()),
+        }
+        if socket.set_nonblocking(false).is_err() {
+            return Err(());
+        }
+        // poll_connect can report writable before macOS has fully connected
+        // the Unix socket. A peer check keeps callers from setting timeouts or
+        // writing on an unconnected descriptor.
+        if socket.peer_addr().is_err() {
+            if Instant::now() >= deadline {
+                return Err(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        let owned: std::os::fd::OwnedFd = socket.into();
+        return Ok(UnixStream::from(owned));
+    }
 }
 
 fn duration_from_seconds(seconds: f64) -> Option<Duration> {
@@ -1707,6 +1739,38 @@ mod tests {
         let socket = std::path::Path::new("/tmp/ob").join(name);
         let log = super::bootstrap_log_path(&socket);
         assert_eq!(log.file_name().unwrap().as_bytes(), b"daemon-\xff.log");
+    }
+
+    #[test]
+    fn connect_returns_a_connected_stream() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("ob-connect-{}-{stamp}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let handle = thread::spawn(move || {
+            for _ in 0..32 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut byte = [0u8; 1];
+                stream.read_exact(&mut byte).unwrap();
+                stream.write_all(&byte).unwrap();
+            }
+        });
+        for _ in 0..32 {
+            let mut stream = super::connect(&path, 1.0).unwrap();
+            stream.peer_addr().unwrap();
+            stream.write_all(b"x").unwrap();
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [b'x']);
+        }
+        handle.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

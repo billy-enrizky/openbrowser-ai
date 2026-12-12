@@ -4,7 +4,7 @@ use openbrowser_native_client::actions::{process_start_time, MARKER_SCHEMA};
 use openbrowser_native_client::canonical::canonical_sha256;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -50,11 +50,15 @@ fn write_line(stream: &mut UnixStream, value: &Value) {
     let _ = stream.flush();
 }
 
-fn read_request(stream: &mut UnixStream) -> Option<Value> {
+fn read_request<R: Read>(stream: &mut R) -> Option<Value> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        let read = stream.read(&mut chunk).ok()?;
+        let read = match stream.read(&mut chunk) {
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
         if read == 0 {
             return None;
         }
@@ -64,6 +68,40 @@ fn read_request(stream: &mut UnixStream) -> Option<Value> {
             return serde_json::from_str(text.trim()).ok();
         }
     }
+}
+
+struct InterruptOnceReader {
+    frame: Vec<u8>,
+    offset: usize,
+    interrupted: bool,
+}
+
+impl Read for InterruptOnceReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if !self.interrupted {
+            self.interrupted = true;
+            return Err(std::io::Error::from(ErrorKind::Interrupted));
+        }
+        let remaining = &self.frame[self.offset..];
+        if remaining.is_empty() {
+            return Ok(0);
+        }
+        let count = remaining.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&remaining[..count]);
+        self.offset += count;
+        Ok(count)
+    }
+}
+
+#[test]
+fn read_request_retries_interrupted_reads() {
+    let mut reader = InterruptOnceReader {
+        frame: b"{\"id\":1,\"action\":\"execute\"}\n".to_vec(),
+        offset: 0,
+        interrupted: false,
+    };
+    let request = read_request(&mut reader).expect("request after EINTR");
+    assert_eq!(request["action"], "execute");
 }
 
 struct FakeService {
@@ -367,7 +405,7 @@ fn python_daemon_socket_keeps_the_session_python() {
 }
 
 #[test]
-fn identity_response_within_one_second_uses_native_service() {
+fn identity_response_within_five_seconds_uses_native_service() {
     let temp = TempDir::new("identity-delay");
     let (spec, spec_sha) = build_spec(temp.path(), false);
     let service = FakeService::start_with_delays(
@@ -375,7 +413,7 @@ fn identity_response_within_one_second_uses_native_service() {
         &binary_sha(),
         &spec_sha,
         Duration::ZERO,
-        Duration::from_millis(700),
+        Duration::from_millis(1500),
         true,
     );
     let output = run_client(
@@ -389,7 +427,7 @@ fn identity_response_within_one_second_uses_native_service() {
     assert_eq!(
         service.count.load(Ordering::SeqCst),
         1,
-        "native service should be selected after a 700 ms identity response"
+        "native service should be selected after a 1500 ms identity response"
     );
 }
 
@@ -427,7 +465,7 @@ fn late_response_fails_once_without_python_replay() {
     assert_eq!(
         service.count.load(Ordering::SeqCst),
         1,
-        "exactly one execution"
+        "exactly one execution; output={output:?}"
     );
     thread::sleep(Duration::from_millis(200));
     assert_eq!(
