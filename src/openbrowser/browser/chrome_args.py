@@ -201,11 +201,30 @@ CHROME_STEALTH_UNSAFE_DEFAULT_ARGS = (
     "--disable-popup-blocking",
 )
 
+# Disabling third-party storage partitioning is a headless automation signal.
+# Keep the feature enabled in stealth defaults so a cross-site iframe receives
+# the same partitioned storage boundary as a normal Chrome profile.
+CHROME_STEALTH_UNSAFE_FEATURES = ("ThirdPartyStoragePartitioning",)
+
 
 def without_stealth_unsafe_defaults(args: list[str]) -> list[str]:
-    """Return launch defaults without the two automation-only bot signals."""
+    """Return launch defaults without the automation-only bot signals."""
     unsafe = set(CHROME_STEALTH_UNSAFE_DEFAULT_ARGS)
     return [arg for arg in args if arg not in unsafe]
+
+
+def without_stealth_unsafe_features(args: list[str]) -> list[str]:
+    """Remove automation-only feature disables from generated defaults."""
+    unsafe = set(CHROME_STEALTH_UNSAFE_FEATURES)
+    result: list[str] = []
+    for arg in args:
+        if not arg.startswith("--disable-features="):
+            result.append(arg)
+            continue
+        features = [feature for feature in arg.split("=", 1)[1].split(",") if feature and feature not in unsafe]
+        if features:
+            result.append(f"--disable-features={','.join(features)}")
+    return result
 
 
 def args_as_dict(args: list[str]) -> dict[str, str]:
