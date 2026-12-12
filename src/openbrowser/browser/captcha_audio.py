@@ -146,10 +146,23 @@ _MUTE_AUDIO_JS = """(() => {
 })()"""
 
 _IFRAME_OFFSET_JS = """(() => {
-  const needle = %s;
-  const frame = Array.from(document.querySelectorAll('iframe')).find(
-    (item) => (item.src || '').includes(needle)
-  );
+  const target = %s;
+  const frames = Array.from(document.querySelectorAll('iframe'));
+  const frame = frames.find((item) => {
+    const src = item.src || '';
+    if (target.url && src === target.url) return true;
+    if (target.marker && !src.includes(target.marker)) return false;
+    if (target.sitekey) {
+      try {
+        const url = new URL(src, location.href);
+        const key = url.searchParams.get('k') || url.searchParams.get('sitekey');
+        return key === target.sitekey;
+      } catch (error) {
+        return false;
+      }
+    }
+    return Boolean(target.marker);
+  });
   if (!frame) return null;
   const rect = frame.getBoundingClientRect();
   return {x: rect.left + frame.clientLeft, y: rect.top + frame.clientTop};
@@ -300,6 +313,118 @@ class CdpChallengeDriver:
                 return str(target_id), str(frame_id)
         return None
 
+    async def _frame_chain(self, frame_id: str) -> list[dict[str, Any]] | None:
+        """Return the top-to-target parent chain for one CDP frame id."""
+        frames, _ = await self.browser_session.get_all_frames()
+        chain: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        current: str | None = frame_id
+        while current:
+            if current in seen or len(chain) >= 8:
+                return None
+            seen.add(current)
+            info = frames.get(current)
+            if not isinstance(info, dict):
+                return None
+            chain.append(info)
+            parent = info.get("parentFrameId")
+            current = str(parent) if isinstance(parent, str) and parent else None
+        return list(reversed(chain))
+
+    def _frame_marker(self, url: str) -> str | None:
+        for marker in (*CHALLENGE_URL_MARKERS, *ANCHOR_URL_MARKERS):
+            if marker in urlparse(url).path:
+                return marker
+        return None
+
+    async def _frame_context(self, session: Any, frame: dict[str, Any], world_name: str) -> int | None:
+        """Create an isolated world for a frame, or None for the root document."""
+        if not frame.get("parentFrameId"):
+            return None
+        frame_id = frame.get("id")
+        if not isinstance(frame_id, str) or not frame_id:
+            return None
+        world = await session.cdp_client.send.Page.createIsolatedWorld(
+            params={
+                "frameId": frame_id,
+                "worldName": world_name,
+                "grantUniveralAccess": True,
+            },
+            session_id=session.session_id,
+        )
+        context_id = world.get("executionContextId") if isinstance(world, dict) else None
+        return context_id if isinstance(context_id, int) else None
+
+    async def _trusted_click_frame(self, target_frame_id: str, selector: str) -> bool:
+        """Click an element inside a frame by accumulating its real parent chain."""
+        try:
+            chain = await self._frame_chain(target_frame_id)
+            if not chain:
+                return False
+            top_session = await self.browser_session.get_or_create_cdp_session(focus=False)
+            x = 0.0
+            y = 0.0
+            for index, child in enumerate(chain[1:], start=1):
+                parent = chain[index - 1]
+                parent_target = parent.get("frameTargetId")
+                if not isinstance(parent_target, str) or not parent_target:
+                    return False
+                parent_session = await self.browser_session.get_or_create_cdp_session(parent_target, focus=False)
+                parent_context = await self._frame_context(parent_session, parent, "openbrowser-captcha-frame-parent")
+                child_url = str(child.get("url") or "")
+                offset = await self._evaluate_in_session(
+                    parent_session,
+                    parent_context,
+                    _IFRAME_OFFSET_JS
+                    % json.dumps(
+                        {
+                            "url": child_url,
+                            "marker": self._frame_marker(child_url),
+                            "sitekey": self.sitekey,
+                        }
+                    ),
+                )
+                if not isinstance(offset, dict):
+                    return False
+                x += float(offset["x"])
+                y += float(offset["y"])
+            target = chain[-1]
+            target_id = target.get("frameTargetId")
+            if not isinstance(target_id, str) or not target_id:
+                return False
+            target_session = await self.browser_session.get_or_create_cdp_session(target_id, focus=False)
+            target_context = await self._frame_context(target_session, target, "openbrowser-captcha-frame-target")
+            button = await self._evaluate_in_session(
+                target_session,
+                target_context,
+                _BUTTON_CENTER_JS % json.dumps(selector),
+            )
+            if not isinstance(button, dict):
+                return False
+            x += float(button["x"])
+            y += float(button["y"])
+            await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                params={"type": "mouseMoved", "x": x, "y": y, "button": "none"},
+                session_id=top_session.session_id,
+            )
+            await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                params={"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1},
+                session_id=top_session.session_id,
+            )
+            await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                params={"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1},
+                session_id=top_session.session_id,
+            )
+            return True
+        except Exception:
+            LOGGER.debug(
+                "trusted captcha frame click failed frame=%s selector=%s",
+                target_frame_id,
+                selector,
+                exc_info=True,
+            )
+            return False
+
     async def _evaluate_in_session(
         self,
         session: Any,
@@ -317,110 +442,17 @@ class CdpChallengeDriver:
 
     async def _trusted_click_cross_origin(self, selector: str) -> bool:
         """Click a deeply nested iframe element through top-page CDP input."""
-        try:
-            top_session = await self.browser_session.get_or_create_cdp_session(focus=False)
-            anchor = await self._matching_frame(ANCHOR_URL_MARKERS)
-            if anchor is None:
-                return False
-            anchor_target, anchor_frame = anchor
-            anchor_session = await self.browser_session.get_or_create_cdp_session(anchor_target, focus=False)
-            anchor_world = await anchor_session.cdp_client.send.Page.createIsolatedWorld(
-                params={
-                    "frameId": anchor_frame,
-                    "worldName": "openbrowser-captcha-anchor",
-                    "grantUniveralAccess": True,
-                },
-                session_id=anchor_session.session_id,
-            )
-            anchor_context = anchor_world.get("executionContextId") if isinstance(anchor_world, dict) else None
-            if not isinstance(anchor_context, int):
-                return False
-            top_offset = await self._evaluate_in_session(
-                top_session,
-                None,
-                _IFRAME_OFFSET_JS % json.dumps("/recaptcha/api2/anchor"),
-            )
-            anchor_offset = await self._evaluate_in_session(
-                anchor_session,
-                anchor_context,
-                _IFRAME_OFFSET_JS % json.dumps("/recaptcha/api2/bframe"),
-            )
-            button = await self._evaluate_in_session(
-                await self._get_session(),
-                await self._get_context(),
-                _BUTTON_CENTER_JS % json.dumps(selector),
-            )
-            if not all(isinstance(value, dict) for value in (top_offset, anchor_offset, button)):
-                return False
-            x = float(top_offset["x"]) + float(anchor_offset["x"]) + float(button["x"])
-            y = float(top_offset["y"]) + float(anchor_offset["y"]) + float(button["y"])
-            await top_session.cdp_client.send.Input.dispatchMouseEvent(
-                params={"type": "mouseMoved", "x": x, "y": y, "button": "none"},
-                session_id=top_session.session_id,
-            )
-            await top_session.cdp_client.send.Input.dispatchMouseEvent(
-                params={"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1},
-                session_id=top_session.session_id,
-            )
-            await top_session.cdp_client.send.Input.dispatchMouseEvent(
-                params={"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1},
-                session_id=top_session.session_id,
-            )
-            return True
-        except Exception:
-            LOGGER.debug("cross-origin trusted captcha click failed selector=%s", selector, exc_info=True)
+        found = await self._matching_frame(CHALLENGE_URL_MARKERS)
+        if found is None:
             return False
+        return await self._trusted_click_frame(found[1], selector)
 
     async def _trusted_click_anchor(self) -> bool:
         """Click the anchor checkbox through top-page CDP input."""
-        try:
-            top_session = await self.browser_session.get_or_create_cdp_session(focus=False)
-            anchor = await self._matching_frame(ANCHOR_URL_MARKERS)
-            if anchor is None:
-                return False
-            anchor_target, anchor_frame = anchor
-            anchor_session = await self.browser_session.get_or_create_cdp_session(anchor_target, focus=False)
-            anchor_world = await anchor_session.cdp_client.send.Page.createIsolatedWorld(
-                params={
-                    "frameId": anchor_frame,
-                    "worldName": "openbrowser-captcha-anchor",
-                    "grantUniveralAccess": True,
-                },
-                session_id=anchor_session.session_id,
-            )
-            anchor_context = anchor_world.get("executionContextId") if isinstance(anchor_world, dict) else None
-            if not isinstance(anchor_context, int):
-                return False
-            top_offset = await self._evaluate_in_session(
-                top_session,
-                None,
-                _IFRAME_OFFSET_JS % json.dumps("/recaptcha/api2/anchor"),
-            )
-            button = await self._evaluate_in_session(
-                anchor_session,
-                anchor_context,
-                _BUTTON_CENTER_JS % json.dumps("#recaptcha-anchor"),
-            )
-            if not isinstance(top_offset, dict) or not isinstance(button, dict):
-                return False
-            x = float(top_offset["x"]) + float(button["x"])
-            y = float(top_offset["y"]) + float(button["y"])
-            await top_session.cdp_client.send.Input.dispatchMouseEvent(
-                params={"type": "mouseMoved", "x": x, "y": y, "button": "none"},
-                session_id=top_session.session_id,
-            )
-            await top_session.cdp_client.send.Input.dispatchMouseEvent(
-                params={"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1},
-                session_id=top_session.session_id,
-            )
-            await top_session.cdp_client.send.Input.dispatchMouseEvent(
-                params={"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1},
-                session_id=top_session.session_id,
-            )
-            return True
-        except Exception:
-            LOGGER.debug("cross-origin trusted anchor click failed", exc_info=True)
+        found = await self._matching_frame(ANCHOR_URL_MARKERS)
+        if found is None:
             return False
+        return await self._trusted_click_frame(found[1], "#recaptcha-anchor")
 
     async def click_play_if_available(self) -> bool:
         """Click the challenge play button with a trusted click, then JS fallback."""

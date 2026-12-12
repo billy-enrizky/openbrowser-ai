@@ -6,17 +6,37 @@ Detection only. Solving stays with a human or a provider the user chooses.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 CAPTCHA_STATES = frozenset({"absent", "needs_human", "solved"})
 
 CAPTCHA_PROBE_JS = """(() => {
   const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 20000);
-  const has = (selector) => Boolean(document.querySelector(selector));
+  const roots = [document];
+  const collectShadowRoots = (root) => {
+    for (const element of root.querySelectorAll('*')) {
+      if (element.shadowRoot && roots.length < 128) {
+        roots.push(element.shadowRoot);
+        collectShadowRoots(element.shadowRoot);
+      }
+    }
+  };
+  collectShadowRoots(document);
+  const queryAll = (selector) => roots.flatMap((root) => Array.from(root.querySelectorAll(selector)));
+  const queryOne = (selector) => {
+    for (const root of roots) {
+      const found = root.querySelector(selector);
+      if (found) return found;
+    }
+    return null;
+  };
+  const has = (selector) => Boolean(queryOne(selector));
   const fieldsByName = (name) => Array.from(
-    document.querySelectorAll('textarea[name], input[name]')
+    queryAll('textarea[name], input[name]')
   ).filter((field) => field.getAttribute('name') === name);
   const cookieValue = (name) => {
     const prefix = name + '=';
@@ -39,19 +59,19 @@ CAPTCHA_PROBE_JS = """(() => {
   const sitekey = (element) => element.getAttribute('data-sitekey') || element.getAttribute('data-site-key') || null;
   const callbackName = (element) => element ? (element.getAttribute('data-callback') || null) : null;
   const frameSitekey = (selector) => {
-    const frame = document.querySelector(selector);
+    const frame = queryOne(selector);
     if (!frame) return null;
     try { return new URL(frame.src).searchParams.get('sitekey'); } catch (error) { return null; }
   };
   const details = [];
   const add = (provider, kind, extra = {}) => details.push({provider, kind, ...extra});
   const tokenFor = (names) => token(names);
-  const realWidget = (selector) => Array.from(document.querySelectorAll(selector)).find(
+  const realWidget = (selector) => Array.from(queryAll(selector)).find(
     (element) => !['SVG', 'IMG', 'PATH', 'USE'].includes(element.tagName)
       && !element.closest('.captcha_icon_src, .captcha_icon, #template, .hidden')
   ) || null;
 
-  const turnstileElements = Array.from(document.querySelectorAll('.cf-turnstile'));
+  const turnstileElements = Array.from(queryAll('.cf-turnstile'));
   if (turnstileElements.length) {
     for (const element of turnstileElements) {
       add('turnstile', element.getAttribute('data-size') === 'invisible' ? 'invisible' : 'managed', {
@@ -61,14 +81,14 @@ CAPTCHA_PROBE_JS = """(() => {
       });
     }
   } else if (has('iframe[src*="challenges.cloudflare.com"]') || has('#cf-challenge-running')) {
-    const frame = document.querySelector('iframe[src*="challenges.cloudflare.com"]');
+    const frame = queryOne('iframe[src*="challenges.cloudflare.com"]');
     add('turnstile', has('#cf-challenge-running') ? 'interstitial' : 'managed', {
       frame_url: frame ? frame.getAttribute('src') : null,
     });
   }
 
-  const recaptchaV2 = Array.from(document.querySelectorAll('.g-recaptcha'));
-  const recaptchaV2Frame = document.querySelector(
+  const recaptchaV2 = Array.from(queryAll('.g-recaptcha'));
+  const recaptchaV2Frame = queryOne(
     'iframe[src*="recaptcha/api2/anchor"], iframe[src*="recaptcha/enterprise/anchor"]'
   );
   if (recaptchaV2.length) {
@@ -80,7 +100,7 @@ CAPTCHA_PROBE_JS = """(() => {
       });
     }
   } else {
-    const v3Script = document.querySelector('script[src*="recaptcha"][src*="render="]');
+    const v3Script = queryOne('script[src*="recaptcha"][src*="render="]');
     const v3Global = Boolean(globalThis.grecaptcha && typeof globalThis.grecaptcha.execute === 'function');
     if (v3Script || v3Global) {
       const source = v3Script ? v3Script.getAttribute('src') || '' : '';
@@ -92,7 +112,7 @@ CAPTCHA_PROBE_JS = """(() => {
       const actionMatch = inline.match(
         /execute\\s*\\([^)]*\\{[^}]*action\\s*:\\s*['"]([^'"]+)['"]/
       );
-      const actionElement = document.querySelector('[data-action]');
+      const actionElement = queryOne('[data-action]');
       add('recaptcha', 'v3_score', {
         sitekey: match ? decodeURIComponent(match[1]) : null,
         action: actionMatch ? actionMatch[1] : (actionElement ? actionElement.getAttribute('data-action') : null),
@@ -106,7 +126,7 @@ CAPTCHA_PROBE_JS = """(() => {
     }
   }
 
-  const hcaptchaElements = Array.from(document.querySelectorAll('.h-captcha'));
+  const hcaptchaElements = Array.from(queryAll('.h-captcha'));
   if (hcaptchaElements.length) {
     for (const element of hcaptchaElements) {
       add('hcaptcha', element.getAttribute('data-size') === 'invisible' ? 'invisible' : 'checkbox', {
@@ -116,25 +136,25 @@ CAPTCHA_PROBE_JS = """(() => {
       });
     }
   } else if (has('iframe[src*="hcaptcha.com"]')) {
-    const frame = document.querySelector('iframe[src*="hcaptcha.com"]');
+    const frame = queryOne('iframe[src*="hcaptcha.com"]');
     add('hcaptcha', 'checkbox', {frame_url: frame ? frame.getAttribute('src') : null});
   }
 
-  const friendlyV2Script = Boolean(document.querySelector(
+  const friendlyV2Script = Boolean(queryOne(
     'script[src*="@friendlycaptcha/sdk"], script[src*="frcapi.com/api/v2"], script[src*="friendlycaptcha.com/api/v2"]'
   ));
-  const friendlyV1Script = Boolean(document.querySelector(
+  const friendlyV1Script = Boolean(queryOne(
     'script[src*="friendly-challenge"], script[src*="api/v1/puzzle"], script[src*="friendlycaptcha.com/api/v1"]'
   ));
-  const friendlyV2Frame = document.querySelector(
+  const friendlyV2Frame = queryOne(
     'iframe[src*="frcapi.com/api/v2"], iframe[src*="friendlycaptcha.com/api/v2"]'
   );
-  const friendlyV1Frame = document.querySelector(
+  const friendlyV1Frame = queryOne(
     'iframe[src*="api.friendlycaptcha.com/api/v1"], iframe[src*="eu-api.friendlycaptcha.eu/api/v1"]'
   );
   const friendlyV2Token = tokenFor(['frc-captcha-response']);
   const friendlyV1Token = tokenFor(['frc-captcha-solution']);
-  const friendlyElements = Array.from(document.querySelectorAll('.frc-captcha'));
+  const friendlyElements = Array.from(queryAll('.frc-captcha'));
   const friendlyWidgetSitekey = frameSitekey(
     'iframe[src*="frcapi.com/api/v2"], iframe[src*="friendlycaptcha.com/api/v2"], '
     + 'iframe[src*="api.friendlycaptcha.com/api/v1"], iframe[src*="eu-api.friendlycaptcha.eu/api/v1"]'
@@ -204,13 +224,13 @@ CAPTCHA_PROBE_JS = """(() => {
   const geetestV3Fields = ['geetest_challenge', 'geetest_validate', 'geetest_seccode'];
   const geetestV4Token = allTokens(geetestV4Fields);
   const geetestV3Token = allTokens(geetestV3Fields);
-  const geetestV4Script = Boolean(document.querySelector('script[src*="gt4.js"], script[src*="geetest.com/v4"]'));
-  const geetestV3Script = Boolean(document.querySelector('script[src*="gt.0.4.9.js"], script[src*="geetest.com"]'));
-  const geetestWidget = document.querySelector(
+  const geetestV4Script = Boolean(queryOne('script[src*="gt4.js"], script[src*="geetest.com/v4"]'));
+  const geetestV3Script = Boolean(queryOne('script[src*="gt.0.4.9.js"], script[src*="geetest.com"]'));
+  const geetestWidget = queryOne(
     '.geetest_holder, .geetest_panel, .geetest_radar_btn, iframe[src*="geetest.com"]'
   );
   if (geetestWidget) {
-    const sitekeyElement = document.querySelector('[data-gt], [data-captcha-id]');
+    const sitekeyElement = queryOne('[data-gt], [data-captcha-id]');
     const geetestKind = geetestV4Script
       ? 'v4'
       : geetestV3Script
@@ -242,7 +262,7 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const awsWafWidget = document.querySelector('awswaf-captcha, #aws-waf-captcha, [data-aws-waf]');
+  const awsWafWidget = queryOne('awswaf-captcha, #aws-waf-captcha, [data-aws-waf]');
   const awsWafScripts = Array.from(document.scripts)
     .map((script) => script.getAttribute('src') || '')
     .filter((src) => /awswaf\\.com|aws-waf/.test(src) || /\\/(?:challenge|captcha)\\.js(?:\\?|$)/.test(src))
@@ -280,10 +300,10 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const arkoseFrame = document.querySelector(
+  const arkoseFrame = queryOne(
     'iframe[src*="arkoselabs.com"], iframe[src*="funcaptcha.com"]'
   );
-  const arkoseScript = Boolean(document.querySelector(
+  const arkoseScript = Boolean(queryOne(
     'script[src*="arkoselabs.com"], script[src*="funcaptcha.com"]'
   ));
   const arkoseWidget = realWidget('[data-pkey], #funcaptcha, .funcaptcha');
@@ -301,13 +321,13 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const dataDomeFrame = document.querySelector(
+  const dataDomeFrame = queryOne(
     'iframe[src*="datadome"], iframe[src*="captcha-delivery.com"]'
   );
-  const dataDomeScript = Boolean(document.querySelector(
+  const dataDomeScript = Boolean(queryOne(
     'script[src*="js.datadome.co"], script[src*="datadome"], script[src*="captcha-delivery.com"]'
   ));
-  const dataDomeWidget = document.querySelector(
+  const dataDomeWidget = queryOne(
     '#datadome-captcha, .datadome-captcha, [data-datadome]'
   );
   const dataDomeToken = fieldToken(['datadome', 'dd-captcha', 'datadome-captcha']);
@@ -319,13 +339,13 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const perimeterFrame = document.querySelector(
+  const perimeterFrame = queryOne(
     'iframe[src*="px-captcha"], iframe[src*="perimeterx"], iframe[src*="humansecurity"]'
   );
-  const perimeterScript = Boolean(document.querySelector(
+  const perimeterScript = Boolean(queryOne(
     'script[src*="px-captcha"], script[src*="perimeterx"], script[src*="humansecurity"]'
   ));
-  const perimeterWidget = document.querySelector(
+  const perimeterWidget = queryOne(
     '#px-captcha, .px-captcha, [data-px-captcha], #human-captcha'
   );
   const perimeterToken = fieldToken(['_pxCaptcha', 'px-captcha-token', 'human-captcha-token']);
@@ -338,9 +358,9 @@ CAPTCHA_PROBE_JS = """(() => {
   }
 
   const cloudflareWidget = has('#cf-chl-widget') ||
-    Boolean(document.querySelector('[id^="cf-chl-widget"]'));
+    Boolean(queryOne('[id^="cf-chl-widget"]'));
   const cloudflareInterstitial =
-    Boolean(document.querySelector('script[src*="/cdn-cgi/challenge-platform/"]')) &&
+    Boolean(queryOne('script[src*="/cdn-cgi/challenge-platform/"]')) &&
     (/just a moment\\.\\.\\./i.test(document.title) ||
       /performing security verification|verify you are human|checking your browser/i.test(bodyText));
   const cloudflareChallenge = cloudflareWidget || has('#challenge-running') ||
@@ -351,13 +371,13 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const akamaiFrame = document.querySelector(
+  const akamaiFrame = queryOne(
     'iframe[src*="/_sec/cp_challenge/"], iframe[src*="sec-if-cpt"]'
   );
-  const akamaiScript = Boolean(document.querySelector(
+  const akamaiScript = Boolean(queryOne(
     'script[src*="sec-if-cpt"], script[src*="/_sec/"], script[src*="/akam/"]'
   ));
-  const akamaiWidget = document.querySelector(
+  const akamaiWidget = queryOne(
     '#sec-if-cpt-container, #sec-if-cpt, [data-akamai-challenge]'
   );
   const akamaiToken = fieldToken(['bm-verify', 'akamai-bm-verify', 'sec-if-cpt-response']);
@@ -368,10 +388,10 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const kasadaFrame = document.querySelector(
+  const kasadaFrame = queryOne(
     'iframe[src*="kasada"], iframe[src*="kpsdk"]'
   );
-  const kasadaScript = Boolean(document.querySelector(
+  const kasadaScript = Boolean(queryOne(
     'script[src*="kpsdk"], script[src*="kasada"]'
   ));
   const kasadaWidget = realWidget('#kasada, [data-kasada]');
@@ -383,13 +403,13 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const impervaFrame = document.querySelector(
+  const impervaFrame = queryOne(
     'iframe[src*="incapsula"], iframe[src*="imperva"], iframe[src*="/_Incapsula_Resource"]'
   );
-  const impervaScript = Boolean(document.querySelector(
+  const impervaScript = Boolean(queryOne(
     'script[src*="incapsula"], script[src*="imperva"], script[src*="/_Incapsula_Resource"]'
   ));
-  const impervaWidget = document.querySelector(
+  const impervaWidget = queryOne(
     '#incapsula-captcha, .incapsula-captcha, [data-imperva-challenge]'
   );
   const impervaToken = tokenFor(['incap-captcha-response', 'imperva-captcha-token']);
@@ -400,8 +420,8 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const altchaWidget = document.querySelector('altcha-widget');
-  const altchaScript = Boolean(document.querySelector('script[src*="altcha"]'));
+  const altchaWidget = queryOne('altcha-widget');
+  const altchaScript = Boolean(queryOne('script[src*="altcha"]'));
   const altchaName = altchaWidget ? (altchaWidget.getAttribute('name') || 'altcha') : 'altcha';
   const altchaToken = tokenFor([altchaName]);
   if (altchaWidget || altchaScript || altchaToken) {
@@ -412,8 +432,8 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const mtcaptchaWidget = document.querySelector('.mtcaptcha, #mtcaptcha');
-  const mtcaptchaScript = Boolean(document.querySelector('script[src*="mtcaptcha"]'));
+  const mtcaptchaWidget = queryOne('.mtcaptcha, #mtcaptcha');
+  const mtcaptchaScript = Boolean(queryOne('script[src*="mtcaptcha"]'));
   const mtcaptchaToken = tokenFor(['mtcaptcha-verifiedtoken']);
   if (mtcaptchaWidget || mtcaptchaScript || mtcaptchaToken) {
     const mtConfig = typeof mtcaptchaConfig !== 'undefined' ? mtcaptchaConfig : null;
@@ -424,8 +444,8 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const captchaFoxWidget = document.querySelector('.captchafox, [data-captchafox]');
-  const captchaFoxScript = Boolean(document.querySelector('script[src*="captchafox"]'));
+  const captchaFoxWidget = queryOne('.captchafox, [data-captchafox]');
+  const captchaFoxScript = Boolean(queryOne('script[src*="captchafox"]'));
   const captchaFoxToken = tokenFor(['cf-captcha-response']);
   if (captchaFoxWidget || captchaFoxScript || captchaFoxToken) {
     add('captchafox', 'widget', {
@@ -436,8 +456,8 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const prosopoWidget = document.querySelector('.procaptcha, #procaptcha-container');
-  const prosopoScript = Boolean(document.querySelector('script[src*="prosopo"]'));
+  const prosopoWidget = queryOne('.procaptcha, #procaptcha-container');
+  const prosopoScript = Boolean(queryOne('script[src*="prosopo"]'));
   const prosopoToken = tokenFor(['procaptcha-response']);
   if (prosopoWidget || prosopoScript || prosopoToken) {
     add('prosopo', 'widget', {
@@ -447,13 +467,13 @@ CAPTCHA_PROBE_JS = """(() => {
     });
   }
 
-  const tencentScript = Boolean(document.querySelector(
+  const tencentScript = Boolean(queryOne(
     'script[src*="turing.captcha.qcloud.com"], script[src*="TCaptcha.js"], script[src*="TJNCaptcha"]'
   ));
-  const tencentFrame = document.querySelector(
+  const tencentFrame = queryOne(
     'iframe[src*="turing.captcha.qcloud.com"], iframe[src*="captcha.qcloud.com"]'
   );
-  const tencentContainer = document.querySelector('#tcaptcha, #tcaptcha_iframe, [data-tcaptcha]');
+  const tencentContainer = queryOne('#tcaptcha, #tcaptcha_iframe, [data-tcaptcha]');
   const tencentTicket = tokenFor(['tcaptcha-ticket']);
   const tencentRandstr = tokenFor(['tcaptcha-randstr']);
   const tencentToken = tencentTicket && tencentRandstr;
@@ -503,6 +523,258 @@ CAPTCHA_PROBE_JS = """(() => {
   const present = details.length > 0 || solved;
   return {present, providers: [...providers], solved, details};
 })()"""
+
+
+_LOGGER = logging.getLogger(__name__)
+_FRAME_PROBE_WORLD = "openbrowser-captcha-detect"
+_MAX_FRAME_DEPTH = 16
+_DEFAULT_MAX_FRAMES = 64
+_MAX_FRAME_LIMIT = 256
+
+
+def _frame_depth(frames: dict[str, Any], frame_id: str) -> int:
+    """Return the parent-chain depth for one frame, bounded against cycles."""
+    depth = 0
+    seen: set[str] = set()
+    current: str | None = frame_id
+    while isinstance(current, str) and current and current not in seen:
+        seen.add(current)
+        frame = frames.get(current)
+        if not isinstance(frame, dict):
+            break
+        parent = frame.get("parentFrameId")
+        if not isinstance(parent, str) or not parent:
+            break
+        depth += 1
+        current = parent
+        if depth >= _MAX_FRAME_DEPTH:
+            break
+    return depth
+
+
+def _sitekey_from_frame_url(url: str) -> str | None:
+    """Read a reCAPTCHA-style sitekey from a frame URL query string."""
+    try:
+        values = parse_qs(urlparse(url).query)
+    except Exception:
+        return None
+    for name in ("k", "sitekey"):
+        found = values.get(name)
+        if found and found[0]:
+            return found[0]
+    return None
+
+
+async def _probe_frame_context(session: Any, frame_id: str) -> int | None:
+    """Create an isolated world for a child frame, or None for a root frame."""
+    world = await session.cdp_client.send.Page.createIsolatedWorld(
+        params={
+            "frameId": frame_id,
+            "worldName": _FRAME_PROBE_WORLD,
+            "grantUniveralAccess": True,
+        },
+        session_id=session.session_id,
+    )
+    context_id = world.get("executionContextId") if isinstance(world, dict) else None
+    return context_id if isinstance(context_id, int) else None
+
+
+async def _evaluate_captcha_probe(session: Any, context_id: int | None) -> dict[str, Any] | None:
+    """Evaluate the shared probe in one frame context."""
+    params: dict[str, Any] = {"expression": CAPTCHA_PROBE_JS, "returnByValue": True}
+    if context_id is not None:
+        params["contextId"] = context_id
+    result = await session.cdp_client.send.Runtime.evaluate(
+        params=params,
+        session_id=session.session_id,
+    )
+    value = result.get("result", {}).get("value") if isinstance(result, dict) else None
+    return value if isinstance(value, dict) else None
+
+
+def _detail_score(detail: dict[str, Any]) -> tuple[int, int, int, int, int]:
+    """Rank a detail by how much usable widget evidence it carries."""
+    return (
+        int(bool(detail.get("token_present"))),
+        int(bool(detail.get("sitekey"))),
+        int(bool(detail.get("callback"))),
+        int(bool(detail.get("solution_field"))),
+        int(detail.get("frame_depth") or 0),
+    )
+
+
+def _merge_frame_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge frame probes, prefer richer inner details, and drop outer markers."""
+    present = False
+    solved = False
+    providers: set[str] = set()
+    details: list[dict[str, Any]] = []
+    for result in results:
+        present = present or bool(result.get("present"))
+        solved = solved or bool(result.get("solved"))
+        for provider in result.get("providers") or []:
+            if provider:
+                providers.add(str(provider))
+        for detail in result.get("details") or []:
+            if isinstance(detail, dict):
+                details.append(dict(detail))
+
+    deduped: dict[tuple[Any, Any, Any, Any], dict[str, Any]] = {}
+    for detail in details:
+        key = (
+            detail.get("provider"),
+            detail.get("kind"),
+            detail.get("sitekey"),
+            detail.get("solution_field"),
+        )
+        current = deduped.get(key)
+        if current is None:
+            deduped[key] = detail
+            continue
+        if _detail_score(detail) > _detail_score(current):
+            merged = dict(current)
+            merged.update(detail)
+            deduped[key] = merged
+        else:
+            for field, value in detail.items():
+                current.setdefault(field, value)
+
+    merged_details = list(deduped.values())
+    rich_providers = {
+        str(detail.get("provider"))
+        for detail in merged_details
+        if int(detail.get("frame_depth") or 0) > 0
+        and (
+            detail.get("sitekey")
+            or detail.get("token_present")
+            or detail.get("callback")
+            or detail.get("solution_field")
+        )
+    }
+    filtered = [
+        detail
+        for detail in merged_details
+        if not (
+            str(detail.get("provider")) in rich_providers
+            and int(detail.get("frame_depth") or 0) == 0
+            and detail.get("frame_url")
+            and not detail.get("sitekey")
+            and not detail.get("token_present")
+            and not detail.get("callback")
+            and not detail.get("solution_field")
+        )
+    ]
+    return {
+        "present": present or bool(filtered),
+        "solved": solved,
+        "providers": sorted(providers),
+        "details": filtered,
+    }
+
+
+async def detect_captcha_in_frames(browser_session: Any, *, max_frames: int = _DEFAULT_MAX_FRAMES) -> dict[str, Any]:
+    """Probe the focused document and every reachable frame, then merge results.
+
+    The top document remains the first-class result. Child frames are probed in
+    isolated worlds so cross-origin CAPTCHA widgets are visible without changing
+    focus. Frame metadata is attached to every detail, and generic outer iframe
+    markers are dropped when an inner frame reports a richer widget.
+    """
+    try:
+        frame_limit = max(1, min(int(max_frames), _MAX_FRAME_LIMIT))
+    except (TypeError, ValueError, OverflowError):
+        frame_limit = _DEFAULT_MAX_FRAMES
+
+    try:
+        frames, _ = await browser_session.get_all_frames()
+    except Exception:
+        _LOGGER.debug("captcha frame enumeration failed", exc_info=True)
+        frames = {}
+    if not isinstance(frames, dict) or not frames:
+        try:
+            top_session = await browser_session.get_or_create_cdp_session()
+            top = await _evaluate_captcha_probe(top_session, None)
+        except Exception:
+            _LOGGER.debug("captcha top-document probe failed", exc_info=True)
+            top = None
+        return top or {"present": False, "solved": False, "providers": [], "details": []}
+
+    sessions: dict[str, Any] = {}
+    results: list[dict[str, Any]] = []
+    processed = 0
+    frame_items = list(frames.items())
+    frame_items.sort(
+        key=lambda item: (
+            0 if isinstance(item[1], dict) and not item[1].get("parentFrameId") else 1,
+            _frame_depth(frames, item[0]) if isinstance(item[0], str) else 0,
+        )
+    )
+    for frame_id, frame in frame_items:
+        if processed >= frame_limit:
+            break
+        if not isinstance(frame_id, str) or not isinstance(frame, dict):
+            continue
+        target_id = frame.get("frameTargetId")
+        if not isinstance(target_id, str) or not target_id:
+            continue
+        frame_url = str(frame.get("url") or "")
+        if frame_url.startswith(("chrome-error://", "chrome-extension://", "devtools://")):
+            continue
+        try:
+            session = sessions.get(target_id)
+            if session is None:
+                session = await browser_session.get_or_create_cdp_session(target_id, focus=False)
+                sessions[target_id] = session
+            context_id = None
+            parent_id = frame.get("parentFrameId")
+            if isinstance(parent_id, str) and parent_id:
+                context_id = await _probe_frame_context(session, frame_id)
+                if context_id is None:
+                    continue
+            probe = await _evaluate_captcha_probe(session, context_id)
+        except Exception:
+            _LOGGER.debug("captcha frame probe failed frame=%s", frame_id, exc_info=True)
+            continue
+        if not isinstance(probe, dict):
+            continue
+        depth = _frame_depth(frames, frame_id)
+        frame_sitekey = _sitekey_from_frame_url(frame_url)
+        probe_details: list[dict[str, Any]] = []
+        for raw_detail in probe.get("details") or []:
+            if not isinstance(raw_detail, dict):
+                continue
+            detail = dict(raw_detail)
+            detail.setdefault("frame_id", frame_id)
+            detail.setdefault("frame_target_id", target_id)
+            detail.setdefault("frame_document_url", frame_url)
+            detail["frame_depth"] = depth
+            if not detail.get("sitekey") and frame_sitekey:
+                detail["sitekey"] = frame_sitekey
+                detail["sitekey_source"] = "frame_url"
+            elif detail.get("sitekey") and "sitekey_source" not in detail:
+                detail["sitekey_source"] = "widget"
+            probe_details.append(detail)
+        raw_providers = probe.get("providers")
+        results.append(
+            {
+                "present": bool(probe.get("present")),
+                "solved": bool(probe.get("solved")),
+                "providers": [str(value) for value in raw_providers] if isinstance(raw_providers, list) else [],
+                "details": probe_details,
+            }
+        )
+        processed += 1
+
+    if not results:
+        try:
+            top_session = await browser_session.get_or_create_cdp_session()
+            top = await _evaluate_captcha_probe(top_session, None)
+        except Exception:
+            _LOGGER.debug("captcha top-document fallback probe failed", exc_info=True)
+            top = None
+        if top:
+            results.append(top)
+    return _merge_frame_results(results)
 
 
 def captcha_state(present: bool, solved: bool) -> str:

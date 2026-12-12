@@ -1219,9 +1219,18 @@ def create_namespace(
         Returns {"state": "absent" | "needs_human" | "solved", "present": bool, "solved": bool, "providers": [...]}.
         Detection only; solving stays with a human or a provider the user chooses.
         """
-        from openbrowser.browser.captcha import CAPTCHA_PROBE_JS, normalize_captcha_result
+        from openbrowser.browser.captcha import (
+            CAPTCHA_PROBE_JS,
+            detect_captcha_in_frames,
+            normalize_captcha_result,
+        )
 
-        return normalize_captcha_result(await evaluate(CAPTCHA_PROBE_JS, browser_session))
+        try:
+            result = await detect_captcha_in_frames(browser_session)
+        except Exception:
+            logger.debug("frame-aware CAPTCHA detection failed; falling back to the focused document", exc_info=True)
+            result = await evaluate(CAPTCHA_PROBE_JS, browser_session)
+        return normalize_captcha_result(result)
 
     async def wait_for_captcha(
         timeout: float = 30.0,  # noqa: ASYNC109 - polling owns the deadline

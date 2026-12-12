@@ -6,8 +6,17 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
-from openbrowser.browser.captcha import captcha_state, normalize_captcha_result, wait_for_captcha_state
+import pytest
+
+from openbrowser.browser.captcha import (
+    CAPTCHA_PROBE_JS,
+    captcha_state,
+    detect_captcha_in_frames,
+    normalize_captcha_result,
+    wait_for_captcha_state,
+)
 
 
 def test_state_mapping():
@@ -186,3 +195,286 @@ for name in ("detect_captcha", "wait_for_captcha", "solve_captcha"):
 """
     result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, env=env)
     assert result.returncode == 0, result.stderr
+
+
+def _frame_session(session_id: str, response: dict, contexts: list[int | None]) -> SimpleNamespace:
+    class Runtime:
+        async def evaluate(self, **kwargs):
+            contexts.append(kwargs["params"].get("contextId"))
+            return {"result": {"value": response}}
+
+    class Page:
+        async def createIsolatedWorld(self, **kwargs):
+            return {"executionContextId": 42}
+
+    return SimpleNamespace(
+        session_id=session_id,
+        cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=Runtime(), Page=Page())),
+    )
+
+
+@pytest.mark.asyncio
+async def test_detect_captcha_in_frames_merges_cross_origin_details():
+    contexts: list[int | None] = []
+    top = _frame_session(
+        "top",
+        {
+            "present": True,
+            "solved": False,
+            "providers": ["turnstile"],
+            "details": [
+                {
+                    "provider": "turnstile",
+                    "kind": "managed",
+                    "frame_url": "https://challenges.cloudflare.com/turnstile",
+                }
+            ],
+        },
+        contexts,
+    )
+    child = _frame_session(
+        "child",
+        {
+            "present": True,
+            "solved": False,
+            "providers": ["turnstile"],
+            "details": [{"provider": "turnstile", "kind": "managed", "sitekey": "site-key"}],
+        },
+        contexts,
+    )
+    sessions = {"top-target": top, "child-target": child}
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "root": {"id": "root", "url": "https://example.test", "frameTargetId": "top-target"},
+                    "child": {
+                        "id": "child",
+                        "url": "https://challenges.cloudflare.com/turnstile?sitekey=site-key",
+                        "frameTargetId": "child-target",
+                        "parentFrameId": "root",
+                    },
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            if target_id is None:
+                return top
+            return sessions[target_id]
+
+    result = await detect_captcha_in_frames(Session())
+
+    assert result["present"] is True
+    assert result["solved"] is False
+    assert result["providers"] == ["turnstile"]
+    assert len(result["details"]) == 1
+    detail = result["details"][0]
+    assert detail["sitekey"] == "site-key"
+    assert detail["sitekey_source"] == "widget"
+    assert detail["frame_id"] == "child"
+    assert detail["frame_target_id"] == "child-target"
+    assert detail["frame_document_url"].startswith("https://challenges.cloudflare.com/")
+    assert detail["frame_depth"] == 1
+    assert contexts == [None, 42]
+
+
+@pytest.mark.asyncio
+async def test_detect_captcha_in_frames_reads_sitekey_from_frame_url():
+    contexts: list[int | None] = []
+    top = _frame_session(
+        "top",
+        {
+            "present": True,
+            "providers": ["recaptcha"],
+            "details": [
+                {
+                    "provider": "recaptcha",
+                    "kind": "v2_checkbox",
+                    "frame_url": "https://www.google.com/recaptcha/api2/anchor",
+                }
+            ],
+        },
+        contexts,
+    )
+    child = _frame_session(
+        "child",
+        {
+            "present": True,
+            "providers": ["recaptcha"],
+            "details": [{"provider": "recaptcha", "kind": "v2_checkbox"}],
+        },
+        contexts,
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "root": {"id": "root", "url": "https://example.test", "frameTargetId": "top"},
+                    "anchor": {
+                        "id": "anchor",
+                        "url": "https://www.google.com/recaptcha/api2/anchor?k=frame-key",
+                        "frameTargetId": "child",
+                        "parentFrameId": "root",
+                    },
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            return {"top": top, "child": child}[target_id]
+
+    result = await detect_captcha_in_frames(Session())
+
+    assert len(result["details"]) == 1
+    detail = result["details"][0]
+    assert detail["sitekey"] == "frame-key"
+    assert detail["sitekey_source"] == "frame_url"
+    assert detail["frame_depth"] == 1
+
+
+@pytest.mark.asyncio
+async def test_detect_captcha_in_frames_prefers_richer_inner_detail():
+    contexts: list[int | None] = []
+    top = _frame_session(
+        "top",
+        {
+            "present": True,
+            "providers": ["recaptcha"],
+            "details": [
+                {
+                    "provider": "recaptcha",
+                    "kind": "v2_checkbox",
+                    "sitekey": "site",
+                    "callback": "onSolved",
+                }
+            ],
+        },
+        contexts,
+    )
+    child = _frame_session(
+        "child",
+        {
+            "present": True,
+            "providers": ["recaptcha"],
+            "details": [
+                {
+                    "provider": "recaptcha",
+                    "kind": "v2_checkbox",
+                    "sitekey": "site",
+                    "token_present": True,
+                }
+            ],
+        },
+        contexts,
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "root": {"id": "root", "url": "https://example.test", "frameTargetId": "top"},
+                    "anchor": {
+                        "id": "anchor",
+                        "url": "https://www.google.com/recaptcha/api2/anchor?k=site",
+                        "frameTargetId": "child",
+                        "parentFrameId": "root",
+                    },
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            return {"top": top, "child": child}[target_id]
+
+    result = await detect_captcha_in_frames(Session())
+
+    assert len(result["details"]) == 1
+    detail = result["details"][0]
+    assert detail["token_present"] is True
+    assert detail["callback"] == "onSolved"
+    assert detail["frame_id"] == "anchor"
+    assert detail["frame_depth"] == 1
+
+
+@pytest.mark.asyncio
+async def test_detect_captcha_in_frames_falls_back_to_focused_document():
+    contexts: list[int | None] = []
+    top = _frame_session(
+        "top",
+        {
+            "present": True,
+            "providers": ["hcaptcha"],
+            "details": [{"provider": "hcaptcha", "kind": "checkbox", "sitekey": "hc"}],
+        },
+        contexts,
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            raise RuntimeError("frame tree unavailable")
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            return top
+
+    result = await detect_captcha_in_frames(Session())
+
+    assert result["present"] is True
+    assert result["providers"] == ["hcaptcha"]
+    assert result["details"][0]["sitekey"] == "hc"
+    assert contexts == [None]
+
+
+@pytest.mark.asyncio
+async def test_detect_captcha_in_frames_respects_frame_limit():
+    contexts: list[int | None] = []
+    top = _frame_session(
+        "top",
+        {
+            "present": True,
+            "providers": ["turnstile"],
+            "details": [{"provider": "turnstile", "kind": "managed", "sitekey": "outer"}],
+        },
+        contexts,
+    )
+    child = _frame_session(
+        "child",
+        {
+            "present": True,
+            "providers": ["turnstile"],
+            "details": [{"provider": "turnstile", "kind": "managed", "sitekey": "inner"}],
+        },
+        contexts,
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "root": {"id": "root", "url": "https://example.test", "frameTargetId": "top"},
+                    "child": {
+                        "id": "child",
+                        "url": "https://challenges.cloudflare.com/turnstile",
+                        "frameTargetId": "child",
+                        "parentFrameId": "root",
+                    },
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            return {"top": top, "child": child}[target_id]
+
+    result = await detect_captcha_in_frames(Session(), max_frames=1)
+
+    assert len(result["details"]) == 1
+    assert result["details"][0]["sitekey"] == "outer"
+    assert contexts == [None]
+
+
+def test_captcha_probe_js_collects_open_shadow_roots():
+    assert "element.shadowRoot" in CAPTCHA_PROBE_JS
+    assert "collectShadowRoots" in CAPTCHA_PROBE_JS
+    assert "roots.length < 128" in CAPTCHA_PROBE_JS
