@@ -462,7 +462,7 @@ These figures describe the configured native workflows. The harness was configur
 
 Per-row browser identity is recorded where the adapter exposes it. Native OpenBrowser receipts and Playwright rows record the pinned browser. The agent-browser, browser-use, and Chrome DevTools rows leave a browser version blank or report their package version.
 
-Native fast-path surface: the measured interactive OpenBrowser CLI and MCP rows use the native fast path enabled by the harness native configuration. The path implements the four measured MCP tools with one context. It does not persist `-c` variables across calls and does not honor `reset_browser` `clear_variables`.
+Native fast-path surface: the measured interactive OpenBrowser CLI and MCP rows use the native fast path enabled by the harness native configuration. The path implements the five measured MCP tools with one context. It does not persist `-c` variables across calls and does not honor `reset_browser` `clear_variables`.
 
 The full Python server remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior.
 
@@ -474,7 +474,7 @@ The native CLI frontend and explicit Python command are described in the [CLI fr
 | `browser-use` | Piped Python in one CLI process | Pinned Chrome for Testing `159.0.8154.59` |
 | `chrome-devtools-mcp` | MCP stdio, `pageId` routing | Pinned Chrome for Testing `159.0.8154.59` |
 | `openbrowser-fast` | One `openbrowser-ai -c` Python cell with CSS helpers | Automatic local engine with `channel=chrome` |
-| `openbrowser-mcp-fast` | MCP stdio `2026-07-28`: `create_context`, `execute_code`, `reset_browser`, `close_context` | Automatic local engine with `channel=chrome` |
+| `openbrowser-mcp-fast` | MCP stdio `2026-07-28`: `create_context`, `execute_code`, `get_status`, `reset_browser`, `close_context` | Automatic local engine with `channel=chrome` |
 | `playwright-cli` | Pinned Playwright CLI `run-code` | Chrome for Testing `159.0.8154.59` |
 | `playwright-mcp` | Pinned Playwright MCP native code tool | Chrome for Testing `159.0.8154.59` |
 

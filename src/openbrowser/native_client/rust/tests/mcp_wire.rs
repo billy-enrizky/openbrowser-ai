@@ -5,6 +5,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use openbrowser_native_client::mcp_server::{catalog, is_known_tool};
+
 const MODERN: &str = "2026-07-28";
 
 fn binary() -> PathBuf {
@@ -169,6 +171,7 @@ fn discover_and_catalog_match_the_pinned_hash() {
         vec![
             "create_context",
             "execute_code",
+            "get_status",
             "reset_browser",
             "close_context"
         ]
@@ -224,11 +227,55 @@ fn era_and_envelope_errors_match_lean() {
     assert_eq!(server.read()["error"]["code"], -32601);
     server.send(
         &json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
-            "name": "get_status", "arguments": {},
+            "name": "not_a_tool", "arguments": {},
             "_meta": bad_version["_meta"].clone(),
         }}),
     );
     assert_eq!(server.read()["error"]["code"], -32602);
+}
+
+#[test]
+fn catalog_names_are_dispatchable() {
+    for tool in catalog().as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            is_known_tool(name),
+            "catalog tool is not dispatchable: {name}"
+        );
+    }
+}
+
+#[test]
+fn get_status_reports_context_without_starting_service() {
+    let (base, spec) = fixture();
+    let mut server = Server::start(&base, &spec);
+    let created = server.request(
+        1,
+        "tools/call",
+        json!({"name": "create_context", "arguments": {}}),
+    );
+    let context_id = created["result"]["structuredContent"]["context_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let status = server.request(
+        2,
+        "tools/call",
+        json!({"name": "get_status", "arguments": {"context_id": context_id}}),
+    );
+
+    assert_eq!(status["result"]["isError"], false);
+    let structured = &status["result"]["structuredContent"];
+    assert_eq!(structured["context_id"], context_id);
+    assert_eq!(structured["browser"]["phase"], "stopped");
+    assert_eq!(structured["service"]["state"], "not_started");
+    assert_eq!(structured["transport"], "native-stdio");
+    assert_eq!(structured["server"]["transport"], "native-stdio");
+    assert!(
+        !base.join("daemon.sock").exists(),
+        "get_status started a service"
+    );
 }
 
 #[test]

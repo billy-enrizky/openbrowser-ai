@@ -223,6 +223,7 @@ async fn handle_connection(
             Outcome::Continue,
         ),
         "reset" => (reset_request(&request, id, &state).await, Outcome::Continue),
+        "status" => (status_request(&state, id).await, Outcome::Continue),
         "warm" => (warm_request(&state, id).await, Outcome::Continue),
         "identity" => {
             let guard = state.lock().await;
@@ -254,6 +255,21 @@ async fn handle_connection(
     };
     let _ = write_response(&mut writer, &response).await;
     Ok(outcome)
+}
+
+async fn status_request(state: &Arc<Mutex<ServiceState>>, id: u64) -> Value {
+    let guard = state.lock().await;
+    let initialized = guard.browser.is_some();
+    let value = json!({
+        "pid": std::process::id(),
+        "state": if initialized { "ready" } else { "idle" },
+        "initialized": initialized,
+        "browser": {"phase": if initialized { "ready" } else { "stopped" }},
+        "service": {"state": "running"},
+        "version": guard.spec.server_version,
+        "spec_sha256": guard.spec.spec_sha256,
+    });
+    success(id, &value.to_string())
 }
 
 async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceState>>) -> Value {
