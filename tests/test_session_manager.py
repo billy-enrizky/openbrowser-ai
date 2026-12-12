@@ -33,6 +33,7 @@ def _make_mock_browser_session():
     cdp_client_root.register.Target.attachedToTarget = MagicMock()
     cdp_client_root.register.Target.detachedFromTarget = MagicMock()
     cdp_client_root.register.Target.targetCrashed = MagicMock()
+    cdp_client_root.send.Runtime.runIfWaitingForDebugger = AsyncMock(return_value={})
 
     session._cdp_client_root = cdp_client_root
     session._cdp_health = CdpConnectionHealthTracker()
@@ -42,6 +43,7 @@ def _make_mock_browser_session():
     session._health.record_connected(generation)
     session._cdp_session_pool = {}
     session._tab_registry = TabRegistry()
+    session._cdp_resumed_sessions = set()
     session.agent_focus = None
     session.focus_snapshot = MagicMock(return_value=FocusSnapshot.uninitialized())
     session._handle_attached_session = AsyncMock()
@@ -322,11 +324,55 @@ class TestSessionManagerHandleTargetAttached:
             await sm._handle_target_attached(event)
 
         session._cdp_client_root.send.Runtime.runIfWaitingForDebugger.assert_called_once_with(session_id='session-1')
+        assert 'session-1' in session._cdp_resumed_sessions
+
+    async def test_normal_attach_marks_resumed_without_send(self):
+        session = _make_mock_browser_session()
+        sm = SessionManager(session)
+
+        event = {
+            'sessionId': 'session-1',
+            'targetInfo': {
+                'targetId': 'target-1',
+                'type': 'page',
+                'title': 'Test',
+                'url': 'about:blank',
+            },
+            'waitingForDebugger': False,
+        }
+
+        with patch('openbrowser.browser.session.CDPSession'):
+            await sm._handle_target_attached(event)
+
+        session._cdp_client_root.send.Runtime.runIfWaitingForDebugger.assert_not_awaited()
+        assert 'session-1' in session._cdp_resumed_sessions
 
 
 @pytest.mark.asyncio
 class TestSessionManagerHandleTargetDetached:
     """Tests for SessionManager._handle_target_detached."""
+
+    async def test_clear_discards_all_resumed_markers(self):
+        session = _make_mock_browser_session()
+        sm = SessionManager(session)
+        session._cdp_resumed_sessions.add('session-1')
+        session._cdp_resumed_sessions.add('session-2')
+
+        await sm.clear()
+
+        assert session._cdp_resumed_sessions == set()
+
+    async def test_discards_resumed_marker(self):
+        session = _make_mock_browser_session()
+        sm = SessionManager(session)
+        session._cdp_resumed_sessions.add('session-1')
+        sm._target_sessions['target-1'] = {'session-1'}
+        sm._session_to_target['session-1'] = 'target-1'
+        sm._target_types['target-1'] = 'page'
+
+        await sm._handle_target_detached({'sessionId': 'session-1', 'targetId': 'target-1'})
+
+        assert 'session-1' not in session._cdp_resumed_sessions
 
     async def test_removes_session_from_target(self):
         session = _make_mock_browser_session()
