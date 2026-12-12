@@ -114,6 +114,23 @@ def _make_watchdog(watchdog_class, session=None, event_bus=None):
     )
 
 
+def _page_info():
+    from openbrowser.browser.views import PageInfo
+
+    return PageInfo(
+        viewport_width=1280,
+        viewport_height=720,
+        page_width=1280,
+        page_height=720,
+        scroll_x=0,
+        scroll_y=0,
+        pixels_above=0,
+        pixels_below=0,
+        pixels_left=0,
+        pixels_right=0,
+    )
+
+
 # ===========================================================================
 # AboutBlankWatchdog Tests
 # ===========================================================================
@@ -810,6 +827,121 @@ class TestDOMWatchdog:
                 result = await watchdog.on_BrowserStateRequestEvent(event)
 
         assert result.dom_state is not None
+
+
+    @pytest.mark.asyncio
+    async def test_browser_state_request_reuses_one_target_snapshot(self):
+        session = _make_mock_browser_session()
+        snapshot = [
+            {"targetId": "target-1234", "url": "https://example.com", "type": "page"},
+        ]
+        session.get_target_infos = AsyncMock(return_value=snapshot)
+        session.get_current_page_url = AsyncMock(return_value="https://example.com")
+        session.get_tabs = AsyncMock(return_value=[])
+        session.get_current_page_title = AsyncMock(return_value="Example")
+
+        watchdog = self._make_watchdog(session=session)
+        event = MagicMock()
+        event.include_dom = False
+        event.include_screenshot = False
+        event.include_recent_events = False
+
+        with (
+            patch.object(watchdog, "_get_pending_network_requests", new_callable=AsyncMock, return_value=[]),
+            patch.object(watchdog, "_get_page_info", new_callable=AsyncMock, return_value=_page_info()),
+        ):
+            result = await watchdog.on_BrowserStateRequestEvent(event)
+
+        assert result is not None
+        assert session.get_target_infos.await_count == 1
+        assert session.get_current_page_url.await_args.kwargs["targets"] is snapshot
+        assert session.get_tabs.await_args.kwargs["targets"] is snapshot
+        assert session.get_current_page_title.await_args.kwargs["targets"] is snapshot
+
+    @pytest.mark.asyncio
+    async def test_browser_state_request_refreshes_when_focus_target_missing(self):
+        session = _make_mock_browser_session()
+        without_focus = [{"targetId": "other-target", "url": "https://other.example", "type": "page"}]
+        with_focus = [{"targetId": "target-1234", "url": "https://example.com", "type": "page"}]
+        session.get_target_infos = AsyncMock(side_effect=[without_focus, with_focus])
+        session.get_current_page_url = AsyncMock(return_value="https://example.com")
+        session.get_tabs = AsyncMock(return_value=[])
+        session.get_current_page_title = AsyncMock(return_value="Example")
+
+        watchdog = self._make_watchdog(session=session)
+        event = MagicMock()
+        event.include_dom = False
+        event.include_screenshot = False
+        event.include_recent_events = False
+
+        with (
+            patch.object(watchdog, "_get_pending_network_requests", new_callable=AsyncMock, return_value=[]),
+            patch.object(watchdog, "_get_page_info", new_callable=AsyncMock, return_value=_page_info()),
+        ):
+            result = await watchdog.on_BrowserStateRequestEvent(event)
+
+        assert result is not None
+        assert session.get_target_infos.await_count == 2
+        assert session.get_current_page_url.await_args.kwargs["targets"] is with_focus
+        assert session.get_tabs.await_args.kwargs["targets"] is with_focus
+        assert session.get_current_page_title.await_args.kwargs["targets"] is with_focus
+
+    @pytest.mark.asyncio
+    async def test_browser_state_request_snapshot_failure_falls_back(self):
+        session = _make_mock_browser_session()
+        session.get_target_infos = AsyncMock(side_effect=RuntimeError("no targets"))
+        session.get_current_page_url = AsyncMock(return_value="https://example.com")
+        session.get_tabs = AsyncMock(return_value=[])
+        session.get_current_page_title = AsyncMock(return_value="Example")
+
+        watchdog = self._make_watchdog(session=session)
+        event = MagicMock()
+        event.include_dom = False
+        event.include_screenshot = False
+        event.include_recent_events = False
+
+        with (
+            patch.object(watchdog, "_get_pending_network_requests", new_callable=AsyncMock, return_value=[]),
+            patch.object(watchdog, "_get_page_info", new_callable=AsyncMock, return_value=_page_info()),
+        ):
+            result = await watchdog.on_BrowserStateRequestEvent(event)
+
+        assert result is not None
+        assert session.get_current_page_url.await_args.kwargs["targets"] is None
+        assert session.get_tabs.await_args.kwargs["targets"] is None
+        assert session.get_current_page_title.await_args.kwargs["targets"] is None
+
+    @pytest.mark.asyncio
+    async def test_browser_state_request_refreshes_after_pending_wait(self):
+        from openbrowser.browser.views import NetworkRequest
+
+        session = _make_mock_browser_session()
+        initial = [{"targetId": "target-1234", "url": "https://initial.example", "type": "page"}]
+        refreshed = [{"targetId": "target-1234", "url": "https://refreshed.example", "type": "page"}]
+        session.get_target_infos = AsyncMock(side_effect=[initial, refreshed])
+        session.get_current_page_url = AsyncMock(return_value="https://initial.example")
+        session.get_tabs = AsyncMock(return_value=[])
+        session.get_current_page_title = AsyncMock(return_value="Refreshed")
+
+        watchdog = self._make_watchdog(session=session)
+        event = MagicMock()
+        event.include_dom = False
+        event.include_screenshot = False
+        event.include_recent_events = False
+        pending = [NetworkRequest(url="https://api.example.com/data", method="GET", loading_duration_ms=500)]
+
+        with (
+            patch.object(watchdog, "_get_pending_network_requests", new_callable=AsyncMock, return_value=pending),
+            patch.object(watchdog, "_get_page_info", new_callable=AsyncMock, return_value=_page_info()),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            result = await watchdog.on_BrowserStateRequestEvent(event)
+
+        assert result is not None
+        assert session.get_target_infos.await_count == 2
+        assert session.get_current_page_url.await_args.kwargs["targets"] is initial
+        assert session.get_tabs.await_args.kwargs["targets"] is refreshed
+        assert session.get_current_page_title.await_args.kwargs["targets"] is refreshed
 
 
 # ===========================================================================

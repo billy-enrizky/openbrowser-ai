@@ -871,6 +871,25 @@ class TestSetupProxyAuth:
 
 
 # ===========================================================================
+# get_target_infos
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+class TestGetTargetInfos:
+    async def test_returns_empty_without_root(self):
+        session, _ = _make_session_with_mocks()
+        session._cdp_client_root = None
+        assert await session.get_target_infos() == []
+
+    async def test_returns_raw_target_infos(self):
+        session, mocks = _make_session_with_mocks()
+        snapshot = [{"targetId": "t1", "url": "https://example.com", "type": "page"}]
+        mocks["cdp_root"].send.Target.getTargets = AsyncMock(return_value={"targetInfos": snapshot})
+        assert await session.get_target_infos() == snapshot
+
+
+# ===========================================================================
 # get_tabs (lines 1629-1691)
 # ===========================================================================
 
@@ -882,6 +901,19 @@ class TestGetTabs:
         session._cdp_client_root = None
         tabs = await session.get_tabs()
         assert tabs == []
+
+    async def test_reuses_target_snapshot(self):
+        session, mocks = _make_session_with_mocks()
+        tid = mocks["cdp_session"].target_id
+        snapshot = [{"targetId": tid, "url": "https://example.com", "type": "page"}]
+        mocks["cdp_root"].send.Target.getTargetInfo = AsyncMock(
+            return_value={"targetInfo": {"targetId": tid, "url": "https://example.com", "title": "Example"}}
+        )
+
+        tabs = await session.get_tabs(targets=snapshot)
+        assert len(tabs) == 1
+        assert tabs[0].target_id == tid
+        mocks["cdp_root"].send.Target.getTargets.assert_not_called()
 
     async def test_returns_tabs_with_title(self):
         session, mocks = _make_session_with_mocks()
@@ -1011,6 +1043,14 @@ class TestGetCurrentTargetInfo:
         result = await session.get_current_target_info()
         assert result is None
 
+    async def test_reuses_target_snapshot(self):
+        session, mocks = _make_session_with_mocks()
+        tid = mocks["cdp_session"].target_id
+        snapshot = [{"targetId": tid, "url": "https://example.com", "type": "page"}]
+        result = await session.get_current_target_info(targets=snapshot)
+        assert result["targetId"] == tid
+        mocks["cdp_root"].send.Target.getTargets.assert_not_called()
+
 
 # ===========================================================================
 # get_current_page_url / get_current_page_title (lines 1708-1720)
@@ -1052,6 +1092,16 @@ class TestGetCurrentPageUrlTitle:
         with patch.object(BrowserSession, "get_current_target_info", new_callable=AsyncMock, return_value=None):
             title = await session.get_current_page_title()
         assert title == "Unknown page title"
+
+    async def test_url_and_title_reuse_target_snapshot(self):
+        session, mocks = _make_session_with_mocks()
+        tid = mocks["cdp_session"].target_id
+        snapshot = [{"targetId": tid, "url": "https://snapshot.example", "title": "Snapshot", "type": "page"}]
+        url = await session.get_current_page_url(targets=snapshot)
+        title = await session.get_current_page_title(targets=snapshot)
+        assert url == "https://snapshot.example"
+        assert title == "Snapshot"
+        mocks["cdp_root"].send.Target.getTargets.assert_not_called()
 
 
 # ===========================================================================

@@ -15,6 +15,7 @@ from openbrowser.dom.service import DomService
 from openbrowser.dom.views import (
 	EnhancedDOMTreeNode,
 	SerializedDOMState,
+	TargetInfo,
 )
 from openbrowser.observability import observe_debug
 from openbrowser.utils import time_execution_async
@@ -240,6 +241,16 @@ class DOMWatchdog(BaseWatchdog):
 
 		return []
 
+	async def _get_target_snapshot_for_state(self) -> list[TargetInfo] | None:
+		"""Return one snapshot that contains the focused target when possible."""
+		targets = await self._get_target_snapshot()
+		if targets is None:
+			return None
+		focus = self.browser_session.agent_focus
+		if focus and not any(target.get('targetId') == focus.target_id for target in targets):
+			targets = await self._get_target_snapshot()
+		return targets
+
 	@observe_debug(ignore_input=True, ignore_output=True, name='browser_state_request_event')
 	async def on_BrowserStateRequestEvent(self, event: BrowserStateRequestEvent) -> 'BrowserStateSummary':
 		"""Handle browser state request by coordinating DOM building and screenshot capture.
@@ -255,7 +266,8 @@ class DOMWatchdog(BaseWatchdog):
 		from openbrowser.browser.views import BrowserStateSummary, PageInfo
 
 		self.logger.debug('🔍 DOMWatchdog.on_BrowserStateRequestEvent: STARTING browser state request')
-		page_url = await self.browser_session.get_current_page_url()
+		targets = await self._get_target_snapshot_for_state()
+		page_url = await self.browser_session.get_current_page_url(targets=targets)
 		self.logger.debug(f'🔍 DOMWatchdog.on_BrowserStateRequestEvent: Got page URL: {page_url}')
 		if self.browser_session.agent_focus:
 			self.logger.debug(
@@ -283,6 +295,7 @@ class DOMWatchdog(BaseWatchdog):
 			try:
 				if pending_requests_before_wait:
 					await asyncio.sleep(1)
+					targets = await self._get_target_snapshot_for_state()
 				self.logger.debug('🔍 DOMWatchdog.on_BrowserStateRequestEvent: ✅ Page stability complete')
 			except Exception as e:
 				self.logger.warning(
@@ -291,7 +304,7 @@ class DOMWatchdog(BaseWatchdog):
 
 		# Get tabs info once at the beginning for all paths
 		self.logger.debug('🔍 DOMWatchdog.on_BrowserStateRequestEvent: Getting tabs info...')
-		tabs_info = await self.browser_session.get_tabs()
+		tabs_info = await self.browser_session.get_tabs(targets=targets)
 		self.logger.debug(f'🔍 DOMWatchdog.on_BrowserStateRequestEvent: Got {len(tabs_info)} tabs')
 		self.logger.debug(f'🔍 DOMWatchdog.on_BrowserStateRequestEvent: Tabs info: {tabs_info}')
 
@@ -449,7 +462,9 @@ class DOMWatchdog(BaseWatchdog):
 			# Get target title safely
 			try:
 				self.logger.debug('🔍 DOMWatchdog.on_BrowserStateRequestEvent: Getting page title...')
-				title = await asyncio.wait_for(self.browser_session.get_current_page_title(), timeout=1.0)
+				title = await asyncio.wait_for(
+					self.browser_session.get_current_page_title(targets=targets), timeout=1.0
+				)
 				self.logger.debug(f'🔍 DOMWatchdog.on_BrowserStateRequestEvent: Got title: {title}')
 			except Exception as e:
 				self.logger.debug(f'🔍 DOMWatchdog.on_BrowserStateRequestEvent: Failed to get title: {e}')
