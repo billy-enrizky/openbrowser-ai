@@ -71,6 +71,7 @@ def _make_mock_browser_session():
     session.get_current_page_title = AsyncMock(return_value="Example")
     session.get_tabs = AsyncMock(return_value=[])
     session._cdp_get_all_pages = AsyncMock(return_value=[])
+    session.dom_cache_capture_identity_and_tree = AsyncMock(return_value=(None, None))
     session._cdp_close_page = AsyncMock()
     session.remove_highlights = AsyncMock()
     session.add_highlights = AsyncMock()

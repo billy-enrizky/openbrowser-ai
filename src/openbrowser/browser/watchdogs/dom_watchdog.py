@@ -592,7 +592,7 @@ class DOMWatchdog(BaseWatchdog):
 			captured = epoch if epoch is not None else self.browser_session.dom_cache_epoch()
 			if sequence is None:
 				sequence = self.browser_session.dom_cache_build_token()
-			identity = await self.browser_session.dom_cache_capture_identity()
+			identity, frame_tree = await self.browser_session.dom_cache_capture_identity_and_tree()
 			self.logger.debug('🔍 DOMWatchdog._build_dom_tree_without_highlights: STARTING DOM tree build')
 
 			# Create or reuse DOM service
@@ -611,6 +611,7 @@ class DOMWatchdog(BaseWatchdog):
 			start = time.time()
 			self.current_dom_state, self.enhanced_dom_tree, timing_info = await self._dom_service.get_serialized_dom_tree(
 				previous_cached_state=previous_state,
+				frame_tree=frame_tree,
 			)
 			end = time.time()
 			self.logger.debug(
