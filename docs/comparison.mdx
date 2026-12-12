@@ -312,7 +312,7 @@ This is a page-API bridge and makes no timing or memory claim.
 
 ### 4.7. OpenBrowser startup modes
 
-The controlled interactive lane forces full Chrome for every arm. The product default for a headless extension-free profile is the Playwright headless shell. The opt-in low-memory mode adds `--single-process`.
+The controlled interactive lane forces full Chrome for every arm, matching the interactive CLI and MCP default. The Playwright headless shell remains an explicit opt-in for scraping and memory-constrained runs. The opt-in low-memory mode adds `--single-process`.
 
 A runtime check drove five fixture tasks in all three modes.
 
@@ -324,7 +324,7 @@ A runtime check drove five fixture tasks in all three modes.
 
 Memory ratios: low against Chrome 3.02x, shell against Chrome 1.71x, low against shell 1.77x. The start probe records the unique browser PID, executable, version, and command line.
 
-The controlled lane measures full Chrome only. The startup check shows that the shell modes use less memory on this host. The low-memory mode is opt-in because single-process Chromium removes site isolation.
+The controlled lane measures full Chrome only. The startup check shows that the shell modes use less memory on this host. The interactive default is full Chrome because the shell failed five of six public anti-bot detectors in the 0.1.135 check, while full Chrome passed all six. The shell remains the scrape fallback and an explicit memory opt-in. The low-memory mode is opt-in because single-process Chromium removes site isolation.
 
 These startup-mode measurements are retained from an earlier cohort and were not re-run for the `0.1.121` cohort.
 
@@ -393,7 +393,7 @@ Interactive claims below refer to the measured native fast-path arms only. The d
   - It wins 598 of 600 pairs against all four other scraping interfaces.
 - **Scraping resources.** OpenBrowser wins 180 of 180 published cells and 180 of 180 strict cells. The ledger has 0 losses, 0 unknowns, and 0 validation errors.
 - **Typing latency.** The paired N=10 `send_keys` A/B improved p50 from `561.39 ms` to `116.06 ms` and p95 from `570.55 ms` to `125.60 ms`. Candidate won 10 of 10 pairs, median saving `446.20 ms`, bootstrap 95% CI `438.40` to `454.21 ms`. All 20 exact value oracles passed.
-- **Startup modes.** Full Chrome `554.0 MiB` base RSS and `511.5 ms` `tabs` p50. Headless shell `324.9 MiB` and `373.6 ms`. Low-memory shell `183.7 MiB` and `344.9 ms`.
+- **Startup modes (retained earlier check).** Full Chrome `554.0 MiB` base RSS and `511.5 ms` `tabs` p50. Headless shell `324.9 MiB` and `373.6 ms`. Low-memory shell `183.7 MiB` and `344.9 ms`. The current interactive default is full Chrome; the shell is an explicit opt-in and the scrape fallback.
 
 The local fixtures are scripted and deterministic. The interactive latency lanes use five scored samples. The resource lanes score every collected sample. CPU is a sampled lower bound. RSS can double-count shared pages.
 
