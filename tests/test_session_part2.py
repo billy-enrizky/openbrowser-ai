@@ -960,6 +960,23 @@ class TestGetTabs:
         assert tabs[0].target_id == tid
         mocks["cdp_root"].send.Target.getTargets.assert_not_called()
 
+    async def test_uses_snapshot_title_without_get_target_info(self):
+        session, mocks = _make_session_with_mocks()
+        session._cdp_get_all_pages = AsyncMock(
+            return_value=[
+                {
+                    "targetId": "t1",
+                    "url": "https://example.com",
+                    "type": "page",
+                    "title": "Snapshot Title",
+                },
+            ]
+        )
+
+        tabs = await session.get_tabs()
+        assert tabs[0].title == "Snapshot Title"
+        mocks["cdp_root"].send.Target.getTargetInfo.assert_not_called()
+
     async def test_returns_tabs_with_title(self):
         session, mocks = _make_session_with_mocks()
         session._cdp_get_all_pages = AsyncMock(
@@ -974,6 +991,7 @@ class TestGetTabs:
         tabs = await session.get_tabs()
         assert len(tabs) == 1
         assert tabs[0].title == "Example"
+        mocks["cdp_root"].send.Target.getTargetInfo.assert_awaited_once()
 
     async def test_new_tab_page_gets_empty_title(self):
         session, mocks = _make_session_with_mocks()
