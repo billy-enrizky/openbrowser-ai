@@ -54,7 +54,7 @@ The exact elapsed time depends on host load and Cloudflare challenge latency. Th
 uv run --locked python examples/not-a-robot/record.py --out /tmp/not-a-robot-speedrun.mp4
 ```
 
-`record.py` uses a serialized CDP screencast so no frames are dropped by concurrent writers. It captures at 1280x720, paces the levels for a watchable edit, and encodes the JPEG sequence with ffmpeg. The checked-in demo is 6.23 seconds at 30 fps and ends on the game's "You Are Human" screen.
+`record.py` uses a serialized CDP screencast so no frames are dropped by concurrent writers. It captures at 1280x720, paces the levels at 150 ms for a watchable demo, and encodes the JPEG sequence with ffmpeg at the measured capture rate so playback runs at real time. The checked-in demo is an 8.83-second real-time capture with 224 frames at 25.36 fps and ends on the game's "You Are Human" screen. Pass `--pace-ms 0` to record the unpaced solver run.
 
 ## 5. Notes
 
