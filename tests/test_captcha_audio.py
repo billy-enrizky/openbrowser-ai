@@ -19,6 +19,7 @@ from openbrowser.browser.captcha_audio import (
     _select_reset_target,
     _wait_for_audio,
     _wait_for_frame_ready,
+    _with_query_language,
     confidence_is_low,
     is_audio_provider,
     normalize_language,
@@ -139,6 +140,7 @@ class FakeDriver:
     def __init__(self, responses):
         self.responses = list(responses)
         self.expressions = []
+        self.force_calls = []
 
     async def evaluate(self, expression):
         self.expressions.append(expression)
@@ -148,6 +150,10 @@ class FakeDriver:
         if isinstance(response, Exception):
             raise response
         return response
+
+    async def force_language(self, language="en"):
+        self.force_calls.append(language)
+        return {"forced": True, "reason": "navigated", "from": "de", "to": language}
 
 
 class FakeTranscriber:
@@ -1103,6 +1109,189 @@ def test_audio_language_env_override(monkeypatch):
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_LANGUAGE", "de-AT")
 
     assert driver.resolve_audio_language() == "de"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "https://www.google.com/recaptcha/api2/bframe?k=site&hl=de&v=1",
+            "https://www.google.com/recaptcha/api2/bframe?k=site&hl=en&v=1",
+        ),
+        (
+            "https://www.google.com/recaptcha/enterprise/bframe?k=site",
+            "https://www.google.com/recaptcha/enterprise/bframe?k=site&hl=en",
+        ),
+    ],
+)
+def test_with_query_language_preserves_other_parameters(url, expected):
+    assert _with_query_language(url, "en") == expected
+
+
+@pytest.mark.asyncio
+async def test_driver_force_language_navigates_the_challenge_frame():
+    state = {"url": "https://www.google.com/recaptcha/api2/bframe?k=site&hl=de"}
+    expressions = []
+
+    class Evaluate:
+        async def __call__(self, **kwargs):
+            expressions.append(kwargs["params"]["expression"])
+            if "location.replace" in kwargs["params"]["expression"]:
+                state["url"] = "https://www.google.com/recaptcha/api2/bframe?k=site&hl=en"
+            return {"result": {"value": True}}
+
+    class CreateWorld:
+        async def __call__(self, **kwargs):
+            return {"executionContextId": 7}
+
+    session = SimpleNamespace(
+        session_id="session-1",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Runtime=SimpleNamespace(evaluate=Evaluate()),
+                Page=SimpleNamespace(createIsolatedWorld=CreateWorld()),
+            )
+        ),
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "frame": {
+                        "id": "frame",
+                        "url": state["url"],
+                        "frameTargetId": "target",
+                    }
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id, focus=True):
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="site")
+
+    result = await driver.force_language("en")
+
+    assert result["forced"] is True
+    assert result["reason"] == "navigated"
+    assert result["from"] == "de"
+    assert result["to"] == "en"
+    assert "hl=en" in result["frame_url"]
+    assert any("location.replace" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_driver_force_language_survives_a_destroyed_old_context():
+    state = {"url": "https://www.google.com/recaptcha/api2/bframe?k=site&hl=de"}
+
+    class Evaluate:
+        async def __call__(self, **kwargs):
+            state["url"] = "https://www.google.com/recaptcha/api2/bframe?k=site&hl=en"
+            raise CaptchaAudioError("captcha_audio_frame_error", "context destroyed")
+
+    class CreateWorld:
+        async def __call__(self, **kwargs):
+            return {"executionContextId": 7}
+
+    session = SimpleNamespace(
+        session_id="session-1",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Runtime=SimpleNamespace(evaluate=Evaluate()),
+                Page=SimpleNamespace(createIsolatedWorld=CreateWorld()),
+            )
+        ),
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "frame": {
+                        "id": "frame",
+                        "url": state["url"],
+                        "frameTargetId": "target",
+                    }
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id, focus=True):
+            return session
+
+    driver = CdpChallengeDriver(Session(), sitekey="site")
+
+    result = await driver.force_language("en")
+
+    assert result["forced"] is True
+    assert result["reason"] == "navigated"
+    assert "hl=en" in result["frame_url"]
+
+
+@pytest.mark.asyncio
+async def test_driver_force_language_keeps_an_english_frame():
+    class Session:
+        async def get_all_frames(self):
+            return (
+                {
+                    "frame": {
+                        "id": "frame",
+                        "url": "https://www.google.com/recaptcha/api2/bframe?k=site&hl=en",
+                        "frameTargetId": "target",
+                    }
+                },
+                {},
+            )
+
+    driver = CdpChallengeDriver(Session(), sitekey="site")
+
+    result = await driver.force_language("en")
+
+    assert result["forced"] is False
+    assert result["reason"] == "already"
+    assert result["to"] == "en"
+
+
+@pytest.mark.asyncio
+async def test_solve_forces_english_when_enabled(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_AUDIO_FORCE_ENGLISH", "1")
+    driver = FakeDriver(one_round_responses())
+    transcriber = FakeTranscriber("hello world")
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=1,
+        audio_source_timeout=1.0,
+        timeout=10.0,
+    )
+
+    assert driver.force_calls == ["en"]
+    assert transcriber.language == "en"
+    assert result["language"]["forced"] is True
+    assert result["language"]["to"] == "en"
+
+
+@pytest.mark.asyncio
+async def test_solve_does_not_force_english_by_default(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_AUDIO_FORCE_ENGLISH", raising=False)
+    driver = FakeDriver(one_round_responses())
+    transcriber = FakeTranscriber("hello world")
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=1,
+        audio_source_timeout=1.0,
+        timeout=10.0,
+    )
+
+    assert driver.force_calls == []
+    assert "language" not in result
 
 
 @pytest.mark.asyncio
