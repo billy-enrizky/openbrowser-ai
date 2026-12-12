@@ -471,6 +471,7 @@ class SessionManager:
 			self._session_to_target.clear()
 			self._target_types.clear()
 
+		self.browser_session._cdp_resumed_sessions.clear()
 		self.logger.info('[SessionManager] Cleared all session tracking')
 
 	async def is_target_valid(self, target_id: TargetID) -> bool:
@@ -634,14 +635,18 @@ class SessionManager:
 
 		# Resume execution if waiting for debugger, or for newly attached opener popups
 		# (Chromium can hold rel="opener" popup navigation until runIfWaitingForDebugger runs).
-		if waiting_for_debugger or (target_type == 'page' and bool(event['targetInfo'].get('openerId'))):
+		resumed = not (waiting_for_debugger or (target_type == 'page' and bool(event['targetInfo'].get('openerId'))))
+		if not resumed:
 			try:
 				root = context.root if context is not None else self.browser_session._cdp_client_root
 				assert root is not None
 				await root.send.Runtime.runIfWaitingForDebugger(session_id=session_id)
+				resumed = True
 				self.logger.debug(f'[SessionManager] Resumed execution for session {session_id[:8]}...')
 			except Exception as e:
 				self.logger.warning(f'[SessionManager] Failed to resume execution: {e}')
+		if resumed:
+			self.browser_session._cdp_resumed_sessions.add(session_id)
 
 	async def _handle_target_detached(self, event: DetachedFromTargetEvent) -> None:
 		"""Handle Target.detachedFromTarget event.
@@ -651,6 +656,7 @@ class SessionManager:
 		"""
 		session_id = event['sessionId']
 		target_id = event.get('targetId')  # May be empty
+		self.browser_session._cdp_resumed_sessions.discard(session_id)
 		self._discard_auto_attach_attempt(session_id)
 
 		# If targetId not in event, look it up via session mapping
