@@ -508,7 +508,7 @@ The OpenBrowser daemon is stopped and removed before every cold run. `agent-brow
 ## 7. Metrics
 
 - p50: arithmetic median over successful runs. p95: nearest rank over successful runs.
-- The current cold and warm latency lanes use five scored samples per arm and task. These descriptive values make no significance claim.
+- The current cold lane uses ten scored samples per arm and task. The warm lane uses five. These descriptive values make no significance claim.
 - `tool calls`, `process starts`, and `output bytes` describe the adapter. They are not directly comparable across architectures.
 - `requests` and `request bytes` describe the fixture server.
 
@@ -529,7 +529,7 @@ Screenshots are not needed to resolve interactive indexes. The `--openbrowser-ex
 
 ## 9. Limitations
 
-- The current latency lanes use five scored samples per arm and task. Run a significance test for statistical claims.
+- The current cold lane uses ten scored samples and the warm lane uses five. Run a significance test for statistical claims.
 - Custom widget fidelity differs. `chrome-devtools-mcp` does not expose the ARIA listbox options in its accessibility snapshot, so the adapter uses its native `evaluate_script` fallback.
 - Auth mechanisms differ by product. OpenBrowser exports and reloads a storage state file. The other arms rely on a persistent Chrome profile.
 - Tool-call counts reflect architecture.
