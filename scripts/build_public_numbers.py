@@ -17,42 +17,42 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.121.json"
+OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.146.json"
 MIB = 1024 * 1024
 
-RELEASE_VERSION = "0.1.121"
-LAST_UPDATED = "December 10, 2026"
-MEASURED_SOURCE_COMMIT = "14f22359e46642ebe09b2f3efa8cc576ffdad291"
-RELEASE_SOURCE_COMMIT = "14f22359"
-MEASURED_DIST_VERSION = "0.1.121"
-NATIVE_DIST_VERSION = "0.1.121"
-NATIVE_BINARY_SHA256 = "28301b90edf3fe1b4feeee632a7bb1043fe11a8c1bc9c7e0f39596a5d59c0280"
-NATIVE_WHEEL_SHA256 = "9ba59849901e9f6620153fc9de2cad1683a189c41b21f186d1abb61ca8a26f67"
+RELEASE_VERSION = "0.1.146"
+LAST_UPDATED = "December 12, 2026"
+MEASURED_SOURCE_COMMIT = "01a0a3ee6a1446d7c1ec3180b83ebb24c4ca6325"
+RELEASE_SOURCE_COMMIT = "01a0a3ee"
+MEASURED_DIST_VERSION = "0.1.146"
+NATIVE_DIST_VERSION = "0.1.146"
+NATIVE_BINARY_SHA256 = "2a6ddc76301b2cdf542ba3f4034146906e482c9d354df58f51b0fba5d9c8a136"
+NATIVE_WHEEL_SHA256 = "7754ee338d64abb583af31ae30cfec627163d70cc45d31496ba766a28859f15f"
 CHROME_VERSION = "Google Chrome for Testing 159.0.8154.59"
 
 RESULTS = ROOT / "benchmarks/interactive/results"
 SCRAPING_RESULTS = ROOT / "benchmarks/scraping/results"
 
 ARTIFACTS = {
-    "interactive_cold_latency": RESULTS / "results-cold-seven-arm-ob121-native-2026-12-10.jsonl",
-    "interactive_cold_summary": RESULTS / "results-cold-seven-arm-ob121-native-2026-12-10.summary.json",
-    "interactive_cold_meta": RESULTS / "results-cold-seven-arm-ob121-native-2026-12-10.meta.json",
-    "interactive_cold_native": RESULTS / "results-cold-seven-arm-ob121-native-2026-12-10.native.json",
-    "interactive_warm_latency": RESULTS / "results-warm-seven-arm-ob121-native-2026-12-10.jsonl",
-    "interactive_warm_summary": RESULTS / "results-warm-seven-arm-ob121-native-2026-12-10.summary.json",
-    "interactive_warm_resources": RESULTS / "results-warm-resources-seven-arm-ob121-native-2026-12-10.jsonl",
-    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob121-2026-12-10.json",
-    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob121-2026-12-10.jsonl",
-    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob121-2026-12-10.json",
-    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob121-2026-12-10.jsonl",
+    "interactive_cold_latency": RESULTS / "results-cold-seven-arm-ob146-native-2026-12-12.jsonl",
+    "interactive_cold_summary": RESULTS / "results-cold-seven-arm-ob146-native-2026-12-12.summary.json",
+    "interactive_cold_meta": RESULTS / "results-cold-seven-arm-ob146-native-2026-12-12.meta.json",
+    "interactive_cold_native": RESULTS / "results-cold-seven-arm-ob146-native-2026-12-12.native.json",
+    "interactive_warm_latency": RESULTS / "results-warm-seven-arm-ob146-native-2026-12-12.jsonl",
+    "interactive_warm_summary": RESULTS / "results-warm-seven-arm-ob146-native-2026-12-12.summary.json",
+    "interactive_warm_resources": RESULTS / "results-warm-resources-seven-arm-ob146-native-2026-12-12.jsonl",
+    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob146-2026-12-12.json",
+    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob146-2026-12-12.jsonl",
+    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob146-2026-12-12.json",
+    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob146-2026-12-12.jsonl",
     "scraping_resources_scoreboard": SCRAPING_RESULTS
-    / "results-scraping-resources-all-arms-scoreboard-ob121-2026-12-10.json",
+    / "results-scraping-resources-all-arms-scoreboard-ob146-2026-12-12.json",
     "scraping_lightpanda_strict": SCRAPING_RESULTS
-    / "results-scraping-resources-lightpanda-strict-ob121-2026-12-10-n5.json",
+    / "results-scraping-resources-lightpanda-strict-ob146-2026-12-12-n5.json",
     "scraping_resources_strict_scoreboard": SCRAPING_RESULTS
-    / "results-scraping-resources-all-arms-strict-scoreboard-ob121-2026-12-10.json",
-    "typing_send_keys": RESULTS / "results-typing-send-keys-ob121-2026-12-10-n10.json",
-    "typing_send_keys_raw": RESULTS / "results-typing-send-keys-ob121-2026-12-10-n10.jsonl",
+    / "results-scraping-resources-all-arms-strict-scoreboard-ob146-2026-12-12.json",
+    "typing_send_keys": RESULTS / "results-typing-send-keys-ob146-2026-12-12-n10.json",
+    "typing_send_keys_raw": RESULTS / "results-typing-send-keys-ob146-2026-12-12-n10.jsonl",
 }
 
 COLD_TASKS = ("wizard", "modal", "download", "tabs", "auth")
@@ -99,13 +99,20 @@ def _latency_summary(values: list[float]) -> dict[str, float]:
     }
 
 
-def _latency_lane(path: Path, tasks: tuple[str, ...], *, collected: int) -> dict[str, Any]:
+def _latency_lane(
+    path: Path,
+    tasks: tuple[str, ...],
+    *,
+    collected: int,
+    samples: int = 6,
+    scored_from: int = 1,
+) -> dict[str, Any]:
     records = [row for row in _jsonl(path) if row.get("record_type") not in {"run", "end"}]
     assert len(records) == collected, (path, len(records), collected)
     assert all(row.get("ok") is True for row in records), path
     assert all(row.get("adapter_ok") is True and row.get("oracle_ok") is True for row in records), path
-    assert {int(row["sample"]) for row in records} == set(range(6)), path
-    scored = [row for row in records if int(row["sample"]) >= 1]
+    assert {int(row["sample"]) for row in records} == set(range(samples)), path
+    scored = [row for row in records if int(row["sample"]) >= scored_from]
     grouped: dict[tuple[str, str], list[float]] = defaultdict(list)
     for row in scored:
         grouped[(str(row["task"]), str(row["arm"]))].append(float(row["latency_ms"]))
@@ -128,7 +135,7 @@ def _latency_lane(path: Path, tasks: tuple[str, ...], *, collected: int) -> dict
         for comparator in INTERACTIVE_COMPARATORS + tuple(other for other in OPENBROWSER_ARMS if other != arm):
             wins = pairs = 0
             for task in tasks:
-                for sample in range(1, 6):
+                for sample in range(scored_from, samples):
                     left = latency_by_key.get((task, arm, sample))
                     right = latency_by_key.get((task, comparator, sample))
                     if left is not None and right is not None:
@@ -157,7 +164,7 @@ def _latency_lane(path: Path, tasks: tuple[str, ...], *, collected: int) -> dict
         "collected_rows": len(records),
         "scored_rows": len(scored),
         "all_collected_ok": True,
-        "scored_samples": 5,
+        "scored_samples": samples - scored_from,
         "latency": latency,
         "pair_wins": pair_wins,
         "group_wins": group_wins,
@@ -393,7 +400,7 @@ def _scraping_resources() -> dict[str, Any]:
     assert all(group.get("ok") is True for group in strict_groups)
     assert strict["environment"]["source_commit"] == MEASURED_SOURCE_COMMIT
     assert strict["environment"]["lightpanda_binary_sha256"] == (
-        "5dd68481f143d373bde21e1d7c567b39e36d962ed8acddf95f6992cfceafbbbc"
+        "578eb55965017feace732b29dbdab4071cddaadb2b6c45e38a0b86421044f774"
     )
     strict_medians = [group["rss_median"] for group in strict_groups]
     strict_maxima = [group["rss_max"] for group in strict_groups]
@@ -455,19 +462,25 @@ def _scraping_resources() -> dict[str, Any]:
 def build() -> dict[str, Any]:
     for name, path in ARTIFACTS.items():
         assert path.is_file(), f"missing artifact {name}: {path}"
-    cold = _latency_lane(ARTIFACTS["interactive_cold_latency"], COLD_TASKS, collected=210)
+    cold = _latency_lane(
+        ARTIFACTS["interactive_cold_latency"],
+        COLD_TASKS,
+        collected=385,
+        samples=11,
+        scored_from=1,
+    )
     warm = _latency_lane(ARTIFACTS["interactive_warm_latency"], WARM_TASKS, collected=168)
     warm_resources = _resource_lane(
         ARTIFACTS["interactive_warm_resources"],
         tasks=WARM_TASKS,
-        samples=6,
+        samples=5,
         fields={
             "rss_mib": ("warm_peak_tree_rss_bytes", MIB),
             "footprint_mib": ("warm_peak_child_footprint_bytes", MIB),
             "cpu_seconds": ("warm_task_tree_cpu_delta_seconds", 1.0),
         },
         row_filter=_warm_resource_row_ok,
-        validate_end=lambda terminal: terminal.get("observations") == 168 and terminal.get("failures") == 0,
+        validate_end=lambda terminal: terminal.get("observations") == 140 and terminal.get("failures") == 0,
     )
     warm_resources["ranges"] = {
         "openbrowser-fast": {

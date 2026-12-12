@@ -55,7 +55,7 @@ def test_docs_latency_medians_match_the_scored_cold_samples():
         grouped.setdefault((row["task"], row["arm"]), []).append(float(row["latency_ms"]))
     for (task, arm), values in grouped.items():
         ordered = sorted(values)
-        assert latency["rows"][task][arm] == ordered[round(0.50 * (len(ordered) - 1))]
+        assert latency["rows"][task][arm] == statistics.median(ordered)
         assert p95["rows"][task][arm] == ordered[round(0.95 * (len(ordered) - 1))]
 
 

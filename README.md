@@ -696,39 +696,39 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 13. Benchmark: Native Local Lanes
 
-Section 13.1 reports the current native local baseline on OpenBrowser `0.1.121`.
+Section 13.1 reports the current native local baseline on OpenBrowser `0.1.146`.
 
 ### 13.1. Native Local Benchmarks
 
-Last updated: December 10, 2026.
+Last updated: December 12, 2026.
 
-The benchmark reports OpenBrowser `0.1.121`, the cohort release. The published native wheel and the source tree used for the scraping latency lane share one application digest. The interactive lanes and the scraping resource lane run the published `0.1.121` native wheel. The scraping latency lane runs the byte-identical source package. Raw artifacts preserve the measured version strings and the pinned release commit `14f22359`.
+The benchmark reports OpenBrowser `0.1.146`, the cohort release. The published native wheel and the source tree used for the scraping latency lane share one application digest. The interactive lanes and the scraping resource lane run the published `0.1.146` native wheel. The scraping latency lane runs the byte-identical source package. Raw artifacts preserve the measured version strings and the pinned release commit `01a0a3ee`.
 
-The interactive lanes use OpenBrowser `0.1.121`. Comparator versions are agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
+The interactive lanes use OpenBrowser `0.1.146`. Comparator versions are agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
 
-The scraping lanes use OpenBrowser `0.1.121` from the same content. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.7`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`.
+The scraping lanes use OpenBrowser `0.1.146` from the same content. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.8`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`.
 
 All lanes use local deterministic fixtures with exact oracles. The full method, raw artifacts, and caveats are in [benchmarks/scraping/README.md](benchmarks/scraping/README.md), [benchmarks/interactive/README.md](benchmarks/interactive/README.md), and [the comparison page](https://docs.openbrowser.me/comparison).
 
-**Interactive cold.** N=6 collected, five scored. All 210 rows passed. Both OpenBrowser surfaces win 50 of 50 median groups, 49 of 50 p95 groups, and 249 of 250 pairs. MCP has the lowest cold p50 on all five tasks and the lowest cold p95 on `tabs` and `auth`. CLI has the lowest cold p95 on `wizard`, `modal`, and `download`. The single p95 and pair loss is CLI `auth` against Playwright MCP.
+**Interactive cold.** N=11 collected, ten scored. All 385 rows passed. Both OpenBrowser surfaces win 50 of 50 median groups and 50 of 50 p95 groups. Both surfaces win 250 of 250 sample pairs against the five other interfaces. OpenBrowser CLI holds the lowest cold p50 and p95 on `wizard`. OpenBrowser MCP holds the lowest cold p50 and p95 on `modal`, `download`, `tabs`, and `auth`. MCP wins the 50-pair OpenBrowser head-to-head 29 to 21.
 
-**Warm-session readiness.** N=6 collected, five scored. All 168 rows passed. MCP has the lowest warm p50 and p95 on all four tasks. Both surfaces win 40 of 40 warm p50 and p95 groups. MCP wins 20 of 20 pairs against each of the five other interfaces and 17 of 20 head-to-head pairs. CLI wins 20 of 20 pairs against each of the five other interfaces and 3 of 20 head-to-head pairs.
+**Warm-session readiness.** N=6 collected, five scored. All 168 rows passed. MCP has the lowest warm p50 and p95 on all four tasks. Both surfaces win 40 of 40 warm p50 and p95 groups. MCP wins 20 of 20 pairs against each of the five other interfaces and 20 of 20 head-to-head pairs. CLI wins 20 of 20 pairs against each of the five other interfaces and 0 of 20 head-to-head pairs.
 
-**Warm resources.** The valid lane covers 168 of 168 observations. Both surfaces win 40 of 40 median groups and 40 of 40 maximum groups for RSS, footprint, and CPU. They win 240 of 240 RSS pairs, 240 of 240 footprint pairs, and 237 of 240 CPU pairs: 717 of 720 pairs across the three metrics. The three CPU pair losses are against Playwright MCP. OpenBrowser uses `520.1` to `528.4 MiB` RSS task medians, `355.4` to `366.4 MiB` footprint task medians, and `0.075` to `0.165 s` CPU task medians. Playwright MCP uses `667.3` to `699.1 MiB` RSS and `448.7` to `459.3 MiB` footprint.
+**Warm resources.** The valid lane covers 140 of 140 observations. Both surfaces win 40 of 40 median groups and 40 of 40 maximum groups for RSS, footprint, and CPU. They win all 600 of 600 pairs across the three metrics. OpenBrowser uses `572.9` to `577.9 MiB` RSS task medians, `354.9` to `365.5 MiB` footprint task medians, and `0.062` to `0.119 s` CPU task medians. Playwright MCP uses `760.4` to `768.5 MiB` RSS and `453.9` to `468.2 MiB` footprint.
 
 **Cold resources.** Not published for this release. Two independent full-lane attempts produced a harness-level resource verification failure in a comparator cleanup, even when every task oracle passed. No cold memory value is used in a public claim.
 
-**Scraping latency.** N=10 after two warmups, interleaved. All 350 rows passed. OpenBrowser wins 60 of 60 p50 groups and 60 of 60 p95 groups. It wins 598 of 600 paired samples. The two pair losses are `openbrowser-no-render` against Playwright MCP on `asset_heavy` sample 2 (`35.075` against `28.474 ms`) and on `js_list` sample 6 (`29.499` against `27.488 ms`).
+**Scraping latency.** N=10 after two warmups, interleaved. All 350 rows passed. OpenBrowser wins 60 of 60 p50 groups and 59 of 60 p95 groups. It wins 597 of 600 paired samples. The three pair losses and the single p95 loss are `openbrowser-no-render` against Playwright MCP on `js_list` samples 2, 6, and 8. The p95 values are `26.621` against `24.740 ms`.
 
 The `asset_heavy` oracle checks 20 JavaScript-rendered headlines. The render modes load different subresources. The task measures configured render policy. It makes no claim of equal asset transfer.
 
-**Scraping resources.** N=5 after one warmup. OpenBrowser wins 180 of 180 published cells and 180 of 180 strict cells, with zero losses, zero unknowns, and zero validation errors. OpenBrowser service-tree RSS spans a `2.891 MiB` task median to a `6.000 MiB` sample maximum. Lightpanda 1.0.7 strict child RSS has a `25.094` to `27.312 MiB` median range and a `27.328 MiB` sample maximum. Playwright MCP and CLI service-tree RSS spans a `773.234 MiB` task median to a `973.359 MiB` sample maximum.
+**Scraping resources.** N=5 after one warmup. OpenBrowser wins 180 of 180 published cells and 180 of 180 strict cells, with zero losses, zero unknowns, and zero validation errors. OpenBrowser service-tree RSS spans a `2.781 MiB` task median to a `5.906 MiB` sample maximum. Lightpanda 1.0.8 strict child RSS has a `25.188` to `27.500 MiB` median range and a `27.859 MiB` sample maximum. Playwright MCP and CLI service-tree RSS spans a `773.438 MiB` task median to a `986.672 MiB` sample maximum.
 
 **Startup modes.** Interactive CLI and MCP sessions use full Chrome by default. The Playwright headless shell is an explicit opt-in for scraping, headless text work, and memory-constrained runs. On 2026-12-12, full Chrome (Chrome for Testing 159.0.8154.59) used `639.4` to `645.3 MiB` warm process-tree RSS and `372.0` to `381.9 MiB` child footprint on the four interactive tasks, while the shell used `356.3` to `359.8 MiB` RSS and `109.3` to `113.2 MiB` footprint. The shell was `123` to `372 ms` faster on cold starts, but failed five of six public anti-bot detectors; full Chrome passed six of six, including the system Chrome default. Set `OPENBROWSER_USE_HEADLESS_SHELL=1` to opt into the shell, or `0` to force full Chrome. The opt-in single-process low-memory mode remains available for memory-constrained scripted work.
 
 **Deep research.** Retained checks record the low-memory fallback at `164.0 MiB` at rest, `194.4 MiB` after three tabs, and `43.9 MiB` scrape peak. The fast search chain has a `2.02 s` median and zero zero-result runs in the controlled A/B. The legacy route has a `17.81 s` median and two zero-result runs.
 
-**Typing budget.** A paired interleaved N=10 A/B on the Python CLI to daemon `send_keys` path, against a 23-character email and an exact value oracle, measured baseline p50/p95/p99 `512.21` / `520.67` / `538.91 ms` and candidate `56.22` / `58.45` / `61.54 ms`. Candidate won 10 of 10 pairs; median paired saving `455.69 ms` with bootstrap 95% CI `452.13` to `462.97 ms`. All 20 values matched exactly.
+**Typing budget.** A paired interleaved N=10 A/B on the Python CLI to daemon `send_keys` path, against a 23-character email and an exact value oracle, measured baseline p50/p95/p99 `530.49` / `542.67` / `551.86 ms` and candidate `54.87` / `59.29` / `61.91 ms`. Candidate won 10 of 10 pairs; median paired saving `476.76 ms` with bootstrap 95% CI `473.26` to `483.38 ms`. All 20 values matched exactly.
 
 Charts, full tables, and per-sample evidence are on [the comparison page](https://docs.openbrowser.me/comparison).
 
