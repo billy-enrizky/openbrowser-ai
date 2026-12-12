@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 LOGGER = logging.getLogger(__name__)
 
@@ -43,6 +43,7 @@ DEFAULT_AUDIO_SOURCE_TIMEOUT = 20.0
 DEFAULT_POLL = 0.5
 DEFAULT_AUDIO_LANGUAGE = "en"
 AUDIO_LANGUAGE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_LANGUAGE"
+FORCE_ENGLISH_ENV = "OPENBROWSER_CAPTCHA_AUDIO_FORCE_ENGLISH"
 CONFIDENCE_GATE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE"
 AUDIO_SOURCE_TIMEOUT_ENV = "OPENBROWSER_CAPTCHA_AUDIO_SOURCE_TIMEOUT"
 ENGLISH_FALLBACK_ENV = "OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK"
@@ -498,6 +499,65 @@ class CdpChallengeDriver:
             return normalize_language(self.language)
         return DEFAULT_AUDIO_LANGUAGE
 
+    async def force_language(self, language: str = "en") -> dict[str, Any]:
+        """Reload the selected challenge frame with the requested ``hl`` value.
+
+        The bframe is navigated in place. Callers must re-resolve the frame and
+        isolated world after this returns, because the old context is gone.
+        """
+        target = normalize_language(language)
+        if not self.challenge_url:
+            try:
+                await self._find_frame()
+            except CaptchaAudioError as error:
+                return {"forced": False, "reason": error.code, "requested": target}
+        frame_url = self.challenge_url or ""
+        if not frame_url:
+            return {"forced": False, "reason": "missing_challenge_url", "requested": target}
+        current = _query_language(frame_url)
+        if current and normalize_language(current) == target:
+            return {
+                "forced": False,
+                "reason": "already",
+                "from": current,
+                "to": target,
+                "frame_url": frame_url,
+            }
+        replacement = _with_query_language(frame_url, target)
+        expression = f"(() => {{ location.replace({json.dumps(replacement)}); return true; }})()"
+        navigation_error: str | None = None
+        try:
+            await self.evaluate(expression)
+        except CaptchaAudioError as error:
+            # The old isolated world can be destroyed while the frame
+            # navigates. The URL check below is the actual confirmation.
+            navigation_error = error.code
+        self._session = None
+        self._context_id = None
+        self._frame_id = None
+        self._target_id = None
+        self.language = None
+        self.challenge_url = None
+        deadline = time.monotonic() + CHALLENGE_OPEN_TIMEOUT
+        while time.monotonic() < deadline:
+            found = await self._matching_frame(CHALLENGE_URL_MARKERS)
+            current_after = _query_language(self.challenge_url or "")
+            if found is not None and current_after and normalize_language(current_after) == target:
+                return {
+                    "forced": True,
+                    "reason": "navigated",
+                    "from": current or None,
+                    "to": target,
+                    "frame_url": self.challenge_url,
+                }
+            await asyncio.sleep(CHALLENGE_OPEN_POLL)
+        return {
+            "forced": False,
+            "reason": navigation_error or "timeout",
+            "requested": target,
+            "frame_url": frame_url,
+        }
+
     def _frame_matches(self, url: str, markers: tuple[str, ...] = CHALLENGE_URL_MARKERS) -> bool:
         parsed = urlparse(url)
         if parsed.hostname not in self.allowed_hosts:
@@ -522,8 +582,7 @@ class CdpChallengeDriver:
             if target_id and frame_id:
                 if markers == CHALLENGE_URL_MARKERS:
                     self.challenge_url = url
-                    values = parse_qs(urlparse(url).query)
-                    raw_language = (values.get("hl") or [""])[0]
+                    raw_language = _query_language(url)
                     if raw_language:
                         self.language = raw_language
                 return str(target_id), str(frame_id)
@@ -1009,6 +1068,25 @@ def normalize_language(value: str | None) -> str:
     return primary if re.fullmatch(r"[a-z]{2,3}", primary) else DEFAULT_AUDIO_LANGUAGE
 
 
+def _query_language(url: str) -> str:
+    """Return the raw ``hl`` query value from a reCAPTCHA frame URL."""
+    values = parse_qs(urlparse(url).query, keep_blank_values=True)
+    return str((values.get("hl") or [""])[0])
+
+
+def _with_query_language(url: str, language: str) -> str:
+    """Return ``url`` with ``hl`` set to ``language`` and every other query kept."""
+    parsed = urlparse(url)
+    values = parse_qs(parsed.query, keep_blank_values=True)
+    values["hl"] = [language]
+    return urlunparse(parsed._replace(query=urlencode(values, doseq=True)))
+
+
+def force_english_enabled() -> bool:
+    """Return True when the opt-in challenge language override is enabled."""
+    return os.environ.get(FORCE_ENGLISH_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _env_float(name: str, default: float) -> float:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -1090,6 +1168,7 @@ def _with_provider(
     rounds: int,
     state: str | None = None,
     confidence: TranscriptConfidence | None = None,
+    language: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = dict(detected)
     result["provider"] = AUDIO_PROVIDER
@@ -1097,6 +1176,8 @@ def _with_provider(
     result["phase"] = _result_phase(state or str(detected.get("state") or ""))
     if confidence is not None:
         result["confidence"] = confidence.as_dict()
+    if language is not None:
+        result["language"] = language
     return result
 
 
@@ -1107,8 +1188,15 @@ def _error_result(
     *,
     rounds: int = 0,
     confidence: TranscriptConfidence | None = None,
+    language: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    result = _with_provider(detected, rounds=rounds, state="failed", confidence=confidence)
+    result = _with_provider(
+        detected,
+        rounds=rounds,
+        state="failed",
+        confidence=confidence,
+        language=language,
+    )
     result["error"] = {"code": code, "message": message}
     return result
 
@@ -1326,13 +1414,14 @@ async def solve_recaptcha_audio(
     rounds = 0
     last_state: dict[str, Any] = {"state": "unknown", "details": []}
     last_confidence: TranscriptConfidence | None = None
+    forced_language: dict[str, Any] | None = None
     try:
         detected = await detect()
         last_state = detected
         if detected.get("state") != "needs_human":
             state = str(detected.get("state") or "")
             phase_state = "already_solved" if state == "solved" else "already_absent" if state == "absent" else state
-            return _with_provider(detected, rounds=0, state=phase_state)
+            return _with_provider(detected, rounds=0, state=phase_state, language=forced_language)
 
         sitekey = None
         details = detected.get("details")
@@ -1353,10 +1442,21 @@ async def solve_recaptcha_audio(
                     detected,
                     "captcha_audio_not_configured",
                     "a browser session is required for the audio solver",
+                    language=forced_language,
                 )
             driver = CdpChallengeDriver(browser_session, sitekey=sitekey)
         if transcriber is None:
             transcriber = FasterWhisperTranscriber()
+        if force_english_enabled():
+            force = getattr(driver, "force_language", None)
+            if callable(force):
+                forced = force("en")
+                if inspect.isawaitable(forced):
+                    forced = await forced
+                if isinstance(forced, dict):
+                    forced_language = forced
+                    if forced_language.get("forced"):
+                        LOGGER.info("captcha audio challenge language forced to en")
 
         previous_audio_src: str | None = None
         for rounds in range(1, max(1, max_rounds) + 1):
@@ -1452,12 +1552,16 @@ async def solve_recaptcha_audio(
                 raise
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
-            resolver = getattr(driver, "resolve_audio_language", None)
-            language = (
-                normalize_language(str(resolver()))
-                if callable(resolver)
-                else normalize_language(os.environ.get(AUDIO_LANGUAGE_ENV))
-            )
+            forced_to = str((forced_language or {}).get("to") or "")
+            if forced_to:
+                language = normalize_language(forced_to)
+            else:
+                resolver = getattr(driver, "resolve_audio_language", None)
+                language = (
+                    normalize_language(str(resolver()))
+                    if callable(resolver)
+                    else normalize_language(os.environ.get(AUDIO_LANGUAGE_ENV))
+                )
             transcript = normalize_transcript(await transcriber.transcribe(audio, language=language))
             last_confidence = getattr(transcriber, "last_confidence", None)
             if english_fallback_enabled() and language != "en" and needs_english_retry(transcript, last_confidence):
@@ -1509,14 +1613,26 @@ async def solve_recaptcha_audio(
                 clock=clock,
             )
             if last_state.get("state") in {"solved", "absent"}:
-                return _with_provider(last_state, rounds=rounds, confidence=last_confidence)
+                return _with_provider(
+                    last_state,
+                    rounds=rounds,
+                    confidence=last_confidence,
+                    language=forced_language,
+                )
         raise CaptchaAudioError(
             "captcha_audio_rounds_exhausted",
             f"the audio challenge was not solved after {max(1, max_rounds)} rounds",
         )
     except CaptchaAudioError as error:
         LOGGER.info("captcha audio solve failed code=%s", error.code)
-        return _error_result(last_state, error.code, error.message, rounds=rounds, confidence=last_confidence)
+        return _error_result(
+            last_state,
+            error.code,
+            error.message,
+            rounds=rounds,
+            confidence=last_confidence,
+            language=forced_language,
+        )
     except Exception as error:
         LOGGER.info("captcha audio solve failed unexpected=%s", type(error).__name__)
         return _error_result(
@@ -1525,4 +1641,5 @@ async def solve_recaptcha_audio(
             f"{type(error).__name__}: {error}",
             rounds=rounds,
             confidence=last_confidence,
+            language=forced_language,
         )
