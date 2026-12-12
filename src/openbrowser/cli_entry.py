@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, NoReturn
 
-from openbrowser.cli_modes import CliMode, select_cli_mode
+from openbrowser.cli_modes import CliMode, daemon_help_text, select_cli_mode
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -212,6 +212,16 @@ def _daemon_ensure_fast_path(argv: list[str]) -> bool:
         print("Daemon started")
 
     _run_async(_ensure)
+    return True
+
+
+def _daemon_help_fast_path(argv: list[str]) -> bool:
+    """Print daemon help without importing the Click command tree."""
+    help_text = daemon_help_text(argv[1:])
+    if help_text is None:
+        return False
+    sys.stdout.write(help_text)
+    sys.stdout.flush()
     return True
 
 
@@ -734,6 +744,8 @@ def cli() -> None:
     if _execute_web_search_fast_path(sys.argv):
         return
     if _mcp_fast_path(sys.argv):
+        return
+    if _daemon_help_fast_path(sys.argv):
         return
     if _daemon_stop_fast_path(sys.argv):
         return
