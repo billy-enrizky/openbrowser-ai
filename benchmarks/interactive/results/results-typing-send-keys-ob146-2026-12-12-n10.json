@@ -1,0 +1,51 @@
+{
+  "schema": "openbrowser-typing-latency-budget-v1",
+  "measured_at": "2026-12-12T17:29:51.526823+00:00",
+  "base_commit": "01a0a3ee6a1446d7c1ec3180b83ebb24c4ca6325",
+  "package_version": "0.1.146",
+  "surface": "Python CLI -> daemon -> send_keys",
+  "browser": "Google Chrome for Testing 159.0.8154.59",
+  "host": {
+    "platform": "macOS-26.6-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.12.12"
+  },
+  "harness_sha256": "e3ed523e1609e0fdacab81582458ececff80e785e5e412a30cebbd1c82a04062",
+  "text": "alice.bench@example.com",
+  "character_count": 23,
+  "samples": 10,
+  "variants": {
+    "baseline": {
+      "n": 10,
+      "p50_ms": 530.4894999935641,
+      "p95_ms": 542.6721660041949,
+      "p99_ms": 551.8645000120159,
+      "min_ms": 527.3080409970134,
+      "max_ms": 551.8645000120159
+    },
+    "candidate": {
+      "n": 10,
+      "p50_ms": 54.86735449812841,
+      "p95_ms": 59.29354199906811,
+      "p99_ms": 61.91312499868218,
+      "min_ms": 52.979208005126566,
+      "max_ms": 61.91312499868218
+    }
+  },
+  "paired": {
+    "pairs": 10,
+    "baseline_minus_candidate_p50_ms": 476.75814598915167,
+    "baseline_minus_candidate_mean_ms": 478.46542060142383,
+    "median_95ci_ms": [
+      473.26208299637074,
+      483.37862400512677
+    ],
+    "mean_95ci_ms": [
+      474.93871210026555,
+      482.3444204055704
+    ],
+    "candidate_faster": 10,
+    "baseline_faster": 0,
+    "ties": 0
+  }
+}
