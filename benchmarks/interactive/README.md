@@ -18,6 +18,7 @@
   - [3.1. Cold resource results](#31-cold-resource-results)
   - [3.2. Warm resource results](#32-warm-resource-results)
   - [3.3. WebMCP capability lane](#33-webmcp-capability-lane)
+  - [3.4. Warm resource cohort, 0.1.135](#34-warm-resource-cohort-01135)
 - [4. Arms](#4-arms)
 - [5. Tasks](#5-tasks)
 - [6. Fair-run procedure](#6-fair-run-procedure)
@@ -415,6 +416,45 @@ The capability runner tests two tasks on OpenBrowser CLI `-c`, OpenBrowser MCP, 
 Raw evidence: [summary](results/results-webmcp-capability-2026-12-06.json) and [rows](results/results-webmcp-capability-2026-12-06.rows.json).
 
 This is a page-API bridge and makes no timing or memory claim. Run `webmcp_capability.py` without arguments to print the inert plan.
+
+### 3.4. Warm resource cohort, 0.1.135
+
+The 0.1.135 cohort reran the warm resource lane with the same seven arms, four tasks, and six samples per cell on Chrome for Testing `159.0.8154.59`. The lane recorded 168 of 168 valid observations; every task oracle passed. The worker is inside the warm tree.
+
+Warm process-tree RSS (MiB), median. This is the memory score.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 954.6 | 1162.8 | 795.3 | **581.0** | 581.1 | 897.5 | 786.5 |
+| `modal` | 957.7 | 1076.7 | 803.7 | **580.0** | 581.4 | 900.0 | 782.9 |
+| `download` | 953.0 | 1071.1 | 803.4 | 577.4 | **576.5** | 861.4 | 778.8 |
+| `tabs` | 946.7 | 1057.0 | 790.7 | 578.7 | **577.6** | 886.9 | 782.8 |
+
+Warm child footprint (MiB), median. Lower is better.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 481.1 | 507.4 | 499.2 | **366.2** | 367.5 | 546.5 | 470.8 |
+| `modal` | 471.6 | 486.6 | 496.8 | **359.0** | 361.8 | 544.4 | 460.5 |
+| `download` | 466.5 | 492.4 | 487.4 | **356.3** | 358.1 | 459.7 | 459.1 |
+| `tabs` | 480.8 | 498.3 | 500.3 | **361.6** | 361.6 | 534.4 | 466.7 |
+
+Warm task CPU delta (seconds), median. Lower is better.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 0.213 | 0.343 | 0.344 | 0.123 | **0.116** | 0.412 | 0.260 |
+| `modal` | 0.113 | 0.232 | 0.170 | **0.075** | 0.077 | 0.264 | 0.102 |
+| `download` | 0.075 | 0.197 | 0.089 | 0.066 | **0.064** | 0.181 | 0.080 |
+| `tabs` | 0.159 | 0.254 | 0.199 | **0.108** | 0.112 | 0.337 | 0.163 |
+
+Both OpenBrowser surfaces had the lowest median in all 12 task and metric groups. OpenBrowser MCP used `576.5` to `581.4 MiB` RSS, `358.1` to `367.5 MiB` footprint, and `0.064` to `0.116 s` CPU. The best comparator on every metric was Playwright MCP at `778.8` to `786.5 MiB` RSS, `459.1` to `470.8 MiB` footprint, and `0.080` to `0.260 s` CPU. OpenBrowser sample maxima were `630.9 MiB` RSS, `371.1 MiB` footprint, and `0.142 s` CPU.
+
+The 0.1.135 RSS medians are `55.5 MiB` above the 0.1.121 cohort median (`579.35` against `523.85 MiB`). Footprint and CPU remain in the same range. Do not mix cohorts. No latency claim is made. Summed RSS can double-count shared pages, and CPU is a sampled lower bound.
+
+Raw data:
+
+- [results-warm-resources-seven-arm-ob135-2026-12-12.jsonl](results/results-warm-resources-seven-arm-ob135-2026-12-12.jsonl)
 
 ## 4. Arms
 
