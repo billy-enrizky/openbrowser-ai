@@ -168,6 +168,7 @@ def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | Non
         raise NativeSpecError("CHROME_BIN is required for a native measurement")
     if Path(engine_pin["CHROME_BIN"]).resolve() != Path(executable).resolve():
         raise NativeSpecError("resolved executable does not match the CHROME_BIN engine pin")
+    engine_pin["CHROME_BIN"] = str(Path(engine_pin["CHROME_BIN"]).resolve())
     if not any(argument == f"--user-data-dir={profile_dir}" for argument in argv):
         raise NativeSpecError("resolved MCP argv does not carry the managed profile user-data-dir")
     if not any(argument == "--use-mock-keychain" for argument in argv):
@@ -247,6 +248,7 @@ def emit_native_spec(ctx, *, env: dict[str, str] | None = None, blank_page_polic
         raise NativeSpecError("CHROME_BIN is required for a native measurement")
     if Path(engine_pin["CHROME_BIN"]).resolve() != Path(executable).resolve():
         raise NativeSpecError("resolved executable does not match the CHROME_BIN engine pin")
+    engine_pin["CHROME_BIN"] = str(Path(engine_pin["CHROME_BIN"]).resolve())
     if not any(argument == f"--user-data-dir={profile_dir}" for argument in argv):
         raise NativeSpecError("resolved argv does not carry the profile user-data-dir")
     if not any(argument == "--use-mock-keychain" for argument in argv):

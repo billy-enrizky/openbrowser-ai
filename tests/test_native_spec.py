@@ -199,3 +199,42 @@ def test_emit_mcp_spec_adds_stealth_block_and_managed_profile(tmp_path, monkeypa
     assert any(argument == f"--user-agent={ua}" for argument in spec["argv"])
     assert spec["stealth"]["user_agent_metadata"]["brands"][-1]["brand"] == "Google Chrome"
     assert verify_spec_file(emitted["path"])["verified"] is True
+
+
+def test_emit_native_spec_canonicalizes_chrome_bin_engine_pin(tmp_path, monkeypatch):
+    real = tmp_path / "real-chrome"
+    real.write_text("")
+    link = tmp_path / "chrome-link"
+    link.symlink_to(real)
+    profile = _fake_profile(tmp_path, stealth=False)
+    profile.executable_path = str(link)
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+
+    emitted = emit_native_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": str(link)},
+        blank_page_policy="pristine",
+    )
+
+    assert emitted["spec"]["chrome_executable"] == str(real.resolve())
+    assert emitted["spec"]["engine_pin"]["CHROME_BIN"] == str(real.resolve())
+
+
+def test_emit_mcp_spec_canonicalizes_chrome_bin_engine_pin(tmp_path, monkeypatch):
+    real = tmp_path / "real-chrome"
+    real.write_text("")
+    link = tmp_path / "chrome-link"
+    link.symlink_to(real)
+    profile = _fake_profile(tmp_path, stealth=False)
+    profile.executable_path = str(link)
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+    monkeypatch.setattr(native_spec, "_measured_server_version", lambda binary: "0.1.146")
+
+    emitted = emit_mcp_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": str(link)},
+        owner_id="b" * 12,
+    )
+
+    assert emitted["spec"]["chrome_executable"] == str(real.resolve())
+    assert emitted["spec"]["engine_pin"]["CHROME_BIN"] == str(real.resolve())

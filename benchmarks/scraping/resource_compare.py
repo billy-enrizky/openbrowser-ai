@@ -38,6 +38,7 @@ from .scrape_compare import (
     _measure,
     _prepare,
     _resolve_firecrawl_binary,
+    _source_commit,
     _summary,
     assets_outcome,
     js_list_outcome,
@@ -481,6 +482,49 @@ def _chrome_version(path: str | None) -> str:
     return text.rsplit(" ", 1)[-1] if text else ""
 
 
+def _command_version(path: str | None, *args: str) -> str:
+    """Return the version printed by a pinned binary, or an empty string."""
+    if not path:
+        return ""
+    try:
+        completed = subprocess.run(
+            [path, *args], capture_output=True, text=True, timeout=20, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    text = (completed.stdout or completed.stderr or "").strip()
+    return text.rsplit(" ", 1)[-1] if text else ""
+
+
+def _lightpanda_version(path: str | None) -> str:
+    return _command_version(path, "version")
+
+
+def _playwright_provenance() -> dict:
+    """Return the pinned Playwright surfaces without launching them."""
+    try:
+        from benchmarks.interactive.adapters.playwright_common import (
+            CLI_VERSION,
+            DEFAULT_CLI_BINARY,
+            DEFAULT_MCP_BINARY,
+            MCP_VERSION,
+            PLAYWRIGHT_VERSION,
+        )
+    except Exception:
+        return {}
+    mcp = str(DEFAULT_MCP_BINARY)
+    cli = str(DEFAULT_CLI_BINARY)
+    return {
+        "playwright": PLAYWRIGHT_VERSION,
+        "mcp": MCP_VERSION,
+        "cli": CLI_VERSION,
+        "mcp_binary": mcp,
+        "mcp_binary_sha256": _file_sha256(mcp),
+        "cli_binary": cli,
+        "cli_binary_sha256": _file_sha256(cli),
+    }
+
+
 def _file_sha256(path: str | None) -> str:
     """Return the file digest for provenance without loading the binary into memory."""
     if not path:
@@ -633,10 +677,34 @@ async def _run(args: argparse.Namespace) -> int:
                     environments[arm_name].update(
                         {
                             "worker_backend": "native" if getattr(args, "ob_native_bin", None) else "python",
+                            "version": _command_version(getattr(args, "ob_native_bin", None), "--version"),
                             "native_binary": getattr(args, "ob_native_bin", None),
                             "native_binary_sha256": _file_sha256(getattr(args, "ob_native_bin", None)),
                             "native_browser_path": getattr(args, "ob_native_browser", None),
                             "native_browser_version": _chrome_version(getattr(args, "ob_native_browser", None)),
+                        }
+                    )
+                elif arm_name == "lightpanda":
+                    binary = getattr(arm, "binary", "") or args.lightpanda_bin
+                    environments[arm_name].update(
+                        {
+                            "version": _lightpanda_version(binary),
+                            "binary": binary,
+                            "binary_sha256": _file_sha256(binary),
+                        }
+                    )
+                elif arm_name in {"playwright-mcp", "playwright-cli"}:
+                    wrapped = getattr(arm, "arm", None)
+                    binary = getattr(wrapped, "binary", "")
+                    provenance = _playwright_provenance()
+                    environments[arm_name].update(
+                        {
+                            "version": provenance.get(
+                                "mcp" if arm_name == "playwright-mcp" else "cli", ""
+                            ),
+                            "playwright": provenance.get("playwright", ""),
+                            "binary": str(binary),
+                            "binary_sha256": _file_sha256(str(binary)) if binary else "",
                         }
                     )
                 await arm.start()
@@ -722,10 +790,15 @@ async def _run(args: argparse.Namespace) -> int:
             "chrome_path": args.chrome or "",
             "chrome_version": _chrome_version(args.chrome),
             "openbrowser_native_binary": getattr(args, "ob_native_bin", None),
+            "openbrowser_native_version": _command_version(getattr(args, "ob_native_bin", None), "--version"),
             "openbrowser_native_binary_sha256": _file_sha256(getattr(args, "ob_native_bin", None)),
             "openbrowser_native_browser_path": getattr(args, "ob_native_browser", None),
             "openbrowser_native_browser_version": _chrome_version(getattr(args, "ob_native_browser", None)),
-            "source_commit": os.environ.get("OPENBROWSER_SOURCE_COMMIT", ""),
+            "lightpanda_binary": args.lightpanda_bin or os.environ.get("LIGHTPANDA_BIN"),
+            "lightpanda_version": _lightpanda_version(args.lightpanda_bin or os.environ.get("LIGHTPANDA_BIN")),
+            "lightpanda_binary_sha256": _file_sha256(args.lightpanda_bin or os.environ.get("LIGHTPANDA_BIN")),
+            "playwright": _playwright_provenance(),
+            "source_commit": os.environ.get("OPENBROWSER_SOURCE_COMMIT", "") or _source_commit(),
             "load_average": load_average_end,
             "load_average_start": load_average_start,
             "load_average_end": load_average_end,
