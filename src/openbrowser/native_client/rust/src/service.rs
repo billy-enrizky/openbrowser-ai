@@ -43,7 +43,7 @@ impl ExecuteOutputMode {
         }
     }
 
-    fn receipt_context<'a>(self, context_id: Option<&'a str>) -> Option<&'a str> {
+    fn receipt_context(self, context_id: Option<&str>) -> Option<&str> {
         match self {
             Self::Structured {
                 include_context: true,
