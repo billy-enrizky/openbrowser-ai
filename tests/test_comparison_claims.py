@@ -227,7 +227,7 @@ def test_scraping_latency_counts_and_strict_ranges_match_the_artifacts():
     root = ROOT / "benchmarks/scraping/results"
     rows = [
         json.loads(line)
-        for line in (root / "results-scraping-latency-seven-arm-ob152-2026-12-12.jsonl").read_text().splitlines()
+        for line in (root / "results-scraping-latency-seven-arm-ob154-2026-12-13.jsonl").read_text().splitlines()
         if line.strip()
     ]
     samples = [row for row in rows if row.get("record_type") == "sample"]
@@ -253,13 +253,13 @@ def test_scraping_latency_counts_and_strict_ranges_match_the_artifacts():
     assert "All 350 measured samples" in text
     assert "597 of 600 paired samples" in text
     assert "at least 47 of 50 pairs" in text
-    strict = json.loads((root / "results-scraping-resources-lightpanda-strict-ob152-2026-12-12-n5.json").read_text())
+    strict = json.loads((root / "results-scraping-resources-lightpanda-strict-ob154-2026-12-13-n5.json").read_text())
     medians = [group["rss_median"] for group in strict["groups"]]
     maxima = [group["rss_max"] for group in strict["groups"]]
-    assert min(medians) == 25.141
-    assert max(medians) == 27.391
+    assert min(medians) == 25.156
+    assert max(medians) == 27.484
     assert max(maxima) == 27.562
-    assert "`25.141` to `27.391 MiB` median RSS" in text
+    assert "`25.156` to `27.484 MiB` median RSS" in text
     assert "`27.562 MiB` sample maximum" in text
 
 
@@ -301,7 +301,7 @@ def test_http_memory_artifact_has_five_complete_observations_per_series():
 def test_public_benchmark_markdown_uses_the_current_release():
     for name in ("benchmarks/interactive/README.md", "benchmarks/scraping/README.md", "docs/comparison.mdx"):
         text = (ROOT / name).read_text()
-        assert "OpenBrowser `0.1.152`" in text, name
+        assert "OpenBrowser `0.1.154`" in text, name
         assert "0.1.71.dev1" not in text, name
         assert "OpenBrowser `0.1.71`" not in text, name
     for name in ("benchmarks/scraping/README.md", "docs/comparison.mdx"):
@@ -352,9 +352,15 @@ def test_benchmark_matrix_tables_mark_the_best_value_per_row():
                     for column in range(1, len(header))
                     if (value := _first_number(row[column])) is not None
                 ]
-                best_column = min(values)[1]
-                marker = row[best_column].strip()
-                assert marker.startswith("**") and marker.endswith("**"), (name, header, row)
+                best = min(value for value, _ in values)
+                bold_best = [
+                    row[column].strip()
+                    for value, column in values
+                    if value == best
+                    and row[column].strip().startswith("**")
+                    and row[column].strip().endswith("**")
+                ]
+                assert bold_best, (name, header, row)
 
 
 def test_comparison_uses_the_current_interactive_and_scraping_explorers():
