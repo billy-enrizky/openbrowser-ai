@@ -50,6 +50,25 @@ fn slices_match_python_for_strings_lists_and_steps() {
 }
 
 #[test]
+fn path_read_and_write_round_trip() {
+    let path = std::env::temp_dir().join(format!(
+        "openbrowser-path-semantics-{}-{}.txt",
+        std::process::id(),
+        line!()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let path_text = path.to_string_lossy().to_string();
+    let source = format!(
+        "written = Path({path_text:?}).write_text('alpha\\nbeta')\ntext = Path({path_text:?}).read_text()\n"
+    );
+    let interp = run(&source);
+    assert_eq!(py_repr(&interp.lookup("written").unwrap()), "10");
+    assert_eq!(py_repr(&interp.lookup("text").unwrap()), "'alpha\\nbeta'");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha\nbeta");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn int_converts_strings_numbers_and_invalid_literals() {
     let interp = run("a = int('42')\nb = int(3.9)\nc = int()\nd = int(True)\n");
     assert_eq!(py_repr(&interp.lookup("a").unwrap()), "42");

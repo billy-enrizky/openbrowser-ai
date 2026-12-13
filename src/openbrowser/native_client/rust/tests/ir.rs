@@ -174,6 +174,28 @@ print(_json.dumps({}))
 }
 
 #[test]
+fn recognizes_path_read_and_write() {
+    let source = "Path('/tmp/openbrowser-native-path.txt').write_text('alpha')\ntext = Path('/tmp/openbrowser-native-path.txt').read_text()\nprint(text[:5])\n";
+    let program = recognize_program(source).expect("Path read/write should be native");
+    assert!(!program.structured_output);
+}
+
+#[test]
+fn rejects_path_method_keywords_and_arity() {
+    let keyword = "Path('/tmp/x').write_text('x', encoding='utf-8')\n";
+    let error = recognize_program(keyword).expect_err("Path method keywords must reject");
+    assert!(error.contains("Path method keyword arguments"), "{error}");
+
+    let arity = "Path('/tmp/x').read_text('extra')\n";
+    let error = recognize_program(arity).expect_err("Path.read_text arity must reject");
+    assert!(error.contains("read_text takes no arguments"), "{error}");
+
+    let constructor = "Path()\n";
+    let error = recognize_program(constructor).expect_err("Path constructor arity must reject");
+    assert!(error.contains("Path() requires 1 positional"), "{error}");
+}
+
+#[test]
 fn rejects_non_ascii_string_literals() {
     let source = "import asyncio\nimport json as _json\n\nawait navigate('http://127.0.0.1:50001/\u{e9}')\nprint(_json.dumps({}))\n";
     let error = recognize_program(source).expect_err("non-ascii literal must reject");
