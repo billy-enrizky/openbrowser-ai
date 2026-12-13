@@ -829,6 +829,7 @@ fn serialize_call(node: &ast::ExprCall) -> Result<Value, String> {
     validate_path_method_call(node)?;
     validate_open_method_call(node)?;
     validate_screenshot_call(node)?;
+    validate_viewport_call(node)?;
     let mut keywords = Vec::new();
     for keyword in &node.keywords {
         let name = keyword
@@ -896,6 +897,75 @@ fn constant_str(expression: &Expr) -> Option<&str> {
         }
     }
     None
+}
+
+fn constant_int(expression: &Expr) -> Option<i64> {
+    if let Expr::Constant(node) = expression {
+        if let Constant::Int(value) = &node.value {
+            return value.to_string().parse::<i64>().ok();
+        }
+    }
+    None
+}
+
+fn validate_viewport_call(node: &ast::ExprCall) -> Result<(), String> {
+    let Expr::Attribute(attribute) = node.func.as_ref() else {
+        return Ok(());
+    };
+    if !matches!(
+        attribute.value.as_ref(),
+        Expr::Name(name) if name.id.as_str() == "browser"
+    ) || attribute.attr.as_str() != "_cdp_set_viewport"
+    {
+        return Ok(());
+    }
+    if node.args.len() != 2 {
+        return Err(
+            "browser._cdp_set_viewport() requires width and height integer literals".to_string(),
+        );
+    }
+    for argument in &node.args {
+        let Some(value) = constant_int(argument) else {
+            return Err(
+                "browser._cdp_set_viewport() width and height must be integer literals".to_string(),
+            );
+        };
+        if !(1..=10_000).contains(&value) {
+            return Err(
+                "browser._cdp_set_viewport() width and height must be between 1 and 10000"
+                    .to_string(),
+            );
+        }
+    }
+    let mut mobile_seen = false;
+    for keyword in &node.keywords {
+        let Some(name) = keyword.arg.as_ref() else {
+            return Err("keyword unpacking is unsupported".to_string());
+        };
+        match name.as_str() {
+            "mobile" if !mobile_seen => {
+                mobile_seen = true;
+                if constant_bool(&keyword.value).is_none() {
+                    return Err(
+                        "browser._cdp_set_viewport() mobile must be a bool literal".to_string()
+                    );
+                }
+            }
+            "mobile" => {
+                return Err(
+                    "browser._cdp_set_viewport() got duplicate keyword argument 'mobile'"
+                        .to_string(),
+                )
+            }
+            _ => {
+                return Err(format!(
+                    "browser._cdp_set_viewport() got an unexpected keyword argument '{}'",
+                    name.as_str()
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 fn constant_bool(expression: &Expr) -> Option<bool> {
@@ -1121,7 +1191,9 @@ fn validate_attribute(node: &ast::ExprAttribute) -> Result<(), String> {
             | ("asyncio", "sleep")
             | ("asyncio", "create_task") => Ok(()),
             ("_json", "dumps") => Ok(()),
-            ("browser", "export_storage_state") | ("browser", "take_screenshot") => Ok(()),
+            ("browser", "export_storage_state")
+            | ("browser", "take_screenshot")
+            | ("browser", "_cdp_set_viewport") => Ok(()),
             (_, "get") | (_, "items") | (_, "lower") => Ok(()),
             (name, _) => Err(format!("unsupported attribute {attr:?} on name {name:?}")),
         },

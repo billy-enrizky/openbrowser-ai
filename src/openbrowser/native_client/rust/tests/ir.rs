@@ -338,6 +338,47 @@ print(_json.dumps({}))
 }
 
 #[test]
+fn recognizes_browser_cdp_set_viewport() {
+    let source = "await browser._cdp_set_viewport(390, 844, mobile=True)\nprint(await evaluate('window.innerWidth'))\n";
+    let program = recognize_program(source).expect("current-session viewport should be native");
+    assert!(!program.structured_output);
+}
+
+#[test]
+fn rejects_unsupported_viewport_forms() {
+    let cases = [
+        (
+            "await browser._cdp_set_viewport(390)\n",
+            "requires width and height",
+        ),
+        (
+            "await browser._cdp_set_viewport('390', 844)\n",
+            "must be integer literals",
+        ),
+        (
+            "await browser._cdp_set_viewport(0, 844)\n",
+            "between 1 and 10000",
+        ),
+        (
+            "await browser._cdp_set_viewport(390, 844, target_id='x')\n",
+            "unexpected keyword argument 'target_id'",
+        ),
+        (
+            "await browser._cdp_set_viewport(390, 844, device_scale_factor=2.0)\n",
+            "unexpected keyword argument 'device_scale_factor'",
+        ),
+        (
+            "await browser._cdp_set_viewport(390, 844, mobile=1)\n",
+            "mobile must be a bool literal",
+        ),
+    ];
+    for (source, expected) in cases {
+        let error = recognize_program(source).expect_err("viewport form must reject");
+        assert!(error.contains(expected), "{source}: {error}");
+    }
+}
+
+#[test]
 fn recognizes_browser_take_screenshot_statement() {
     let source = "await navigate('about:blank')\nawait browser.take_screenshot(path='/tmp/ob-shot.png', full_page=True)\nprint('done')\n";
     let program = recognize_program(source).expect("standalone screenshot should be native");
