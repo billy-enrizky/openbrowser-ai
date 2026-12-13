@@ -25,7 +25,7 @@ mode: "wide"
 
 The game at [neal.fun/not-a-robot](https://neal.fun/not-a-robot/) asks one question in 48 different ways: are you a human? Each level changes the interface, the interaction, and the rule for success. The page is also behind a managed Cloudflare challenge, so a raw HTTP request never reaches the game.
 
-This post describes a deterministic OpenBrowser run that reaches the final "You Are Human" screen in one headless=new Chromium session. The checked-in video is a real-time capture of the paced demo at 58.68 seconds. The unpaced solver run is 4.6 to 17.3 seconds across clean runs. The pass gate is 48 advanced levels in under 60 seconds.
+This post describes a deterministic OpenBrowser run that reaches the final "You Are Human" screen in one headless=new Chromium session. The checked-in video is a real-time capture of the paced demo at 54.87 seconds. The unpaced solver run is 6.9 to 7.9 seconds across clean runs. The pass gate is 48 advanced levels in under 60 seconds.
 
 <div className="not-prose my-8 overflow-hidden rounded-xl border border-b-default bg-black">
   <video controls playsInline poster="/images/not-a-robot-poster.jpg" width="100%">
@@ -38,8 +38,8 @@ This post describes a deterministic OpenBrowser run that reaches the final "You 
 | Measurement | Value |
 | --- | --- |
 | Levels advanced | 48 of 48 |
-| Unpaced solve | 4,643 ms and 17,271 ms in two clean runs |
-| Recorded video | 58.68 s real time, 1280x720, 28.46 fps, 1,670 frames |
+| Unpaced solve | 6,935 ms and 7,858 ms in two clean runs |
+| Recorded video | 54.87 s real time, 1280x720, 49.48 fps, 2,715 frames |
 | Browser | Chromium with `--headless=new` |
 | Failed levels | 0 |
 | Fallback completions | 0 in the recorded run |
@@ -129,7 +129,7 @@ The trace is the oracle. A run that jumps to the success screen without 48 advan
 ```json
 {
   "result": "PASS",
-  "elapsed_ms": 4643,
+  "elapsed_ms": 6935,
   "final_level": 48,
   "levels": 48,
   "fallbacks": 0,
@@ -151,7 +151,7 @@ Observed result:
 ```text
 result: PASS
 attempts: 1
-elapsed_ms: 4643
+elapsed_ms: 6935
 final_level: 48
 failures: none
 ```
@@ -193,7 +193,9 @@ Record a watchable version:
 uv run --locked python examples/not-a-robot/record.py --out /tmp/not-a-robot-speedrun.mp4
 ```
 
-`record.py` first runs `preload.js` to mount every level and cache its media. It then serializes CDP screencast frames through one queue and one writer task, and encodes the JPEG sequence with ffmpeg at the measured capture rate, so playback matches the recorded wall-clock time. The default demo holds each solved level for 300 ms, steps actions at 30 ms, and settles each new level for 80 ms. Pass `--pace-ms 0 --step-ms 0 --settle-ms 0` to record the raw solve.
+`record.py` first runs `preload.js` to mount every level and cache its media. It then serializes CDP screencast frames through one queue and one writer task, and encodes the JPEG sequence with ffmpeg at the measured capture rate, so playback matches the recorded wall-clock time. The default demo holds each solved level for 220 ms, steps actions at 30 ms, and settles each new level for 60 ms. Pass `--pace-ms 0 --step-ms 0 --settle-ms 0` to record the raw solve.
+
+The recorded demo adds a screen-space cursor, click ripple, focus box, typing HUD, and level/action HUD. These overlays are visual only; the solver still drives the game's own components and verifiers.
 
 ## 10. Limits and responsible use
 
@@ -201,4 +203,4 @@ uv run --locked python examples/not-a-robot/record.py --out /tmp/not-a-robot-spe
 - The run is a deterministic speedrun against a public game. Treat it as a harness demo for this game.
 - Shared captcha levels use the game's real verification callbacks. Custom levels call their own `verify` method, and the article says so. State-driven levels call their verifier with the level's solution state.
 - The Drum Verify demo presses the target pad sequence directly; the recording shortens the sequence preview.
-- The 60-second gate is intentionally much larger than the measured run so host load and challenge latency do not turn a valid solve into a flaky failure. The actual unpaced run is 4.6 to 17.3 seconds across clean runs.
+- The 60-second gate is intentionally much larger than the measured run so host load and challenge latency do not turn a valid solve into a flaky failure. The actual unpaced run is 6.9 to 7.9 seconds across clean runs.

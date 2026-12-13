@@ -12,7 +12,7 @@
 
 <!-- toc:end -->
 
-This example drives every level of [neal.fun/not-a-robot](https://neal.fun/not-a-robot/) in one headless=new Chromium session. It reaches level 48 in 4.6 to 17.3 seconds across clean runs on the current checkout.
+This example drives every level of [neal.fun/not-a-robot](https://neal.fun/not-a-robot/) in one headless=new Chromium session. It reaches level 48 in 6.9 to 7.9 seconds across clean runs on the current checkout.
 
 ## 1. Run
 
@@ -37,7 +37,7 @@ The solver records every level, its title, its component name, and whether it ad
 ```json
 {
   "result": "PASS",
-  "elapsed_ms": 4643,
+  "elapsed_ms": 6935,
   "final_level": 48,
   "levels": 48,
   "fallbacks": 0,
@@ -54,7 +54,7 @@ The exact elapsed time depends on host load and Cloudflare challenge latency. Th
 uv run --locked python examples/not-a-robot/record.py --out /tmp/not-a-robot-speedrun.mp4
 ```
 
-`record.py` runs `preload.js` to mount every level and cache its media before capture. It then uses a serialized CDP screencast so no frames are dropped by concurrent writers, captures at 1280x720, and encodes the JPEG sequence with ffmpeg at the measured capture rate so playback runs at real time. The default demo holds each solved level for 300 ms, steps actions at 30 ms, and settles each new level for 80 ms. The checked-in demo is a 58.68-second real-time capture with 1,670 frames at 28.46 fps and ends on the game's "You Are Human" screen. Pass `--pace-ms 0 --step-ms 0 --settle-ms 0` to record the raw solve.
+`record.py` runs `preload.js` to mount every level and cache its media before capture. It then uses a serialized CDP screencast so no frames are dropped by concurrent writers, captures at 1280x720, and encodes the JPEG sequence with ffmpeg at the measured capture rate so playback runs at real time. The default demo holds each solved level for 220 ms, steps actions at 30 ms, and settles each new level for 60 ms. The checked-in demo is a 54.87-second real-time capture with 2,715 frames at 49.48 fps. The recorded demo adds a cursor, click ripple, focus box, typing HUD, and level/action HUD, and ends on the game's "You Are Human" screen. Pass `--pace-ms 0 --step-ms 0 --settle-ms 0` to record the raw solve.
 
 ## 5. Notes
 
