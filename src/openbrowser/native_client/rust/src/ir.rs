@@ -12,6 +12,7 @@ use rustpython_parser::Parse;
 use serde_json::{json, Value};
 
 use crate::canonical::canonical_sha256;
+use crate::send_keys::supported as send_keys_supported;
 
 pub const RECOGNIZER_VERSION: &str = "native-program-v2";
 
@@ -829,6 +830,7 @@ fn serialize_call(node: &ast::ExprCall) -> Result<Value, String> {
     validate_path_method_call(node)?;
     validate_open_method_call(node)?;
     validate_screenshot_call(node)?;
+    validate_send_keys_call(node)?;
     validate_viewport_call(node)?;
     let mut keywords = Vec::new();
     for keyword in &node.keywords {
@@ -964,6 +966,57 @@ fn validate_viewport_call(node: &ast::ExprCall) -> Result<(), String> {
                 ))
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_send_keys_call(node: &ast::ExprCall) -> Result<(), String> {
+    let Expr::Name(name) = node.func.as_ref() else {
+        return Ok(());
+    };
+    if name.id.as_str() != "send_keys" {
+        return Ok(());
+    }
+    if node.args.len() > 1 {
+        return Err("send_keys() takes at most 1 positional argument".to_string());
+    }
+    let positional = match node.args.first() {
+        Some(argument) => Some(
+            constant_str(argument)
+                .ok_or_else(|| "send_keys() argument must be a string literal".to_string())?,
+        ),
+        None => None,
+    };
+    let mut keyword_value: Option<&str> = None;
+    for keyword in &node.keywords {
+        let Some(argument) = keyword.arg.as_ref() else {
+            return Err("keyword unpacking is unsupported".to_string());
+        };
+        if argument.as_str() != "keys" {
+            return Err(format!(
+                "send_keys() got an unexpected keyword argument '{}'",
+                argument.as_str()
+            ));
+        }
+        if keyword_value.is_some() {
+            return Err("send_keys() got duplicate keyword argument 'keys'".to_string());
+        }
+        keyword_value = Some(
+            constant_str(&keyword.value)
+                .ok_or_else(|| "send_keys() keys must be a string literal".to_string())?,
+        );
+    }
+    let value = match (positional, keyword_value) {
+        (Some(_), Some(_)) => {
+            return Err("send_keys() got multiple values for argument 'keys'".to_string())
+        }
+        (Some(value), None) | (None, Some(value)) => value,
+        (None, None) => return Err("send_keys() requires a string literal argument".to_string()),
+    };
+    if !send_keys_supported(value) {
+        return Err(format!(
+            "send_keys() string is outside the native subset: {value:?}"
+        ));
     }
     Ok(())
 }
@@ -1261,7 +1314,8 @@ fn validate_helper_call(
         "Path" => 1,
         "open" => 2,
         "__import__" => 1,
-        "send_keys" | "wait_for_download" => 0,
+        "send_keys" => 1,
+        "wait_for_download" => 0,
         _ => return Ok(()),
     };
     let required_positional = match name {

@@ -1959,7 +1959,14 @@ class DefaultActionWatchdog(BaseWatchdog):
 		except Exception as e:
 			raise
 
-	async def _dispatch_key_event(self, cdp_session, event_type: str, key: str, modifiers: int = 0) -> None:
+	async def _dispatch_key_event(
+		self,
+		cdp_session,
+		event_type: str,
+		key: str,
+		modifiers: int = 0,
+		commands: list[str] | None = None,
+	) -> None:
 		"""Helper to dispatch a keyboard event with proper key codes."""
 		code, vk_code = get_key_info(key)
 		params: DispatchKeyEventParameters = {
@@ -1971,6 +1978,8 @@ class DefaultActionWatchdog(BaseWatchdog):
 			params['modifiers'] = modifiers
 		if vk_code is not None:
 			params['windowsVirtualKeyCode'] = vk_code
+		if commands:
+			params['commands'] = commands
 		await cdp_session.cdp_client.send.Input.dispatchKeyEvent(params=params, session_id=cdp_session.session_id)
 
 	async def on_SendKeysEvent(self, event: SendKeysEvent) -> None:
@@ -2037,8 +2046,12 @@ class DefaultActionWatchdog(BaseWatchdog):
 				for mod in modifiers:
 					await self._dispatch_key_event(cdp_session, 'keyDown', mod)
 
-				# Press main key with modifiers bitmask
-				await self._dispatch_key_event(cdp_session, 'keyDown', main_key, modifier_value)
+				# Press main key with modifiers bitmask. Select-all needs the
+				# browser editing command, not only the modifier bitmask.
+				commands = ['selectAll'] if main_key.lower() == 'a' and modifier_value & 6 else None
+				await self._dispatch_key_event(
+					cdp_session, 'keyDown', main_key, modifier_value, commands
+				)
 
 				await self._dispatch_key_event(cdp_session, 'keyUp', main_key, modifier_value)
 
@@ -2100,6 +2113,14 @@ class DefaultActionWatchdog(BaseWatchdog):
 						# Special-case newline characters to dispatch as Enter
 						if char in ('\n', '\r'):
 							await self._dispatch_key_event(cdp_session, 'keyDown', 'Enter')
+							await cdp_session.cdp_client.send.Input.dispatchKeyEvent(
+								params={
+									'type': 'char',
+									'text': '\r',
+									'key': 'Enter',
+								},
+								session_id=cdp_session.session_id,
+							)
 							await self._dispatch_key_event(cdp_session, 'keyUp', 'Enter')
 							continue
 
