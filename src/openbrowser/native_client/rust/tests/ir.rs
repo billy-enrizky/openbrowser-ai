@@ -181,11 +181,63 @@ fn rejects_non_ascii_string_literals() {
 }
 
 #[test]
-fn mcp_accepts_multiple_prints_while_cli_keeps_structured_output() {
+fn cli_accepts_ordinary_prints_without_structured_output() {
     let source = "print('alpha')\nprint('beta')\n";
-    assert!(recognize_program(source).is_err());
-    let program = recognize_mcp_program(source).expect("MCP should accept ordinary prints");
+    let program = recognize_program(source).expect("CLI should accept ordinary prints");
+    assert!(!program.structured_output);
     assert_eq!(program.ir["body"].as_array().unwrap().len(), 2);
+    let mcp = recognize_mcp_program(source).expect("MCP should accept ordinary prints");
+    assert_eq!(mcp.ir["body"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn structured_print_sets_the_structured_output_flag() {
+    let source = "import json as _json\nprint(_json.dumps({'ok': True}))\n";
+    let program = recognize_program(source).expect("structured print should be native");
+    assert!(program.structured_output);
+}
+
+#[test]
+fn no_print_and_raw_print_are_native_without_structured_output() {
+    let no_print = "await navigate('http://127.0.0.1:50001/')\n";
+    let no_print_program =
+        recognize_program(no_print).expect("action-only program should be native");
+    assert!(!no_print_program.structured_output);
+
+    let raw_print =
+        "await navigate('http://127.0.0.1:50001/')\nprint(await evaluate('document.title'))\n";
+    let raw_print_program = recognize_program(raw_print).expect("raw print should be native");
+    assert!(!raw_print_program.structured_output);
+}
+
+#[test]
+fn rejects_print_keyword_arguments() {
+    let source = "await navigate('about:blank')\nprint('x', flush=True)\n";
+    let error = recognize_program(source).expect_err("print keywords must fall back");
+    assert!(error.contains("print keyword arguments"), "{error}");
+}
+
+#[test]
+fn recognizes_page_title_helper() {
+    let source = "await navigate('about:blank')\ntitle = await page_title()\nprint(title)\n";
+    let program = recognize_program(source).expect("page_title helper should be recognized");
+    assert!(!program.structured_output);
+}
+
+#[test]
+fn recognizes_int_builtin() {
+    let source = "value = int('42')\nawait navigate('http://127.0.0.1:50001/')\nprint(value)\n";
+    let program = recognize_program(source).expect("int builtin should be recognized");
+    assert!(!program.structured_output);
+}
+
+#[test]
+fn recognizes_wait_helper_and_rejects_extra_arguments() {
+    let source = "await navigate('http://127.0.0.1:50001/')\nawait wait(0.1)\n";
+    let program = recognize_program(source).expect("wait helper should be recognized");
+    assert!(!program.structured_output);
+    let error = recognize_program("await wait(0.1, 2)\n").expect_err("wait arity must reject");
+    assert!(error.contains("at most 1 positional"), "{error}");
 }
 
 #[test]
