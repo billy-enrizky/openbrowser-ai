@@ -7,8 +7,10 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use rustpython_parser::Parse;
@@ -37,6 +39,18 @@ pub struct Param {
     pub default: Option<Value>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileMode {
+    Read,
+    Write,
+}
+
+#[derive(Debug)]
+pub struct TextFile {
+    path: PathBuf,
+    mode: FileMode,
+}
+
 #[derive(Debug)]
 pub struct UserFunction {
     pub name: String,
@@ -54,6 +68,7 @@ pub enum Value {
     Float(f64),
     Str(Rc<str>),
     Path(Rc<PathBuf>),
+    TextFile(Rc<TextFile>),
     List(Rc<RefCell<Vec<Value>>>),
     Tuple(Rc<Vec<Value>>),
     Slice {
@@ -129,6 +144,14 @@ pub fn py_str(value: &Value) -> String {
     match value {
         Value::Str(item) => item.to_string(),
         Value::Path(item) => item.to_string_lossy().to_string(),
+        Value::TextFile(file) => format!(
+            "<_io.TextIOWrapper name={:?} mode='{}'>",
+            file.path.to_string_lossy(),
+            match file.mode {
+                FileMode::Read => 'r',
+                FileMode::Write => 'w',
+            }
+        ),
         Value::Exception(error) => error.message.clone(),
         other => py_repr(other),
     }
@@ -142,6 +165,14 @@ pub fn py_repr(value: &Value) -> String {
         Value::Float(item) => format_float(*item),
         Value::Str(item) => repr_string(item),
         Value::Path(item) => format!("PosixPath({})", repr_string(&item.to_string_lossy())),
+        Value::TextFile(file) => format!(
+            "<_io.TextIOWrapper name={:?} mode='{}'>",
+            file.path.to_string_lossy(),
+            match file.mode {
+                FileMode::Read => 'r',
+                FileMode::Write => 'w',
+            }
+        ),
         Value::List(items) => {
             let parts: Vec<String> = items.borrow().iter().map(py_repr).collect();
             format!("[{}]", parts.join(", "))
@@ -343,6 +374,7 @@ pub fn type_name(value: &Value) -> &'static str {
         Value::Float(_) => "float",
         Value::Str(_) => "str",
         Value::Path(_) => "PosixPath",
+        Value::TextFile(_) => "TextIOWrapper",
         Value::List(_) => "list",
         Value::Tuple(_) => "tuple",
         Value::Dict(_) => "dict",
@@ -469,8 +501,20 @@ impl Interp {
             globals.insert(class.to_string(), Value::Builtin(class));
         }
         for builtin in [
-            "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool",
-            "int", "Path",
+            "range",
+            "reversed",
+            "next",
+            "str",
+            "len",
+            "round",
+            "dict",
+            "list",
+            "print",
+            "bool",
+            "int",
+            "Path",
+            "open",
+            "__import__",
         ] {
             globals.insert(builtin.to_string(), Value::Builtin(builtin));
         }
@@ -1419,6 +1463,68 @@ impl Interp {
                 };
                 round_value(value, spec, matches!(args.first(), Some(Value::Int(_))))
             }
+            "__import__" => {
+                if args.len() != 1 {
+                    return Err(ExecError::Py(exception(
+                        "TypeError",
+                        "__import__ takes exactly one argument",
+                    )));
+                }
+                let module = match &args[0] {
+                    Value::Str(name) if name.as_ref() == "time" => "time",
+                    Value::Str(name) => {
+                        return Err(ExecError::Unsupported(format!(
+                            "__import__ is limited to time, got {name}"
+                        )))
+                    }
+                    other => {
+                        return Err(ExecError::Py(exception(
+                            "TypeError",
+                            format!("__import__ expects str, got {}", type_name(other)),
+                        )))
+                    }
+                };
+                Ok(Value::Module(module))
+            }
+            "open" => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(ExecError::Py(exception(
+                        "TypeError",
+                        "open takes one path and an optional mode",
+                    )));
+                }
+                let path = match &args[0] {
+                    Value::Str(text) => PathBuf::from(text.to_string()),
+                    Value::Path(path) => (**path).clone(),
+                    other => {
+                        return Err(ExecError::Py(exception(
+                            "TypeError",
+                            format!("open expects str or Path, got {}", type_name(other)),
+                        )))
+                    }
+                };
+                let mode = match args.get(1) {
+                    None => FileMode::Read,
+                    Some(Value::Str(text)) if text.as_ref() == "r" => FileMode::Read,
+                    Some(Value::Str(text)) if text.as_ref() == "w" => FileMode::Write,
+                    Some(Value::Str(text)) => {
+                        return Err(ExecError::Unsupported(format!(
+                            "open mode {text:?} is unsupported"
+                        )))
+                    }
+                    Some(other) => {
+                        return Err(ExecError::Py(exception(
+                            "TypeError",
+                            format!("open mode must be str, got {}", type_name(other)),
+                        )))
+                    }
+                };
+                if mode == FileMode::Write {
+                    std::fs::write(&path, "")
+                        .map_err(|error| ExecError::Py(exception("OSError", error.to_string())))?;
+                }
+                Ok(Value::TextFile(Rc::new(TextFile { path, mode })))
+            }
             "Path" => {
                 if args.len() != 1 {
                     return Err(ExecError::Py(exception(
@@ -1510,6 +1616,68 @@ impl Interp {
                     .map(|(key, value)| Value::Tuple(Rc::new(vec![key.clone(), value.clone()])))
                     .collect();
                 Ok(Value::List(Rc::new(RefCell::new(pairs))))
+            }
+            (Value::Module("time"), "time") => {
+                if !args.is_empty() {
+                    return Err(ExecError::Py(exception(
+                        "TypeError",
+                        "time takes no arguments",
+                    )));
+                }
+                Ok(Value::Float(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|duration| duration.as_secs_f64())
+                        .unwrap_or(0.0),
+                ))
+            }
+            (Value::TextFile(file), "read") => {
+                if !args.is_empty() {
+                    return Err(ExecError::Py(exception(
+                        "TypeError",
+                        "read takes no arguments",
+                    )));
+                }
+                if file.mode != FileMode::Read {
+                    return Err(ExecError::Unsupported(
+                        "read on a write-only file is unsupported".to_string(),
+                    ));
+                }
+                let text = std::fs::read_to_string(&file.path)
+                    .map_err(|error| ExecError::Py(exception("OSError", error.to_string())))?;
+                let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                Ok(Value::Str(Rc::from(normalized.as_str())))
+            }
+            (Value::TextFile(file), "write") => {
+                if args.len() != 1 {
+                    return Err(ExecError::Py(exception(
+                        "TypeError",
+                        "write takes exactly one argument",
+                    )));
+                }
+                if file.mode != FileMode::Write {
+                    return Err(ExecError::Unsupported(
+                        "write on a read-only file is unsupported".to_string(),
+                    ));
+                }
+                let text = match &args[0] {
+                    Value::Str(text) => text.to_string(),
+                    other => {
+                        return Err(ExecError::Py(exception(
+                            "TypeError",
+                            format!("write expects str, got {}", type_name(other)),
+                        )))
+                    }
+                };
+                let mut handle = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&file.path)
+                    .map_err(|error| ExecError::Py(exception("OSError", error.to_string())))?;
+                handle
+                    .write_all(text.as_bytes())
+                    .map_err(|error| ExecError::Py(exception("OSError", error.to_string())))?;
+                Ok(Value::Int(text.chars().count() as i64))
             }
             (Value::Path(path), "read_text") => {
                 if !args.is_empty() {
@@ -1779,6 +1947,9 @@ fn attribute(base: &Value, name: &str) -> Result<Value, ExecError> {
         (Value::Loop, "time") => Ok(Value::Method(Box::new(Value::Loop), "time")),
         (Value::Path(_), "read_text") => Ok(Value::Method(Box::new(base.clone()), "read_text")),
         (Value::Path(_), "write_text") => Ok(Value::Method(Box::new(base.clone()), "write_text")),
+        (Value::TextFile(_), "read") => Ok(Value::Method(Box::new(base.clone()), "read")),
+        (Value::TextFile(_), "write") => Ok(Value::Method(Box::new(base.clone()), "write")),
+        (Value::Module("time"), "time") => Ok(Value::Method(Box::new(base.clone()), "time")),
         (Value::Module("asyncio"), "sleep") => Ok(Value::Method(Box::new(base.clone()), "sleep")),
         (Value::Module("asyncio"), "create_task") => {
             Ok(Value::Method(Box::new(base.clone()), "create_task"))
