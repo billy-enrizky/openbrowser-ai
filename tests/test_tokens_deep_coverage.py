@@ -262,7 +262,7 @@ class TestFetchAndCachePricingData:
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("openbrowser.tokens.service.httpx.AsyncClient", return_value=mock_client):
+        with patch("httpx.AsyncClient", return_value=mock_client):
             await tc._fetch_and_cache_pricing_data()
 
         assert tc._pricing_data is not None
@@ -282,7 +282,7 @@ class TestFetchAndCachePricingData:
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("openbrowser.tokens.service.httpx.AsyncClient", return_value=mock_client):
+        with patch("httpx.AsyncClient", return_value=mock_client):
             await tc._fetch_and_cache_pricing_data()
 
         assert tc._pricing_data == {}
