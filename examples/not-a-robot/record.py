@@ -140,9 +140,9 @@ async def record(
 def main() -> int:
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument('--out', default='/tmp/not-a-robot-speedrun.mp4')
-	parser.add_argument('--pace-ms', type=int, default=300)
+	parser.add_argument('--pace-ms', type=int, default=220)
 	parser.add_argument('--step-ms', type=int, default=30)
-	parser.add_argument('--settle-ms', type=int, default=80)
+	parser.add_argument('--settle-ms', type=int, default=60)
 	parser.add_argument('--timeout', type=float, default=45.0)
 	args = parser.parse_args()
 	output = Path(args.out).expanduser().resolve()
