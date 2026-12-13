@@ -824,3 +824,34 @@ def test_mcp_tool_error_text_is_retained_and_secret_checked(tmp_path, monkeypatc
     assert "leaked" in result.error
     assert BENCH_PASSWORD in result.stdout
     assert BENCH_PASSWORD not in result.error
+
+
+def test_playwright_version_reads_installed_package_metadata(tmp_path):
+    root = tmp_path / "node_modules"
+    cli = root / "@playwright" / "cli" / "playwright-cli.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("")
+    core = root / "playwright-core"
+    core.mkdir()
+    (core / "package.json").write_text(json.dumps({"version": "1.66.0"}))
+    playwright_common._PLAYWRIGHT_VERSION_CACHE.clear()
+    assert playwright_common.playwright_version(str(cli)) == "1.66.0"
+    playwright_common._PLAYWRIGHT_VERSION_CACHE.clear()
+
+
+def test_playwright_version_falls_back_to_the_pinned_constant(tmp_path):
+    binary = tmp_path / "playwright-mcp"
+    binary.write_text("")
+    playwright_common._PLAYWRIGHT_VERSION_CACHE.clear()
+    assert playwright_common.playwright_version(str(binary)) == playwright_common.PLAYWRIGHT_VERSION
+    playwright_common._PLAYWRIGHT_VERSION_CACHE.clear()
+
+
+def test_mcp_warmup_reports_the_resolved_playwright_version(tmp_path, monkeypatch):
+    ctx = make_context(tmp_path)
+    FakeMcpClient.instances.clear()
+    monkeypatch.setattr(playwright_mcp, "StdioMcpClient", FakeMcpClient)
+    monkeypatch.setattr(playwright_mcp, "playwright_version", lambda binary: "9.9.9")
+    arm = playwright_mcp.PlaywrightMcpArm(binary="/bin/playwright-mcp")
+    payload, _elapsed = arm.warmup(ctx)
+    assert payload["playwright"] == "9.9.9"

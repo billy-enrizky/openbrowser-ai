@@ -21,6 +21,38 @@ DEFAULT_MCP_BINARY = CACHE_ROOT / "node_modules" / ".bin" / "playwright-mcp"
 DEFAULT_CLI_BINARY = CACHE_ROOT / "node_modules" / ".bin" / "playwright-cli"
 SECRETS_ENV = "PLAYWRIGHT_MCP_SECRETS_FILE"
 _VERSION_CACHE: dict[str, str] = {}
+_PLAYWRIGHT_VERSION_CACHE: dict[str, str] = {}
+
+
+def playwright_version(binary: str | None = None) -> str:
+    """Return the installed Playwright core version for one native binary.
+
+    The CLI and MCP packages declare an exact alpha dependency, but comparator
+    experiments may install the same packages with an override. Read the
+    installed package metadata instead of trusting a constant, so the artifact
+    names the engine that actually ran.
+    """
+    key = str(binary or "")
+    cached = _PLAYWRIGHT_VERSION_CACHE.get(key)
+    if cached is not None:
+        return cached
+    path = Path(binary).resolve() if binary else None
+    if path is not None:
+        for parent in (path.parent, *path.parents):
+            for package in ("playwright-core", "playwright"):
+                for base in (parent / "node_modules", parent):
+                    manifest = base / package / "package.json"
+                    if not manifest.is_file():
+                        continue
+                    try:
+                        version = json.loads(manifest.read_text(encoding="utf-8")).get("version")
+                    except (OSError, json.JSONDecodeError):
+                        continue
+                    if isinstance(version, str) and version:
+                        _PLAYWRIGHT_VERSION_CACHE[key] = version
+                        return version
+    _PLAYWRIGHT_VERSION_CACHE[key] = PLAYWRIGHT_VERSION
+    return PLAYWRIGHT_VERSION
 
 
 def chrome_version() -> str:
