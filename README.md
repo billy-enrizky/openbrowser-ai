@@ -10,7 +10,7 @@
 
 **OpenBrowserAI Not a Robot 48-Level Speedrun:**
 
-[![Watch the 54.87-second 48-level Not a Robot speedrun](docs/images/not-a-robot-speedrun-play.jpg)](https://docs.openbrowser.me/images/not-a-robot-speedrun.mp4)
+https://github.com/user-attachments/assets/88be9986-b14e-4310-8912-9e7e1c284aca
 
 [Read the technical breakdown](https://docs.openbrowser.me/blog/not-a-robot-speedrun)
 
