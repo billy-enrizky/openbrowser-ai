@@ -201,8 +201,20 @@ fn recognize_program_inner(code: &str) -> Result<NativeProgram, String> {
 
 fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
     const BUILTINS: &[&str] = &[
-        "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool", "int",
+        "range",
+        "reversed",
+        "next",
+        "str",
+        "len",
+        "round",
+        "dict",
+        "list",
+        "print",
+        "bool",
+        "int",
         "Path",
+        "open",
+        "__import__",
     ];
     const HELPERS: &[&str] = &[
         "navigate",
@@ -816,6 +828,7 @@ fn serialize_generators(generators: &[ast::Comprehension]) -> Result<Value, Stri
 
 fn serialize_call(node: &ast::ExprCall) -> Result<Value, String> {
     validate_path_method_call(node)?;
+    validate_open_method_call(node)?;
     let mut keywords = Vec::new();
     for keyword in &node.keywords {
         let name = keyword
@@ -853,6 +866,65 @@ fn is_path_constructor(expression: &Expr) -> bool {
     )
 }
 
+fn constant_str(expression: &Expr) -> Option<&str> {
+    if let Expr::Constant(node) = expression {
+        if let Constant::Str(value) = &node.value {
+            return Some(value.as_str());
+        }
+    }
+    None
+}
+
+fn is_open_constructor(expression: &Expr) -> bool {
+    matches!(
+        expression,
+        Expr::Call(call)
+            if matches!(
+                call.func.as_ref(),
+                Expr::Name(name) if name.id.as_str() == "open"
+            )
+    )
+}
+
+fn open_mode(expression: &Expr) -> Option<&str> {
+    let Expr::Call(call) = expression else {
+        return None;
+    };
+    if !is_open_constructor(expression) || call.args.is_empty() || call.args.len() > 2 {
+        return None;
+    }
+    if !call.keywords.is_empty() {
+        return None;
+    }
+    let path_ok = constant_str(&call.args[0]).is_some() || is_path_constructor(&call.args[0]);
+    if !path_ok {
+        return None;
+    }
+    match call.args.get(1) {
+        None => Some("r"),
+        Some(mode) => constant_str(mode).filter(|value| matches!(*value, "r" | "w")),
+    }
+}
+
+fn validate_open_method_call(node: &ast::ExprCall) -> Result<(), String> {
+    let Expr::Attribute(attribute) = node.func.as_ref() else {
+        return Ok(());
+    };
+    let Some(mode) = open_mode(&attribute.value) else {
+        return Ok(());
+    };
+    if !node.keywords.is_empty() {
+        return Err("open method keyword arguments are unsupported".to_string());
+    }
+    match attribute.attr.as_str() {
+        "read" if node.args.is_empty() && mode == "r" => Ok(()),
+        "write" if node.args.len() == 1 && mode == "w" => Ok(()),
+        "read" => Err("read requires a read-only open() with no arguments".to_string()),
+        "write" => Err("write requires a write-only open() with one argument".to_string()),
+        _ => Ok(()),
+    }
+}
+
 fn validate_path_method_call(node: &ast::ExprCall) -> Result<(), String> {
     let Expr::Attribute(attribute) = node.func.as_ref() else {
         return Ok(());
@@ -887,6 +959,8 @@ fn validate_attribute(node: &ast::ExprAttribute) -> Result<(), String> {
         },
         Expr::Call(call) => match (call.func.as_ref(), attr) {
             (Expr::Name(name), "read_text" | "write_text") if name.id.as_str() == "Path" => Ok(()),
+            (Expr::Name(name), "read" | "write") if name.id.as_str() == "open" => Ok(()),
+            (Expr::Name(name), "time") if name.id.as_str() == "__import__" => Ok(()),
             (Expr::Attribute(inner), "time")
                 if matches!(inner.attr.as_str(), "get_event_loop" | "get_running_loop") =>
             {
@@ -924,6 +998,8 @@ fn validate_helper_call(
         "click_selector_and_wait_for_new_tab" => &["timeout"],
         "wait_for_download" => &["timeout", "url", "lookback", "download_ref"],
         "Path" => &[],
+        "open" => &[],
+        "__import__" => &[],
         _ => return Ok(()),
     };
     if name == "export_storage_state" {
@@ -943,6 +1019,8 @@ fn validate_helper_call(
         | "click_selector_and_wait_for_new_tab" => 1,
         "fill_selector" => 2,
         "Path" => 1,
+        "open" => 2,
+        "__import__" => 1,
         "send_keys" | "wait_for_download" => 0,
         _ => return Ok(()),
     };
@@ -954,7 +1032,7 @@ fn validate_helper_call(
         | "evaluate"
         | "click_selector_and_wait_for_new_tab" => 1,
         "fill_selector" => 2,
-        "Path" => 1,
+        "Path" | "__import__" => 1,
         _ => 0,
     };
     if args.len() > max_positional {
@@ -966,6 +1044,25 @@ fn validate_helper_call(
         return Err(format!(
             "{name}() requires {required_positional} positional arguments"
         ));
+    }
+    if name == "__import__" {
+        let module = args.first().and_then(constant_str);
+        if module != Some("time") {
+            return Err("__import__ is limited to the time module".to_string());
+        }
+    }
+    if name == "open" {
+        let path_ok = args.first().is_some_and(|expression| {
+            constant_str(expression).is_some() || is_path_constructor(expression)
+        });
+        if !path_ok {
+            return Err("open() path must be a string literal or Path(...)".to_string());
+        }
+        if let Some(mode) = args.get(1) {
+            if !matches!(constant_str(mode), Some("r" | "w")) {
+                return Err("open() mode must be the literal 'r' or 'w'".to_string());
+            }
+        }
     }
     for keyword in keywords {
         let Some(argument) = keyword.arg.as_ref() else {
