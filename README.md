@@ -8,6 +8,13 @@
 
 ---
 
+**OpenBrowserAI Not a Robot 48-Level Speedrun:**
+
+[![Watch the 58.68-second 48-level Not a Robot speedrun](https://github.com/user-attachments/assets/13cdb618-424d-432c-976b-baadf896b640)
+
+[Read the technical breakdown](https://docs.openbrowser.me/blog/not-a-robot-speedrun)
+
+
 **Cloud dashboard for saved cookies and scheduled tasks is available in the hosted version. Join the waitlist for early access: https://openbrowser.me** :
 
 https://github.com/user-attachments/assets/b17f97f3-f9f8-4707-8e39-abbbbe1a693b
@@ -23,12 +30,6 @@ https://github.com/user-attachments/assets/632128f6-3d09-497f-9e7d-e29b9cb65e0f
 **OpenBrowserAI Automatic Form Filling:**
 
 https://github.com/user-attachments/assets/16f7ef1a-beb1-45e2-a733-9592536e0ef7
-
-**OpenBrowserAI Not a Robot 48-Level Speedrun:**
-
-[![Watch the 58.68-second 48-level Not a Robot speedrun](docs/images/not-a-robot-speedrun-play.jpg)](https://docs.openbrowser.me/images/not-a-robot-speedrun.mp4)
-
-[Read the technical breakdown](https://docs.openbrowser.me/blog/not-a-robot-speedrun)
 
 
 [![PyPI version](https://badge.fury.io/py/openbrowser-ai.svg)](https://pypi.org/project/openbrowser-ai/)
