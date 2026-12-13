@@ -6,6 +6,9 @@ import asyncio
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
 
 from openbrowser.browser import captcha_solver as solver
 
@@ -281,6 +284,8 @@ def test_inject_field_values_script_writes_each_value():
     assert "collectRoots(document)" in script
     assert "rootLimit = 128" in script
     assert "seenFields" in script
+    assert "collectFields(documentRoots)" in script
+    assert "candidates.length !== 1" in script
     assert "document.querySelectorAll(selector)" not in script
 
 
@@ -295,6 +300,135 @@ def test_inject_field_values_script_refuses_a_sitekey_miss():
     assert "params.sitekey && widgets.length === 0" in script
     assert "else if (params.sitekey)" in script
     assert "injected: [], callback_invoked: false" in script
+
+
+def _frame_injection_browser(frame_result: dict, top_result: dict):
+    frame_expressions: list[str] = []
+    top_expressions: list[str] = []
+
+    class FakeRuntime:
+        def __init__(self, result: dict, expressions: list[str]) -> None:
+            self.result = result
+            self.expressions = expressions
+
+        async def evaluate(self, **kwargs):
+            self.expressions.append(kwargs["params"]["expression"])
+            return {"result": {"value": self.result}}
+
+    class FakePage:
+        async def createIsolatedWorld(self, **kwargs):
+            return {"executionContextId": 11}
+
+    class FakeSession:
+        def __init__(self, result: dict, expressions: list[str]) -> None:
+            self.session_id = "session"
+            self.cdp_client = SimpleNamespace(
+                send=SimpleNamespace(Runtime=FakeRuntime(result, expressions), Page=FakePage())
+            )
+
+    child = FakeSession(frame_result, frame_expressions)
+    top = FakeSession(top_result, top_expressions)
+
+    class Browser:
+        async def get_all_frames(self):
+            return (
+                {
+                    "child-frame": {
+                        "id": "child-frame",
+                        "frameTargetId": "target-child",
+                        "parentFrameId": "root",
+                        "url": "https://child.example/form",
+                    }
+                },
+                {},
+            )
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            return child if target_id == "target-child" else top
+
+    detail = {
+        "provider": "turnstile",
+        "sitekey": "frame-key",
+        "frame_id": "child-frame",
+        "frame_target_id": "target-child",
+        "frame_document_url": "https://child.example/form",
+    }
+    return Browser(), detail, frame_expressions, top_expressions
+
+
+def test_inject_captcha_solution_prefers_the_detected_frame():
+    browser, detail, frame_expressions, top_expressions = _frame_injection_browser(
+        {"injected": ["cf-turnstile-response"], "callback_invoked": False, "page_changed": False},
+        {"injected": [], "callback_invoked": False, "page_changed": False},
+    )
+    result = asyncio.run(
+        solver.inject_captcha_solution(
+            browser,
+            {"cf-turnstile-response": "token"},
+            ("cf-turnstile-response",),
+            detail,
+            page_url="https://top.example/",
+        )
+    )
+    assert result["injected"] == ["cf-turnstile-response"]
+    assert len(frame_expressions) == 1
+    assert top_expressions == []
+    assert '"pageUrl": "https://child.example/form"' in frame_expressions[0]
+
+
+def test_inject_captcha_solution_falls_back_to_the_top_document():
+    browser, detail, frame_expressions, top_expressions = _frame_injection_browser(
+        {"injected": [], "callback_invoked": False, "page_changed": False},
+        {"injected": ["cf-turnstile-response"], "callback_invoked": False, "page_changed": False},
+    )
+    result = asyncio.run(
+        solver.inject_captcha_solution(
+            browser,
+            {"cf-turnstile-response": "token"},
+            ("cf-turnstile-response",),
+            detail,
+            page_url="https://top.example/",
+        )
+    )
+    assert result["injected"] == ["cf-turnstile-response"]
+    assert len(frame_expressions) == 1
+    assert len(top_expressions) == 1
+    assert '"pageUrl": "https://top.example/"' in top_expressions[0]
+
+
+def test_inject_captcha_solution_stops_after_a_frame_callback():
+    browser, detail, _frame_expressions, top_expressions = _frame_injection_browser(
+        {"injected": [], "callback_invoked": True, "page_changed": False},
+        {"injected": ["cf-turnstile-response"], "callback_invoked": False, "page_changed": False},
+    )
+    result = asyncio.run(
+        solver.inject_captcha_solution(
+            browser,
+            {"cf-turnstile-response": "token"},
+            ("cf-turnstile-response",),
+            detail,
+            page_url="https://top.example/",
+        )
+    )
+    assert result["callback_invoked"] is True
+    assert top_expressions == []
+
+
+def test_inject_captcha_solution_raises_on_frame_page_change():
+    browser, detail, _frame_expressions, _top_expressions = _frame_injection_browser(
+        {"injected": [], "callback_invoked": False, "page_changed": True, "current_url": "https://child.example/next"},
+        {"injected": [], "callback_invoked": False, "page_changed": False},
+    )
+    with pytest.raises(solver.CaptchaPageChangedError):
+        asyncio.run(
+            solver.inject_captcha_solution(
+                browser,
+                {"cf-turnstile-response": "token"},
+                ("cf-turnstile-response",),
+                detail,
+                page_url="https://top.example/",
+            )
+        )
 
 
 def test_geetest_solve_injects_multi_field_values(monkeypatch):
