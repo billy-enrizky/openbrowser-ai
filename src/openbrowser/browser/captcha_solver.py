@@ -843,21 +843,41 @@ def _inject_values_script(
     }}
     return found;
   }};
+  const collectFields = (roots) => {{
+    const found = [];
+    const seen = new Set();
+    for (const root of roots) {{
+      for (const element of root.querySelectorAll('input, textarea')) {{
+        if (seen.has(element)) continue;
+        seen.add(element);
+        if (params.fields.includes(element.getAttribute('name'))) found.push(element);
+      }}
+    }}
+    return found;
+  }};
   let roots = documentRoots;
   if (selector) {{
     const widgets = queryAll(selector).filter(
       (element) => !params.sitekey || element.getAttribute('data-sitekey') === params.sitekey
     );
     if (params.sitekey && widgets.length === 0) {{
-      return {{injected: [], callback_invoked: false, callback_error: null, page_changed: false}};
-    }}
-    const containers = widgets
-      .map((element) => element.closest('form') || element.parentElement || element.getRootNode())
-      .filter(Boolean);
-    if (containers.length) {{
-      roots = containers.flatMap((container) => collectRoots(container));
-    }} else if (params.sitekey) {{
-      return {{injected: [], callback_invoked: false, callback_error: null, page_changed: false}};
+      // A frame-resolved widget can leave its response field in the top
+      // document. Accept exactly one matching field; multiple fields are
+      // ambiguous and stay untouched.
+      const candidates = collectFields(documentRoots);
+      if (candidates.length !== 1) {{
+        return {{injected: [], callback_invoked: false, callback_error: null, page_changed: false}};
+      }}
+      roots = [candidates[0].getRootNode()];
+    }} else {{
+      const containers = widgets
+        .map((element) => element.closest('form') || element.parentElement || element.getRootNode())
+        .filter(Boolean);
+      if (containers.length) {{
+        roots = containers.flatMap((container) => collectRoots(container));
+      }} else if (params.sitekey) {{
+        return {{injected: [], callback_invoked: false, callback_error: null, page_changed: false}};
+      }}
     }}
   }}
   const injected = [];
@@ -933,6 +953,144 @@ def inject_field_values_script(
 ) -> str:
     """Return one IIFE that writes each field its own value."""
     return _inject_values_script(values, fields, page_url=page_url, widget=widget, sitekey=sitekey, callback=callback)
+
+
+async def _resolve_captcha_frame(
+    browser_session: Any,
+    frame_target_id: Any,
+    frame_id: Any,
+) -> dict[str, Any] | None:
+    """Resolve the detected widget frame against the live frame tree."""
+    target = str(frame_target_id) if frame_target_id else ""
+    frame_key = str(frame_id) if frame_id else ""
+    if not target and not frame_key:
+        return None
+    try:
+        frames, _ = await browser_session.get_all_frames()
+    except Exception:
+        LOGGER.debug("captcha frame resolution failed", exc_info=True)
+        return None
+    if not isinstance(frames, dict):
+        return None
+    if frame_key:
+        frame = frames.get(frame_key)
+        if isinstance(frame, dict):
+            value = dict(frame)
+            value.setdefault("id", frame_key)
+            return value
+    if target:
+        for key, frame in frames.items():
+            if isinstance(frame, dict) and frame.get("frameTargetId") == target:
+                value = dict(frame)
+                value.setdefault("id", key)
+                return value
+    return None
+
+
+async def _evaluate_in_session(session: Any, expression: str, context_id: int | None = None) -> Any:
+    params: dict[str, Any] = {"expression": expression, "returnByValue": True}
+    if context_id is not None:
+        params["contextId"] = context_id
+    result = await session.cdp_client.send.Runtime.evaluate(
+        params=params,
+        session_id=session.session_id,
+    )
+    return result.get("result", {}).get("value") if isinstance(result, dict) else None
+
+
+async def _evaluate_in_frame(browser_session: Any, frame: dict[str, Any], expression: str) -> Any:
+    target_id = frame.get("frameTargetId")
+    frame_key = frame.get("id")
+    if not isinstance(target_id, str) or not target_id:
+        return None
+    session = await browser_session.get_or_create_cdp_session(target_id, focus=False)
+    context_id = None
+    if frame.get("parentFrameId") and isinstance(frame_key, str) and frame_key:
+        world = await session.cdp_client.send.Page.createIsolatedWorld(
+            params={
+                "frameId": frame_key,
+                "worldName": "openbrowser-captcha-inject",
+                "grantUniveralAccess": True,
+            },
+            session_id=session.session_id,
+        )
+        context_id = world.get("executionContextId") if isinstance(world, dict) else None
+        if not isinstance(context_id, int):
+            return None
+    return await _evaluate_in_session(session, expression, context_id)
+
+
+def _normalize_injection_result(result: Any) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        return {"injected": [], "callback_invoked": False}
+    injected = result.get("injected")
+    return {
+        "injected": [str(value) for value in injected] if isinstance(injected, list) else [],
+        "callback_invoked": bool(result.get("callback_invoked")),
+        "callback_error": result.get("callback_error"),
+    }
+
+
+async def inject_captcha_solution(
+    browser_session: Any,
+    values: dict[str, str],
+    fields: tuple[str, ...],
+    detail: dict[str, Any],
+    *,
+    page_url: str,
+) -> dict[str, Any]:
+    """Deliver a provider token to the selected widget's frame or top document.
+
+    The detected widget frame is tried first with frame-local navigation
+    checking. A frame result that injects a field or invokes a callback is
+    final. Otherwise the top document is tried, which covers top-level token
+    fields beside a frame-hosted widget and the single-field sitekey fallback.
+    """
+    sitekey = str(detail["sitekey"]) if detail.get("sitekey") else None
+    callback = str(detail["callback"]) if detail.get("callback") else None
+    widget = str(detail.get("provider") or "")
+    frame = await _resolve_captcha_frame(
+        browser_session,
+        detail.get("frame_target_id"),
+        detail.get("frame_id"),
+    )
+    if frame is not None and frame.get("parentFrameId"):
+        frame_url = str(frame.get("url") or detail.get("frame_document_url") or "")
+        if frame_url:
+            frame_script = inject_field_values_script(
+                values,
+                fields,
+                page_url=frame_url,
+                widget=widget,
+                sitekey=sitekey,
+                callback=callback,
+            )
+            try:
+                frame_result = await _evaluate_in_frame(browser_session, frame, frame_script)
+            except Exception:
+                LOGGER.debug("captcha frame injection failed", exc_info=True)
+                frame_result = None
+            if isinstance(frame_result, dict):
+                if frame_result.get("page_changed"):
+                    raise CaptchaPageChangedError(
+                        f"focused frame changed to {frame_result.get('current_url')} before token injection"
+                    )
+                normalized = _normalize_injection_result(frame_result)
+                if normalized["injected"] or normalized["callback_invoked"]:
+                    return normalized
+    top_script = inject_field_values_script(
+        values,
+        fields,
+        page_url=page_url,
+        widget=widget,
+        sitekey=sitekey,
+        callback=callback,
+    )
+    top_session = await browser_session.get_or_create_cdp_session(focus=False)
+    top_result = await _evaluate_in_session(top_session, top_script)
+    if isinstance(top_result, dict) and top_result.get("page_changed"):
+        raise CaptchaPageChangedError(f"focused page changed to {top_result.get('current_url')} before token injection")
+    return _normalize_injection_result(top_result)
 
 
 def inject_token_script(
