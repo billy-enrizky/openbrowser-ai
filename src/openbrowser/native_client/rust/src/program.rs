@@ -185,6 +185,16 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
                 .unwrap_or_default();
             browser.helper_send_keys(&keys).await
         }
+        "take_screenshot" => {
+            let path = str_kwarg(&request.kwargs, "path").ok_or_else(|| {
+                exception(
+                    "TypeError",
+                    "browser.take_screenshot requires a path string",
+                )
+            })?;
+            let full_page = bool_kwarg(&request.kwargs, "full_page").unwrap_or(false);
+            browser.helper_take_screenshot(&path, full_page).await
+        }
         "export_storage_state" => {
             browser
                 .helper_export_storage_state(&str_arg(&request.args, 0)?)

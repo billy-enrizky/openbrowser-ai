@@ -1584,7 +1584,9 @@ impl Interp {
         args: Vec<Value>,
         kwargs: Vec<(String, Value)>,
     ) -> Result<Value, ExecError> {
-        if !kwargs.is_empty() {
+        let allows_keywords =
+            matches!(receiver, Value::Module("browser")) && name == "take_screenshot";
+        if !kwargs.is_empty() && !allows_keywords {
             return Err(ExecError::Unsupported(
                 "keyword arguments to methods are unsupported".to_string(),
             ));
@@ -1786,6 +1788,13 @@ impl Interp {
                     kwargs,
                 }))))
             }
+            (Value::Module("browser"), "take_screenshot") => {
+                Ok(Value::Coroutine(Rc::new(Coroutine::Helper(HelperCall {
+                    name: "take_screenshot".to_string(),
+                    args,
+                    kwargs,
+                }))))
+            }
             (_, other) => Err(ExecError::Unsupported(format!(
                 "unsupported method: {other}"
             ))),
@@ -1965,6 +1974,9 @@ fn attribute(base: &Value, name: &str) -> Result<Value, ExecError> {
             Box::new(base.clone()),
             "export_storage_state",
         )),
+        (Value::Module("browser"), "take_screenshot") => {
+            Ok(Value::Method(Box::new(base.clone()), "take_screenshot"))
+        }
         _ => Err(ExecError::Unsupported(format!(
             "unsupported attribute: {name}"
         ))),
