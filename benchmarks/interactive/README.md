@@ -42,6 +42,8 @@ The benchmark runs the published `0.1.152` native wheel. The wheel and the sourc
 
 The official `@playwright/cli` `0.1.26` and `@playwright/mcp` `0.0.87` packages declare `playwright-core` `1.66.0-alpha-2026-12-10`. A paired stable `1.66.0` override passed every task but added a median `19.6 ms` on `wizard`, `44.9 ms` on `modal`, and `23.9 ms` on `tabs` for the CLI arm, with MCP neutral. The cohort keeps the official alpha dependency. The crossed N=6 evidence is in the `results-playwright-stable-ab-*-2026-12-12` result files.
 
+**External anti-bot evidence.** A separate 2026-12-13 external sweep passed all six detector pages on the 0.1.152 native wheel at 390x844, 768x1024, and 1280x800 with Chrome for Testing, and at 1280x800 with the system Chrome default. This is dated detector evidence, not a universal invisibility claim.
+
 ## 1. How to read these numbers
 
 - Cold means a fresh process tree, daemon or server, and browser for every task. It includes startup cost.
