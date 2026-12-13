@@ -21,6 +21,7 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -1205,43 +1206,250 @@ def confidence_is_low(confidence: TranscriptConfidence) -> bool:
     return bool(confidence.no_speech_prob is not None and confidence.no_speech_prob > max_no_speech)
 
 
-_DIGIT_WORDS = {
-    "zero": "0",
-    "oh": "0",
-    "one": "1",
-    "two": "2",
-    "three": "3",
-    "four": "4",
-    "five": "5",
-    "six": "6",
-    "seven": "7",
-    "eight": "8",
-    "nine": "9",
+_DIGIT_WORDS_BY_LANGUAGE = {
+    "en": (
+        ("zero", "oh"),
+        ("one",),
+        ("two",),
+        ("three",),
+        ("four",),
+        ("five",),
+        ("six",),
+        ("seven",),
+        ("eight",),
+        ("nine",),
+    ),
+    "es": (
+        ("cero",),
+        ("uno", "una"),
+        ("dos",),
+        ("tres",),
+        ("cuatro",),
+        ("cinco",),
+        ("seis",),
+        ("siete",),
+        ("ocho",),
+        ("nueve",),
+    ),
+    "fr": (
+        ("zéro", "zero"),
+        ("un", "une"),
+        ("deux",),
+        ("trois",),
+        ("quatre",),
+        ("cinq",),
+        ("six",),
+        ("sept",),
+        ("huit",),
+        ("neuf",),
+    ),
+    "de": (
+        ("null",),
+        ("eins", "eine"),
+        ("zwei",),
+        ("drei",),
+        ("vier",),
+        ("fünf", "funf"),
+        ("sechs",),
+        ("sieben",),
+        ("acht",),
+        ("neun",),
+    ),
+    "it": (
+        ("zero",),
+        ("uno", "una"),
+        ("due",),
+        ("tre",),
+        ("quattro",),
+        ("cinque",),
+        ("sei",),
+        ("sette",),
+        ("otto",),
+        ("nove",),
+    ),
+    "pt": (
+        ("zero",),
+        ("um", "uma"),
+        ("dois", "duas"),
+        ("três", "tres"),
+        ("quatro",),
+        ("cinco",),
+        ("seis",),
+        ("sete",),
+        ("oito",),
+        ("nove",),
+    ),
+    "ru": (
+        ("ноль", "нуль"),
+        ("один", "одна"),
+        ("два", "две"),
+        ("три",),
+        ("четыре",),
+        ("пять",),
+        ("шесть",),
+        ("семь",),
+        ("восемь",),
+        ("девять",),
+    ),
+    "uk": (
+        ("нуль", "ноль"),
+        ("один", "одна"),
+        ("два", "дві"),
+        ("три",),
+        ("чотири",),
+        ("пять",),
+        ("шість",),
+        ("сім",),
+        ("вісім",),
+        ("девять",),
+    ),
+    "zh": (("零", "〇"), ("一",), ("二", "两"), ("三",), ("四",), ("五",), ("六",), ("七",), ("八",), ("九",)),  # noqa: RUF001
+    "ja": (
+        ("ゼロ", "零", "〇"),  # noqa: RUF001
+        ("いち", "一"),
+        ("に", "二"),
+        ("さん", "三"),
+        ("よん", "し", "四"),
+        ("ご", "五"),
+        ("ろく", "六"),
+        ("なな", "しち", "七"),
+        ("はち", "八"),
+        ("きゅう", "く", "九"),
+    ),
+    "ko": (
+        ("영", "공"),
+        ("일", "하나"),
+        ("이", "둘"),
+        ("삼", "셋"),
+        ("사", "넷"),
+        ("오", "다섯"),
+        ("육", "여섯"),
+        ("칠", "일곱"),
+        ("팔", "여덟"),
+        ("구", "아홉"),
+    ),
+    "tr": (
+        ("sıfır", "sifir"),  # noqa: RUF001
+        ("bir",),
+        ("iki",),
+        ("üç", "uc"),
+        ("dört", "dort"),
+        ("beş", "bes"),
+        ("altı", "alti"),  # noqa: RUF001
+        ("yedi",),
+        ("sekiz",),
+        ("dokuz",),
+    ),
+    "vi": (
+        ("không", "khong"),
+        ("một", "mot"),
+        ("hai",),
+        ("ba",),
+        ("bốn", "bon"),
+        ("năm", "nam"),
+        ("sáu", "sau"),
+        ("bảy", "bay"),
+        ("tám", "tam"),
+        ("chín", "chin"),
+    ),
+    "hi": (("शून्य",), ("एक",), ("दो",), ("तीन",), ("चार",), ("पाँच", "पांच"), ("छह",), ("सात",), ("आठ",), ("नौ",)),
+    "nl": (("nul",), ("een",), ("twee",), ("drie",), ("vier",), ("vijf",), ("zes",), ("zeven",), ("acht",), ("negen",)),
+    "pl": (
+        ("zero",),
+        ("jeden",),
+        ("dwa",),
+        ("trzy",),
+        ("cztery",),
+        ("pięć", "piec"),
+        ("sześć", "szesc"),
+        ("siedem",),
+        ("osiem",),
+        ("dziewięć", "dziewiec"),
+    ),
+    "ar": (
+        ("صفر",),
+        ("واحد",),
+        ("اثنان", "اثنين"),
+        ("ثلاثة",),
+        ("أربعة",),
+        ("خمسة",),
+        ("ستة",),
+        ("سبعة",),
+        ("ثمانية",),
+        ("تسعة",),
+    ),
 }
+
+_DIGIT_WORDS = {
+    word: str(digit)
+    for words_by_digit in _DIGIT_WORDS_BY_LANGUAGE.values()
+    for digit, words in enumerate(words_by_digit)
+    for word in words
+}
+_DIGIT_WORDS_BY_FIRST: dict[str, tuple[str, ...]] = {}
+for word in _DIGIT_WORDS:
+    _DIGIT_WORDS_BY_FIRST[word[0]] = (*_DIGIT_WORDS_BY_FIRST.get(word[0], ()), word)
+_DIGIT_WORDS_BY_FIRST = {
+    first: tuple(sorted(words, key=len, reverse=True)) for first, words in _DIGIT_WORDS_BY_FIRST.items()
+}
+_NUMERIC_FILLERS = frozenset({"and", "y", "e", "et", "und", "и", "і", "й", "ve", "và", "va", "en", "i", "और", "و"})  # noqa: RUF001
+
+
+def _keep_transcript_char(char: str) -> bool:
+    if char.isspace():
+        return True
+    return unicodedata.category(char)[0] in {"L", "N", "M"}
+
+
+def _token_digits(token: str) -> str | None:
+    digits: list[str] = []
+    index = 0
+    while index < len(token):
+        char = token[index]
+        if char.isdigit():
+            try:
+                digits.append(str(unicodedata.digit(char)))
+            except ValueError:
+                return None
+            index += 1
+            continue
+        matched = next(
+            (word for word in _DIGIT_WORDS_BY_FIRST.get(char, ()) if token.startswith(word, index)),
+            None,
+        )
+        if matched is None:
+            return None
+        digits.append(_DIGIT_WORDS[matched])
+        index += len(matched)
+    return "".join(digits)
 
 
 def normalize_transcript(text: str) -> str:
-    """Lowercase, remove punctuation, and compact numeric answers.
+    """Normalize a transcript and compact numeric answers in any supported script.
 
-    reCAPTCHA numeric challenges expect one contiguous digit string. Whisper
-    sometimes returns spaced digits ("4 2 7 1 9") or digit words ("one two
-    three"). Compact only when every token is numeric and there are at least
-    two tokens, so word challenges and single words keep their original form.
+    Case, punctuation, and whitespace are normalized without dropping letters
+    from non-Latin scripts. A transcript made only of digit words, digits, and
+    numeric fillers becomes one ASCII digit string when it contains at least two
+    digits. Otherwise the normalized text is preserved, so word answers and
+    single digit words keep their original form.
     """
-    without_punctuation = re.sub(r"[^a-z0-9 ]+", "", str(text).lower())
-    normalized = re.sub(r"\s+", " ", without_punctuation).strip()
+    lowered = unicodedata.normalize("NFKC", str(text)).casefold()
+    kept = "".join(char for char in lowered if _keep_transcript_char(char))
+    normalized = re.sub(r"\s+", " ", kept).strip()
     tokens = normalized.split()
-    if len(tokens) < 2:
-        return normalized
-    digits: list[str] = []
+    if not tokens:
+        return ""
+    digit_groups: list[str] = []
     for token in tokens:
-        if token.isdigit():
-            digits.append(token)
-        elif token in _DIGIT_WORDS:
-            digits.append(_DIGIT_WORDS[token])
-        else:
+        if token in _NUMERIC_FILLERS:
+            continue
+        group = _token_digits(token)
+        if group is None:
             return normalized
-    return "".join(digits)
+        digit_groups.append(group)
+    if sum(len(group) for group in digit_groups) >= 2:
+        return "".join(digit_groups)
+    return normalized
 
 
 def _answer_expression(answer: str) -> str:

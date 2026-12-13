@@ -696,6 +696,43 @@ def test_normalize_transcript_preserves_word_answers():
     assert normalize_transcript("river stone") == "river stone"
 
 
+def test_normalize_transcript_compacts_multilingual_numeric_answers():
+    assert normalize_transcript("cuatro dos siete y una nueve") == "42719"
+    assert normalize_transcript("um dois três") == "123"
+    assert normalize_transcript("vier zwei sieben eins neun") == "42719"
+    assert normalize_transcript("zéro cinq neuf") == "059"
+    assert normalize_transcript("один два три") == "123"
+    assert normalize_transcript("bir iki üç") == "123"
+    assert normalize_transcript("một hai ba") == "123"
+    assert normalize_transcript("零五九") == "059"
+    assert normalize_transcript("ゼロ59") == "059"
+    assert normalize_transcript("일 이 삼") == "123"
+    assert normalize_transcript("एक दो तीन") == "123"
+    assert normalize_transcript("un deux trois") == "123"
+    assert normalize_transcript("uno y dos") == "12"
+
+
+def test_normalize_transcript_preserves_non_latin_words():
+    assert normalize_transcript("Привет, мир!") == "привет мир"
+    assert normalize_transcript("日本語のテスト") == "日本語のテスト"
+    assert normalize_transcript("Merhaba dünya!") == "merhaba dünya"
+    assert normalize_transcript("Xin chào") == "xin chào"
+    assert normalize_transcript("안녕하세요") == "안녕하세요"
+    assert normalize_transcript("مرحبا بالعالم") == "مرحبا بالعالم"
+
+
+def test_normalize_transcript_preserves_single_digit_words_in_any_language():
+    assert normalize_transcript("seven") == "seven"
+    assert normalize_transcript("uno") == "uno"
+    assert normalize_transcript("один") == "один"
+    assert normalize_transcript("零") == "零"
+
+
+def test_normalize_transcript_compacts_concatenated_digit_words():
+    assert normalize_transcript("onetwothree") == "123"
+    assert normalize_transcript("零五九") == "059"
+
+
 def test_answer_expression_escapes_quotes_and_newlines():
     answer = 'a"b\nc'
     expression = _answer_expression(answer)
