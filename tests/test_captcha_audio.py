@@ -678,6 +678,24 @@ def test_normalize_transcript_matches_the_challenge_format():
     assert normalize_transcript("  multiple   spaces  ") == "multiple spaces"
 
 
+def test_normalize_transcript_compacts_numeric_answers():
+    assert normalize_transcript("4 2 7 1 9") == "42719"
+    assert normalize_transcript("4, 2, 7, 1, 9.") == "42719"
+    assert normalize_transcript("one two three") == "123"
+    assert normalize_transcript("zero five nine") == "059"
+    assert normalize_transcript("oh five nine") == "059"
+    assert normalize_transcript("3 4") == "34"
+    assert normalize_transcript("4 27") == "427"
+    assert normalize_transcript("42719") == "42719"
+
+
+def test_normalize_transcript_preserves_word_answers():
+    assert normalize_transcript("seven") == "seven"
+    assert normalize_transcript("hello 7") == "hello 7"
+    assert normalize_transcript("the quick brown fox") == "the quick brown fox"
+    assert normalize_transcript("river stone") == "river stone"
+
+
 def test_answer_expression_escapes_quotes_and_newlines():
     answer = 'a"b\nc'
     expression = _answer_expression(answer)

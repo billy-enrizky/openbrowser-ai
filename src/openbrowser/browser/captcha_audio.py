@@ -1205,10 +1205,43 @@ def confidence_is_low(confidence: TranscriptConfidence) -> bool:
     return bool(confidence.no_speech_prob is not None and confidence.no_speech_prob > max_no_speech)
 
 
+_DIGIT_WORDS = {
+    "zero": "0",
+    "oh": "0",
+    "one": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+}
+
+
 def normalize_transcript(text: str) -> str:
-    """Lowercase and remove punctuation, matching the challenge answer format."""
+    """Lowercase, remove punctuation, and compact numeric answers.
+
+    reCAPTCHA numeric challenges expect one contiguous digit string. Whisper
+    sometimes returns spaced digits ("4 2 7 1 9") or digit words ("one two
+    three"). Compact only when every token is numeric and there are at least
+    two tokens, so word challenges and single words keep their original form.
+    """
     without_punctuation = re.sub(r"[^a-z0-9 ]+", "", str(text).lower())
-    return re.sub(r"\s+", " ", without_punctuation).strip()
+    normalized = re.sub(r"\s+", " ", without_punctuation).strip()
+    tokens = normalized.split()
+    if len(tokens) < 2:
+        return normalized
+    digits: list[str] = []
+    for token in tokens:
+        if token.isdigit():
+            digits.append(token)
+        elif token in _DIGIT_WORDS:
+            digits.append(_DIGIT_WORDS[token])
+        else:
+            return normalized
+    return "".join(digits)
 
 
 def _answer_expression(answer: str) -> str:
