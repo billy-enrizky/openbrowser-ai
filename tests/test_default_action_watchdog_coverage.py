@@ -882,6 +882,54 @@ class TestOnSendKeysEvent:
         await watchdog.on_SendKeysEvent(event)
 
     @pytest.mark.asyncio
+    async def test_control_a_adds_select_all_command(self):
+        session = _make_mock_browser_session()
+        cdp_session = _make_cdp_session_mock()
+        session.get_or_create_cdp_session = AsyncMock(return_value=cdp_session)
+        watchdog = _make_watchdog(session=session)
+        event = MagicMock()
+        event.keys = "ctrl+a"
+
+        await watchdog.on_SendKeysEvent(event)
+
+        params = [
+            call.kwargs["params"]
+            for call in cdp_session.cdp_client.send.Input.dispatchKeyEvent.await_args_list
+        ]
+        main_down = next(
+            item for item in params if item["type"] == "keyDown" and item["key"] == "a"
+        )
+        assert main_down["modifiers"] == 2
+        assert main_down["commands"] == ["selectAll"]
+
+    @pytest.mark.asyncio
+    async def test_newline_in_text_sends_enter_char_event(self):
+        session = _make_mock_browser_session()
+        cdp_session = _make_cdp_session_mock()
+        session.get_or_create_cdp_session = AsyncMock(return_value=cdp_session)
+        watchdog = _make_watchdog(session=session)
+        event = MagicMock()
+        event.keys = "\n"
+
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            await watchdog.on_SendKeysEvent(event)
+
+        params = [
+            call.kwargs["params"]
+            for call in cdp_session.cdp_client.send.Input.dispatchKeyEvent.await_args_list
+        ]
+        assert any(
+            item["type"] == "keyDown" and item["key"] == "Enter" for item in params
+        )
+        assert any(
+            item["type"] == "char" and item.get("text") == "\r" and item.get("key") == "Enter"
+            for item in params
+        )
+        assert any(
+            item["type"] == "keyUp" and item["key"] == "Enter" for item in params
+        )
+
+    @pytest.mark.asyncio
     async def test_newline_in_text(self):
         session = _make_mock_browser_session()
         cdp_session = _make_cdp_session_mock()

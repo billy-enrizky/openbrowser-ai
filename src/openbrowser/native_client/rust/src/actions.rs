@@ -25,6 +25,7 @@ use tokio::sync::{broadcast, oneshot, Mutex};
 
 use crate::canonical::canonical_sha256;
 use crate::interp::{serde_to_py, PyException, Value as PyValue};
+use crate::send_keys::{char_code, char_info, key_info, plan, KeyPlan};
 
 extern "C" {
     fn dup2(oldfd: i32, newfd: i32) -> i32;
@@ -1504,22 +1505,142 @@ async fn click_selector(
 /// in a new tab. That WebUI load is a first-touch cost of roughly 60-180 ms of renderer CPU that
 /// lands on whatever task runs after the key press. The Python product helper dispatches only
 /// `key`, `code`, and `windowsVirtualKeyCode`, which keeps the key inside the renderer.
-fn escape_key_events() -> [Value; 2] {
-    [
-        json!({"type":"keyDown","key":"Escape","code":"Escape","windowsVirtualKeyCode":27}),
-        json!({"type":"keyUp","key":"Escape","code":"Escape","windowsVirtualKeyCode":27}),
-    ]
+fn key_event(
+    event_type: &str,
+    key: &str,
+    code: &str,
+    virtual_key: Option<i64>,
+    modifiers: u32,
+) -> Value {
+    let mut event = json!({"type": event_type, "key": key, "code": code});
+    if modifiers != 0 {
+        event["modifiers"] = json!(modifiers);
+    }
+    if let Some(virtual_key) = virtual_key {
+        event["windowsVirtualKeyCode"] = json!(virtual_key);
+    }
+    event
 }
 
-async fn send_keys(cdp: &Cdp, session: &str, keys: &str) -> Result<(), String> {
-    if keys != "Escape" && keys != "Esc" {
-        return Err(format!("unsupported key: {keys}"));
+async fn dispatch_key_event(
+    cdp: &Cdp,
+    session: &str,
+    event_type: &str,
+    key: &str,
+    modifiers: u32,
+) -> Result<(), String> {
+    let (code, virtual_key) = key_info(key);
+    cdp.send(
+        "Input.dispatchKeyEvent",
+        key_event(event_type, key, &code, virtual_key, modifiers),
+        Some(session),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn dispatch_enter_char(cdp: &Cdp, session: &str) -> Result<(), String> {
+    cdp.send(
+        "Input.dispatchKeyEvent",
+        json!({"type": "char", "text": "\r", "key": "Enter"}),
+        Some(session),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn dispatch_special_key(cdp: &Cdp, session: &str, key: &str) -> Result<(), String> {
+    dispatch_key_event(cdp, session, "keyDown", key, 0).await?;
+    if key == "Enter" {
+        dispatch_enter_char(cdp, session).await?;
     }
-    for event in escape_key_events() {
-        cdp.send("Input.dispatchKeyEvent", event, Some(session))
-            .await?;
+    dispatch_key_event(cdp, session, "keyUp", key, 0).await
+}
+
+fn modifier_mask(modifiers: &[String]) -> u32 {
+    modifiers.iter().fold(0, |mask, modifier| {
+        mask | match modifier.as_str() {
+            "Alt" => 1,
+            "Control" => 2,
+            "Meta" => 4,
+            "Shift" => 8,
+            _ => 0,
+        }
+    })
+}
+
+fn select_all_combination(modifiers: &[String], main: &str) -> bool {
+    matches!(main, "a" | "A")
+        && modifiers
+            .iter()
+            .any(|modifier| modifier == "Control" || modifier == "Meta")
+}
+
+async fn dispatch_combination(
+    cdp: &Cdp,
+    session: &str,
+    modifiers: &[String],
+    main: &str,
+) -> Result<(), String> {
+    let mask = modifier_mask(modifiers);
+    for modifier in modifiers {
+        dispatch_key_event(cdp, session, "keyDown", modifier, 0).await?;
+    }
+    let (code, virtual_key) = key_info(main);
+    let mut down = key_event("keyDown", main, &code, virtual_key, mask);
+    if select_all_combination(modifiers, main) {
+        down["commands"] = json!(["selectAll"]);
+    }
+    cdp.send("Input.dispatchKeyEvent", down, Some(session))
+        .await?;
+    dispatch_key_event(cdp, session, "keyUp", main, mask).await?;
+    for modifier in modifiers.iter().rev() {
+        dispatch_key_event(cdp, session, "keyUp", modifier, 0).await?;
     }
     Ok(())
+}
+
+async fn dispatch_text(cdp: &Cdp, session: &str, text: &str) -> Result<(), String> {
+    for character in text.chars() {
+        if character == '\n' || character == '\r' {
+            dispatch_key_event(cdp, session, "keyDown", "Enter", 0).await?;
+            dispatch_enter_char(cdp, session).await?;
+            dispatch_key_event(cdp, session, "keyUp", "Enter", 0).await?;
+            continue;
+        }
+        let (modifiers, virtual_key, base) = char_info(character);
+        let code = char_code(&base);
+        cdp.send(
+            "Input.dispatchKeyEvent",
+            key_event("keyDown", &base, &code, Some(virtual_key), modifiers),
+            Some(session),
+        )
+        .await?;
+        cdp.send(
+            "Input.dispatchKeyEvent",
+            json!({"type": "char", "text": character.to_string(), "key": character.to_string()}),
+            Some(session),
+        )
+        .await?;
+        cdp.send(
+            "Input.dispatchKeyEvent",
+            key_event("keyUp", &base, &code, Some(virtual_key), modifiers),
+            Some(session),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn dispatch_send_keys(cdp: &Cdp, session: &str, plan: KeyPlan) -> Result<(), String> {
+    match plan {
+        KeyPlan::Empty => Ok(()),
+        KeyPlan::Special(key) => dispatch_special_key(cdp, session, &key).await,
+        KeyPlan::Combination { modifiers, main } => {
+            dispatch_combination(cdp, session, &modifiers, &main).await
+        }
+        KeyPlan::Text(text) => dispatch_text(cdp, session, &text).await,
+    }
 }
 
 impl Browser {
@@ -1727,25 +1848,27 @@ impl Browser {
     }
 
     pub async fn helper_send_keys(&mut self, keys: &str) -> Result<PyValue, PyException> {
-        let normalized = keys.to_ascii_lowercase();
-        if normalized != "escape" && normalized != "esc" {
-            return Err(PyException {
-                class: "RuntimeError",
-                message: format!("unsupported key for the native subset: {keys}"),
-            });
-        }
+        let plan = plan(keys).map_err(|error| PyException {
+            class: "RuntimeError",
+            message: error,
+        })?;
         // The Python helper resolves the session with focus=True, so a key press always lands on the
         // active page. Activating first keeps that parity and avoids input acknowledged by a
         // background target.
         let target_id = self.target_id.clone();
         self.focus_target(&target_id).await?;
-        send_keys(&self.cdp, &self.session, "Escape")
+        dispatch_send_keys(&self.cdp, &self.session, plan)
             .await
             .map_err(|error| PyException {
                 class: "RuntimeError",
-                message: error,
+                message: format!("send_keys: {error}"),
             })?;
-        Ok(PyValue::Str(Rc::from("Sent keys: Escape")))
+        if keys.to_ascii_lowercase().contains("enter")
+            || keys.to_ascii_lowercase().contains("return")
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(PyValue::None)
     }
 
     pub async fn helper_export_storage_state(&self, path: &str) -> Result<PyValue, PyException> {
@@ -3927,9 +4050,9 @@ mod tests {
 
     #[test]
     fn escape_key_events_omit_the_native_virtual_key_code() {
-        let [down, up] = escape_key_events();
-        for (event, expected_type) in [(&down, "keyDown"), (&up, "keyUp")] {
-            assert_eq!(event["type"], expected_type);
+        for event_type in ["keyDown", "keyUp"] {
+            let event = key_event(event_type, "Escape", "Escape", Some(27), 0);
+            assert_eq!(event["type"], event_type);
             assert_eq!(event["key"], "Escape");
             assert_eq!(event["code"], "Escape");
             assert_eq!(event["windowsVirtualKeyCode"], 27);
