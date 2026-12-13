@@ -166,7 +166,7 @@ CLICK_SELECTOR_CENTER_JS = """(function(params) {
   const isNavLink = !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:');
   const mayNavigate = isSubmit || isNavLink;
   const navToken = mayNavigate ? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1) : null;
-  return {status: 'ok', x, y, mayNavigate, navToken};
+  return {status: 'ok', x, y, width: rect.width, height: rect.height, mayNavigate, navToken};
 })"""
 
 
@@ -197,7 +197,13 @@ CLICK_TEXT_CENTER_JS = """(function(params) {
   });
   if (!match) return {status: 'missing'};
   const rect = match.getBoundingClientRect();
-  return {status: 'matched', x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+  return {
+    status: 'matched',
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+    width: rect.width,
+    height: rect.height
+  };
 })"""
 
 
@@ -330,6 +336,14 @@ async def humanized_click_at(
     _remember_pointer(session, x, y)
 
 
+def _human_click_offset(width: float, height: float, rng: random.Random) -> tuple[float, float]:
+    bias_x = -1.0 if rng.random() < 0.5 else 1.0
+    bias_y = -1.0 if rng.random() < 0.5 else 1.0
+    offset_x = min(max(width * 0.12, 4.0), 12.0) * bias_x if width >= 24.0 else 0.0
+    offset_y = min(max(height * 0.12, 4.0), 8.0) * bias_y if height >= 18.0 else 0.0
+    return offset_x, offset_y
+
+
 async def humanized_click_text(
     browser_session: Any,
     text: str,
@@ -357,8 +371,12 @@ async def humanized_click_text(
     y = result.get("y")
     if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
         raise RuntimeError("human_click_text() received invalid element coordinates")
+    rng = rng or random.Random()
+    width = float(result.get("width", 0) or 0)
+    height = float(result.get("height", 0) or 0)
+    offset_x, offset_y = _human_click_offset(width, height, rng)
     session = await browser_session.get_or_create_cdp_session()
-    await humanized_click_at(session, float(x), float(y), rng=rng, sleep=sleep)
+    await humanized_click_at(session, float(x) + offset_x, float(y) + offset_y, rng=rng, sleep=sleep)
 
 
 async def humanized_click_selector(
@@ -380,6 +398,7 @@ async def humanized_click_selector(
         timeout_seconds = 5.0
     timeout_seconds = min(max(timeout_seconds, 0.0), 300.0)
     expression = f"({CLICK_SELECTOR_CENTER_JS})({json.dumps({'selector': selector})})"
+    rng = rng or random.Random()
     session = await browser_session.get_or_create_cdp_session()
     deadline = time.monotonic() + timeout_seconds
     while True:
@@ -390,7 +409,10 @@ async def humanized_click_selector(
             y = result.get("y")
             if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
                 raise RuntimeError("human_click_selector() received invalid element coordinates")
-            await humanized_click_at(session, float(x), float(y), rng=rng, sleep=sleep)
+            width = float(result.get("width", 0) or 0)
+            height = float(result.get("height", 0) or 0)
+            offset_x, offset_y = _human_click_offset(width, height, rng)
+            await humanized_click_at(session, float(x) + offset_x, float(y) + offset_y, rng=rng, sleep=sleep)
             return {
                 "may_navigate": result.get("mayNavigate") is True,
                 "nav_token": result.get("navToken"),
@@ -458,7 +480,7 @@ async def _typing_state(session: Any) -> dict[str, Any]:
     return result if isinstance(result, dict) else {}
 
 
-def _require_editable_typing_state(state: dict[str, Any], typo_rate: float) -> None:
+def _require_editable_typing_state(state: dict[str, Any], typo_rate: float, *, value_only: bool = False) -> None:
     if state.get("status") != "ok" or not state.get("editable"):
         raise LookupError(
             "human_type() needs a focused input, textarea, or contenteditable element; click the field first"
@@ -470,12 +492,12 @@ def _require_editable_typing_state(state: dict[str, Any], typo_rate: float) -> N
     if typo_rate > 0.0:
         if state.get("tag") not in {"input", "textarea"}:
             raise ValueError("human_type() typo_rate requires a focused input or textarea")
-        if (
-            not isinstance(state.get("value"), str)
-            or not isinstance(state.get("selection_start"), int)
-            or not isinstance(state.get("selection_end"), int)
+        if not isinstance(state.get("value"), str):
+            raise ValueError("human_type() typo_rate requires a field that exposes a text value")
+        if not value_only and (
+            not isinstance(state.get("selection_start"), int) or not isinstance(state.get("selection_end"), int)
         ):
-            raise ValueError("human_type() typo_rate requires a field that exposes a text value and selection")
+            raise ValueError("human_type() typo_rate requires a field that exposes a text selection")
 
 
 def _replace_typed_selection(value: str, start: int, end: int, text: str) -> str:
@@ -527,6 +549,20 @@ async def _press_backspace(session: Any, rng: random.Random, sleep: Any) -> None
     )
 
 
+async def _press_end(session: Any, rng: random.Random, sleep: Any) -> None:
+    params = {
+        "type": "keyDown",
+        "key": "End",
+        "code": "End",
+        "windowsVirtualKeyCode": 35,
+    }
+    await session.cdp_client.send.Input.dispatchKeyEvent(params=params, session_id=session.session_id)
+    await sleep(rng.uniform(*KEY_HOLD))
+    await session.cdp_client.send.Input.dispatchKeyEvent(
+        params={**params, "type": "keyUp"}, session_id=session.session_id
+    )
+
+
 async def humanized_type(
     browser_session: Any,
     text: str,
@@ -553,17 +589,25 @@ async def humanized_type(
     rng = rng or random.Random()
     session = await browser_session.get_or_create_cdp_session()
     initial_state = await _typing_state(session)
-    _require_editable_typing_state(initial_state, rate)
+    value_only = not isinstance(initial_state.get("selection_start"), int) or not isinstance(
+        initial_state.get("selection_end"), int
+    )
+    _require_editable_typing_state(initial_state, rate, value_only=value_only)
     if rate > 0.0 and not initial_state["value"].isascii():
         raise ValueError("human_type() typo_rate requires an ASCII field value")
     expected_final = None
     if rate > 0.0:
-        expected_final = _replace_typed_selection(
-            initial_state["value"],
-            initial_state["selection_start"],
-            initial_state["selection_end"],
-            text,
-        )
+        if value_only:
+            if initial_state["value"]:
+                await _press_end(session, rng, sleep)
+            expected_final = initial_state["value"] + text
+        else:
+            expected_final = _replace_typed_selection(
+                initial_state["value"],
+                initial_state["selection_start"],
+                initial_state["selection_end"],
+                text,
+            )
     mu = math.log(TYPE_MEAN_MS) - 0.5 * TYPE_SIGMA**2
     hesitation_every = rng.randint(*TYPE_HESITATION_EVERY)
     typo_count = 0
@@ -571,10 +615,30 @@ async def humanized_type(
         wrong = _wrong_character(char, rng) if rate > 0.0 else None
         if wrong is not None and rng.random() < rate:
             before = await _typing_state(session)
-            _require_editable_typing_state(before, rate)
+            _require_editable_typing_state(before, rate, value_only=value_only)
+            if value_only:
+                expected_inserted = before["value"] + wrong
+                await _type_key(session, wrong, rng, sleep)
+                await sleep(rng.uniform(*TYPO_NOTICE))
+                inserted = await _typing_state(session)
+                _require_editable_typing_state(inserted, rate, value_only=True)
+                if inserted.get("value") != expected_inserted:
+                    raise RuntimeError(
+                        "human_type() could not verify the wrong character; stopped to preserve the field value"
+                    )
+                await _press_backspace(session, rng, sleep)
+                await sleep(rng.uniform(*TYPO_CORRECTION))
+                restored = await _typing_state(session)
+                _require_editable_typing_state(restored, rate, value_only=True)
+                if restored.get("value") != before["value"]:
+                    raise RuntimeError(
+                        "human_type() could not restore the field value after a typo; "
+                        "stopped to preserve the field value"
+                    )
+                typo_count += 1
             # Backspace cannot restore a replaced non-empty selection. Skip the
             # typo until the first correct character collapses the selection.
-            if before["selection_start"] == before["selection_end"]:
+            elif before["selection_start"] == before["selection_end"]:
                 expected_inserted = _replace_typed_selection(
                     before["value"],
                     before["selection_start"],
@@ -617,7 +681,7 @@ async def humanized_type(
             gap_ms += rng.uniform(*TYPE_HESITATION_MS)
         await sleep(gap_ms / 1000.0)
     final_state = await _typing_state(session)
-    _require_editable_typing_state(final_state, rate)
+    _require_editable_typing_state(final_state, rate, value_only=value_only)
     if expected_final is not None and final_state.get("value") != expected_final:
         raise RuntimeError("human_type() did not produce the expected final value; stopped without retrying")
     if typo_count:
