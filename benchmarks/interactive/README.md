@@ -14,6 +14,7 @@
   - [2.7. Managed-profile blank startup, 0.1.106](#27-managed-profile-blank-startup-01106)
   - [2.8. Latest-version smoke, published 0.1.133](#28-latest-version-smoke-published-01133)
   - [2.9. Quiet-host seven-arm cohort, published 0.1.135](#29-quiet-host-seven-arm-cohort-published-01135)
+  - [2.10. Latest-version smoke, published 0.1.154](#210-latest-version-smoke-published-01154)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
   - [3.2. Warm resource results](#32-warm-resource-results)
@@ -359,6 +360,28 @@ This cohort reruns the 0.1.134 cold lane that exposed one 30.2-second `openbrows
 - [results-cold-seven-arm-ob135-2026-12-12.meta.json](results/results-cold-seven-arm-ob135-2026-12-12.meta.json)
 - [results-warm-seven-arm-ob135-2026-12-12.jsonl](results/results-warm-seven-arm-ob135-2026-12-12.jsonl)
 - [results-warm-seven-arm-ob135-2026-12-12.summary.json](results/results-warm-seven-arm-ob135-2026-12-12.summary.json)
+
+### 2.10. Latest-version smoke, published 0.1.154
+
+Seven arms, five tasks, one sample per cell, published OpenBrowser `0.1.154`. Every comparator is the latest published release on 2026-12-13: agent-browser `0.45.0`, browser-use `1.0.12` (`browser-harness 0.1.16`), Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. Chrome remains Chrome for Testing `159.0.8154.59`, revision 1739869.
+
+All 35 rows passed the exact oracle and the mock-keychain check. OpenBrowser had the lowest p50 on every task, including `auth`, which the 0.1.128 smoke ceded to Playwright MCP.
+
+| Task | Best OpenBrowser arm | p50 ms | Best comparator | p50 ms | Margin |
+| --- | --- | ---: | --- | ---: | ---: |
+| `wizard` | OpenBrowser CLI | 519 | Playwright MCP | 833 | 1.60x |
+| `modal` | OpenBrowser CLI | 664 | Playwright MCP | 784 | 1.18x |
+| `download` | OpenBrowser MCP | 816 | Playwright MCP | 875 | 1.07x |
+| `tabs` | OpenBrowser MCP | 520 | Playwright MCP | 609 | 1.17x |
+| `auth` | OpenBrowser MCP | 906 | Playwright MCP | 945 | 1.04x |
+
+This one-sample smoke re-validates the current pins against the current build. The public numbers remain on the 0.1.152 cohort until a new N>=5 cohort is collected.
+
+Raw evidence:
+
+- [results-latest-smoke-ob154-2026-12-13.jsonl](results/results-latest-smoke-ob154-2026-12-13.jsonl)
+- [results-latest-smoke-ob154-2026-12-13.summary.json](results/results-latest-smoke-ob154-2026-12-13.summary.json)
+- [results-latest-smoke-ob154-2026-12-13.meta.json](results/results-latest-smoke-ob154-2026-12-13.meta.json)
 
 ## 3. Interactive resource lane
 
