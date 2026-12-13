@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1754,6 +1756,50 @@ impl Browser {
                 message: error,
             })?;
         Ok(PyValue::Dict(Rc::new(RefCell::new(Vec::new()))))
+    }
+
+    pub async fn helper_take_screenshot(
+        &self,
+        path: &str,
+        full_page: bool,
+    ) -> Result<PyValue, PyException> {
+        let result = self
+            .cdp
+            .send(
+                "Page.captureScreenshot",
+                json!({"format": "png", "captureBeyondViewport": full_page}),
+                Some(&self.session),
+            )
+            .await
+            .map_err(|error| PyException {
+                class: "RuntimeError",
+                message: format!("screenshot: {error}"),
+            })?;
+        let data = result
+            .get("data")
+            .and_then(|item| item.as_str())
+            .ok_or_else(|| PyException {
+                class: "RuntimeError",
+                message: "screenshot returned no data".to_string(),
+            })?;
+        let bytes = BASE64.decode(data).map_err(|error| PyException {
+            class: "RuntimeError",
+            message: format!("screenshot decode: {error}"),
+        })?;
+        let path = PathBuf::from(path);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|error| PyException {
+                    class: "OSError",
+                    message: format!("screenshot directory: {error}"),
+                })?;
+            }
+        }
+        std::fs::write(&path, &bytes).map_err(|error| PyException {
+            class: "OSError",
+            message: format!("screenshot write: {error}"),
+        })?;
+        Ok(PyValue::None)
     }
 
     pub async fn helper_wait_download(&self, timeout_ms: u64) -> Result<PyValue, PyException> {
