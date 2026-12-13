@@ -11,4 +11,5 @@ pub mod lightweight_js;
 pub mod mcp_server;
 pub mod program;
 pub mod scrape_worker;
+pub mod send_keys;
 pub mod service;

@@ -439,3 +439,55 @@ await _time_step('navigate', navigate('http://127.0.0.1/tabs'))"#,
     let pruned = recognize_program(&variant).expect("variant");
     assert_eq!(base.sha256, pruned.sha256);
 }
+
+#[test]
+fn recognizes_send_keys_positional_and_keyword() {
+    for source in [
+        "await send_keys('Tab')\nprint('done')\n",
+        "await send_keys(keys='Enter')\nprint('done')\n",
+        "await send_keys('Control+a')\nprint('done')\n",
+        "await send_keys('abc')\nprint('done')\n",
+        "await send_keys('')\nprint('done')\n",
+    ] {
+        let program = recognize_program(source).expect("supported send_keys should be native");
+        assert!(!program.structured_output);
+    }
+}
+
+#[test]
+fn rejects_unsupported_send_keys_forms() {
+    let cases = [
+        ("await send_keys()\n", "requires a string literal argument"),
+        (
+            "await send_keys('Tab', keys='Enter')\n",
+            "multiple values for argument 'keys'",
+        ),
+        (
+            "await send_keys(keys='Tab', keys='Enter')\n",
+            "keyword argument repeated",
+        ),
+        (
+            "await send_keys(keys=value)\n",
+            "keys must be a string literal",
+        ),
+        (
+            "await send_keys(value)\n",
+            "argument must be a string literal",
+        ),
+        (
+            "await send_keys('Tab', 'Enter')\n",
+            "takes at most 1 positional argument",
+        ),
+        (
+            "await send_keys(keys='Tab', timeout=1)\n",
+            "unexpected keyword argument 'timeout'",
+        ),
+        ("await send_keys('Control+')\n", "outside the native subset"),
+        ("await send_keys('Hyper+a')\n", "outside the native subset"),
+        ("await send_keys('café')\n", "outside the native subset"),
+    ];
+    for (source, expected) in cases {
+        let error = recognize_program(source).expect_err("send_keys form must reject");
+        assert!(error.contains(expected), "{source}: {error}");
+    }
+}
