@@ -221,10 +221,14 @@ fn rejects_unsupported_open_and_time_forms() {
 }
 
 #[test]
-fn rejects_non_ascii_string_literals() {
-    let source = "import asyncio\nimport json as _json\n\nawait navigate('http://127.0.0.1:50001/\u{e9}')\nprint(_json.dumps({}))\n";
-    let error = recognize_program(source).expect_err("non-ascii literal must reject");
-    assert!(error.contains("printable ASCII"), "{error}");
+fn accepts_multiline_unicode_and_rejects_unsupported_literals() {
+    let source = "await navigate('http://127.0.0.1:50001/\u{e9}')\nprint('\u{2605} \u{b7}')\nprint('''line one\n\tline two''')\n";
+    recognize_program(source).expect("multi-line unicode literals should be native");
+    for ch in ['\u{0001}', '\u{00a0}', '\u{200b}', '\u{2028}'] {
+        let source = format!("print('{ch}')\n");
+        let error = recognize_program(&source).expect_err("unsupported literal must reject");
+        assert!(error.contains("supported characters"), "{source}: {error}");
+    }
 }
 
 #[test]
