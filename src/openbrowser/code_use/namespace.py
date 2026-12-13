@@ -1282,39 +1282,20 @@ def create_namespace(
             )
 
         from openbrowser.browser.captcha_solver import (
-            CaptchaPageChangedError,
-            inject_field_values_script,
+            inject_captcha_solution,
             solve_captcha_state,
         )
 
         page_url = str(await evaluate("location.href", browser_session))
 
         async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict[str, Any]) -> dict[str, Any]:
-            sitekey = detail.get("sitekey")
-            callback = detail.get("callback")
-            result = await evaluate(
-                inject_field_values_script(
-                    values,
-                    fields,
-                    page_url=page_url,
-                    widget=str(detail.get("provider") or ""),
-                    sitekey=str(sitekey) if sitekey else None,
-                    callback=str(callback) if callback else None,
-                ),
+            return await inject_captcha_solution(
                 browser_session,
+                values,
+                fields,
+                detail,
+                page_url=page_url,
             )
-            if isinstance(result, dict) and result.get("page_changed"):
-                raise CaptchaPageChangedError(
-                    f"focused page changed to {result.get('current_url')} before token injection"
-                )
-            if not isinstance(result, dict):
-                return {"injected": [], "callback_invoked": False}
-            injected = result.get("injected")
-            return {
-                "injected": [str(value) for value in injected] if isinstance(injected, list) else [],
-                "callback_invoked": bool(result.get("callback_invoked")),
-                "callback_error": result.get("callback_error"),
-            }
 
         return await solve_captcha_state(
             detect_captcha,
