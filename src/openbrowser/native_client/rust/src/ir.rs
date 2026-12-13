@@ -20,6 +20,7 @@ pub struct NativeProgram {
     pub reachable: HashSet<String>,
     pub ir: Value,
     pub sha256: String,
+    pub structured_output: bool,
 }
 
 enum DefRef<'a> {
@@ -85,19 +86,16 @@ fn strip_docstring(body: &[Stmt]) -> &[Stmt] {
 }
 
 pub fn recognize_program(code: &str) -> Result<NativeProgram, String> {
-    recognize_with_print_rule(code, true)
+    recognize_program_inner(code)
 }
 
 /// Recognize the broader native MCP program shape. The structured final JSON
 /// print is not required because MCP returns the interpreter's text output.
 pub fn recognize_mcp_program(code: &str) -> Result<NativeProgram, String> {
-    recognize_with_print_rule(code, false)
+    recognize_program_inner(code)
 }
 
-fn recognize_with_print_rule(
-    code: &str,
-    require_structured_print: bool,
-) -> Result<NativeProgram, String> {
+fn recognize_program_inner(code: &str) -> Result<NativeProgram, String> {
     let suite = ast::Suite::parse(code, "<openbrowser-native>")
         .map_err(|error| format!("parse: {error}"))?;
     let mut imports: Vec<(String, String)> = Vec::new();
@@ -133,9 +131,7 @@ fn recognize_with_print_rule(
     if body.is_empty() {
         return Err("empty program".to_string());
     }
-    if require_structured_print {
-        validate_print_rule(&body)?;
-    }
+    let structured_output = validate_print_rule(&body).is_ok();
     let defined: HashSet<String> = defs.iter().map(|def| def.name().to_string()).collect();
     let mut reachable: HashSet<String> = HashSet::new();
     let mut referenced = HashSet::new();
@@ -199,12 +195,13 @@ fn recognize_with_print_rule(
         reachable,
         ir,
         sha256,
+        structured_output,
     })
 }
 
 fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
     const BUILTINS: &[&str] = &[
-        "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool",
+        "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool", "int",
     ];
     const HELPERS: &[&str] = &[
         "navigate",
@@ -213,6 +210,8 @@ fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
         "human_type",
         "fill_selector",
         "wait_for_selector",
+        "wait",
+        "page_title",
         "evaluate",
         "send_keys",
         "get_tabs",
@@ -301,6 +300,9 @@ fn validate_call_names_expr(expression: &Expr, defined: &HashSet<String>) -> Res
             if let Expr::Name(name) = node.func.as_ref() {
                 if !known_call_name(name.id.as_str(), defined) {
                     return Err(format!("unsupported call: {}", name.id.as_str()));
+                }
+                if name.id.as_str() == "print" && !node.keywords.is_empty() {
+                    return Err("print keyword arguments are unsupported".to_string());
                 }
             }
             validate_call_names_expr(&node.func, defined)?;
@@ -847,6 +849,8 @@ fn validate_helper_call(
         "human_type" => &["typo_rate"],
         "fill_selector" => &["timeout"],
         "wait_for_selector" => &["timeout"],
+        "wait" => &[],
+        "page_title" => &[],
         "evaluate" => &[],
         "send_keys" => &["keys"],
         "get_tabs" => &[],
@@ -865,6 +869,8 @@ fn validate_helper_call(
         | "human_click_selector"
         | "human_type"
         | "wait_for_selector"
+        | "wait"
+        | "page_title"
         | "evaluate"
         | "switch"
         | "close"

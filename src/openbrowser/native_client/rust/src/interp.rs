@@ -448,6 +448,7 @@ impl Interp {
         }
         for builtin in [
             "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool",
+            "int",
         ] {
             globals.insert(builtin.to_string(), Value::Builtin(builtin));
         }
@@ -459,6 +460,8 @@ impl Interp {
             "human_type",
             "fill_selector",
             "wait_for_selector",
+            "wait",
+            "page_title",
             "evaluate",
             "send_keys",
             "get_tabs",
@@ -1190,6 +1193,7 @@ impl Interp {
             "human_type",
             "fill_selector",
             "wait_for_selector",
+            "wait",
             "evaluate",
             "send_keys",
             "get_tabs",
@@ -1244,6 +1248,39 @@ impl Interp {
                 }
                 .as_str(),
             ))),
+            "int" => {
+                if args.len() > 1 {
+                    return Err(ExecError::Py(exception(
+                        "TypeError",
+                        "int takes at most one argument",
+                    )));
+                }
+                let value = match args.first() {
+                    None => 0,
+                    Some(Value::Int(item)) => *item,
+                    Some(Value::Bool(item)) => i64::from(u8::from(*item)),
+                    Some(Value::Float(item)) => *item as i64,
+                    Some(Value::Str(text)) => text.trim().parse::<i64>().map_err(|_| {
+                        ExecError::Py(exception(
+                            "ValueError",
+                            format!(
+                                "invalid literal for int() with base 10: {}",
+                                py_repr(&args[0])
+                            ),
+                        ))
+                    })?,
+                    Some(other) => {
+                        return Err(ExecError::Py(exception(
+                            "TypeError",
+                            format!(
+                                "int() argument must be a string, a bytes-like object or a number, not '{}'",
+                                type_name(other)
+                            ),
+                        )))
+                    }
+                };
+                Ok(Value::Int(value))
+            }
             "len" => {
                 if args.len() != 1 {
                     return Err(ExecError::Py(exception(
@@ -1351,6 +1388,8 @@ impl Interp {
             | "human_type"
             | "fill_selector"
             | "wait_for_selector"
+            | "wait"
+            | "page_title"
             | "evaluate"
             | "send_keys"
             | "get_tabs"

@@ -289,8 +289,8 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
         let guard = state.lock().await;
         guard.spec.surface.as_deref() == Some("mcp")
     };
-    let (program, structured_output) = match ir::recognize_program(code) {
-        Ok(program) => (program, true),
+    let program = match ir::recognize_program(code) {
+        Ok(program) => program,
         Err(reason) => {
             if !surface_mcp {
                 return failure(
@@ -301,7 +301,7 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
                 );
             }
             match ir::recognize_mcp_program(code) {
-                Ok(program) => (program, false),
+                Ok(program) => program,
                 Err(_) => {
                     return failure(
                         id,
@@ -344,7 +344,7 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
     };
     match program::run_program(browser, code, program.reachable.clone()).await {
         Ok(outcome) => {
-            if structured_output {
+            if program.structured_output && !surface_mcp {
                 let reported = outcome
                     .output
                     .iter()
