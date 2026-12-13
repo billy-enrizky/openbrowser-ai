@@ -658,13 +658,11 @@ fn serialize_expr(expression: &Expr) -> Result<Value, String> {
                 Ok(json!({"kind": "const", "value": value}))
             }
             Constant::Str(value) => {
-                if value
-                    .chars()
-                    .any(|ch| !ch.is_ascii() || (ch as u32) < 0x20 || ch as u32 == 0x7f)
-                {
-                    return Err(
-                        "string literals must be printable ASCII in the native subset".to_string(),
-                    );
+                if let Some(ch) = value.chars().find(|ch| !is_supported_literal_char(*ch)) {
+                    return Err(format!(
+                        "string literals must contain supported characters in the native subset (found U+{:04X})",
+                        ch as u32
+                    ));
                 }
                 Ok(json!({"kind": "const", "value": value}))
             }
@@ -865,6 +863,29 @@ fn is_path_constructor(expression: &Expr) -> bool {
                 call.func.as_ref(),
                 Expr::Name(name) if name.id.as_str() == "Path"
             )
+    )
+}
+
+fn is_supported_literal_char(ch: char) -> bool {
+    if matches!(ch, ' ' | '\n' | '\r' | '\t') {
+        return true;
+    }
+    if ch.is_control() || ch.is_whitespace() {
+        return false;
+    }
+    !matches!(
+        ch as u32,
+        0x00AD
+            | 0x061C
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0xE000..=0xF8FF
+            | 0xF0000..=0xFFFFD
+            | 0x100000..=0x10FFFD
     )
 }
 
