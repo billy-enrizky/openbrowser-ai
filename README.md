@@ -26,7 +26,9 @@ https://github.com/user-attachments/assets/16f7ef1a-beb1-45e2-a733-9592536e0ef7
 
 **OpenBrowserAI Not a Robot 48-Level Speedrun:**
 
-<video src="https://docs.openbrowser.me/images/not-a-robot-speedrun.mp4" controls></video>
+[![Watch the 58.68-second 48-level Not a Robot speedrun](docs/images/not-a-robot-speedrun-play.jpg)](https://docs.openbrowser.me/images/not-a-robot-speedrun.mp4)
+
+[Read the technical breakdown](https://docs.openbrowser.me/blog/not-a-robot-speedrun)
 
 
 [![PyPI version](https://badge.fury.io/py/openbrowser-ai.svg)](https://pypi.org/project/openbrowser-ai/)
