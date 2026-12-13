@@ -24,6 +24,10 @@ https://github.com/user-attachments/assets/632128f6-3d09-497f-9e7d-e29b9cb65e0f
 
 https://github.com/user-attachments/assets/16f7ef1a-beb1-45e2-a733-9592536e0ef7
 
+**OpenBrowserAI Not a Robot 48-Level Speedrun:**
+
+<video src="https://docs.openbrowser.me/images/not-a-robot-speedrun.mp4" controls></video>
+
 
 [![PyPI version](https://badge.fury.io/py/openbrowser-ai.svg)](https://pypi.org/project/openbrowser-ai/)
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/openbrowser-ai?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/openbrowser-ai)
