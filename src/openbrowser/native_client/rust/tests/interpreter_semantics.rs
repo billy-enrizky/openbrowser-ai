@@ -69,6 +69,28 @@ fn path_read_and_write_round_trip() {
 }
 
 #[test]
+fn open_write_read_round_trip_and_time_import() {
+    let path = std::env::temp_dir().join(format!(
+        "openbrowser-open-semantics-{}-{}.txt",
+        std::process::id(),
+        line!()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let path_text = path.to_string_lossy().to_string();
+    let source = format!(
+        "written = open({path_text:?}, 'w').write('alpha beta')\ntext = open({path_text:?}).read()\nstamp = __import__('time').time()\n"
+    );
+    let interp = run(&source);
+    assert_eq!(py_repr(&interp.lookup("written").unwrap()), "10");
+    assert_eq!(py_repr(&interp.lookup("text").unwrap()), "'alpha beta'");
+    assert!(
+        matches!(interp.lookup("stamp").unwrap(), openbrowser_native_client::interp::Value::Float(value) if value > 0.0)
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha beta");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn int_converts_strings_numbers_and_invalid_literals() {
     let interp = run("a = int('42')\nb = int(3.9)\nc = int()\nd = int(True)\n");
     assert_eq!(py_repr(&interp.lookup("a").unwrap()), "42");

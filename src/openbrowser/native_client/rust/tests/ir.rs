@@ -196,6 +196,31 @@ fn rejects_path_method_keywords_and_arity() {
 }
 
 #[test]
+fn recognizes_open_and_time_cache_buster() {
+    let source = "url = 'http://127.0.0.1:50001/' + str(int(__import__('time').time()))\nawait navigate(url)\nopen('/tmp/openbrowser-native-open.txt', 'w').write('alpha beta')\nprint(open('/tmp/openbrowser-native-open.txt').read())\n";
+    let program = recognize_program(source).expect("open and time should be native");
+    assert!(!program.structured_output);
+}
+
+#[test]
+fn rejects_unsupported_open_and_time_forms() {
+    let cases = [
+        ("open('/tmp/x', 'a')\n", "mode must be the literal"),
+        (
+            "open('/tmp/x', 'w', encoding='utf-8')\n",
+            "unexpected keyword",
+        ),
+        ("open('/tmp/x').write('x')\n", "write requires a write-only"),
+        ("open('/tmp/x', 'w').read()\n", "read requires a read-only"),
+        ("__import__('os')\n", "limited to the time module"),
+    ];
+    for (source, expected) in cases {
+        let error = recognize_program(source).expect_err("form must reject");
+        assert!(error.contains(expected), "{source}: {error}");
+    }
+}
+
+#[test]
 fn rejects_non_ascii_string_literals() {
     let source = "import asyncio\nimport json as _json\n\nawait navigate('http://127.0.0.1:50001/\u{e9}')\nprint(_json.dumps({}))\n";
     let error = recognize_program(source).expect_err("non-ascii literal must reject");
