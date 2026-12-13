@@ -329,6 +329,7 @@ fn run_recognize_program(path: &OsStr) {
                 "program_template_sha256": template_sha256,
                 "binary_sha256": binary_sha256(),
                 "reachable": program.reachable,
+                "structured_output": program.structured_output,
                 "ir": program.ir,
             });
             println!("{value}");
@@ -342,6 +343,7 @@ fn run_recognize_program(path: &OsStr) {
                 "recognizer_version": openbrowser_native_client::ir::RECOGNIZER_VERSION,
                 "program_sha256": Value::Null,
                 "program_template_sha256": Value::Null,
+                "structured_output": false,
                 "binary_sha256": binary_sha256(),
             });
             println!("{value}");
