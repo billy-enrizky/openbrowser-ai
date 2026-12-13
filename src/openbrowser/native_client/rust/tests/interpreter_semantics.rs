@@ -31,6 +31,25 @@ fn empty_tuple_and_container_truthiness() {
 }
 
 #[test]
+fn slices_match_python_for_strings_lists_and_steps() {
+    let interp = run("s = 'abcdef'\na = s[:3]\nb = s[2:]\nc = s[::2]\nd = s[::-1]\ne = s[-4:-1]\nf = [1, 2, 3, 4, 5]\ng = f[1:4]\nh = f[::-2]\nt = (1, 2, 3, 4)[1:3]\n");
+    assert_eq!(py_repr(&interp.lookup("a").unwrap()), "'abc'");
+    assert_eq!(py_repr(&interp.lookup("b").unwrap()), "'cdef'");
+    assert_eq!(py_repr(&interp.lookup("c").unwrap()), "'ace'");
+    assert_eq!(py_repr(&interp.lookup("d").unwrap()), "'fedcba'");
+    assert_eq!(py_repr(&interp.lookup("e").unwrap()), "'cde'");
+    assert_eq!(py_repr(&interp.lookup("g").unwrap()), "[2, 3, 4]");
+    assert_eq!(py_repr(&interp.lookup("h").unwrap()), "[5, 3, 1]");
+    assert_eq!(py_repr(&interp.lookup("t").unwrap()), "(2, 3)");
+    let mut interp = Interp::new();
+    let error = interp.eval_source("'abc'[::0]").unwrap_err();
+    match error {
+        ExecError::Py(error) => assert_eq!(error.class, "ValueError"),
+        ExecError::Unsupported(reason) => panic!("unexpected unsupported: {reason}"),
+    }
+}
+
+#[test]
 fn int_converts_strings_numbers_and_invalid_literals() {
     let interp = run("a = int('42')\nb = int(3.9)\nc = int()\nd = int(True)\n");
     assert_eq!(py_repr(&interp.lookup("a").unwrap()), "42");

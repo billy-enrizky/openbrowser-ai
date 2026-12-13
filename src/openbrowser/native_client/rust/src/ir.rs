@@ -335,6 +335,18 @@ fn validate_call_names_expr(expression: &Expr, defined: &HashSet<String>) -> Res
             }
             Ok(())
         }
+        Expr::Slice(node) => {
+            if let Some(expression) = node.lower.as_deref() {
+                validate_call_names_expr(expression, defined)?;
+            }
+            if let Some(expression) = node.upper.as_deref() {
+                validate_call_names_expr(expression, defined)?;
+            }
+            if let Some(expression) = node.step.as_deref() {
+                validate_call_names_expr(expression, defined)?;
+            }
+            Ok(())
+        }
         Expr::Subscript(node) => {
             validate_call_names_expr(&node.value, defined)?;
             validate_call_names_expr(&node.slice, defined)
@@ -672,6 +684,26 @@ fn serialize_expr(expression: &Expr) -> Result<Value, String> {
                 values.push(serialize_expr(value)?);
             }
             Ok(json!({"kind": "dict", "keys": keys, "values": values}))
+        }
+        Expr::Slice(node) => {
+            let lower = match node.lower.as_deref() {
+                Some(expression) => serialize_expr(expression)?,
+                None => Value::Null,
+            };
+            let upper = match node.upper.as_deref() {
+                Some(expression) => serialize_expr(expression)?,
+                None => Value::Null,
+            };
+            let step = match node.step.as_deref() {
+                Some(expression) => serialize_expr(expression)?,
+                None => Value::Null,
+            };
+            Ok(json!({
+                "kind": "slice",
+                "lower": lower,
+                "upper": upper,
+                "step": step,
+            }))
         }
         Expr::Subscript(node) => Ok(json!({
             "kind": "subscript",
