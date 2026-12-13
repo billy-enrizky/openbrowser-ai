@@ -105,6 +105,14 @@ async def test_humanized_click_path_order_and_bounds():
     assert humanize.HOLD_DELAY[0] <= delays[-1] <= humanize.HOLD_DELAY[1]
 
 
+def test_human_click_offset_avoids_exact_center():
+    for seed in range(20):
+        offset_x, offset_y = humanize._human_click_offset(500.0, 40.0, random.Random(seed))
+        assert 4.0 <= abs(offset_x) <= 12.0
+        assert 4.0 <= abs(offset_y) <= 8.0
+    assert humanize._human_click_offset(10.0, 10.0, random.Random(0)) == (0.0, 0.0)
+
+
 def test_plan_move_delays_keeps_tail_share():
     for seed in range(20):
         for steps in range(humanize.MOUSE_STEPS[0], humanize.MOUSE_STEPS[1] + 1):
@@ -172,12 +180,20 @@ async def test_remember_pointer_position_feeds_the_next_click():
 
 
 @pytest.mark.asyncio
-async def test_humanized_click_text_uses_element_center(monkeypatch):
+async def test_humanized_click_text_avoids_exact_center(monkeypatch):
     browser_session, _ = _session()
     monkeypatch.setattr(
         humanize,
         "_evaluate",
-        AsyncMock(return_value={"status": "matched", "x": 120.0, "y": 80.0}),
+        AsyncMock(
+            return_value={
+                "status": "matched",
+                "x": 120.0,
+                "y": 80.0,
+                "width": 200.0,
+                "height": 40.0,
+            }
+        ),
     )
     clicked = {}
 
@@ -185,15 +201,27 @@ async def test_humanized_click_text_uses_element_center(monkeypatch):
         clicked.update({"x": x, "y": y})
 
     monkeypatch.setattr(humanize, "humanized_click_at", click_at)
-    await humanize.humanized_click_text(browser_session, "Go")
-    assert clicked == {"x": 120.0, "y": 80.0}
+    rng = random.Random(0)
+    await humanize.humanized_click_text(browser_session, "Go", rng=rng)
+    expected_x, expected_y = humanize._human_click_offset(200.0, 40.0, random.Random(0))
+    assert clicked == {"x": 120.0 + expected_x, "y": 80.0 + expected_y}
 
 
 @pytest.mark.asyncio
-async def test_humanized_click_selector_uses_element_center(monkeypatch):
+async def test_humanized_click_selector_avoids_exact_center(monkeypatch):
     browser_session, _ = _session()
     monkeypatch.setattr(
-        humanize, "_evaluate_on_session", AsyncMock(return_value={"status": "ok", "x": 210.0, "y": 190.0})
+        humanize,
+        "_evaluate_on_session",
+        AsyncMock(
+            return_value={
+                "status": "ok",
+                "x": 210.0,
+                "y": 190.0,
+                "width": 200.0,
+                "height": 100.0,
+            }
+        ),
     )
     clicked = {}
 
@@ -201,8 +229,9 @@ async def test_humanized_click_selector_uses_element_center(monkeypatch):
         clicked.update({"x": x, "y": y})
 
     monkeypatch.setattr(humanize, "humanized_click_at", click_at)
-    await humanize.humanized_click_selector(browser_session, "#target", timeout=1)
-    assert clicked == {"x": 210.0, "y": 190.0}
+    await humanize.humanized_click_selector(browser_session, "#target", timeout=1, rng=random.Random(0))
+    expected_x, expected_y = humanize._human_click_offset(200.0, 100.0, random.Random(0))
+    assert clicked == {"x": 210.0 + expected_x, "y": 190.0 + expected_y}
 
 
 @pytest.mark.asyncio
@@ -309,6 +338,50 @@ async def test_humanized_type_checked_typo_recovery(monkeypatch):
         if call.kwargs["params"].get("key") == "Backspace"
     ]
     assert len(backspaces) == 2
+
+
+@pytest.mark.asyncio
+async def test_humanized_type_value_only_typo_recovery(monkeypatch):
+    browser_session, _ = _session()
+
+    def value_only(value=""):
+        state = _typing_state(value)
+        state["selection_start"] = None
+        state["selection_end"] = None
+        return state
+
+    states = [
+        value_only("pre"),
+        value_only("pre"),
+        value_only("prex"),
+        value_only("pre"),
+        value_only("prehi"),
+    ]
+    monkeypatch.setattr(humanize, "_typing_state", AsyncMock(side_effect=states))
+    monkeypatch.setattr(humanize, "_wrong_character", MagicMock(side_effect=["x", None]))
+    monkeypatch.setattr(humanize, "_type_key", AsyncMock())
+    press_backspace = AsyncMock()
+    press_end = AsyncMock()
+    monkeypatch.setattr(humanize, "_press_backspace", press_backspace)
+    monkeypatch.setattr(humanize, "_press_end", press_end)
+
+    class Rng:
+        def random(self):
+            return 0.0
+
+        def uniform(self, minimum, maximum):
+            return minimum
+
+        def lognormvariate(self, mu, sigma):
+            return 95.0
+
+        def randint(self, minimum, maximum):
+            return minimum
+
+    message = await humanize.humanized_type(browser_session, "hi", typo_rate=0.1, rng=Rng(), sleep=AsyncMock())
+    assert message == "Typed 2 characters with humanized timing and corrected 1 typo(s)"
+    press_end.assert_awaited_once()
+    press_backspace.assert_awaited_once()
 
 
 @pytest.mark.asyncio
