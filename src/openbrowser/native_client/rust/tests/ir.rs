@@ -211,6 +211,13 @@ fn no_print_and_raw_print_are_native_without_structured_output() {
 }
 
 #[test]
+fn recognizes_slice_expressions() {
+    let source = "text = await evaluate('document.body.innerText')\nprint(text[:4000])\n";
+    let program = recognize_program(source).expect("slice should be native");
+    assert!(!program.structured_output);
+}
+
+#[test]
 fn rejects_print_keyword_arguments() {
     let source = "await navigate('about:blank')\nprint('x', flush=True)\n";
     let error = recognize_program(source).expect_err("print keywords must fall back");
