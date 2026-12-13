@@ -248,6 +248,19 @@ class TestAgentError:
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "False"
 
+    def test_agent_service_import_does_not_load_httpx(self):
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, "-c", "import sys; import openbrowser.agent.service; print('httpx' in sys.modules)"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "False"
+
     def test_format_error_with_trace(self):
         try:
             raise ValueError("test error")
