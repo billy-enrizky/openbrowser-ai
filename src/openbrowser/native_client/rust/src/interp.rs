@@ -168,9 +168,13 @@ pub fn py_repr(value: &Value) -> String {
         Value::Loop => "<loop>".to_string(),
         Value::Slice { start, stop, step } => format!(
             "slice({}, {}, {})",
-            start.map(|value| value.to_string()).unwrap_or_else(|| "None".to_string()),
-            stop.map(|value| value.to_string()).unwrap_or_else(|| "None".to_string()),
-            step.map(|value| value.to_string()).unwrap_or_else(|| "None".to_string())
+            start
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "None".to_string()),
+            stop.map(|value| value.to_string())
+                .unwrap_or_else(|| "None".to_string()),
+            step.map(|value| value.to_string())
+                .unwrap_or_else(|| "None".to_string())
         ),
     }
 }
@@ -1762,20 +1766,30 @@ fn get_item(container: &Value, key: &Value) -> Result<Value, ExecError> {
             let chars: Vec<char> = text.chars().collect();
             let indices = slice_indices(chars.len(), key)?;
             Ok(Value::Str(Rc::from(
-                indices.into_iter().map(|index| chars[index]).collect::<String>().as_str(),
+                indices
+                    .into_iter()
+                    .map(|index| chars[index])
+                    .collect::<String>()
+                    .as_str(),
             )))
         }
         (Value::List(items), Value::Slice { .. }) => {
             let items = items.borrow();
             let indices = slice_indices(items.len(), key)?;
             Ok(Value::List(Rc::new(RefCell::new(
-                indices.into_iter().map(|index| items[index].clone()).collect(),
+                indices
+                    .into_iter()
+                    .map(|index| items[index].clone())
+                    .collect(),
             ))))
         }
         (Value::Tuple(items), Value::Slice { .. }) => {
             let indices = slice_indices(items.len(), key)?;
             Ok(Value::Tuple(Rc::new(
-                indices.into_iter().map(|index| items[index].clone()).collect(),
+                indices
+                    .into_iter()
+                    .map(|index| items[index].clone())
+                    .collect(),
             )))
         }
         (Value::Dict(items), key) => items
