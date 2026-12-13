@@ -832,23 +832,41 @@ def _chrome_version(path: str | None) -> str:
     return (completed.stdout or completed.stderr).strip()
 
 
+def _source_version(root: Path | None = None) -> str:
+    """Return the version declared by the checkout manifest under test."""
+    base = root or Path(__file__).resolve().parents[2]
+    manifest = base / "src" / "openbrowser" / "mcp" / "manifest.json"
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    return str(payload.get("version") or "")
+
+
 def _environment(
     firecrawl_server: FirecrawlServer | None,
     firecrawl_waits: dict[str, dict[str, int]],
     chrome_path: str | None = None,
     lightpanda_arm: LightpandaArm | None = None,
 ) -> dict:
-    try:
-        from openbrowser.utils import get_openbrowser_version
+    source_version = _source_version()
+    if source_version:
+        openbrowser_version = source_version
+    else:
+        try:
+            from openbrowser.utils import get_openbrowser_version
 
-        openbrowser_version = get_openbrowser_version()
-    except Exception:
-        openbrowser_version = ""
+            openbrowser_version = get_openbrowser_version()
+        except Exception:
+            openbrowser_version = ""
     environment: dict = {
         "platform": platform.platform(),
         "machine": platform.machine(),
         "python": platform.python_version(),
         "openbrowser": openbrowser_version,
+        "openbrowser_version_source": ("src/openbrowser/mcp/manifest.json" if source_version else "runtime"),
         "source_commit": _source_commit(),
         "chrome_path": chrome_path,
         "chrome_version": _chrome_version(chrome_path),
@@ -920,9 +938,7 @@ def _source_commit() -> str:
         return override
     root = Path(__file__).resolve().parents[2]
     try:
-        completed = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, timeout=15
-        )
+        completed = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, timeout=15)
         return completed.stdout.strip() if completed.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""
