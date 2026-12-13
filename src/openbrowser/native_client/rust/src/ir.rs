@@ -190,6 +190,7 @@ fn recognize_program_inner(code: &str) -> Result<NativeProgram, String> {
         "defs": ir_defs,
         "body": ir_body,
     });
+    validate_screenshot_ir(&ir)?;
     let sha256 = canonical_sha256(&ir);
     Ok(NativeProgram {
         reachable,
@@ -829,6 +830,7 @@ fn serialize_generators(generators: &[ast::Comprehension]) -> Result<Value, Stri
 fn serialize_call(node: &ast::ExprCall) -> Result<Value, String> {
     validate_path_method_call(node)?;
     validate_open_method_call(node)?;
+    validate_screenshot_call(node)?;
     let mut keywords = Vec::new();
     for keyword in &node.keywords {
         let name = keyword
@@ -873,6 +875,151 @@ fn constant_str(expression: &Expr) -> Option<&str> {
         }
     }
     None
+}
+
+fn constant_bool(expression: &Expr) -> Option<bool> {
+    if let Expr::Constant(node) = expression {
+        if let Constant::Bool(value) = &node.value {
+            return Some(*value);
+        }
+    }
+    None
+}
+
+fn validate_screenshot_call(node: &ast::ExprCall) -> Result<(), String> {
+    let Expr::Attribute(attribute) = node.func.as_ref() else {
+        return Ok(());
+    };
+    if !matches!(
+        attribute.value.as_ref(),
+        Expr::Name(name) if name.id.as_str() == "browser"
+    ) || attribute.attr.as_str() != "take_screenshot"
+    {
+        return Ok(());
+    }
+    if !node.args.is_empty() {
+        return Err("browser.take_screenshot() takes keyword arguments only".to_string());
+    }
+    let mut path_seen = false;
+    let mut full_page_seen = false;
+    for keyword in &node.keywords {
+        let Some(name) = keyword.arg.as_ref() else {
+            return Err("keyword unpacking is unsupported".to_string());
+        };
+        match name.as_str() {
+            "path" if !path_seen => {
+                path_seen = true;
+                match constant_str(&keyword.value) {
+                    Some(path) if !path.is_empty() => {}
+                    Some(_) => {
+                        return Err("browser.take_screenshot() path must not be empty".to_string())
+                    }
+                    None => {
+                        return Err(
+                            "browser.take_screenshot() path must be a string literal".to_string()
+                        )
+                    }
+                }
+            }
+            "full_page" if !full_page_seen => {
+                full_page_seen = true;
+                if constant_bool(&keyword.value).is_none() {
+                    return Err(
+                        "browser.take_screenshot() full_page must be a bool literal".to_string()
+                    );
+                }
+            }
+            "path" | "full_page" => {
+                return Err(format!(
+                    "browser.take_screenshot() got duplicate keyword argument '{}'",
+                    name.as_str()
+                ))
+            }
+            _ => {
+                return Err(format!(
+                    "browser.take_screenshot() got an unexpected keyword argument '{}'",
+                    name.as_str()
+                ))
+            }
+        }
+    }
+    if !path_seen {
+        return Err("browser.take_screenshot() requires a path string".to_string());
+    }
+    Ok(())
+}
+
+fn is_screenshot_attribute(value: &Value) -> bool {
+    value.get("kind").and_then(Value::as_str) == Some("attribute")
+        && value.get("attr").and_then(Value::as_str) == Some("take_screenshot")
+        && value
+            .get("value")
+            .and_then(|item| item.get("kind"))
+            .and_then(Value::as_str)
+            == Some("name")
+        && value
+            .get("value")
+            .and_then(|item| item.get("id"))
+            .and_then(Value::as_str)
+            == Some("browser")
+}
+
+fn count_screenshot_attributes(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(count_screenshot_attributes).sum(),
+        Value::Object(map) => {
+            usize::from(is_screenshot_attribute(value))
+                + map.values().map(count_screenshot_attributes).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+fn is_allowed_screenshot_expr(value: &Value) -> bool {
+    value.get("kind").and_then(Value::as_str) == Some("await")
+        && value
+            .get("value")
+            .is_some_and(|inner| inner.get("kind").and_then(Value::as_str) == Some("call"))
+        && value
+            .get("value")
+            .and_then(|inner| inner.get("func"))
+            .is_some_and(is_screenshot_attribute)
+        && value
+            .get("value")
+            .and_then(|inner| inner.get("args"))
+            .and_then(Value::as_array)
+            .is_some_and(|args| args.is_empty())
+        && count_screenshot_attributes(value) == 1
+}
+
+fn count_allowed_screenshot_exprs(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(count_allowed_screenshot_exprs).sum(),
+        Value::Object(map) => {
+            if map.get("kind").and_then(Value::as_str) == Some("expr")
+                && map.get("value").is_some_and(is_allowed_screenshot_expr)
+            {
+                return 1;
+            }
+            map.values().map(count_allowed_screenshot_exprs).sum()
+        }
+        _ => 0,
+    }
+}
+
+fn validate_screenshot_ir(ir: &Value) -> Result<(), String> {
+    let total = count_screenshot_attributes(ir);
+    if total == 0 {
+        return Ok(());
+    }
+    let allowed = count_allowed_screenshot_exprs(ir);
+    if allowed != total {
+        return Err(
+            "browser.take_screenshot() is only supported as a standalone await statement"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn is_open_constructor(expression: &Expr) -> bool {
@@ -953,7 +1100,7 @@ fn validate_attribute(node: &ast::ExprAttribute) -> Result<(), String> {
             | ("asyncio", "sleep")
             | ("asyncio", "create_task") => Ok(()),
             ("_json", "dumps") => Ok(()),
-            ("browser", "export_storage_state") => Ok(()),
+            ("browser", "export_storage_state") | ("browser", "take_screenshot") => Ok(()),
             (_, "get") | (_, "items") | (_, "lower") => Ok(()),
             (name, _) => Err(format!("unsupported attribute {attr:?} on name {name:?}")),
         },

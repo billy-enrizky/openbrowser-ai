@@ -15,6 +15,7 @@ socket2 = "=0.6.3"
 tokio = { version = "=1.48.0", features = ["rt-multi-thread", "macros", "net", "process", "time", "io-util", "sync", "fs", "signal"] }
 sha2 = "=0.10.9"
 hex = "=0.4.3"
+base64 = "=0.22.1"
 libc = "=0.2.177"
 rustpython-parser = "=0.4.0"
 ryu = "=1.0.20"

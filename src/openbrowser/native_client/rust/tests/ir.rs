@@ -334,6 +334,51 @@ print(_json.dumps({}))
 }
 
 #[test]
+fn recognizes_browser_take_screenshot_statement() {
+    let source = "await navigate('about:blank')\nawait browser.take_screenshot(path='/tmp/ob-shot.png', full_page=True)\nprint('done')\n";
+    let program = recognize_program(source).expect("standalone screenshot should be native");
+    assert!(!program.structured_output);
+}
+
+#[test]
+fn rejects_take_screenshot_value_use_and_bad_forms() {
+    let cases = [
+        (
+            "shot = await browser.take_screenshot(path='/tmp/x.png')\n",
+            "standalone await statement",
+        ),
+        (
+            "print(await browser.take_screenshot(path='/tmp/x.png'))\n",
+            "standalone await statement",
+        ),
+        (
+            "await browser.take_screenshot(full_page=True)\n",
+            "requires a path string",
+        ),
+        (
+            "await browser.take_screenshot('/tmp/x.png')\n",
+            "keyword arguments only",
+        ),
+        (
+            "await browser.take_screenshot(path='/tmp/x.png', format='jpeg')\n",
+            "unexpected keyword argument 'format'",
+        ),
+        (
+            "await browser.take_screenshot(path='/tmp/x.png', full_page=1)\n",
+            "full_page must be a bool literal",
+        ),
+        (
+            "await browser.take_screenshot(path='')\n",
+            "path must not be empty",
+        ),
+    ];
+    for (source, expected) in cases {
+        let error = recognize_program(source).expect_err("form must reject");
+        assert!(error.contains(expected), "{source}: {error}");
+    }
+}
+
+#[test]
 fn dead_definitions_do_not_affect_the_canonical_hash() {
     let base = recognize_program(TABS_PROGRAM).expect("base");
     let variant = TABS_PROGRAM.replace(
