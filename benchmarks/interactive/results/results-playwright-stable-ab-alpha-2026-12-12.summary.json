@@ -1,0 +1,122 @@
+[
+  {
+    "task": "wizard",
+    "arm": "playwright-cli",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 1443.53575,
+    "p95_ms": 1463.367499,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 3.0,
+    "median_output_bytes": 202.0,
+    "errors": []
+  },
+  {
+    "task": "wizard",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 850.49625,
+    "p95_ms": 859.073709,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 249.0,
+    "errors": []
+  },
+  {
+    "task": "modal",
+    "arm": "playwright-cli",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 1382.621624,
+    "p95_ms": 1395.146834,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 3.0,
+    "median_output_bytes": 215.0,
+    "errors": []
+  },
+  {
+    "task": "modal",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 783.700625,
+    "p95_ms": 792.723333,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 290.0,
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "playwright-cli",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 1496.586583,
+    "p95_ms": 1572.131125,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 3.0,
+    "median_output_bytes": 203.0,
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 889.470042,
+    "p95_ms": 904.3425,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 282.0,
+    "errors": []
+  },
+  {
+    "task": "tabs",
+    "arm": "playwright-cli",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 1198.849166,
+    "p95_ms": 1260.209916,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 3.0,
+    "median_output_bytes": 218.0,
+    "errors": []
+  },
+  {
+    "task": "tabs",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 601.721208,
+    "p95_ms": 632.599167,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 288.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "playwright-cli",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 2487.161333,
+    "p95_ms": 2568.283042,
+    "median_tool_calls": 4.0,
+    "median_process_starts": 8.0,
+    "median_output_bytes": 491.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "playwright-mcp",
+    "runs": 6,
+    "ok": 6,
+    "p50_ms": 944.448917,
+    "p95_ms": 1001.545792,
+    "median_tool_calls": 5.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 714.0,
+    "errors": []
+  }
+]

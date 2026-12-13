@@ -20,7 +20,7 @@ from .base import ArmResult, RunContext, run_process, terminate_matching
 from .playwright_common import (
     CLI_VERSION,
     DEFAULT_CLI_BINARY,
-    PLAYWRIGHT_VERSION,
+    playwright_version,
     SECRETS_ENV,
     assert_no_secret,
     chrome_version,
@@ -179,7 +179,7 @@ class PlaywrightCliArm:
             {
                 "server": "playwright-cli",
                 "package": CLI_VERSION,
-                "playwright": PLAYWRIGHT_VERSION,
+                "playwright": playwright_version(self.binary),
                 "browser_version": self.browser_version,
             }
         )
