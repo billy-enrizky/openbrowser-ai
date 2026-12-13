@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any
 
 import anyio
-import httpx
 from dotenv import load_dotenv
 
 from openbrowser.llm.base import BaseChatModel
@@ -163,6 +162,8 @@ class TokenCost:
 
 	async def _fetch_and_cache_pricing_data(self) -> None:
 		"""Fetch pricing data from LiteLLM GitHub and cache it with timestamp"""
+		import httpx
+
 		try:
 			async with httpx.AsyncClient() as client:
 				response = await client.get(self.PRICING_URL, timeout=30)
