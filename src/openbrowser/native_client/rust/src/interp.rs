@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
@@ -52,6 +53,7 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Str(Rc<str>),
+    Path(Rc<PathBuf>),
     List(Rc<RefCell<Vec<Value>>>),
     Tuple(Rc<Vec<Value>>),
     Slice {
@@ -126,6 +128,7 @@ pub fn truthy(value: &Value) -> bool {
 pub fn py_str(value: &Value) -> String {
     match value {
         Value::Str(item) => item.to_string(),
+        Value::Path(item) => item.to_string_lossy().to_string(),
         Value::Exception(error) => error.message.clone(),
         other => py_repr(other),
     }
@@ -138,6 +141,7 @@ pub fn py_repr(value: &Value) -> String {
         Value::Int(item) => item.to_string(),
         Value::Float(item) => format_float(*item),
         Value::Str(item) => repr_string(item),
+        Value::Path(item) => format!("PosixPath({})", repr_string(&item.to_string_lossy())),
         Value::List(items) => {
             let parts: Vec<String> = items.borrow().iter().map(py_repr).collect();
             format!("[{}]", parts.join(", "))
@@ -231,6 +235,7 @@ pub fn value_eq(left: &Value, right: &Value) -> bool {
             f64::from(u8::from(*a)) == *b
         }
         (Value::Str(a), Value::Str(b)) => a == b,
+        (Value::Path(a), Value::Path(b)) => a == b,
         (Value::List(a), Value::List(b)) => {
             let (a, b) = (a.borrow(), b.borrow());
             a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| value_eq(x, y))
@@ -337,6 +342,7 @@ pub fn type_name(value: &Value) -> &'static str {
         Value::Int(_) => "int",
         Value::Float(_) => "float",
         Value::Str(_) => "str",
+        Value::Path(_) => "PosixPath",
         Value::List(_) => "list",
         Value::Tuple(_) => "tuple",
         Value::Dict(_) => "dict",
@@ -464,7 +470,7 @@ impl Interp {
         }
         for builtin in [
             "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool",
-            "int",
+            "int", "Path",
         ] {
             globals.insert(builtin.to_string(), Value::Builtin(builtin));
         }
@@ -1413,6 +1419,25 @@ impl Interp {
                 };
                 round_value(value, spec, matches!(args.first(), Some(Value::Int(_))))
             }
+            "Path" => {
+                if args.len() != 1 {
+                    return Err(ExecError::Py(exception(
+                        "TypeError",
+                        "Path takes exactly one argument",
+                    )));
+                }
+                let value = match &args[0] {
+                    Value::Str(text) => text.to_string(),
+                    Value::Path(path) => path.to_string_lossy().to_string(),
+                    other => {
+                        return Err(ExecError::Py(exception(
+                            "TypeError",
+                            format!("Path expects str or Path, got {}", type_name(other)),
+                        )))
+                    }
+                };
+                Ok(Value::Path(Rc::new(PathBuf::from(value))))
+            }
             "print" => {
                 let mut parts: Vec<String> = args.iter().map(py_str).collect();
                 for (_, value) in kwargs {
@@ -1485,6 +1510,38 @@ impl Interp {
                     .map(|(key, value)| Value::Tuple(Rc::new(vec![key.clone(), value.clone()])))
                     .collect();
                 Ok(Value::List(Rc::new(RefCell::new(pairs))))
+            }
+            (Value::Path(path), "read_text") => {
+                if !args.is_empty() {
+                    return Err(ExecError::Py(exception(
+                        "TypeError",
+                        "read_text takes no arguments",
+                    )));
+                }
+                let text = std::fs::read_to_string(&**path)
+                    .map_err(|error| ExecError::Py(exception("OSError", error.to_string())))?;
+                let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                Ok(Value::Str(Rc::from(normalized.as_str())))
+            }
+            (Value::Path(path), "write_text") => {
+                if args.len() != 1 {
+                    return Err(ExecError::Py(exception(
+                        "TypeError",
+                        "write_text takes exactly one argument",
+                    )));
+                }
+                let text = match &args[0] {
+                    Value::Str(text) => text.to_string(),
+                    other => {
+                        return Err(ExecError::Py(exception(
+                            "TypeError",
+                            format!("write_text expects str, got {}", type_name(other)),
+                        )))
+                    }
+                };
+                std::fs::write(&**path, &text)
+                    .map_err(|error| ExecError::Py(exception("OSError", error.to_string())))?;
+                Ok(Value::Int(text.chars().count() as i64))
             }
             (Value::Str(text), "lower") => {
                 if !args.is_empty() {
@@ -1720,6 +1777,8 @@ fn attribute(base: &Value, name: &str) -> Result<Value, ExecError> {
             ))
         }
         (Value::Loop, "time") => Ok(Value::Method(Box::new(Value::Loop), "time")),
+        (Value::Path(_), "read_text") => Ok(Value::Method(Box::new(base.clone()), "read_text")),
+        (Value::Path(_), "write_text") => Ok(Value::Method(Box::new(base.clone()), "write_text")),
         (Value::Module("asyncio"), "sleep") => Ok(Value::Method(Box::new(base.clone()), "sleep")),
         (Value::Module("asyncio"), "create_task") => {
             Ok(Value::Method(Box::new(base.clone()), "create_task"))
