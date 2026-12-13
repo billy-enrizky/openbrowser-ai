@@ -227,6 +227,12 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
             tokio::time::sleep(Duration::from_secs_f64(seconds.max(0.0))).await;
             Ok(PyValue::None)
         }
+        "wait" => {
+            let seconds = float_arg(&request.args, 0).unwrap_or(3.0);
+            tokio::time::sleep(Duration::from_secs_f64(seconds.max(0.0))).await;
+            Ok(PyValue::None)
+        }
+        "page_title" => browser.helper_evaluate("document.title").await,
         other => Err(exception(
             "RuntimeError",
             format!("helper not implemented in this engine build: {other}"),

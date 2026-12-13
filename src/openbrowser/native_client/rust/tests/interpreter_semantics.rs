@@ -31,6 +31,21 @@ fn empty_tuple_and_container_truthiness() {
 }
 
 #[test]
+fn int_converts_strings_numbers_and_invalid_literals() {
+    let interp = run("a = int('42')\nb = int(3.9)\nc = int()\nd = int(True)\n");
+    assert_eq!(py_repr(&interp.lookup("a").unwrap()), "42");
+    assert_eq!(py_repr(&interp.lookup("b").unwrap()), "3");
+    assert_eq!(py_repr(&interp.lookup("c").unwrap()), "0");
+    assert_eq!(py_repr(&interp.lookup("d").unwrap()), "1");
+    let mut interp = Interp::new();
+    let error = interp.eval_source("int('nope')").unwrap_err();
+    match error {
+        ExecError::Py(error) => assert_eq!(error.class, "ValueError"),
+        ExecError::Unsupported(reason) => panic!("unexpected unsupported: {reason}"),
+    }
+}
+
+#[test]
 fn arity_and_keyword_errors_are_type_errors() {
     let mut interp = Interp::new();
     let error = interp.eval_source("len()").unwrap_err();
