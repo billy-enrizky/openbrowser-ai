@@ -218,9 +218,35 @@ class TestAgentError:
             result = AgentError.format_error(e)
             assert result == AgentError.RATE_LIMIT_ERROR
 
+    def test_format_internal_model_rate_limit_error(self):
+        from openbrowser.llm.exceptions import ModelRateLimitError
+
+        result = AgentError.format_error(ModelRateLimitError("rate limited", model="test"))
+        assert result == AgentError.RATE_LIMIT_ERROR
+
     def test_format_generic_error(self):
         result = AgentError.format_error(RuntimeError("Something went wrong"))
         assert "Something went wrong" in result
+
+    def test_format_generic_error_without_openai(self, monkeypatch):
+        import sys
+
+        monkeypatch.setitem(sys.modules, "openai", None)
+        result = AgentError.format_error(RuntimeError("Something went wrong"))
+        assert "Something went wrong" in result
+
+    def test_agent_views_import_does_not_load_openai(self):
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, "-c", "import sys; import openbrowser.agent.views; print('openai' in sys.modules)"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "False"
 
     def test_format_error_with_trace(self):
         try:
