@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.metadata
 import json
 import logging
 import os
@@ -45,6 +44,22 @@ def _version(binary: str) -> str:
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return completed.stdout.strip() or completed.stderr.strip()
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _provenance(binary: str) -> dict[str, str]:
+    """Return provenance for the binary under test, not the ambient environment."""
+    return {
+        "package_version": _version(binary),
+        "binary_sha256": _sha256_file(binary),
+    }
 
 
 def _git_commit() -> str:
@@ -159,7 +174,7 @@ def main() -> int:
         "schema": SCHEMA,
         "measured_at": datetime.now(UTC).isoformat(),
         "base_commit": _git_commit(),
-        "package_version": importlib.metadata.version("openbrowser-ai"),
+        **_provenance(args.binary),
         "surface": "Python CLI -> daemon -> send_keys",
         "browser": _chrome_version(),
         "host": {
