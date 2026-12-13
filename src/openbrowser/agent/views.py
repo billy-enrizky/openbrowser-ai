@@ -8,7 +8,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Generic, Literal
 
-from openai import RateLimitError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from typing_extensions import TypeVar
 from uuid_extensions import uuid7str
@@ -675,11 +674,24 @@ class AgentError:
 	NO_VALID_ACTION = 'No valid action found'
 
 	@staticmethod
+	def _is_rate_limit_error(error: Exception) -> bool:
+		"""Check provider rate-limit errors without importing openai at module load."""
+		from openbrowser.llm.exceptions import ModelRateLimitError
+
+		if isinstance(error, ModelRateLimitError):
+			return True
+		try:
+			from openai import RateLimitError
+		except ImportError:
+			return False
+		return isinstance(error, RateLimitError)
+
+	@staticmethod
 	def format_error(error: Exception, include_trace: bool = False) -> str:
 		"""Format error message based on error type and optionally include trace"""
 		if isinstance(error, ValidationError):
 			return f'{AgentError.VALIDATION_ERROR}\nDetails: {str(error)}'
-		if isinstance(error, RateLimitError):
+		if AgentError._is_rate_limit_error(error):
 			return AgentError.RATE_LIMIT_ERROR
 
 		# Handle LLM response validation errors from llm_use
