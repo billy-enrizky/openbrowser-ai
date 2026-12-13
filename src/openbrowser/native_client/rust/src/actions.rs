@@ -2111,6 +2111,14 @@ impl Browser {
             .get("y")
             .and_then(|item| item.as_f64())
             .ok_or_else(|| runtime_error("human_click_selector y".to_string()))?;
+        let width = value
+            .get("width")
+            .and_then(|item| item.as_f64())
+            .unwrap_or(0.0);
+        let height = value
+            .get("height")
+            .and_then(|item| item.as_f64())
+            .unwrap_or(0.0);
         let may_navigate = value
             .get("mayNavigate")
             .and_then(|item| item.as_bool())
@@ -2122,7 +2130,10 @@ impl Browser {
             .unwrap_or(0)
             ^ ((x as u64) << 32)
             ^ (y as u64);
-        let plan = human_click_plan(seed, self.pointer_position(), x, y);
+        let (offset_x, offset_y) = human_click_target_offset(seed, width, height);
+        let target_x = x + offset_x;
+        let target_y = y + offset_y;
+        let plan = human_click_plan(seed, self.pointer_position(), target_x, target_y);
         for (point, delay) in plan.points.iter().zip(plan.delays_ms.iter()) {
             // The delay is the gap that precedes this sample, so the planned
             // speed bound applies to the step it introduces.
@@ -2147,16 +2158,17 @@ impl Browser {
                 message: error,
             })?;
         let (press_x, press_y) = match recheck.get("status").and_then(|item| item.as_str()) {
-            Some("ok") => (
-                recheck
+            Some("ok") => {
+                let center_x = recheck
                     .get("x")
                     .and_then(|item| item.as_f64())
-                    .ok_or_else(|| runtime_error("human_click_selector recheck x".to_string()))?,
-                recheck
+                    .ok_or_else(|| runtime_error("human_click_selector recheck x".to_string()))?;
+                let center_y = recheck
                     .get("y")
                     .and_then(|item| item.as_f64())
-                    .ok_or_else(|| runtime_error("human_click_selector recheck y".to_string()))?,
-            ),
+                    .ok_or_else(|| runtime_error("human_click_selector recheck y".to_string()))?;
+                (center_x + offset_x, center_y + offset_y)
+            }
             Some("invalid") => {
                 let message = recheck
                     .get("message")
@@ -2188,7 +2200,7 @@ impl Browser {
                 });
             }
         };
-        if (press_x - x).abs() > 0.5 || (press_y - y).abs() > 0.5 {
+        if (press_x - target_x).abs() > 0.5 || (press_y - target_y).abs() > 0.5 {
             self.cdp
                 .send(
                     "Input.dispatchMouseEvent",
@@ -2259,7 +2271,8 @@ impl Browser {
         let target_id = self.target_id.clone();
         self.focus_target(&target_id).await?;
         let initial = self.human_typing_state().await?;
-        human_type_require_editable(&initial, typo_rate)?;
+        let value_only = initial.selection_start.is_none() || initial.selection_end.is_none();
+        human_type_require_editable(&initial, typo_rate, value_only)?;
         if typo_rate > 0.0 && !initial.value.is_ascii() {
             return Err(PyException {
                 class: "ValueError",
@@ -2267,12 +2280,24 @@ impl Browser {
             });
         }
         let expected_final = if typo_rate > 0.0 {
-            Some(replace_typed_selection(
-                &initial.value,
-                initial.selection_start.unwrap_or(0),
-                initial.selection_end.unwrap_or(0),
-                text,
-            ))
+            if value_only {
+                if !initial.value.is_empty() {
+                    dispatch_key_event(&self.cdp, &self.session, "keyDown", "End", 0)
+                        .await
+                        .map_err(runtime_error)?;
+                    dispatch_key_event(&self.cdp, &self.session, "keyUp", "End", 0)
+                        .await
+                        .map_err(runtime_error)?;
+                }
+                Some(format!("{}{}", initial.value, text))
+            } else {
+                Some(replace_typed_selection(
+                    &initial.value,
+                    initial.selection_start.unwrap_or(0),
+                    initial.selection_end.unwrap_or(0),
+                    text,
+                ))
+            }
         } else {
             None
         };
@@ -2286,42 +2311,67 @@ impl Browser {
         for step in plan {
             if let Some(wrong) = step.typo {
                 let before = self.human_typing_state().await?;
-                human_type_require_editable(&before, typo_rate)?;
-                let start = before.selection_start.unwrap_or(0);
-                let end = before.selection_end.unwrap_or(start);
-                // Backspace cannot restore a replaced non-empty selection.
-                // Skip the typo until a correct character collapses it.
-                if start == end {
-                    let expected_inserted =
-                        replace_typed_selection(&before.value, start, end, &wrong.to_string());
+                human_type_require_editable(&before, typo_rate, value_only)?;
+                if value_only {
+                    let expected_inserted = format!("{}{}", before.value, wrong);
                     self.send_human_type_character(wrong, step.hold_ms).await?;
                     tokio::time::sleep(Duration::from_millis(step.typo_notice_ms)).await;
                     let inserted = self.human_typing_state().await?;
-                    human_type_require_editable(&inserted, typo_rate)?;
-                    let expected_caret = Some(start + 1);
-                    if inserted.value != expected_inserted
-                        || inserted.selection_start != expected_caret
-                        || inserted.selection_end != expected_caret
-                    {
+                    human_type_require_editable(&inserted, typo_rate, true)?;
+                    if inserted.value != expected_inserted {
                         return Err(PyException {
                             class: "RuntimeError",
-                            message: "human_type() could not verify the wrong character or caret; stopped to preserve the field value".to_string(),
+                            message: "human_type() could not verify the wrong character; stopped to preserve the field value".to_string(),
                         });
                     }
                     self.send_human_backspace(step.hold_ms).await?;
                     tokio::time::sleep(Duration::from_millis(step.typo_correction_ms)).await;
                     let restored = self.human_typing_state().await?;
-                    human_type_require_editable(&restored, typo_rate)?;
-                    if restored.value != before.value
-                        || restored.selection_start != before.selection_start
-                        || restored.selection_end != before.selection_end
-                    {
+                    human_type_require_editable(&restored, typo_rate, true)?;
+                    if restored.value != before.value {
                         return Err(PyException {
                             class: "RuntimeError",
-                            message: "human_type() could not restore the field or caret after a typo; stopped to preserve the field value".to_string(),
+                            message: "human_type() could not restore the field value after a typo; stopped to preserve the field value".to_string(),
                         });
                     }
                     typo_count += 1;
+                } else {
+                    let start = before.selection_start.unwrap_or(0);
+                    let end = before.selection_end.unwrap_or(start);
+                    // Backspace cannot restore a replaced non-empty selection.
+                    // Skip the typo until a correct character collapses it.
+                    if start == end {
+                        let expected_inserted =
+                            replace_typed_selection(&before.value, start, end, &wrong.to_string());
+                        self.send_human_type_character(wrong, step.hold_ms).await?;
+                        tokio::time::sleep(Duration::from_millis(step.typo_notice_ms)).await;
+                        let inserted = self.human_typing_state().await?;
+                        human_type_require_editable(&inserted, typo_rate, false)?;
+                        let expected_caret = Some(start + 1);
+                        if inserted.value != expected_inserted
+                            || inserted.selection_start != expected_caret
+                            || inserted.selection_end != expected_caret
+                        {
+                            return Err(PyException {
+                                class: "RuntimeError",
+                                message: "human_type() could not verify the wrong character or caret; stopped to preserve the field value".to_string(),
+                            });
+                        }
+                        self.send_human_backspace(step.hold_ms).await?;
+                        tokio::time::sleep(Duration::from_millis(step.typo_correction_ms)).await;
+                        let restored = self.human_typing_state().await?;
+                        human_type_require_editable(&restored, typo_rate, false)?;
+                        if restored.value != before.value
+                            || restored.selection_start != before.selection_start
+                            || restored.selection_end != before.selection_end
+                        {
+                            return Err(PyException {
+                                class: "RuntimeError",
+                                message: "human_type() could not restore the field or caret after a typo; stopped to preserve the field value".to_string(),
+                            });
+                        }
+                        typo_count += 1;
+                    }
                 }
             }
             self.send_human_type_character(step.character, step.hold_ms)
@@ -2329,7 +2379,7 @@ impl Browser {
             tokio::time::sleep(Duration::from_millis(step.gap_ms)).await;
         }
         let final_state = self.human_typing_state().await?;
-        human_type_require_editable(&final_state, typo_rate)?;
+        human_type_require_editable(&final_state, typo_rate, value_only)?;
         if let Some(expected) = expected_final {
             if final_state.value != expected {
                 return Err(PyException {
@@ -3381,6 +3431,22 @@ fn human_click_points(shape: &HumanClickShape, gaps: &[f64]) -> (Vec<(f64, f64)>
     (points, effective)
 }
 
+fn human_click_target_offset(seed: u64, width: f64, height: f64) -> (f64, f64) {
+    let bias_x = if seed & 1 == 0 { -1.0 } else { 1.0 };
+    let bias_y = if seed & 2 == 0 { -1.0 } else { 1.0 };
+    let offset_x = if width >= 24.0 {
+        (width * 0.12).clamp(4.0, 12.0) * bias_x
+    } else {
+        0.0
+    };
+    let offset_y = if height >= 18.0 {
+        (height * 0.12).clamp(4.0, 8.0) * bias_y
+    } else {
+        0.0
+    };
+    (offset_x, offset_y)
+}
+
 fn human_click_plan(mut seed: u64, start: (f64, f64), x: f64, y: f64) -> HumanClickPlan {
     let (start_x, start_y) = start;
     let dx = x - start_x;
@@ -3478,6 +3544,7 @@ const HUMAN_TYPING_STATE_SCRIPT: &str = r#"(() => {
 fn human_type_require_editable(
     state: &HumanTypingState,
     typo_rate: f64,
+    value_only: bool,
 ) -> Result<(), PyException> {
     if !state.editable {
         return Err(PyException {
@@ -3504,7 +3571,7 @@ fn human_type_require_editable(
                 message: "human_type() typo_rate requires a focused input or textarea".to_string(),
             });
         }
-        if state.selection_start.is_none() || state.selection_end.is_none() {
+        if !value_only && (state.selection_start.is_none() || state.selection_end.is_none()) {
             return Err(PyException {
                 class: "ValueError",
                 message: "human_type() typo_rate requires a field that exposes a text selection"
@@ -3693,7 +3760,7 @@ const mayNavigate = isSubmit || isNavLink;
 const navToken = params.arm === false || !mayNavigate
   ? null
   : (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1);
-return {status:'ok', x, y, mayNavigate, navToken};
+return {status:'ok', x, y, width: rect.width, height: rect.height, mayNavigate, navToken};
 })"#;
 
 const CLICK_SYNTHETIC_SCRIPT: &str = r#"(function(params){
@@ -4287,6 +4354,16 @@ mod tests {
     }
 
     #[test]
+    fn human_click_target_offset_avoids_exact_center() {
+        for seed in 0..20_u64 {
+            let (x, y) = human_click_target_offset(seed, 500.0, 40.0);
+            assert!(x.abs() >= 4.0 && x.abs() <= 12.0);
+            assert!(y.abs() >= 4.0 && y.abs() <= 8.0);
+        }
+        assert_eq!(human_click_target_offset(0, 10.0, 10.0), (0.0, 0.0));
+    }
+
+    #[test]
     fn human_click_plan_stays_in_bounds_and_ends_near_target() {
         for seed in 0..1000_u64 {
             let plan = human_click_plan(seed, (10.0, 10.0), 300.0, 200.0);
@@ -4322,6 +4399,40 @@ mod tests {
             assert!((last.0 - 300.0).abs() <= 2.0);
             assert!((last.1 - 200.0).abs() <= 2.0);
         }
+    }
+
+    fn human_type_state(
+        tag: &str,
+        selection_start: Option<usize>,
+        selection_end: Option<usize>,
+    ) -> HumanTypingState {
+        HumanTypingState {
+            tag: tag.to_string(),
+            value: String::new(),
+            selection_start,
+            selection_end,
+            editable: true,
+            focused: true,
+            read_only: false,
+            disabled: false,
+        }
+    }
+
+    #[test]
+    fn human_type_value_only_typo_mode_accepts_missing_selection() {
+        let state = human_type_state("input", None, None);
+        assert!(human_type_require_editable(&state, 0.02, true).is_ok());
+        assert!(human_type_require_editable(&state, 0.02, false).is_err());
+        assert!(human_type_require_editable(&state, 0.0, false).is_ok());
+    }
+
+    #[test]
+    fn human_type_selection_typo_mode_still_requires_selection() {
+        let state = human_type_state("input", Some(0), Some(0));
+        assert!(human_type_require_editable(&state, 0.02, false).is_ok());
+        assert!(human_type_require_editable(&state, 0.02, true).is_ok());
+        let contenteditable = human_type_state("div", None, None);
+        assert!(human_type_require_editable(&contenteditable, 0.02, true).is_err());
     }
 
     #[test]
