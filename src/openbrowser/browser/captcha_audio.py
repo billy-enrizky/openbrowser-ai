@@ -48,6 +48,8 @@ AUDIO_LANGUAGE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_LANGUAGE"
 FORCE_ENGLISH_ENV = "OPENBROWSER_CAPTCHA_AUDIO_FORCE_ENGLISH"
 CONFIDENCE_GATE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE"
 AUDIO_SOURCE_TIMEOUT_ENV = "OPENBROWSER_CAPTCHA_AUDIO_SOURCE_TIMEOUT"
+ESCALATION_MODEL_ENV = "OPENBROWSER_CAPTCHA_WHISPER_ESCALATION_MODEL"
+DEFAULT_ESCALATION_MODEL = "base"
 ENGLISH_FALLBACK_ENV = "OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK"
 MIN_AVG_LOGPROB_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MIN_AVG_LOGPROB"
 MAX_NO_SPEECH_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MAX_NO_SPEECH"
@@ -1031,73 +1033,123 @@ _MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
 
 
 class FasterWhisperTranscriber:
-    """Lazy local Whisper backend using CTranslate2 int8 on CPU."""
+    """Lazy local Whisper backend with one bounded non-English escalation."""
 
     def __init__(
         self,
         model_size: str | None = None,
         device: str | None = None,
         compute_type: str | None = None,
+        escalation_model_size: str | None = None,
     ) -> None:
+        explicit_model = model_size is not None or bool(os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_MODEL", "").strip())
         self.model_size = model_size or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_MODEL", "tiny")
         self.device = device or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_DEVICE", "cpu")
         self.compute_type = compute_type or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_COMPUTE_TYPE", "int8")
+        if escalation_model_size is not None:
+            self.escalation_model_size = escalation_model_size.strip()
+        elif ESCALATION_MODEL_ENV in os.environ:
+            self.escalation_model_size = os.environ[ESCALATION_MODEL_ENV].strip()
+        elif explicit_model:
+            self.escalation_model_size = ""
+        else:
+            self.escalation_model_size = DEFAULT_ESCALATION_MODEL
         self.last_confidence: TranscriptConfidence | None = None
+        self.last_escalation: dict[str, Any] | None = None
+        self.last_primary_text: str | None = None
 
-    def _model(self) -> Any:
-        key = (self.model_size, self.device, self.compute_type)
+    def _model(self, model_size: str | None = None) -> Any:
+        size = model_size or self.model_size
+        key = (size, self.device, self.compute_type)
         if key not in _MODEL_CACHE:
             from faster_whisper import WhisperModel  # pyright: ignore[reportMissingImports]
 
             _MODEL_CACHE[key] = WhisperModel(
-                self.model_size,
+                size,
                 device=self.device,
                 compute_type=self.compute_type,
             )
         return _MODEL_CACHE[key]
 
-    def _transcribe_sync(self, audio: bytes, language: str | None) -> tuple[str, TranscriptConfidence]:
+    def _prepare_source(self, audio: bytes) -> tuple[Any, Path]:
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as handle:
             path = handle.name
             handle.write(audio)
         try:
-            source: Any = path
-            try:
-                from faster_whisper import decode_audio  # pyright: ignore[reportMissingImports]
+            from faster_whisper import decode_audio  # pyright: ignore[reportMissingImports]
 
-                samples = decode_audio(path, sampling_rate=AUDIO_SAMPLE_RATE)
-                source = samples
-                edge = int(AUDIO_TRIM_EDGE_SECONDS * AUDIO_SAMPLE_RATE)
-                minimum = int(AUDIO_MIN_TRIMMABLE_SECONDS * AUDIO_SAMPLE_RATE)
-                if len(samples) > minimum:
-                    source = samples[edge : len(samples) - edge]
-            except ImportError:
-                raise
-            except Exception as error:
-                LOGGER.debug("audio decode fell back to the file path: %s", type(error).__name__)
-                source = path
-            segments, _ = self._model().transcribe(
+            samples = decode_audio(path, sampling_rate=AUDIO_SAMPLE_RATE)
+            edge = int(AUDIO_TRIM_EDGE_SECONDS * AUDIO_SAMPLE_RATE)
+            minimum = int(AUDIO_MIN_TRIMMABLE_SECONDS * AUDIO_SAMPLE_RATE)
+            source: Any = samples[edge : len(samples) - edge] if len(samples) > minimum else samples
+        except ImportError:
+            Path(path).unlink(missing_ok=True)
+            raise
+        except Exception as error:
+            LOGGER.debug("audio decode fell back to the file path: %s", type(error).__name__)
+            source = path
+        return source, Path(path)
+
+    def _transcribe_source(
+        self,
+        model_size: str,
+        source: Any,
+        language: str | None,
+    ) -> tuple[str, TranscriptConfidence]:
+        segments, _ = self._model(model_size).transcribe(
+            source,
+            language=language or "en",
+            vad_filter=True,
+            beam_size=1,
+        )
+        collected = list(segments)
+        text = " ".join(segment.text for segment in collected)
+        logprobs = [segment.avg_logprob for segment in collected if getattr(segment, "avg_logprob", None) is not None]
+        no_speech = [
+            segment.no_speech_prob for segment in collected if getattr(segment, "no_speech_prob", None) is not None
+        ]
+        confidence = TranscriptConfidence(
+            avg_logprob=min(logprobs) if logprobs else None,
+            no_speech_prob=max(no_speech) if no_speech else None,
+            segments=len(collected),
+        )
+        return text, confidence
+
+    def _transcribe_sync(self, audio: bytes, language: str | None) -> tuple[str, TranscriptConfidence]:
+        self.last_escalation = None
+        self.last_primary_text = None
+        source, path = self._prepare_source(audio)
+        try:
+            text, confidence = self._transcribe_source(self.model_size, source, language)
+            self.last_primary_text = text
+            if not escalation_decision(
+                model_size=self.model_size,
+                escalation_model_size=self.escalation_model_size,
+                language=language,
+                text=text,
+            ):
+                return text, confidence
+            escalated_text, escalated_confidence = self._transcribe_source(
+                self.escalation_model_size,
                 source,
-                language=language or "en",
-                vad_filter=True,
-                beam_size=1,
+                language,
             )
-            collected = list(segments)
-            text = " ".join(segment.text for segment in collected)
-            logprobs = [
-                segment.avg_logprob for segment in collected if getattr(segment, "avg_logprob", None) is not None
-            ]
-            no_speech = [
-                segment.no_speech_prob for segment in collected if getattr(segment, "no_speech_prob", None) is not None
-            ]
-            confidence = TranscriptConfidence(
-                avg_logprob=min(logprobs) if logprobs else None,
-                no_speech_prob=max(no_speech) if no_speech else None,
-                segments=len(collected),
-            )
+            use_escalated = escalated_transcript_is_better(text, escalated_text)
+            self.last_escalation = {
+                "from": self.model_size,
+                "to": self.escalation_model_size,
+                "reason": "partial_numeric",
+                "primary_answer": normalize_transcript(text),
+                "escalated_answer": normalize_transcript(escalated_text),
+                "primary_digits": _numeric_content_score(text),
+                "escalated_digits": _numeric_content_score(escalated_text),
+                "chosen": "escalated" if use_escalated else "primary",
+            }
+            if use_escalated:
+                return escalated_text, escalated_confidence
             return text, confidence
         finally:
-            Path(path).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
 
     async def transcribe(self, audio: bytes, *, language: str | None = None) -> str:
         try:
@@ -1450,6 +1502,41 @@ def normalize_transcript(text: str) -> str:
     if sum(len(group) for group in digit_groups) >= 2:
         return "".join(digit_groups)
     return normalized
+
+
+def _numeric_content_score(text: str) -> int:
+    """Count recognized digits and digit words, including partial numeric tokens."""
+    total = 0
+    for token in normalize_transcript(text).split():
+        group = _token_digits(token)
+        if group is not None:
+            total += len(group)
+        else:
+            total += sum(1 for char in token if char.isdigit())
+    return total
+
+
+def escalation_decision(
+    *,
+    model_size: str,
+    escalation_model_size: str,
+    language: str | None,
+    text: str,
+) -> bool:
+    """Return True when a non-English partial numeric transcript should retry once."""
+    if not escalation_model_size or escalation_model_size == model_size:
+        return False
+    if normalize_language(language) == "en":
+        return False
+    answer = normalize_transcript(text)
+    if not answer or answer.isdigit():
+        return False
+    return _numeric_content_score(text) > 0
+
+
+def escalated_transcript_is_better(primary: str, escalated: str) -> bool:
+    """Choose the escalated transcript only when it contains more digits."""
+    return _numeric_content_score(escalated) > _numeric_content_score(primary)
 
 
 def _answer_expression(answer: str) -> str:

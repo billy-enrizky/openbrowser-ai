@@ -21,6 +21,8 @@ from openbrowser.browser.captcha_audio import (
     _wait_for_frame_ready,
     _with_query_language,
     confidence_is_low,
+    escalated_transcript_is_better,
+    escalation_decision,
     is_audio_provider,
     normalize_language,
     normalize_transcript,
@@ -50,6 +52,43 @@ def _fake_faster_whisper(monkeypatch, calls, *, samples=None, decode_error=None)
     monkeypatch.setitem(sys.modules, "faster_whisper", module)
     captcha_audio._MODEL_CACHE.clear()
     return captcha_audio.FasterWhisperTranscriber(model_size="test")
+
+
+def _fake_two_models(monkeypatch, calls, *, primary_text, escalated_text):
+    from types import SimpleNamespace
+
+    from openbrowser.browser import captcha_audio
+
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_WHISPER_MODEL", raising=False)
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_WHISPER_ESCALATION_MODEL", raising=False)
+
+    def decode_audio(path, sampling_rate=16000):
+        calls["decode_count"] = calls.get("decode_count", 0) + 1
+        calls["sampling_rate"] = sampling_rate
+        return [0.0] * 16000
+
+    class Model:
+        def __init__(self, text, confidence):
+            self.text = text
+            self.confidence = confidence
+
+        def transcribe(self, audio, **kwargs):
+            calls.setdefault("transcribe", []).append(self.text)
+            return (
+                [SimpleNamespace(text=self.text, avg_logprob=self.confidence, no_speech_prob=0.1)],
+                None,
+            )
+
+    def factory(size, **kwargs):
+        calls.setdefault("loaded", []).append(size)
+        if size == "base":
+            return Model(escalated_text, -0.10)
+        return Model(primary_text, -0.25)
+
+    module = SimpleNamespace(decode_audio=decode_audio, WhisperModel=factory)
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    captcha_audio._MODEL_CACHE.clear()
+    return captcha_audio.FasterWhisperTranscriber()
 
 
 def test_faster_whisper_default_model_is_multilingual(monkeypatch):
@@ -130,6 +169,155 @@ def test_faster_whisper_transcriber_falls_back_to_the_file(monkeypatch):
     assert isinstance(calls["audio"], str)
     assert calls["audio"].endswith(".mp3")
     assert not Path(calls["audio"]).exists()
+
+
+def test_faster_whisper_escalates_non_english_partial_numeric(monkeypatch):
+    calls = {}
+    transcriber = _fake_two_models(
+        monkeypatch,
+        calls,
+        primary_text="0.9m",
+        escalated_text="0 5 9",
+    )
+
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="es"))
+
+    assert text == "0 5 9"
+    assert calls["loaded"] == ["tiny", "base"]
+    assert calls["decode_count"] == 1
+    assert transcriber.last_confidence is not None
+    assert transcriber.last_confidence.avg_logprob == -0.10
+    assert transcriber.last_escalation == {
+        "from": "tiny",
+        "to": "base",
+        "reason": "partial_numeric",
+        "primary_answer": "09m",
+        "escalated_answer": "059",
+        "primary_digits": 2,
+        "escalated_digits": 3,
+        "chosen": "escalated",
+    }
+
+
+def test_faster_whisper_does_not_escalate_english(monkeypatch):
+    calls = {}
+    transcriber = _fake_two_models(
+        monkeypatch,
+        calls,
+        primary_text="0.9m",
+        escalated_text="0 5 9",
+    )
+
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="en"))
+
+    assert text == "0.9m"
+    assert calls["loaded"] == ["tiny"]
+    assert transcriber.last_escalation is None
+
+
+def test_faster_whisper_does_not_escalate_word_or_all_digit_transcripts(monkeypatch):
+    for text in ("hola mundo", "42719", "零五九"):
+        calls = {}
+        transcriber = _fake_two_models(
+            monkeypatch,
+            calls,
+            primary_text=text,
+            escalated_text="0 5 9",
+        )
+
+        result = asyncio.run(transcriber.transcribe(b"mp3", language="es"))
+
+        assert result == text
+        assert calls["loaded"] == ["tiny"]
+        assert transcriber.last_escalation is None
+
+
+def test_faster_whisper_keeps_primary_when_escalated_is_not_better(monkeypatch):
+    calls = {}
+    transcriber = _fake_two_models(
+        monkeypatch,
+        calls,
+        primary_text="4 2 7 x",
+        escalated_text="4 2",
+    )
+
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="es"))
+
+    assert text == "4 2 7 x"
+    assert calls["loaded"] == ["tiny", "base"]
+    assert transcriber.last_escalation is not None
+    assert transcriber.last_escalation["chosen"] == "primary"
+    assert transcriber.last_escalation["primary_digits"] == 3
+    assert transcriber.last_escalation["escalated_digits"] == 2
+
+
+def test_faster_whisper_explicit_model_disables_escalation(monkeypatch):
+    calls = {}
+    _fake_two_models(monkeypatch, calls, primary_text="0.9m", escalated_text="0 5 9")
+    from openbrowser.browser import captcha_audio
+
+    transcriber = captcha_audio.FasterWhisperTranscriber(model_size="tiny")
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="es"))
+
+    assert text == "0.9m"
+    assert calls["loaded"] == ["tiny"]
+    assert transcriber.last_escalation is None
+
+
+def test_faster_whisper_escalation_env_can_disable(monkeypatch):
+    calls = {}
+    _fake_two_models(monkeypatch, calls, primary_text="0.9m", escalated_text="0 5 9")
+    from openbrowser.browser import captcha_audio
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_WHISPER_ESCALATION_MODEL", "")
+    transcriber = captcha_audio.FasterWhisperTranscriber()
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="es"))
+
+    assert text == "0.9m"
+    assert calls["loaded"] == ["tiny"]
+    assert transcriber.last_escalation is None
+
+
+def test_escalation_decision_and_comparison():
+    assert escalation_decision(
+        model_size="tiny",
+        escalation_model_size="base",
+        language="es",
+        text="0.9m",
+    )
+    assert not escalation_decision(
+        model_size="tiny",
+        escalation_model_size="base",
+        language="en",
+        text="0.9m",
+    )
+    assert not escalation_decision(
+        model_size="tiny",
+        escalation_model_size="base",
+        language="es",
+        text="hola mundo",
+    )
+    assert not escalation_decision(
+        model_size="tiny",
+        escalation_model_size="base",
+        language="es",
+        text="42719",
+    )
+    assert not escalation_decision(
+        model_size="tiny",
+        escalation_model_size="",
+        language="es",
+        text="0.9m",
+    )
+    assert not escalation_decision(
+        model_size="tiny",
+        escalation_model_size="tiny",
+        language="es",
+        text="0.9m",
+    )
+    assert escalated_transcript_is_better("4 2 7 x", "4 2 7 1 9")
+    assert not escalated_transcript_is_better("4 2 7 1 9", "4 2 7 x")
+    assert not escalated_transcript_is_better("4 2 7", "4 2 7")
 
 
 NEEDS_HUMAN = {"state": "needs_human", "details": [{"provider": "recaptcha", "kind": "v2_checkbox"}]}
