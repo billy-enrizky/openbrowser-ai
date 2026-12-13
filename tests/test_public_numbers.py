@@ -8,7 +8,7 @@ import runpy
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.146.json"
+MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.152.json"
 SCRIPT = ROOT / "scripts/build_public_numbers.py"
 PUBLIC_SURFACES = (
     ROOT / "README.md",
@@ -29,13 +29,13 @@ def test_manifest_matches_the_raw_artifacts() -> None:
     assert expected == MANIFEST.read_text(encoding="utf-8")
     manifest = _manifest()
     assert manifest["schema"] == "openbrowser-public-numbers-v1"
-    assert manifest["release_version"] == "0.1.146"
-    assert manifest["measured_source_commit"] == "01a0a3ee6a1446d7c1ec3180b83ebb24c4ca6325"
-    assert manifest["release_source_commit"] == "01a0a3ee"
-    assert manifest["measured_dist_version"] == "0.1.146"
-    assert manifest["native_dist_version"] == "0.1.146"
-    assert manifest["native_binary_sha256"] == "2a6ddc76301b2cdf542ba3f4034146906e482c9d354df58f51b0fba5d9c8a136"
-    assert manifest["native_wheel_sha256"] == "7754ee338d64abb583af31ae30cfec627163d70cc45d31496ba766a28859f15f"
+    assert manifest["release_version"] == "0.1.152"
+    assert manifest["measured_source_commit"] == "eeebbfec5462dce584f57bca9084ba6678d95ce4"
+    assert manifest["release_source_commit"] == "eeebbfec"
+    assert manifest["measured_dist_version"] == "0.1.152"
+    assert manifest["native_dist_version"] == "0.1.152"
+    assert manifest["native_binary_sha256"] == "0db0f6a05244d32051d01b94c010f2a8b2b94e00ef69ad8d407a876bb43431ba"
+    assert manifest["native_wheel_sha256"] == "5f7ac567f277f0d5a8cca9bcdede7beb1b4fd2fb10c2d588d7ae2e3c353fc35e"
     assert manifest["browser"] == "Google Chrome for Testing 159.0.8154.59"
     assert manifest["artifact_hashes"]
     for name, relative in manifest["artifacts"].items():
@@ -66,8 +66,8 @@ def test_interactive_claims_match_the_manifest() -> None:
             "playwright-mcp",
         ):
             assert cold["pair_wins"][arm][comparator] == {"wins": 50, "pairs": 50}
-    assert cold["pair_wins"]["openbrowser-fast"]["openbrowser-mcp-fast"] == {"wins": 21, "pairs": 50}
-    assert cold["pair_wins"]["openbrowser-mcp-fast"]["openbrowser-fast"] == {"wins": 29, "pairs": 50}
+    assert cold["pair_wins"]["openbrowser-fast"]["openbrowser-mcp-fast"] == {"wins": 11, "pairs": 50}
+    assert cold["pair_wins"]["openbrowser-mcp-fast"]["openbrowser-fast"] == {"wins": 39, "pairs": 50}
     for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
         for statistic in ("p50_ms", "p95_ms"):
             assert warm["group_wins"][arm][statistic] == {"wins": 20, "losses": 0, "groups": 20}
@@ -129,7 +129,7 @@ def test_public_surfaces_use_the_current_version_and_date() -> None:
     dated_surfaces = set(PUBLIC_SURFACES) - {ROOT / "plugin/skills/web-scraping/SKILL.md"}
     for path in PUBLIC_SURFACES:
         text = path.read_text(encoding="utf-8")
-        assert "0.1.146" in text, path.relative_to(ROOT)
+        assert "0.1.152" in text, path.relative_to(ROOT)
         assert "0.1.71" not in text, path.relative_to(ROOT)
         if path in dated_surfaces:
             assert "December 12, 2026" in text, path.relative_to(ROOT)
@@ -145,7 +145,7 @@ def test_old_win_claims_are_gone() -> None:
             "249 of 250 pairs",
             "598 of 600",
             "717 of 720",
-            "lowest cold p50 on all five tasks",
+            "OpenBrowser CLI holds the lowest cold p50 and p95 on `wizard`",
         ):
             assert stale not in text, (path.relative_to(ROOT), stale)
 
