@@ -228,7 +228,7 @@ def test_emit_mcp_spec_canonicalizes_chrome_bin_engine_pin(tmp_path, monkeypatch
     profile = _fake_profile(tmp_path, stealth=False)
     profile.executable_path = str(link)
     monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
-    monkeypatch.setattr(native_spec, "_measured_server_version", lambda binary: "0.1.146")
+    monkeypatch.setattr(native_spec, "_measured_server_version", lambda binary: "0.1.152")
 
     emitted = emit_mcp_spec(
         _ctx(tmp_path),
