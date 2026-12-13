@@ -115,3 +115,12 @@ async def test_browser_arm_propagates_cleanup_failure(monkeypatch):
     monkeypatch.setattr(arm, "session", Session())
     with pytest.raises(OSError, match="cleanup failed"):
         await arm.stop()
+
+
+def test_source_version_reads_the_checkout_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / "src" / "openbrowser" / "mcp" / "manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"version": "9.9.9"}))
+
+    assert scrape_compare._source_version(tmp_path) == "9.9.9"
+    assert scrape_compare._source_version(tmp_path / "missing") == ""
