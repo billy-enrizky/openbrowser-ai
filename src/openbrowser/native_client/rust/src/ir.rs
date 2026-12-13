@@ -202,6 +202,7 @@ fn recognize_program_inner(code: &str) -> Result<NativeProgram, String> {
 fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
     const BUILTINS: &[&str] = &[
         "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool", "int",
+        "Path",
     ];
     const HELPERS: &[&str] = &[
         "navigate",
@@ -814,6 +815,7 @@ fn serialize_generators(generators: &[ast::Comprehension]) -> Result<Value, Stri
 }
 
 fn serialize_call(node: &ast::ExprCall) -> Result<Value, String> {
+    validate_path_method_call(node)?;
     let mut keywords = Vec::new();
     for keyword in &node.keywords {
         let name = keyword
@@ -840,6 +842,36 @@ fn serialize_call(node: &ast::ExprCall) -> Result<Value, String> {
     }))
 }
 
+fn is_path_constructor(expression: &Expr) -> bool {
+    matches!(
+        expression,
+        Expr::Call(call)
+            if matches!(
+                call.func.as_ref(),
+                Expr::Name(name) if name.id.as_str() == "Path"
+            )
+    )
+}
+
+fn validate_path_method_call(node: &ast::ExprCall) -> Result<(), String> {
+    let Expr::Attribute(attribute) = node.func.as_ref() else {
+        return Ok(());
+    };
+    if !is_path_constructor(&attribute.value) {
+        return Ok(());
+    }
+    if !node.keywords.is_empty() {
+        return Err("Path method keyword arguments are unsupported".to_string());
+    }
+    match attribute.attr.as_str() {
+        "read_text" if node.args.is_empty() => Ok(()),
+        "write_text" if node.args.len() == 1 => Ok(()),
+        "read_text" => Err("Path.read_text takes no arguments".to_string()),
+        "write_text" => Err("Path.write_text takes exactly one argument".to_string()),
+        _ => Ok(()),
+    }
+}
+
 fn validate_attribute(node: &ast::ExprAttribute) -> Result<(), String> {
     let attr = node.attr.as_str();
     match node.value.as_ref() {
@@ -854,6 +886,7 @@ fn validate_attribute(node: &ast::ExprAttribute) -> Result<(), String> {
             (name, _) => Err(format!("unsupported attribute {attr:?} on name {name:?}")),
         },
         Expr::Call(call) => match (call.func.as_ref(), attr) {
+            (Expr::Name(name), "read_text" | "write_text") if name.id.as_str() == "Path" => Ok(()),
             (Expr::Attribute(inner), "time")
                 if matches!(inner.attr.as_str(), "get_event_loop" | "get_running_loop") =>
             {
@@ -890,6 +923,7 @@ fn validate_helper_call(
         "close" => &["tab_id"],
         "click_selector_and_wait_for_new_tab" => &["timeout"],
         "wait_for_download" => &["timeout", "url", "lookback", "download_ref"],
+        "Path" => &[],
         _ => return Ok(()),
     };
     if name == "export_storage_state" {
@@ -908,6 +942,7 @@ fn validate_helper_call(
         | "close"
         | "click_selector_and_wait_for_new_tab" => 1,
         "fill_selector" => 2,
+        "Path" => 1,
         "send_keys" | "wait_for_download" => 0,
         _ => return Ok(()),
     };
@@ -919,6 +954,7 @@ fn validate_helper_call(
         | "evaluate"
         | "click_selector_and_wait_for_new_tab" => 1,
         "fill_selector" => 2,
+        "Path" => 1,
         _ => 0,
     };
     if args.len() > max_positional {
