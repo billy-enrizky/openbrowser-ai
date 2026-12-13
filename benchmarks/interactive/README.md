@@ -40,6 +40,8 @@ Versions compared: OpenBrowser `0.1.152`, agent-browser CLI `0.45.0`, browser-us
 
 The benchmark runs the published `0.1.152` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `eeebbfec`.
 
+The official `@playwright/cli` `0.1.26` and `@playwright/mcp` `0.0.87` packages declare `playwright-core` `1.66.0-alpha-2026-12-10`. A paired stable `1.66.0` override passed every task but added a median `19.6 ms` on `wizard`, `44.9 ms` on `modal`, and `23.9 ms` on `tabs` for the CLI arm, with MCP neutral. The cohort keeps the official alpha dependency. The crossed N=6 evidence is in the `results-playwright-stable-ab-*-2026-12-12` result files.
+
 ## 1. How to read these numbers
 
 - Cold means a fresh process tree, daemon or server, and browser for every task. It includes startup cost.

@@ -20,7 +20,7 @@ from .mcp_stdio import StdioMcpClient
 from .playwright_common import (
     DEFAULT_MCP_BINARY,
     MCP_VERSION,
-    PLAYWRIGHT_VERSION,
+    playwright_version,
     assert_no_secret,
     chrome_version,
     keychain,
@@ -162,7 +162,7 @@ class PlaywrightMcpArm:
             {
                 "server": "playwright-mcp",
                 "package": MCP_VERSION,
-                "playwright": PLAYWRIGHT_VERSION,
+                "playwright": playwright_version(self.binary),
                 "browser_version": self.browser_version,
             }
         )
