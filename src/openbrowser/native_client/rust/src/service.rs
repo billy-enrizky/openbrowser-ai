@@ -26,6 +26,33 @@ struct ServiceState {
     nonce: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExecuteOutputMode {
+    PlainText,
+    Structured { include_context: bool },
+}
+
+impl ExecuteOutputMode {
+    fn from_program(structured_output: bool, surface_mcp: bool) -> Self {
+        if structured_output {
+            Self::Structured {
+                include_context: surface_mcp,
+            }
+        } else {
+            Self::PlainText
+        }
+    }
+
+    fn receipt_context(self, context_id: Option<&str>) -> Option<&str> {
+        match self {
+            Self::Structured {
+                include_context: true,
+            } => context_id,
+            _ => None,
+        }
+    }
+}
+
 enum Outcome {
     Continue,
     Stop,
@@ -314,12 +341,9 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
         }
     };
     let template_sha256 = ir::program_template_sha256(&program.ir);
+    let output_mode = ExecuteOutputMode::from_program(program.structured_output, surface_mcp);
     let mut guard = state.lock().await;
-    let receipt_context = if surface_mcp {
-        context_id.as_deref()
-    } else {
-        None
-    };
+    let receipt_context = output_mode.receipt_context(context_id.as_deref());
     if reset_before {
         if let Some(mut browser) = guard.browser.take() {
             browser.close().await;
@@ -344,7 +368,7 @@ async fn execute_request(request: &Value, id: u64, state: &Arc<Mutex<ServiceStat
     };
     match program::run_program(browser, code, program.reachable.clone()).await {
         Ok(outcome) => {
-            if program.structured_output && !surface_mcp {
+            if matches!(output_mode, ExecuteOutputMode::Structured { .. }) {
                 let reported = outcome
                     .output
                     .iter()
@@ -539,4 +563,50 @@ fn lock_path(socket: &Path) -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(format!("{}.native.lock", socket_stem(socket)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ExecuteOutputMode;
+
+    #[test]
+    fn structured_mcp_program_keeps_receipt_and_context() {
+        let mode = ExecuteOutputMode::from_program(true, true);
+        assert_eq!(
+            mode,
+            ExecuteOutputMode::Structured {
+                include_context: true
+            }
+        );
+        assert_eq!(
+            mode.receipt_context(Some("context-123")),
+            Some("context-123")
+        );
+    }
+
+    #[test]
+    fn structured_cli_program_keeps_receipt_without_context() {
+        let mode = ExecuteOutputMode::from_program(true, false);
+        assert_eq!(
+            mode,
+            ExecuteOutputMode::Structured {
+                include_context: false
+            }
+        );
+        assert_eq!(mode.receipt_context(Some("context-123")), None);
+    }
+
+    #[test]
+    fn raw_mcp_program_returns_plain_text() {
+        let mode = ExecuteOutputMode::from_program(false, true);
+        assert_eq!(mode, ExecuteOutputMode::PlainText);
+        assert_eq!(mode.receipt_context(Some("context-123")), None);
+    }
+
+    #[test]
+    fn raw_cli_program_returns_plain_text() {
+        let mode = ExecuteOutputMode::from_program(false, false);
+        assert_eq!(mode, ExecuteOutputMode::PlainText);
+        assert_eq!(mode.receipt_context(Some("context-123")), None);
+    }
 }
