@@ -12,7 +12,7 @@ import argparse
 import json
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -24,9 +24,7 @@ REPORT_DIR = ROOT / "local_docs" / "program" / "mining" / "reports"
 
 CLI_PATTERN = re.compile(r"openbrowser-ai[\s\"'\\/]|python -m openbrowser(?:\.| )")
 EXIT_PATTERN = re.compile(r"Process exited with code (\d+)")
-ERROR_LINE = re.compile(
-    r"^(?:Error(?: code)?[: ]|Traceback|[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):)"
-)
+ERROR_LINE = re.compile(r"^(?:Error(?: code)?[: ]|Traceback|[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):)")
 NOISE = re.compile(
     r"^Error: (?:--json and --urls-only|--max-results|--safe-search|Unknown option|No such option|"
     r"Missing argument|Invalid value|Got unexpected extra)",
@@ -171,7 +169,17 @@ def main() -> int:
         lines.append("")
     md_path = REPORT_DIR / f"{stamp}-openbrowser-session-failures.md"
     md_path.write_text("\n".join(lines))
-    print(json.dumps({"files": scanned, "findings": report["findings"], "clusters": len(clusters), "json": str(json_path), "md": str(md_path)}))
+    print(
+        json.dumps(
+            {
+                "files": scanned,
+                "findings": report["findings"],
+                "clusters": len(clusters),
+                "json": str(json_path),
+                "md": str(md_path),
+            }
+        )
+    )
     for cluster in report["clusters"][:12]:
         print(f"{cluster['count']:5d}  {cluster['signature'][:120]}")
     return 0
