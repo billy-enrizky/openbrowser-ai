@@ -54,6 +54,11 @@ pub enum Value {
     Str(Rc<str>),
     List(Rc<RefCell<Vec<Value>>>),
     Tuple(Rc<Vec<Value>>),
+    Slice {
+        start: Option<i64>,
+        stop: Option<i64>,
+        step: Option<i64>,
+    },
     Dict(Rc<RefCell<Vec<(Value, Value)>>>),
     Function(Rc<UserFunction>),
     Builtin(&'static str),
@@ -161,6 +166,12 @@ pub fn py_repr(value: &Value) -> String {
         Value::Coroutine(_) => "<coroutine object>".to_string(),
         Value::Task(id) => format!("<Task id={id}>"),
         Value::Loop => "<loop>".to_string(),
+        Value::Slice { start, stop, step } => format!(
+            "slice({}, {}, {})",
+            start.map(|value| value.to_string()).unwrap_or_else(|| "None".to_string()),
+            stop.map(|value| value.to_string()).unwrap_or_else(|| "None".to_string()),
+            step.map(|value| value.to_string()).unwrap_or_else(|| "None".to_string())
+        ),
     }
 }
 
@@ -333,6 +344,7 @@ pub fn type_name(value: &Value) -> &'static str {
         Value::Coroutine(_) => "coroutine",
         Value::Task(_) => "Task",
         Value::Loop => "loop",
+        Value::Slice { .. } => "slice",
     }
 }
 
@@ -814,6 +826,24 @@ impl Interp {
         }
     }
 
+    fn eval_optional_int(&mut self, expression: Option<&Expr>) -> Result<Option<i64>, ExecError> {
+        let Some(expression) = expression else {
+            return Ok(None);
+        };
+        match self.eval(expression)? {
+            Value::Int(value) => Ok(Some(value)),
+            Value::Bool(value) => Ok(Some(i64::from(value))),
+            Value::None => Ok(None),
+            other => Err(ExecError::Py(exception(
+                "TypeError",
+                format!(
+                    "slice indices must be integers or None, not '{}'",
+                    type_name(&other)
+                ),
+            ))),
+        }
+    }
+
     pub fn eval(&mut self, expression: &Expr) -> Result<Value, ExecError> {
         match expression {
             Expr::Constant(node) => constant_value(&node.value),
@@ -853,6 +883,11 @@ impl Interp {
                 }
                 Ok(Value::Dict(Rc::new(RefCell::new(items))))
             }
+            Expr::Slice(node) => Ok(Value::Slice {
+                start: self.eval_optional_int(node.lower.as_deref())?,
+                stop: self.eval_optional_int(node.upper.as_deref())?,
+                step: self.eval_optional_int(node.step.as_deref())?,
+            }),
             Expr::Subscript(node) => {
                 let container = self.eval(&node.value)?;
                 let key = self.eval(&node.slice)?;
@@ -1723,6 +1758,26 @@ fn get_item(container: &Value, key: &Value) -> Result<Value, ExecError> {
             })?;
             Ok(Value::Str(Rc::from(chars[index].to_string().as_str())))
         }
+        (Value::Str(text), Value::Slice { .. }) => {
+            let chars: Vec<char> = text.chars().collect();
+            let indices = slice_indices(chars.len(), key)?;
+            Ok(Value::Str(Rc::from(
+                indices.into_iter().map(|index| chars[index]).collect::<String>().as_str(),
+            )))
+        }
+        (Value::List(items), Value::Slice { .. }) => {
+            let items = items.borrow();
+            let indices = slice_indices(items.len(), key)?;
+            Ok(Value::List(Rc::new(RefCell::new(
+                indices.into_iter().map(|index| items[index].clone()).collect(),
+            ))))
+        }
+        (Value::Tuple(items), Value::Slice { .. }) => {
+            let indices = slice_indices(items.len(), key)?;
+            Ok(Value::Tuple(Rc::new(
+                indices.into_iter().map(|index| items[index].clone()).collect(),
+            )))
+        }
         (Value::Dict(items), key) => items
             .borrow()
             .iter()
@@ -1783,6 +1838,59 @@ fn normalize_index(index: i64, length: usize) -> Option<usize> {
     } else {
         Some(index as usize)
     }
+}
+
+fn slice_indices(length: usize, key: &Value) -> Result<Vec<usize>, ExecError> {
+    let Value::Slice { start, stop, step } = key else {
+        return Err(ExecError::Py(exception("TypeError", "slice key required")));
+    };
+    let step = step.unwrap_or(1);
+    if step == 0 {
+        return Err(ExecError::Py(exception(
+            "ValueError",
+            "slice step cannot be zero",
+        )));
+    }
+    let length_i64 = length as i64;
+    let mut indices = Vec::new();
+    if step > 0 {
+        let start = match start {
+            Some(value) if *value < 0 => *value + length_i64,
+            Some(value) => *value,
+            None => 0,
+        }
+        .clamp(0, length_i64);
+        let stop = match stop {
+            Some(value) if *value < 0 => *value + length_i64,
+            Some(value) => *value,
+            None => length_i64,
+        }
+        .clamp(0, length_i64);
+        let mut index = start;
+        while index < stop {
+            indices.push(index as usize);
+            index += step;
+        }
+    } else {
+        let start = match start {
+            Some(value) if *value < 0 => *value + length_i64,
+            Some(value) => *value,
+            None => length_i64 - 1,
+        }
+        .clamp(-1, length_i64 - 1);
+        let stop = match stop {
+            Some(value) if *value < 0 => *value + length_i64,
+            Some(value) => *value,
+            None => -1,
+        }
+        .clamp(-1, length_i64 - 1);
+        let mut index = start;
+        while index > stop {
+            indices.push(index as usize);
+            index += step;
+        }
+    }
+    Ok(indices)
 }
 
 fn iterate(value: &Value) -> Result<Vec<Value>, ExecError> {
