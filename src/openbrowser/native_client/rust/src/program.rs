@@ -195,6 +195,22 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
             let full_page = bool_kwarg(&request.kwargs, "full_page").unwrap_or(false);
             browser.helper_take_screenshot(&path, full_page).await
         }
+        "_cdp_set_viewport" => {
+            let width = int_arg(&request.args, 0).ok_or_else(|| {
+                exception(
+                    "TypeError",
+                    "browser._cdp_set_viewport requires an integer width",
+                )
+            })?;
+            let height = int_arg(&request.args, 1).ok_or_else(|| {
+                exception(
+                    "TypeError",
+                    "browser._cdp_set_viewport requires an integer height",
+                )
+            })?;
+            let mobile = bool_kwarg(&request.kwargs, "mobile").unwrap_or(false);
+            browser.helper_set_viewport(width, height, mobile).await
+        }
         "export_storage_state" => {
             browser
                 .helper_export_storage_state(&str_arg(&request.args, 0)?)

@@ -1758,6 +1758,37 @@ impl Browser {
         Ok(PyValue::Dict(Rc::new(RefCell::new(Vec::new()))))
     }
 
+    pub async fn helper_set_viewport(
+        &self,
+        width: u64,
+        height: u64,
+        mobile: bool,
+    ) -> Result<PyValue, PyException> {
+        if !(1..=10_000).contains(&width) || !(1..=10_000).contains(&height) {
+            return Err(PyException {
+                class: "ValueError",
+                message: "viewport width and height must be between 1 and 10000".to_string(),
+            });
+        }
+        self.cdp
+            .send(
+                "Emulation.setDeviceMetricsOverride",
+                json!({
+                    "width": width,
+                    "height": height,
+                    "deviceScaleFactor": 1.0,
+                    "mobile": mobile
+                }),
+                Some(&self.session),
+            )
+            .await
+            .map_err(|error| PyException {
+                class: "RuntimeError",
+                message: format!("viewport: {error}"),
+            })?;
+        Ok(PyValue::None)
+    }
+
     pub async fn helper_take_screenshot(
         &self,
         path: &str,
