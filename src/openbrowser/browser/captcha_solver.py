@@ -783,10 +783,10 @@ def _inject_values_script(
 ) -> str:
     """Return one IIFE that delivers each field its own value.
 
-    It writes every selected response field and invokes the widget's
-    ``data-callback`` function when present and one single token is shared.
-    It refuses to act when the focused document no longer matches
-    ``page_url``.
+    It writes every selected response field, including fields inside open
+    shadow roots, and invokes the widget's ``data-callback`` function when
+    present and one single token is shared. It refuses to act when the
+    focused document no longer matches ``page_url``.
     """
     selected = {name: values[name] for name in fields if isinstance(values.get(name), str)}
     unique = set(selected.values())
@@ -814,15 +814,51 @@ def _inject_values_script(
       : params.widget === 'friendlycaptcha'
         ? '.frc-captcha'
         : null;
-  let roots = [document];
+  const rootLimit = 128;
+  const collectRoots = (start) => {{
+    const roots = [start];
+    const seen = new Set(roots);
+    const walk = (root) => {{
+      for (const element of root.querySelectorAll('*')) {{
+        const shadow = element.shadowRoot;
+        if (!shadow || seen.has(shadow) || roots.length >= rootLimit) continue;
+        seen.add(shadow);
+        roots.push(shadow);
+        walk(shadow);
+      }}
+    }};
+    walk(start);
+    return roots;
+  }};
+  const documentRoots = collectRoots(document);
+  const queryAll = (query) => {{
+    const found = [];
+    const seen = new Set();
+    for (const root of documentRoots) {{
+      for (const element of root.querySelectorAll(query)) {{
+        if (seen.has(element)) continue;
+        seen.add(element);
+        found.push(element);
+      }}
+    }}
+    return found;
+  }};
+  let roots = documentRoots;
   if (selector) {{
-    const widgets = Array.from(document.querySelectorAll(selector)).filter(
+    const widgets = queryAll(selector).filter(
       (element) => !params.sitekey || element.getAttribute('data-sitekey') === params.sitekey
     );
+    if (params.sitekey && widgets.length === 0) {{
+      return {{injected: [], callback_invoked: false, callback_error: null, page_changed: false}};
+    }}
     const containers = widgets
-      .map((element) => element.closest('form') || element.parentElement)
+      .map((element) => element.closest('form') || element.parentElement || element.getRootNode())
       .filter(Boolean);
-    if (containers.length) roots = containers;
+    if (containers.length) {{
+      roots = containers.flatMap((container) => collectRoots(container));
+    }} else if (params.sitekey) {{
+      return {{injected: [], callback_invoked: false, callback_error: null, page_changed: false}};
+    }}
   }}
   const injected = [];
   if (params.widget === 'aws_waf') {{
@@ -833,14 +869,16 @@ def _inject_values_script(
       injected.push('aws-waf-token');
     }}
   }}
-  for (const root of roots) {{
+  const seenFields = new Set();
+  for (const root of new Set(roots)) {{
     for (const name of params.fields) {{
       const value = params.values[name];
       if (typeof value !== 'string') continue;
       const nodes = Array.from(root.querySelectorAll('input, textarea')).filter(
-        (element) => element.getAttribute('name') === name
+        (element) => !seenFields.has(element) && element.getAttribute('name') === name
       );
       for (const element of nodes) {{
+        seenFields.add(element);
         const proto = element instanceof HTMLTextAreaElement
           ? HTMLTextAreaElement.prototype
           : HTMLInputElement.prototype;

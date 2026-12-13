@@ -277,6 +277,24 @@ def test_inject_field_values_script_writes_each_value():
     assert '"s-value"' in script
     assert "params.values[name]" in script
     assert "params.token" in script
+    assert "element.shadowRoot" in script
+    assert "collectRoots(document)" in script
+    assert "rootLimit = 128" in script
+    assert "seenFields" in script
+    assert "document.querySelectorAll(selector)" not in script
+
+
+def test_inject_field_values_script_refuses_a_sitekey_miss():
+    script = solver.inject_field_values_script(
+        {"cf-turnstile-response": "token"},
+        ("cf-turnstile-response",),
+        page_url="https://example.test/",
+        widget="turnstile",
+        sitekey="missing-key",
+    )
+    assert "params.sitekey && widgets.length === 0" in script
+    assert "else if (params.sitekey)" in script
+    assert "injected: [], callback_invoked: false" in script
 
 
 def test_geetest_solve_injects_multi_field_values(monkeypatch):
