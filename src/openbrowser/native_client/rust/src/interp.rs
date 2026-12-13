@@ -447,7 +447,8 @@ impl Interp {
             globals.insert(class.to_string(), Value::Builtin(class));
         }
         for builtin in [
-            "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool", "int",
+            "range", "reversed", "next", "str", "len", "round", "dict", "list", "print", "bool",
+            "int",
         ] {
             globals.insert(builtin.to_string(), Value::Builtin(builtin));
         }
