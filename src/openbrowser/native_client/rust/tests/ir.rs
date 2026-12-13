@@ -200,10 +200,12 @@ fn structured_print_sets_the_structured_output_flag() {
 #[test]
 fn no_print_and_raw_print_are_native_without_structured_output() {
     let no_print = "await navigate('http://127.0.0.1:50001/')\n";
-    let no_print_program = recognize_program(no_print).expect("action-only program should be native");
+    let no_print_program =
+        recognize_program(no_print).expect("action-only program should be native");
     assert!(!no_print_program.structured_output);
 
-    let raw_print = "await navigate('http://127.0.0.1:50001/')\nprint(await evaluate('document.title'))\n";
+    let raw_print =
+        "await navigate('http://127.0.0.1:50001/')\nprint(await evaluate('document.title'))\n";
     let raw_print_program = recognize_program(raw_print).expect("raw print should be native");
     assert!(!raw_print_program.structured_output);
 }
