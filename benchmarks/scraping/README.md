@@ -29,13 +29,13 @@
 
 The benchmark measures OpenBrowser render modes on deterministic local pages. The harness uses no external network, cloud browser, or LLM.
 
-Cohort last updated: December 13, 2026.
+Cohort last updated: December 14, 2026.
 
-Current scraping lanes use OpenBrowser `0.1.154`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.8`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7. The published `0.1.177` size-profile cohorts supply the homepage proof in section 2.8.
+Current scraping lanes use OpenBrowser `0.1.177`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7. The published `0.1.177` size-profile cohorts supply the homepage proof in section 2.8.
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
-The benchmark runs the published `0.1.154` native wheel for resources and the byte-identical source package for latency. Both share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `3e46ee7e`.
+The benchmark runs the published `0.1.177` native wheel for resources and the byte-identical source package for latency. Both share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `9b884ce9`.
 
 The OpenBrowser resource rows use native HTTP for the three static tasks. The two JavaScript tasks use the embedded QuickJS DOM. Unsupported pages use the pinned Playwright headless shell `159.0.8154.59` as the fallback.
 
@@ -313,6 +313,14 @@ OpenBrowser worker RSS.
 The homepage proof now uses this cohort: `370x` more efficient, `168x` faster,
 and `269x` more revenue. The strict Lightpanda audit reran five samples on
 `1.0.9` and passed.
+
+The 0.1.177 latency lane passed all 350 measured samples. OpenBrowser wins 60 of
+60 p50 groups and 60 of 60 p95 groups, and 598 of 600 paired samples. Each
+OpenBrowser mode wins at least 47 of 50 pairs against each comparator. The two
+pair losses are `openbrowser-no-render` against Playwright MCP on `js_list`.
+
+The 0.1.177 strict Lightpanda audit measured `25.328` to `27.531 MiB` median RSS
+across the five tasks, with a `27.656 MiB` sample maximum.
 
 Raw data:
 

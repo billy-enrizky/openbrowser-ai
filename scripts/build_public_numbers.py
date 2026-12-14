@@ -17,42 +17,42 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.154.json"
+OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.177.json"
 MIB = 1024 * 1024
 
-RELEASE_VERSION = "0.1.154"
+RELEASE_VERSION = "0.1.177"
 LAST_UPDATED = "December 13, 2026"
-MEASURED_SOURCE_COMMIT = "3e46ee7ed52527c0b8ba444be4bc6215608758a3"
-RELEASE_SOURCE_COMMIT = "3e46ee7e"
-MEASURED_DIST_VERSION = "0.1.154"
-NATIVE_DIST_VERSION = "0.1.154"
-NATIVE_BINARY_SHA256 = "a29945d1a66740f45d01d420ebbe3c9f0ea5e8c49b9c88c674d71ca05c0174d6"
-NATIVE_WHEEL_SHA256 = "94c5331408276c9b2b36bec776940850f1e20fd9a88491b85664bd17bc855aa9"
+MEASURED_SOURCE_COMMIT = "9b884ce9ce9b717f3e266f7841cfbe5bf06806f6"
+RELEASE_SOURCE_COMMIT = "9b884ce9"
+MEASURED_DIST_VERSION = "0.1.177"
+NATIVE_DIST_VERSION = "0.1.177"
+NATIVE_BINARY_SHA256 = "da3a4b87d243e9993203ae3b3d80258fc888c7f93d188c983903ced0a696489f"
+NATIVE_WHEEL_SHA256 = "b5a8f64088999c0e9189cfe21792c3e0e91562d8d38fa5af2f734fd2d4eeb8ab"
 CHROME_VERSION = "Google Chrome for Testing 159.0.8154.59"
 
 RESULTS = ROOT / "benchmarks/interactive/results"
 SCRAPING_RESULTS = ROOT / "benchmarks/scraping/results"
 
 ARTIFACTS = {
-    "interactive_cold_latency": RESULTS / "results-cold-seven-arm-ob154-native-2026-12-13.jsonl",
-    "interactive_cold_summary": RESULTS / "results-cold-seven-arm-ob154-native-2026-12-13.summary.json",
-    "interactive_cold_meta": RESULTS / "results-cold-seven-arm-ob154-native-2026-12-13.meta.json",
-    "interactive_cold_native": RESULTS / "results-cold-seven-arm-ob154-native-2026-12-13.native.json",
-    "interactive_warm_latency": RESULTS / "results-warm-seven-arm-ob154-native-2026-12-13.jsonl",
-    "interactive_warm_summary": RESULTS / "results-warm-seven-arm-ob154-native-2026-12-13.summary.json",
-    "interactive_warm_resources": RESULTS / "results-warm-resources-seven-arm-ob154-native-2026-12-13.jsonl",
-    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob154-2026-12-13.json",
-    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob154-2026-12-13.jsonl",
-    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob154-2026-12-13.json",
-    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob154-2026-12-13.jsonl",
+    "interactive_cold_latency": RESULTS / "results-cold-seven-arm-ob177-gated-native-2026-12-14.jsonl",
+    "interactive_cold_summary": RESULTS / "results-cold-seven-arm-ob177-gated-native-2026-12-14.summary.json",
+    "interactive_cold_meta": RESULTS / "results-cold-seven-arm-ob177-gated-native-2026-12-14.meta.json",
+    "interactive_cold_native": RESULTS / "results-cold-seven-arm-ob177-gated-native-2026-12-14.native.json",
+    "interactive_warm_latency": RESULTS / "results-warm-seven-arm-ob177-native-2026-12-14.jsonl",
+    "interactive_warm_summary": RESULTS / "results-warm-seven-arm-ob177-native-2026-12-14.summary.json",
+    "interactive_warm_resources": RESULTS / "results-warm-resources-seven-arm-ob177-native-2026-12-14.jsonl",
+    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob177-2026-12-14.json",
+    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob177-2026-12-14.jsonl",
+    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob177-2026-12-14.json",
+    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob177-2026-12-14.jsonl",
     "scraping_resources_scoreboard": SCRAPING_RESULTS
-    / "results-scraping-resources-all-arms-scoreboard-ob154-2026-12-13.json",
+    / "results-scraping-resources-all-arms-scoreboard-ob177-2026-12-14.json",
     "scraping_lightpanda_strict": SCRAPING_RESULTS
-    / "results-scraping-resources-lightpanda-strict-ob154-2026-12-13-n5.json",
+    / "results-scraping-resources-lightpanda-strict-ob177-gated-2026-12-14-n5.json",
     "scraping_resources_strict_scoreboard": SCRAPING_RESULTS
-    / "results-scraping-resources-all-arms-strict-scoreboard-ob154-2026-12-13.json",
-    "typing_send_keys": RESULTS / "results-typing-send-keys-ob154-2026-12-13-n10.summary.json",
-    "typing_send_keys_raw": RESULTS / "results-typing-send-keys-ob154-2026-12-13-n10.jsonl",
+    / "results-scraping-resources-all-arms-strict-scoreboard-ob177-gated-2026-12-14.json",
+    "typing_send_keys": RESULTS / "results-typing-send-keys-ob177-2026-12-14-n10.summary.json",
+    "typing_send_keys_raw": RESULTS / "results-typing-send-keys-ob177-2026-12-14-n10.jsonl",
 }
 
 COLD_TASKS = ("wizard", "modal", "download", "tabs", "auth")
@@ -400,7 +400,7 @@ def _scraping_resources() -> dict[str, Any]:
     assert all(group.get("ok") is True for group in strict_groups)
     assert strict["environment"]["source_commit"] == MEASURED_SOURCE_COMMIT
     assert strict["environment"]["lightpanda_binary_sha256"] == (
-        "578eb55965017feace732b29dbdab4071cddaadb2b6c45e38a0b86421044f774"
+        "89eae2ee0520f6b0c80519ba2fe3eb1395c52d80c1e41d6265cf3953943bf5a8"
     )
     strict_medians = [group["rss_median"] for group in strict_groups]
     strict_maxima = [group["rss_max"] for group in strict_groups]
