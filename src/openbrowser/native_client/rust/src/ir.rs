@@ -229,6 +229,7 @@ fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
         "wait_for_selector",
         "wait",
         "page_title",
+        "page_text",
         "evaluate",
         "send_keys",
         "get_tabs",
@@ -1350,6 +1351,7 @@ fn validate_helper_call(
         "wait_for_selector" => &["timeout"],
         "wait" => &[],
         "page_title" => &[],
+        "page_text" => &[],
         "evaluate" => &[],
         "send_keys" => &["keys"],
         "get_tabs" => &[],
@@ -1366,14 +1368,14 @@ fn validate_helper_call(
         return Ok(());
     }
     let max_positional = match name {
-        "navigate" | "get_tabs" => 1,
+        "navigate" => 1,
+        "page_title" | "page_text" | "get_tabs" => 0,
         "click_selector"
         | "click_text"
         | "human_click_selector"
         | "human_type"
         | "wait_for_selector"
         | "wait"
-        | "page_title"
         | "evaluate"
         | "switch"
         | "close"
@@ -1838,6 +1840,26 @@ mod dom_helper_recognition_tests {
     fn fill_by_label_requires_text_argument() {
         let error = recognize_program("await fill_by_label('Email')").unwrap_err();
         assert!(error.contains("requires 2 positional"), "{error}");
+    }
+
+    #[test]
+    fn page_title_and_page_text_recognize() {
+        assert!(recognize_program("print(await page_title())").is_ok());
+        assert!(recognize_program("print(await page_text())").is_ok());
+    }
+
+    #[test]
+    fn page_context_helpers_reject_arguments() {
+        let title = recognize_program("await page_title('extra')").unwrap_err();
+        assert!(title.contains("takes at most 0 positional"), "{title}");
+        let text = recognize_program("await page_text('extra')").unwrap_err();
+        assert!(text.contains("takes at most 0 positional"), "{text}");
+    }
+
+    #[test]
+    fn get_tabs_rejects_arguments() {
+        let error = recognize_program("await get_tabs('extra')").unwrap_err();
+        assert!(error.contains("takes at most 0 positional"), "{error}");
     }
 }
 

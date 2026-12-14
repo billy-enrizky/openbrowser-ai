@@ -1577,6 +1577,19 @@ def create_namespace(
 
     namespace["click_selector"] = click_selector
     namespace["click_selector_and_wait_for_new_tab"] = click_selector_and_wait_for_new_tab
+
+    async def page_title() -> str:
+        """Return the current page title as a string."""
+        value = await namespace["evaluate"]("document.title")
+        return value if isinstance(value, str) else ""
+
+    async def page_text() -> str:
+        """Return the visible text of the current page body as a string."""
+        value = await namespace["evaluate"]("document.body ? document.body.innerText : ''")
+        return value if isinstance(value, str) else ""
+
+    namespace["page_title"] = page_title
+    namespace["page_text"] = page_text
     namespace["click_text"] = click_text
     namespace["fill_selector"] = fill_selector
     namespace["fill_by_label"] = fill_by_label
