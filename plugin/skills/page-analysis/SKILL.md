@@ -65,12 +65,20 @@ openbrowser-ai --help
 If not found, install:
 
 ```bash
-# macOS/Linux
-curl -fsSL https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.sh | sh
-
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.ps1 | iex
+# macOS/Linux: download, inspect, then run
+curl -fsSL https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.sh -o /tmp/openbrowser-install.sh
+less /tmp/openbrowser-install.sh
+sh /tmp/openbrowser-install.sh
 ```
+
+```powershell
+# Windows PowerShell: download, inspect, then run
+Invoke-WebRequest https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.ps1 -OutFile "$env:TEMP\openbrowser-install.ps1"
+Get-Content "$env:TEMP\openbrowser-install.ps1"
+& "$env:TEMP\openbrowser-install.ps1"
+```
+
+For a pinned release with its SHA-256 digest, and for the one-line convenience form, see `plugin/skills/setup/SKILL.md`.
 
 ## 2. Workflow
 

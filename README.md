@@ -153,6 +153,22 @@ curl -fsSL https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/i
 
 The installer still prefers `uv` or `pipx` when either is available. The flag changes the pip fallback to `pip install --user`.
 
+For a reviewable install, download the script, inspect it, then run it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.sh -o /tmp/openbrowser-install.sh
+less /tmp/openbrowser-install.sh
+sh /tmp/openbrowser-install.sh
+```
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.ps1 -OutFile "$env:TEMP\openbrowser-install.ps1"
+Get-Content "$env:TEMP\openbrowser-install.ps1"
+& "$env:TEMP\openbrowser-install.ps1"
+```
+
+The v0.1.181 release assets publish SHA-256 digests. Compare the downloaded file with `gh release view v0.1.181 --repo billy-enrizky/openbrowser-ai --json assets` before running a pinned download. The one-line commands above remain convenience options.
+
 ### 3.3. Homebrew (macOS / Linux)
 
 ```bash
