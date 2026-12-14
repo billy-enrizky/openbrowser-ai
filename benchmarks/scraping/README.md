@@ -314,6 +314,14 @@ The homepage proof now uses this cohort: `370x` more efficient, `168x` faster,
 and `269x` more revenue. The strict Lightpanda audit reran five samples on
 `1.0.9` and passed.
 
+The 0.1.177 latency lane passed all 350 measured samples. OpenBrowser wins 60 of
+60 p50 groups and 60 of 60 p95 groups, and 598 of 600 paired samples. Each
+OpenBrowser mode wins at least 47 of 50 pairs against each comparator. The two
+pair losses are `openbrowser-no-render` against Playwright MCP on `js_list`.
+
+The 0.1.177 strict Lightpanda audit measured `25.328` to `27.531 MiB` median RSS
+across the five tasks, with a `27.656 MiB` sample maximum.
+
 Raw data:
 
 - [results-scraping-latency-seven-arm-ob177-2026-12-14.json](results/results-scraping-latency-seven-arm-ob177-2026-12-14.json)
