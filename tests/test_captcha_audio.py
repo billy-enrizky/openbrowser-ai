@@ -22,11 +22,13 @@ from openbrowser.browser.captcha_audio import (
     _with_query_language,
     confidence_is_low,
     escalated_transcript_is_better,
+    escalated_word_is_better,
     escalation_decision,
     is_audio_provider,
     normalize_language,
     normalize_transcript,
     solve_recaptcha_audio,
+    word_escalation_decision,
 )
 
 
@@ -54,7 +56,15 @@ def _fake_faster_whisper(monkeypatch, calls, *, samples=None, decode_error=None)
     return captcha_audio.FasterWhisperTranscriber(model_size="test")
 
 
-def _fake_two_models(monkeypatch, calls, *, primary_text, escalated_text):
+def _fake_two_models(
+    monkeypatch,
+    calls,
+    *,
+    primary_text,
+    escalated_text,
+    primary_confidence=-0.25,
+    escalated_confidence=-0.10,
+):
     from types import SimpleNamespace
 
     from openbrowser.browser import captcha_audio
@@ -82,8 +92,8 @@ def _fake_two_models(monkeypatch, calls, *, primary_text, escalated_text):
     def factory(size, **kwargs):
         calls.setdefault("loaded", []).append(size)
         if size == "base":
-            return Model(escalated_text, -0.10)
-        return Model(primary_text, -0.25)
+            return Model(escalated_text, escalated_confidence)
+        return Model(primary_text, primary_confidence)
 
     module = SimpleNamespace(decode_audio=decode_audio, WhisperModel=factory)
     monkeypatch.setitem(sys.modules, "faster_whisper", module)
@@ -195,6 +205,8 @@ def test_faster_whisper_escalates_non_english_partial_numeric(monkeypatch):
         "escalated_answer": "059",
         "primary_digits": 2,
         "escalated_digits": 3,
+        "primary_logprob": -0.25,
+        "escalated_logprob": -0.10,
         "chosen": "escalated",
     }
 
@@ -276,6 +288,126 @@ def test_faster_whisper_escalation_env_can_disable(monkeypatch):
     assert text == "0.9m"
     assert calls["loaded"] == ["tiny"]
     assert transcriber.last_escalation is None
+
+
+def test_faster_whisper_escalates_low_confidence_non_english_word(monkeypatch):
+    calls = {}
+    transcriber = _fake_two_models(
+        monkeypatch,
+        calls,
+        primary_text="hola mondo",
+        escalated_text="hola mundo",
+        primary_confidence=-0.90,
+        escalated_confidence=-0.50,
+    )
+
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="es"))
+
+    assert text == "hola mundo"
+    assert calls["loaded"] == ["tiny", "base"]
+    assert transcriber.last_escalation is not None
+    assert transcriber.last_escalation["reason"] == "low_confidence_word"
+    assert transcriber.last_escalation["chosen"] == "escalated"
+    assert transcriber.last_escalation["primary_logprob"] == -0.90
+    assert transcriber.last_escalation["escalated_logprob"] == -0.50
+
+
+def test_faster_whisper_keeps_primary_when_word_escalation_confidence_is_lower(monkeypatch):
+    calls = {}
+    transcriber = _fake_two_models(
+        monkeypatch,
+        calls,
+        primary_text="hola mundo",
+        escalated_text="hola mondo",
+        primary_confidence=-0.90,
+        escalated_confidence=-1.00,
+    )
+
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="es"))
+
+    assert text == "hola mundo"
+    assert calls["loaded"] == ["tiny", "base"]
+    assert transcriber.last_escalation is not None
+    assert transcriber.last_escalation["reason"] == "low_confidence_word"
+    assert transcriber.last_escalation["chosen"] == "primary"
+
+
+def test_faster_whisper_does_not_word_escalate_english_or_high_confidence(monkeypatch):
+    for language, primary_confidence in (("en", -0.90), ("es", -0.50)):
+        calls = {}
+        transcriber = _fake_two_models(
+            monkeypatch,
+            calls,
+            primary_text="hola mondo",
+            escalated_text="hola mundo",
+            primary_confidence=primary_confidence,
+            escalated_confidence=-0.30,
+        )
+
+        text = asyncio.run(transcriber.transcribe(b"mp3", language=language))
+
+        assert text == "hola mondo"
+        assert calls["loaded"] == ["tiny"]
+        assert transcriber.last_escalation is None
+
+
+def test_word_escalation_decision_and_comparison():
+    low = TranscriptConfidence(avg_logprob=-0.90, no_speech_prob=0.1, segments=1)
+    high = TranscriptConfidence(avg_logprob=-0.30, no_speech_prob=0.1, segments=1)
+    assert word_escalation_decision(
+        model_size="tiny",
+        escalation_model_size="base",
+        language="es",
+        text="hola mundo",
+        confidence=low,
+    )
+    assert not word_escalation_decision(
+        model_size="tiny",
+        escalation_model_size="base",
+        language="en",
+        text="hola mundo",
+        confidence=low,
+    )
+    assert not word_escalation_decision(
+        model_size="tiny",
+        escalation_model_size="base",
+        language="es",
+        text="hola mundo",
+        confidence=high,
+    )
+    assert not word_escalation_decision(
+        model_size="tiny",
+        escalation_model_size="base",
+        language="es",
+        text="4 2 7 x",
+        confidence=low,
+    )
+    assert not word_escalation_decision(
+        model_size="tiny",
+        escalation_model_size="",
+        language="es",
+        text="hola mundo",
+        confidence=low,
+    )
+    assert not word_escalation_decision(
+        model_size="tiny",
+        escalation_model_size="tiny",
+        language="es",
+        text="hola mundo",
+        confidence=low,
+    )
+    assert not word_escalation_decision(
+        model_size="tiny",
+        escalation_model_size="base",
+        language="es",
+        text="hola mundo",
+        confidence=None,
+    )
+    assert escalated_word_is_better(low, "hola mundo", high)
+    assert not escalated_word_is_better(high, "hola mundo", low)
+    assert not escalated_word_is_better(high, "hola mundo", high)
+    assert not escalated_word_is_better(high, "", low)
+    assert not escalated_word_is_better(None, "hola mundo", low)
 
 
 def test_escalation_decision_and_comparison():
@@ -907,6 +1039,14 @@ def test_normalize_transcript_preserves_non_latin_words():
     assert normalize_transcript("Xin chào") == "xin chào"
     assert normalize_transcript("안녕하세요") == "안녕하세요"
     assert normalize_transcript("مرحبا بالعالم") == "مرحبا بالعالم"
+
+
+def test_normalize_transcript_handles_turkish_casefold_artifacts():
+    assert normalize_transcript("İyi geceler") == "iyi geceler"
+    assert normalize_transcript("i̇yi geceler") == "iyi geceler"
+    assert normalize_transcript("sıfır beş") == "05"  # noqa: RUF001
+    assert normalize_transcript("dünya") == "dünya"
+    assert normalize_transcript("éclair") == "éclair"
 
 
 def test_normalize_transcript_preserves_single_digit_words_in_any_language():
