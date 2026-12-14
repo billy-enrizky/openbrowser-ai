@@ -113,6 +113,168 @@ def test_empty_provider_result_returns_empty_list(monkeypatch):
     assert len(calls) == 1
 
 
+def test_auto_retries_fast_chain_after_empty_first_pass(monkeypatch):
+    calls: list[str] = []
+    delays: list[float] = []
+
+    def respond(_attempt: int, _query: str, kwargs: dict[str, Any]):
+        backend = kwargs["backend"]
+        calls.append(backend)
+        if backend == "yahoo" and calls.count("yahoo") == 2:
+            return [{"title": "Recovered", "href": "https://example.com/result"}]
+        return []
+
+    _install_provider(monkeypatch, respond)
+    monkeypatch.setattr(search_module, "_bing_rss_search", lambda _request: [])
+    monkeypatch.setattr(search_module.time, "sleep", delays.append)
+
+    results = web_search("query")
+
+    assert results == [WebSearchResult("Recovered", "https://example.com/result", "")]
+    assert calls[:4] == ["yahoo", "startpage", "brave", "duckduckgo"]
+    assert calls[4] == "yahoo"
+    assert delays == [search_module._FAST_RETRY_BACKOFF_SECONDS]
+
+
+def test_auto_returns_empty_when_all_providers_return_only_relative_urls(monkeypatch):
+    calls: list[str] = []
+    delays: list[float] = []
+
+    def respond(_attempt: int, _query: str, kwargs: dict[str, Any]):
+        calls.append(kwargs["backend"])
+        return [{"title": "Cloaked", "href": "/go/v1/opaque"}]
+
+    _install_provider(monkeypatch, respond)
+    monkeypatch.setattr(search_module, "_bing_rss_search", lambda _request: [])
+    monkeypatch.setattr(search_module.time, "sleep", delays.append)
+
+    assert web_search("query") == []
+    assert calls == [
+        "yahoo",
+        "startpage",
+        "brave",
+        "duckduckgo",
+        "yahoo",
+        "startpage",
+        "brave",
+        "duckduckgo",
+        "auto",
+    ]
+    assert delays == [search_module._FAST_RETRY_BACKOFF_SECONDS]
+
+
+def test_auto_fast_retry_is_bounded(monkeypatch):
+    calls: list[str] = []
+
+    def respond(_attempt: int, _query: str, kwargs: dict[str, Any]):
+        calls.append(kwargs["backend"])
+        return []
+
+    _install_provider(monkeypatch, respond)
+    monkeypatch.setattr(search_module, "_bing_rss_search", lambda _request: [])
+    monkeypatch.setattr(search_module.time, "sleep", lambda _seconds: None)
+
+    assert web_search("query") == []
+    fast = list(search_module._fast_backends())
+    assert calls == fast + fast + ["auto"]
+
+
+def test_auto_provider_failure_still_raises(monkeypatch):
+    delays: list[float] = []
+
+    def respond(_attempt: int, _query: str, kwargs: dict[str, Any]):
+        if kwargs["backend"] == "auto":
+            raise TimeoutError("provider timeout")
+        return []
+
+    _install_provider(monkeypatch, respond)
+    monkeypatch.setattr(search_module, "_bing_rss_search", lambda _request: [])
+    monkeypatch.setattr(search_module.time, "sleep", delays.append)
+
+    with pytest.raises(WebSearchError, match="failed after 3 attempts"):
+        web_search("query")
+
+    assert delays == [search_module._FAST_RETRY_BACKOFF_SECONDS, 0.2, 0.4]
+
+
+def test_auto_uses_bing_rss_after_fast_chain_miss(monkeypatch):
+    calls: list[str] = []
+
+    def respond(_attempt: int, _query: str, kwargs: dict[str, Any]):
+        calls.append(kwargs["backend"])
+        return []
+
+    _install_provider(monkeypatch, respond)
+    monkeypatch.setattr(
+        search_module,
+        "_bing_rss_search",
+        lambda _request: [WebSearchResult("Bing", "https://example.com/bing", "preview")],
+    )
+    monkeypatch.setattr(search_module.time, "sleep", lambda _seconds: None)
+
+    assert web_search("query") == [WebSearchResult("Bing", "https://example.com/bing", "preview")]
+    assert calls == ["yahoo", "startpage", "brave", "duckduckgo"]
+
+
+def test_bing_rss_search_normalizes_and_deduplicates(monkeypatch):
+    payload = b"""<?xml version="1.0" encoding="utf-8" ?>
+<rss version="2.0"><channel>
+<item>
+<title> First </title>
+<link>https://example.com:443/path#frag</link>
+<description>  first   preview </description>
+</item>
+<item><title>Duplicate</title><link>https://example.com/path</link><description>ignored</description></item>
+<item><title>Relative</title><link>/relative</link><description>ignored</description></item>
+<item><title>Second</title><link>http://example.org:80?x=1#top</link><description>second preview</description></item>
+</channel></rss>"""
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit: int):
+            return payload
+
+    monkeypatch.setattr(search_module, "urlopen", lambda *_args, **_kwargs: FakeResponse())
+    request = search_module._WebSearchRequest("query", 5, "auto", "us-en", "moderate", None)
+
+    assert search_module._bing_rss_search(request) == [
+        WebSearchResult("First", "https://example.com/path", "first preview"),
+        WebSearchResult("Second", "http://example.org/?x=1", "second preview"),
+    ]
+
+
+def test_bing_rss_search_returns_empty_on_network_or_status_failure(monkeypatch):
+    request = search_module._WebSearchRequest("query", 5, "auto", "us-en", "moderate", None)
+
+    def fail(*_args, **_kwargs):
+        raise OSError("network down")
+
+    monkeypatch.setattr(search_module, "urlopen", fail)
+    assert search_module._bing_rss_search(request) == []
+
+    class ErrorResponse:
+        status = 500
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit: int):
+            return b"<rss></rss>"
+
+    monkeypatch.setattr(search_module, "urlopen", lambda *_args, **_kwargs: ErrorResponse())
+    assert search_module._bing_rss_search(request) == []
+
+
 def test_provider_no_results_error_retries_then_returns_empty(monkeypatch):
     delays: list[float] = []
     calls = _install_provider(monkeypatch, lambda *_: (_ for _ in ()).throw(DDGSException("No results found.")))

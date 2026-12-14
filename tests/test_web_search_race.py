@@ -47,6 +47,7 @@ def test_chain_skips_provider_errors(monkeypatch):
 
 def test_auto_falls_back_when_every_fast_backend_is_empty(monkeypatch):
     monkeypatch.setattr(module, "_search_one_backend", lambda request, backend: [])
+    monkeypatch.setattr(module, "_bing_rss_search", lambda request: [])
     calls = []
 
     def fallback(request):

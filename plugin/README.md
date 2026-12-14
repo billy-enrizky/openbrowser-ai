@@ -143,7 +143,7 @@ Windows uses the pure Python wheel. The Linux wheels contain static musl binarie
 
 A `2026-07-28` MCP client sees seven tools. The stateful tools are `create_context`, `execute_code`, `get_status`, `reset_browser`, and `close_context`. The stateless tools are `web_search` and `scrape_web`.
 
-The legacy handshakes are `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25`. Those clients see `execute_code`, `get_status`, `reset_browser`, and `web_search`. Both catalogs include stateless `web_search`, which uses the package-native DDGS client.
+The legacy handshakes are `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25`. Those clients see `execute_code`, `get_status`, `reset_browser`, and `web_search`. Both catalogs include stateless `web_search`, which uses the package-native DDGS client with a keyless Bing RSS fallback.
 
 The modern catalog also includes `scrape_web`, which requests one HTTP(S) page in OpenBrowser no-browser mode. It starts no Chrome, Blink, or V8 process and stays on the HTTP path.
 
@@ -277,9 +277,9 @@ The fast search chain has a `2.02 s` median and zero zero-result runs in the con
 
 ## 5. Native web search
 
-Use `openbrowser-ai web-search "your query"` to search with the package-native DDGS client without starting a browser. The command runs the package DDGS client in process. Use `--json` for a JSON array or `--urls-only` for one URL per line. Search snippets are discovery previews. Scrape and read source pages before you cite them.
+Use `openbrowser-ai web-search "your query"` to search with the package-native DDGS client and a keyless Bing RSS fallback without starting a browser. The command runs the package DDGS client in process. Use `--json` for a JSON array or `--urls-only` for one URL per line. Search snippets are discovery previews. Scrape and read source pages before you cite them.
 
-OpenBrowser `0.1.179` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.180` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json

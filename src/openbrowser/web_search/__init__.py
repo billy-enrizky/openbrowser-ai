@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, cast
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.request import Request as UrlRequest
+from urllib.request import urlopen
 
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException
@@ -19,11 +22,19 @@ MAX_WEB_SEARCH_RESULTS = 20
 MAX_QUERY_LENGTH = 2048
 _MAX_OPTION_LENGTH = 256
 _RETRY_BACKOFF_SECONDS = (0.2, 0.4)
+_FAST_RETRY_BACKOFF_SECONDS = 0.2
 # Preferred text backends for the fast chain, in order. The provider's
 # installed engine set decides which names are usable; a name it does not know
 # silently falls back to the slow auto route.
 _FAST_BACKEND_PREFERENCE = ("yahoo", "startpage", "brave", "duckduckgo")
 _NO_RESULTS_MESSAGE = "No results found."
+_BING_RSS_URL = "https://www.bing.com/search"
+_BING_RSS_TIMEOUT_SECONDS = 5.0
+_BING_RSS_MAX_BYTES = 2 * 1024 * 1024
+_BING_RSS_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +66,10 @@ class WebSearchError(RuntimeError):
     def __init__(self, message: str, *, attempts: int) -> None:
         self.attempts = attempts
         super().__init__(message)
+
+
+class _UnusableResultsError(WebSearchError):
+    """The provider returned rows, but none had a usable absolute URL."""
 
 
 def web_search(
@@ -183,6 +198,17 @@ def _web_search_sync(request: _WebSearchRequest) -> list[WebSearchResult]:
         fast = _fast_backend_chain(request)
         if fast:
             return fast
+        bing = _bing_rss_search(request)
+        if bing:
+            return bing
+        time.sleep(_FAST_RETRY_BACKOFF_SECONDS)
+        fast = _fast_backend_chain(request)
+        if fast:
+            return fast
+        try:
+            return _web_search_attempts(request)
+        except _UnusableResultsError:
+            return []
     return _web_search_attempts(request)
 
 
@@ -214,6 +240,48 @@ def _search_one_backend(request: _WebSearchRequest, backend: str) -> list[WebSea
             timelimit=request.timelimit,
         )
     return _normalize_results(rows, request.max_results)
+
+
+def _bing_rss_search(request: _WebSearchRequest) -> list[WebSearchResult]:
+    """Try Bing's keyless RSS endpoint when every DDGS route misses.
+
+    DDGS 9.16.1 can exhaust Yahoo and Startpage transiently, while its Brave
+    backend returns JavaScript-cloaked relative links. Bing RSS returns
+    absolute source URLs and needs no browser or API key.
+    """
+    query = urlencode({"q": request.query, "format": "rss"})
+    url_request = UrlRequest(
+        f"{_BING_RSS_URL}?{query}",
+        headers={"User-Agent": _BING_RSS_USER_AGENT},
+    )
+    try:
+        with urlopen(url_request, timeout=_BING_RSS_TIMEOUT_SECONDS) as response:
+            if getattr(response, "status", 200) != 200:
+                return []
+            payload = response.read(_BING_RSS_MAX_BYTES)
+    except Exception:
+        return []
+    try:
+        root = ET.fromstring(payload)
+    except ET.ParseError:
+        return []
+    results: list[WebSearchResult] = []
+    seen_urls: set[str] = set()
+    for item in root.findall(".//item"):
+        url = _normalize_url(item.findtext("link"))
+        if url is None or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        results.append(
+            WebSearchResult(
+                title=_clean_result_text(item.findtext("title")),
+                url=url,
+                snippet=_clean_result_text(item.findtext("description")),
+            )
+        )
+        if len(results) == request.max_results:
+            break
+    return results
 
 
 def _web_search_attempts(request: _WebSearchRequest) -> list[WebSearchResult]:
@@ -283,7 +351,7 @@ def _normalize_results(rows: object, max_results: int) -> list[WebSearchResult]:
             break
 
     if not results:
-        raise WebSearchError(
+        raise _UnusableResultsError(
             "DDGS returned no absolute HTTP or HTTPS URLs. Try another backend or use the browser web search fallback.",
             attempts=1,
         )
