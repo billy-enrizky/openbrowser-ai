@@ -5,8 +5,11 @@ discovery, opens the audio challenge, fetches the audio bytes from inside that
 frame, transcribes them with a local backend by default, writes the answer, and
 submits it. It retries a bounded number of rounds and returns a typed result.
 
-Buster is the behavioral reference for the challenge sequence. No Buster source
-is copied. The local backend is faster-whisper, which is MIT licensed.
+Buster is the behavioral reference for the challenge sequence, including
+simulated user input for the answer. No Buster source is copied. The answer is
+typed through trusted CDP input and falls back to a JavaScript value setter only
+when trusted input is unavailable. The local backend is faster-whisper, which is
+MIT licensed.
 """
 
 from __future__ import annotations
@@ -96,6 +99,24 @@ _CLICK_VERIFY_JS = """(() => {
   const verify = document.querySelector('#recaptcha-verify-button');
   if (!verify) return false;
   verify.click();
+  return true;
+})()"""
+
+_FOCUS_ANSWER_JS = """(() => {
+  const input = document.querySelector('#audio-response');
+  if (!input) return false;
+  input.focus();
+  if (input.value) {
+    input.value = '';
+    input.dispatchEvent(new Event('input', {bubbles: true}));
+  }
+  return document.activeElement === input;
+})()"""
+
+_VERIFY_ANSWER_JS = """(() => {
+  const input = document.querySelector('#audio-response');
+  if (!input || input.value !== __ANSWER__) return false;
+  input.dispatchEvent(new Event('change', {bubbles: true}));
   return true;
 })()"""
 
@@ -834,10 +855,30 @@ class CdpChallengeDriver:
             await self.click_play_if_available()
         return clicked
 
-    async def submit_answer(self, answer: str) -> bool:
-        """Fill the answer and submit with a trusted verify click, then JS fallback."""
-        if await self.evaluate(_FILL_ANSWER_JS.replace("__ANSWER__", json.dumps(answer))) is not True:
+    async def _trusted_fill_answer(self, answer: str) -> bool:
+        """Type the answer through trusted CDP input, then verify the exact value."""
+        if self._session is None:
             return False
+        try:
+            focused = await self.evaluate(_FOCUS_ANSWER_JS)
+            if focused is not True:
+                return False
+            await self._session.cdp_client.send.Input.insertText(
+                params={"text": answer},
+                session_id=self._session.session_id,
+            )
+            verified = await self.evaluate(_VERIFY_ANSWER_JS.replace("__ANSWER__", json.dumps(answer)))
+            return verified is True
+        except Exception:
+            LOGGER.debug("trusted captcha answer entry failed", exc_info=True)
+            return False
+
+    async def submit_answer(self, answer: str) -> bool:
+        """Fill the answer with trusted CDP typing, then submit with a trusted verify click."""
+        if not await self._trusted_fill_answer(answer):
+            fallback = await self.evaluate(_FILL_ANSWER_JS.replace("__ANSWER__", json.dumps(answer)))
+            if fallback is not True:
+                return False
         if await self._trusted_click_cross_origin("#recaptcha-verify-button"):
             return True
         try:
