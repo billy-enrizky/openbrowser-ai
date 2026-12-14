@@ -524,6 +524,38 @@ Raw data:
 - [results-warm-resources-seven-arm-ob177-native-2026-12-14.jsonl](results/results-warm-resources-seven-arm-ob177-native-2026-12-14.jsonl)
 - [results-typing-send-keys-ob177-2026-12-14-n10.summary.json](results/results-typing-send-keys-ob177-2026-12-14-n10.summary.json)
 
+### 2.14. Functional smoke, published 0.1.181, load-exposed
+
+Seven arms, five cold tasks, one interleaved sample per cell, published
+OpenBrowser `0.1.181`. The comparators are still the latest published releases
+as of 2026-12-14: agent-browser `0.45.0`, browser-use `1.0.12`, Chrome DevTools
+MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. Chrome is
+Chrome for Testing `159.0.8154.59`.
+
+All 35 rows passed the exact oracle and the mock-keychain check. The host load
+was `7.144`, `4.578`, and `3.931` before the run, and `12.940`, `6.966`, and
+`4.894` after it. Those values are above the project's quiet-host threshold, so
+the latency deltas are directional only and are not used for a win, loss, or
+public-number claim.
+
+The single-sample smoke showed OpenBrowser MCP ahead on `wizard` and `modal`.
+`download`, `tabs`, and `auth` were within load-exposed noise. A focused
+five-sample A/B on those three tasks passed all 30 oracle and keychain rows:
+`download` OpenBrowser MCP `1126 / 1247 ms` versus Playwright MCP
+`1063 / 1144 ms`, `tabs` `873 / 953` versus `877 / 981`, and `auth`
+`1330 / 1537` versus `1310 / 1428`. The 4 to 63 ms differences under load 7 to
+13 are not regression evidence. The last valid latency cohort remains the
+quiet-host `0.1.177` cohort in section 2.13.
+
+Raw data:
+
+- [results-latest-smoke-ob181-2026-12-14.jsonl](results/results-latest-smoke-ob181-2026-12-14.jsonl)
+- [results-latest-smoke-ob181-2026-12-14.summary.json](results/results-latest-smoke-ob181-2026-12-14.summary.json)
+- [results-latest-smoke-ob181-2026-12-14.meta.json](results/results-latest-smoke-ob181-2026-12-14.meta.json)
+- [results-latest-ab-ob181-load-exposed-2026-12-14.jsonl](results/results-latest-ab-ob181-load-exposed-2026-12-14.jsonl)
+- [results-latest-ab-ob181-load-exposed-2026-12-14.summary.json](results/results-latest-ab-ob181-load-exposed-2026-12-14.summary.json)
+- [results-latest-ab-ob181-load-exposed-2026-12-14.meta.json](results/results-latest-ab-ob181-load-exposed-2026-12-14.meta.json)
+
 ## 3. Interactive resource lane
 
 Lower memory, footprint, and CPU are better.
