@@ -113,7 +113,7 @@ fn recognize_program_inner(code: &str) -> Result<NativeProgram, String> {
                         .map(|item| item.as_str().to_string())
                         .unwrap_or_else(|| module.to_string());
                     match (module, alias_name.as_str()) {
-                        ("asyncio", "asyncio") | ("json", "_json") => {
+                        ("asyncio", "asyncio") | ("json", _) => {
                             imports.push((module.to_string(), alias_name));
                         }
                         _ => return Err(format!("unsupported import: {module} as {alias_name}")),
@@ -832,6 +832,7 @@ fn serialize_call(node: &ast::ExprCall) -> Result<Value, String> {
     validate_screenshot_call(node)?;
     validate_send_keys_call(node)?;
     validate_viewport_call(node)?;
+    validate_json_dumps_call(node)?;
     let mut keywords = Vec::new();
     for keyword in &node.keywords {
         let name = keyword
@@ -1028,6 +1029,68 @@ fn constant_bool(expression: &Expr) -> Option<bool> {
         }
     }
     None
+}
+
+fn validate_json_dumps_call(node: &ast::ExprCall) -> Result<(), String> {
+    let Expr::Attribute(attribute) = node.func.as_ref() else {
+        return Ok(());
+    };
+    let Expr::Name(base) = attribute.value.as_ref() else {
+        return Ok(());
+    };
+    if !matches!(base.id.as_str(), "json" | "_json") || attribute.attr.as_str() != "dumps" {
+        return Ok(());
+    }
+    if node.args.len() != 1 {
+        return Err("json.dumps() takes exactly one positional argument".to_string());
+    }
+    let mut indent_seen = false;
+    let mut ensure_ascii_seen = false;
+    let mut sort_keys_seen = false;
+    for keyword in &node.keywords {
+        let Some(name) = keyword.arg.as_ref() else {
+            return Err("keyword unpacking is unsupported".to_string());
+        };
+        match name.as_str() {
+            "indent" if !indent_seen => {
+                indent_seen = true;
+                let allowed = constant_none(&keyword.value)
+                    || constant_int(&keyword.value).is_some_and(|value| value >= 0);
+                if !allowed {
+                    return Err(
+                        "json.dumps() indent must be a non-negative integer or None".to_string()
+                    );
+                }
+            }
+            "ensure_ascii" if !ensure_ascii_seen => {
+                ensure_ascii_seen = true;
+                if constant_bool(&keyword.value).is_none() {
+                    return Err("json.dumps() ensure_ascii must be a bool literal".to_string());
+                }
+            }
+            "sort_keys" if !sort_keys_seen => {
+                sort_keys_seen = true;
+                if constant_bool(&keyword.value).is_none() {
+                    return Err("json.dumps() sort_keys must be a bool literal".to_string());
+                }
+            }
+            "indent" | "ensure_ascii" | "sort_keys" => {
+                return Err(format!(
+                    "json.dumps() got duplicate keyword argument '{name}'"
+                ));
+            }
+            other => {
+                return Err(format!(
+                    "json.dumps() got an unexpected keyword argument '{other}'"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn constant_none(expression: &Expr) -> bool {
+    matches!(expression, Expr::Constant(node) if matches!(&node.value, Constant::None))
 }
 
 fn validate_screenshot_call(node: &ast::ExprCall) -> Result<(), String> {
@@ -1243,7 +1306,7 @@ fn validate_attribute(node: &ast::ExprAttribute) -> Result<(), String> {
             | ("asyncio", "get_running_loop")
             | ("asyncio", "sleep")
             | ("asyncio", "create_task") => Ok(()),
-            ("_json", "dumps") => Ok(()),
+            ("_json", "dumps") | ("json", "dumps") => Ok(()),
             ("browser", "export_storage_state")
             | ("browser", "take_screenshot")
             | ("browser", "_cdp_set_viewport") => Ok(()),
@@ -1708,4 +1771,37 @@ fn normalize_storage_state(text: &str) -> String {
 
 pub fn program_template_sha256(ir: &Value) -> String {
     canonical_sha256(&normalize_program_template(ir))
+}
+
+#[cfg(test)]
+mod json_recognition_tests {
+    use super::*;
+
+    #[test]
+    fn plain_json_import_recognizes() {
+        assert!(recognize_program("import json; print(json.dumps({'a': 1}))").is_ok());
+    }
+
+    #[test]
+    fn preloaded_json_indent_recognizes() {
+        assert!(recognize_program("print(json.dumps({'a': 1}, indent=2))").is_ok());
+    }
+
+    #[test]
+    fn unsupported_json_keyword_rejects() {
+        let error = recognize_program("print(json.dumps({'a': 1}, default=str))").unwrap_err();
+        assert!(
+            error.contains("unexpected keyword argument 'default'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn negative_indent_rejects() {
+        let error = recognize_program("print(json.dumps({'a': 1}, indent=-1))").unwrap_err();
+        assert!(
+            error.contains("indent must be a non-negative integer or None"),
+            "{error}"
+        );
+    }
 }

@@ -519,6 +519,7 @@ impl Interp {
             globals.insert(builtin.to_string(), Value::Builtin(builtin));
         }
         globals.insert("browser".to_string(), Value::Module("browser"));
+        globals.insert("json".to_string(), Value::Module("_json"));
         for helper in [
             "navigate",
             "click_selector",
@@ -731,7 +732,7 @@ impl Interp {
                         ("asyncio", "asyncio") => {
                             self.assign_name("asyncio", Value::Module("asyncio"))
                         }
-                        ("json", "_json") => self.assign_name("_json", Value::Module("_json")),
+                        ("json", bound) => self.assign_name(bound, Value::Module("_json")),
                         _ => {
                             return Err(ExecError::Unsupported(format!(
                                 "unsupported import: {module}"
@@ -1584,8 +1585,9 @@ impl Interp {
         args: Vec<Value>,
         kwargs: Vec<(String, Value)>,
     ) -> Result<Value, ExecError> {
-        let allows_keywords = matches!(receiver, Value::Module("browser"))
-            && matches!(name, "take_screenshot" | "_cdp_set_viewport");
+        let allows_keywords = (matches!(receiver, Value::Module("browser"))
+            && matches!(name, "take_screenshot" | "_cdp_set_viewport"))
+            || (matches!(receiver, Value::Module("_json")) && name == "dumps");
         if !kwargs.is_empty() && !allows_keywords {
             return Err(ExecError::Unsupported(
                 "keyword arguments to methods are unsupported".to_string(),
@@ -1776,9 +1778,47 @@ impl Interp {
                         "dumps takes one argument",
                     )));
                 }
-                let json_value = value_to_json(&args[0])?;
-                let text = serde_json::to_string(&json_value)
-                    .map_err(|error| ExecError::Unsupported(error.to_string()))?;
+                let mut indent: Option<usize> = None;
+                let mut ensure_ascii = true;
+                let mut sort_keys = false;
+                for (key, value) in &kwargs {
+                    match key.as_str() {
+                        "indent" => match value {
+                            Value::None => indent = None,
+                            Value::Int(number) if *number >= 0 => indent = Some(*number as usize),
+                            _ => {
+                                return Err(ExecError::Py(exception(
+                                    "TypeError",
+                                    "indent must be a non-negative integer or None",
+                                )))
+                            }
+                        },
+                        "ensure_ascii" => match value {
+                            Value::Bool(flag) => ensure_ascii = *flag,
+                            _ => {
+                                return Err(ExecError::Py(exception(
+                                    "TypeError",
+                                    "ensure_ascii must be a bool",
+                                )))
+                            }
+                        },
+                        "sort_keys" => match value {
+                            Value::Bool(flag) => sort_keys = *flag,
+                            _ => {
+                                return Err(ExecError::Py(exception(
+                                    "TypeError",
+                                    "sort_keys must be a bool",
+                                )))
+                            }
+                        },
+                        other => {
+                            return Err(ExecError::Unsupported(format!(
+                                "unsupported json.dumps keyword: {other}"
+                            )))
+                        }
+                    }
+                }
+                let text = json_dumps(&args[0], indent, ensure_ascii, sort_keys)?;
                 Ok(Value::Str(Rc::from(text.as_str())))
             }
             (Value::Module("browser"), "export_storage_state") => {
@@ -1840,6 +1880,208 @@ pub fn serde_to_py(value: &serde_json::Value) -> Value {
             Value::Dict(Rc::new(RefCell::new(pairs)))
         }
     }
+}
+
+fn json_escape(text: &str, ensure_ascii: bool) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            ch if (ch as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", ch as u32));
+            }
+            ch if ensure_ascii && !ch.is_ascii() => {
+                let code = ch as u32;
+                if code <= 0xffff {
+                    out.push_str(&format!("\\u{:04x}", code));
+                } else {
+                    let code = code - 0x10000;
+                    let high = 0xd800 + (code >> 10);
+                    let low = 0xdc00 + (code & 0x3ff);
+                    out.push_str(&format!("\\u{:04x}\\u{:04x}", high, low));
+                }
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_push_indent(out: &mut String, level: usize, indent: Option<usize>) {
+    if let Some(width) = indent {
+        for _ in 0..level.saturating_mul(width) {
+            out.push(' ');
+        }
+    }
+}
+
+fn json_write_value(
+    value: &Value,
+    out: &mut String,
+    level: usize,
+    indent: Option<usize>,
+    ensure_ascii: bool,
+    sort_keys: bool,
+) -> Result<(), ExecError> {
+    match value {
+        Value::None => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::Int(item) => out.push_str(&item.to_string()),
+        Value::Float(item) => {
+            let number = serde_json::Number::from_f64(*item)
+                .ok_or_else(|| ExecError::Unsupported("non-finite float in JSON".to_string()))?;
+            out.push_str(&number.to_string());
+        }
+        Value::Str(text) => out.push_str(&json_escape(text, ensure_ascii)),
+        Value::List(items) => {
+            let items = items.borrow();
+            json_write_sequence(items.iter(), out, level, indent, ensure_ascii, sort_keys)?;
+        }
+        Value::Tuple(items) => {
+            json_write_sequence(items.iter(), out, level, indent, ensure_ascii, sort_keys)?;
+        }
+        Value::Dict(items) => {
+            let items = items.borrow();
+            let mut pairs: Vec<(String, Value)> = Vec::with_capacity(items.len());
+            for (key, item) in items.iter() {
+                let name = match key {
+                    Value::Str(text) => text.to_string(),
+                    Value::Int(number) => number.to_string(),
+                    Value::Bool(true) => "true".to_string(),
+                    Value::Bool(false) => "false".to_string(),
+                    Value::None => "null".to_string(),
+                    Value::Float(number) => serde_json::Number::from_f64(*number)
+                        .map(|value| value.to_string())
+                        .ok_or_else(|| {
+                            ExecError::Unsupported("non-finite float in JSON".to_string())
+                        })?,
+                    other => {
+                        return Err(ExecError::Py(exception(
+                            "TypeError",
+                            format!(
+                                "keys must be str, int, float, bool or None, not {}",
+                                type_name(other)
+                            ),
+                        )))
+                    }
+                };
+                pairs.push((name, item.clone()));
+            }
+            if sort_keys {
+                pairs.sort_by(|left, right| left.0.cmp(&right.0));
+            }
+            json_write_object(&pairs, out, level, indent, ensure_ascii, sort_keys)?;
+        }
+        other => {
+            return Err(ExecError::Py(exception(
+                "TypeError",
+                format!(
+                    "Object of type {} is not JSON serializable",
+                    type_name(other)
+                ),
+            )))
+        }
+    }
+    Ok(())
+}
+
+fn json_write_sequence<'a>(
+    items: impl Iterator<Item = &'a Value>,
+    out: &mut String,
+    level: usize,
+    indent: Option<usize>,
+    ensure_ascii: bool,
+    sort_keys: bool,
+) -> Result<(), ExecError> {
+    let items: Vec<&Value> = items.collect();
+    if items.is_empty() {
+        out.push_str("[]");
+        return Ok(());
+    }
+    out.push('[');
+    if indent.is_some() {
+        out.push('\n');
+    }
+    for (index, item) in items.into_iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+            if indent.is_some() {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+        }
+        if indent.is_some() {
+            json_push_indent(out, level + 1, indent);
+        }
+        json_write_value(item, out, level + 1, indent, ensure_ascii, sort_keys)?;
+    }
+    if indent.is_some() {
+        out.push('\n');
+        json_push_indent(out, level, indent);
+    }
+    out.push(']');
+    Ok(())
+}
+
+fn json_write_object(
+    pairs: &[(String, Value)],
+    out: &mut String,
+    level: usize,
+    indent: Option<usize>,
+    ensure_ascii: bool,
+    sort_keys: bool,
+) -> Result<(), ExecError> {
+    if pairs.is_empty() {
+        out.push_str("{}");
+        return Ok(());
+    }
+    out.push('{');
+    if indent.is_some() {
+        out.push('\n');
+    }
+    for (index, (key, item)) in pairs.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+            if indent.is_some() {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+        }
+        if indent.is_some() {
+            json_push_indent(out, level + 1, indent);
+        }
+        out.push_str(&json_escape(key, ensure_ascii));
+        out.push_str(": ");
+        json_write_value(item, out, level + 1, indent, ensure_ascii, sort_keys)?;
+    }
+    if indent.is_some() {
+        out.push('\n');
+        json_push_indent(out, level, indent);
+    }
+    out.push('}');
+    Ok(())
+}
+
+pub fn json_dumps(
+    value: &Value,
+    indent: Option<usize>,
+    ensure_ascii: bool,
+    sort_keys: bool,
+) -> Result<String, ExecError> {
+    let mut out = String::new();
+    json_write_value(value, &mut out, 0, indent, ensure_ascii, sort_keys)?;
+    Ok(out)
 }
 
 pub fn value_to_json(value: &Value) -> Result<serde_json::Value, ExecError> {
@@ -2502,4 +2744,103 @@ fn format_percent(format: &str, value: &Value) -> Result<String, ExecError> {
         )));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::*;
+
+    fn text(value: &str) -> Value {
+        Value::Str(Rc::from(value))
+    }
+
+    fn list(items: Vec<Value>) -> Value {
+        Value::List(Rc::new(RefCell::new(items)))
+    }
+
+    fn dict(pairs: Vec<(&str, Value)>) -> Value {
+        Value::Dict(Rc::new(RefCell::new(
+            pairs
+                .into_iter()
+                .map(|(key, value)| (text(key), value))
+                .collect(),
+        )))
+    }
+
+    #[test]
+    fn compact_matches_python() {
+        let value = dict(vec![
+            ("a", Value::Int(1)),
+            ("b", list(vec![Value::Int(1), Value::Int(2)])),
+        ]);
+        assert_eq!(
+            json_dumps(&value, None, true, false).unwrap(),
+            r#"{"a": 1, "b": [1, 2]}"#
+        );
+    }
+
+    #[test]
+    fn indent_matches_python() {
+        let value = dict(vec![
+            ("a", list(vec![Value::Int(1), Value::Int(2)])),
+            ("b", dict(vec![("c", Value::Int(3))])),
+        ]);
+        assert_eq!(
+            json_dumps(&value, Some(2), true, false).unwrap(),
+            "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": {\n    \"c\": 3\n  }\n}"
+        );
+    }
+
+    #[test]
+    fn sort_keys_matches_python() {
+        let value = dict(vec![("b", Value::Int(1)), ("a", Value::Int(2))]);
+        assert_eq!(
+            json_dumps(&value, None, true, true).unwrap(),
+            r#"{"a": 2, "b": 1}"#
+        );
+    }
+
+    #[test]
+    fn unicode_and_escapes_match_python() {
+        let value = dict(vec![("é", text("✓")), ("emoji", text("😀"))]);
+        assert_eq!(
+            json_dumps(&value, None, true, false).unwrap(),
+            r#"{"\u00e9": "\u2713", "emoji": "\ud83d\ude00"}"#
+        );
+        assert_eq!(
+            json_dumps(&value, None, false, false).unwrap(),
+            r#"{"é": "✓", "emoji": "😀"}"#
+        );
+        let escaped = dict(vec![("q", text("a\"b\\c\n\t"))]);
+        assert_eq!(
+            json_dumps(&escaped, None, true, false).unwrap(),
+            r#"{"q": "a\"b\\c\n\t"}"#
+        );
+    }
+
+    #[test]
+    fn mixed_values_match_python() {
+        let value = list(vec![
+            Value::None,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Int(1),
+            Value::Float(1.5),
+            Value::Float(1.0),
+            text("x"),
+        ]);
+        assert_eq!(
+            json_dumps(&value, None, true, false).unwrap(),
+            r#"[null, true, false, 1, 1.5, 1.0, "x"]"#
+        );
+    }
+
+    #[test]
+    fn integer_keys_are_stringified() {
+        let value = Value::Dict(Rc::new(RefCell::new(vec![(Value::Int(1), text("a"))])));
+        assert_eq!(
+            json_dumps(&value, None, true, false).unwrap(),
+            r#"{"1": "a"}"#
+        );
+    }
 }
