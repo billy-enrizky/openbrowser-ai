@@ -15,6 +15,7 @@
   - [2.8. Latest-version smoke, published 0.1.133](#28-latest-version-smoke-published-01133)
   - [2.9. Quiet-host seven-arm cohort, published 0.1.135](#29-quiet-host-seven-arm-cohort-published-01135)
   - [2.10. Latest-version smoke, published 0.1.154](#210-latest-version-smoke-published-01154)
+  - [2.11. Latest-version smoke, published 0.1.176](#211-latest-version-smoke-published-01176)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
   - [3.2. Warm resource results](#32-warm-resource-results)
@@ -37,7 +38,7 @@ Deterministic local benchmark for scripted interactive browser tasks. No LLM, no
 
 Cohort last updated: December 13, 2026.
 
-Versions compared: OpenBrowser `0.1.154`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds.
+Versions compared: OpenBrowser `0.1.154`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins.
 
 The benchmark runs the published `0.1.154` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `3e46ee7e`.
 
@@ -382,6 +383,54 @@ Raw evidence:
 - [results-latest-smoke-ob154-2026-12-13.jsonl](results/results-latest-smoke-ob154-2026-12-13.jsonl)
 - [results-latest-smoke-ob154-2026-12-13.summary.json](results/results-latest-smoke-ob154-2026-12-13.summary.json)
 - [results-latest-smoke-ob154-2026-12-13.meta.json](results/results-latest-smoke-ob154-2026-12-13.meta.json)
+
+### 2.11. Latest-version smoke, published 0.1.176
+
+Seven arms, five cold tasks, four warm tasks, two interleaved samples per cell,
+published OpenBrowser `0.1.176`. The comparators are the latest published
+releases as of 2026-12-14: agent-browser `0.45.0`, browser-use `1.0.12`
+(`browser-harness 0.1.16`), Chrome DevTools MCP `1.16.0`, Playwright CLI
+`0.1.26`, and Playwright MCP `0.0.87`. Chrome is Chrome for Testing
+`159.0.8154.59`, revision 1739869.
+
+All 70 cold rows and all 56 warm rows passed the exact oracle and the
+mock-keychain check. Cold latency, p50 / p95 in milliseconds:
+
+| Task | OpenBrowser CLI | OpenBrowser MCP | Best other framework | Other p50 / p95 |
+| --- | ---: | ---: | --- | ---: |
+| `wizard` | 541 / 1079 | **525 / 724** | `playwright-mcp` | 833 / 867 |
+| `modal` | 667 / 671 | **652 / 664** | `playwright-mcp` | 786 / 793 |
+| `download` | 811 / 823 | **811 / 825** | `playwright-mcp` | 860 / 909 |
+| `tabs` | 541 / 563 | **541 / 561** | `playwright-mcp` | 574 / 610 |
+| `auth` | 902 / 913 | **874 / 897** | `playwright-mcp` | 950 / 981 |
+
+Warm-session readiness latency, p50 / p95 in milliseconds:
+
+| Task | OpenBrowser CLI | OpenBrowser MCP | Best other framework | Other p50 / p95 |
+| --- | ---: | ---: | --- | ---: |
+| `wizard` | 60 / 84 | **58 / 69** | `playwright-mcp` | 368 / 385 |
+| `modal` | 207 / 213 | **191 / 195** | `playwright-mcp` | 284 / 285 |
+| `download` | 342 / 363 | **331 / 335** | `agent-browser` | 392 / 406 |
+| `tabs` | 93 / 105 | **64 / 75** | `playwright-mcp` | 139 / 140 |
+
+OpenBrowser MCP had the lowest p50 and p95 on every cold and warm task. The CLI
+was second on every task and also beat the best other framework on every p50
+and p95. Cold-lane load was `2.682`, `3.226`, and `3.208` before, and `3.791`,
+`3.698`, and `3.411` after. Warm-lane load was `3.010`, `3.523`, and `3.354`
+before, and `5.820`, `4.159`, and `3.596` after.
+
+A two-sample smoke is directional and load-exposed. It does not replace the
+0.1.154 cohort tables or any public landing number. Together with the five-task
+Lightpanda `1.0.9` scraping refresh, it covers all 14 benchmark tasks on the
+0.1.176 wheel.
+
+Raw data:
+
+- [results-latest-smoke-ob176-2026-12-14.jsonl](results/results-latest-smoke-ob176-2026-12-14.jsonl)
+- [results-latest-smoke-ob176-2026-12-14.summary.json](results/results-latest-smoke-ob176-2026-12-14.summary.json)
+- [results-latest-smoke-ob176-2026-12-14.meta.json](results/results-latest-smoke-ob176-2026-12-14.meta.json)
+- [results-warm-latest-smoke-ob176-2026-12-14.jsonl](results/results-warm-latest-smoke-ob176-2026-12-14.jsonl)
+- [results-warm-latest-smoke-ob176-2026-12-14.summary.json](results/results-warm-latest-smoke-ob176-2026-12-14.summary.json)
 
 ## 3. Interactive resource lane
 
