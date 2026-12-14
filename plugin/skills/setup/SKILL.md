@@ -96,15 +96,42 @@ pipx install openbrowser-ai || pipx upgrade openbrowser-ai
 python3 -m pip install --user --upgrade openbrowser-ai
 ```
 
-Install script alternatives:
+Prefer a package manager when one is available. `uv tool install --upgrade openbrowser-ai` and `pipx install openbrowser-ai` do not execute a remote script.
+
+To review the installer before running it:
 
 ```bash
 # macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.sh -o /tmp/openbrowser-install.sh
+less /tmp/openbrowser-install.sh
+sh /tmp/openbrowser-install.sh
 ```
 
 ```powershell
 # Windows PowerShell
+Invoke-WebRequest https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.ps1 -OutFile "$env:TEMP\openbrowser-install.ps1"
+Get-Content "$env:TEMP\openbrowser-install.ps1"
+& "$env:TEMP\openbrowser-install.ps1"
+```
+
+For a pinned release asset, download it and compare its SHA-256 with the release asset digest:
+
+```bash
+gh release download v0.1.181 --repo billy-enrizky/openbrowser-ai --pattern install.sh --dir /tmp/openbrowser-install
+sha256sum /tmp/openbrowser-install/install.sh
+gh release view v0.1.181 --repo billy-enrizky/openbrowser-ai --json assets --jq '.assets[] | select(.name=="install.sh") | .digest'
+sh /tmp/openbrowser-install/install.sh
+```
+
+The v0.1.181 asset digests are `sha256:50a894bd222522bdec8c67694d55c18d3b2f989e105726ece5f2ef39ac80a819` for `install.sh` and `sha256:1672b49ada56de3f6c48aceb03a46d133674a60fe2f9ffa5d86b5cf6015c4b2b` for `install.ps1`. Use the digest for the release you install.
+
+The one-line convenience form remains available:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.sh | sh
+```
+
+```powershell
 irm https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/install.ps1 | iex
 ```
 
