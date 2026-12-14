@@ -9,12 +9,14 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from openbrowser.browser.captcha_audio import (
     _CLICK_AUDIO_JS,
     CaptchaAudioError,
     CdpChallengeDriver,
+    GroqWhisperTranscriber,
     TranscriptConfidence,
     _answer_expression,
     _select_reset_target,
@@ -22,6 +24,7 @@ from openbrowser.browser.captcha_audio import (
     _wait_for_frame_ready,
     _with_query_language,
     confidence_is_low,
+    create_audio_transcriber,
     escalated_transcript_is_better,
     escalated_word_is_better,
     escalation_decision,
@@ -2688,3 +2691,344 @@ async def test_driver_wait_for_probe_zero_timeout_is_bounded():
 
     assert result["audio_src"] is None
     assert "Number(0)" in driver.expression
+
+
+def test_create_audio_transcriber_defaults_to_local(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_ASR_PROVIDER", raising=False)
+    assert create_audio_transcriber().__class__.__name__ == "FasterWhisperTranscriber"
+
+
+def test_create_audio_transcriber_selects_groq(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_ASR_PROVIDER", "groq")
+    transcriber = create_audio_transcriber()
+    assert isinstance(transcriber, GroqWhisperTranscriber)
+    assert transcriber.backend_name == "groq"
+
+
+def test_create_audio_transcriber_rejects_unknown_provider(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_ASR_PROVIDER", "unknown")
+
+    with pytest.raises(CaptchaAudioError) as error:
+        create_audio_transcriber()
+
+    assert error.value.code == "captcha_audio_asr_provider_unsupported"
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_requires_a_key_before_any_request():
+    requests = []
+
+    async def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"text": "answer"})
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await transcriber.transcribe(b"audio", language="es")
+
+    assert error.value.code == "captcha_audio_asr_not_configured"
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_sends_only_audio_and_reports_metadata():
+    requests = []
+
+    async def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"text": " hola mundo "})
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        model="whisper-large-v3",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (b"prepared-audio", "captcha.wav", "audio/wav"),
+    )
+
+    text = await transcriber.transcribe(b"original-audio", language="es")
+
+    assert text == " hola mundo "
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.url == "https://api.groq.com/openai/v1/audio/transcriptions"
+    assert request.headers["authorization"] == "Bearer test-key"
+    body = request.read()
+    assert b"prepared-audio" in body
+    assert b'name="model"' in body
+    assert b"whisper-large-v3" in body
+    assert b'name="language"' in body
+    assert b"es" in body
+    assert transcriber.last_attempts == 1
+    assert transcriber.last_status == 200
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_retries_once_on_rate_limit():
+    requests = []
+    delays = []
+
+    async def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(429, headers={"retry-after": "2"}, text="slow down")
+        return httpx.Response(200, json={"text": "answer"})
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+        sleep=sleep,
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    assert await transcriber.transcribe(b"audio", language="en") == "answer"
+    assert len(requests) == 2
+    assert delays == [2.0]
+    assert transcriber.last_attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_rate_limit_is_bounded():
+    requests = []
+
+    async def handler(request):
+        requests.append(request)
+        return httpx.Response(429, text="slow down")
+
+    async def sleep(_seconds):
+        return None
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+        sleep=sleep,
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await transcriber.transcribe(b"audio")
+
+    assert error.value.code == "captcha_audio_asr_rate_limited"
+    assert len(requests) == 2
+    assert transcriber.last_attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_timeout_is_typed():
+    async def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await transcriber.transcribe(b"audio")
+
+    assert error.value.code == "captcha_audio_asr_timeout"
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_http_failure_is_typed():
+    async def handler(request):
+        return httpx.Response(500, text="provider failed")
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await transcriber.transcribe(b"audio")
+
+    assert error.value.code == "captcha_audio_asr_failed"
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_rejects_plaintext_non_loopback_endpoint():
+    requests = []
+
+    async def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"text": "answer"})
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        endpoint="http://example.com/transcribe",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await transcriber.transcribe(b"audio")
+
+    assert error.value.code == "captcha_audio_asr_not_configured"
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_audio_solver_reports_asr_provenance():
+    driver = FakeDriver(one_round_responses())
+    transcriber = FakeTranscriber("answer")
+    transcriber.backend_name = "groq"
+    transcriber.model = "whisper-large-v3"
+    transcriber.last_attempts = 1
+    transcriber.last_status = 200
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=2.0,
+    )
+
+    assert result["state"] == "solved"
+    assert result["asr"] == {
+        "provider": "groq",
+        "model": "whisper-large-v3",
+        "attempts": 1,
+        "http_status": 200,
+    }
+
+
+@pytest.mark.asyncio
+async def test_audio_solver_returns_typed_error_when_configured_remote_key_is_missing(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_ASR_PROVIDER", "groq")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    driver = FakeDriver(one_round_responses()[:4])
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN]),
+        driver=driver,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+    )
+
+    assert result["error"]["code"] == "captcha_audio_asr_not_configured"
+    assert result["asr"]["provider"] == "groq"
+    assert all("input.value =" not in expression for expression in driver.expressions)
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_returns_empty_text_for_the_solver_to_retry():
+    async def handler(request):
+        return httpx.Response(200, json={"text": ""})
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    assert await transcriber.transcribe(b"audio") == ""
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_rejects_malformed_json():
+    async def handler(request):
+        return httpx.Response(200, text="not json")
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await transcriber.transcribe(b"audio")
+
+    assert error.value.code == "captcha_audio_asr_failed"
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_rejects_missing_text():
+    async def handler(request):
+        return httpx.Response(200, json={"request_id": "one"})
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await transcriber.transcribe(b"audio")
+
+    assert error.value.code == "captcha_audio_asr_failed"
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_accepts_loopback_http():
+    async def handler(request):
+        return httpx.Response(200, json={"text": "answer"})
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        endpoint="http://127.0.0.1:8765/transcribe",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    assert await transcriber.transcribe(b"audio") == "answer"
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_rejects_endpoint_credentials():
+    requests = []
+
+    async def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"text": "answer"})
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        endpoint="https://user:pass@example.com/transcribe",
+        transport=httpx.MockTransport(handler),
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await transcriber.transcribe(b"audio")
+
+    assert error.value.code == "captcha_audio_asr_not_configured"
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_groq_transcriber_second_attempt_failure_is_typed():
+    requests = []
+
+    async def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(429, headers={"retry-after": "1"}, text="slow down")
+        return httpx.Response(500, text="provider failed")
+
+    async def sleep(_seconds):
+        return None
+
+    transcriber = GroqWhisperTranscriber(
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+        sleep=sleep,
+        prepare_audio=lambda audio: (audio, "captcha.wav", "audio/wav"),
+    )
+
+    with pytest.raises(CaptchaAudioError) as error:
+        await transcriber.transcribe(b"audio")
+
+    assert error.value.code == "captcha_audio_asr_failed"
+    assert len(requests) == 2
+    assert transcriber.last_attempts == 2

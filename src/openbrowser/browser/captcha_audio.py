@@ -65,6 +65,18 @@ WORD_ESCALATION_LOGPROB = -0.7
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_TRIM_EDGE_SECONDS = 1.5
 AUDIO_MIN_TRIMMABLE_SECONDS = 4.0
+ASR_PROVIDER_ENV = "OPENBROWSER_CAPTCHA_ASR_PROVIDER"
+ASR_MODEL_ENV = "OPENBROWSER_CAPTCHA_ASR_MODEL"
+ASR_ENDPOINT_ENV = "OPENBROWSER_CAPTCHA_ASR_ENDPOINT"
+ASR_TIMEOUT_ENV = "OPENBROWSER_CAPTCHA_ASR_TIMEOUT"
+ASR_RETRY_DELAY_ENV = "OPENBROWSER_CAPTCHA_ASR_RETRY_DELAY"
+GROQ_API_KEY_ENV = "GROQ_API_KEY"
+DEFAULT_ASR_PROVIDER = "local"
+DEFAULT_GROQ_ASR_MODEL = "whisper-large-v3"
+DEFAULT_GROQ_ASR_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
+DEFAULT_ASR_TIMEOUT_SECONDS = 20.0
+DEFAULT_ASR_RETRY_DELAY_SECONDS = 8.0
+MAX_ASR_ATTEMPTS = 2
 
 
 class CaptchaAudioPhase(StrEnum):
@@ -1077,6 +1089,8 @@ _MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
 class FasterWhisperTranscriber:
     """Lazy local Whisper backend with one bounded non-English escalation."""
 
+    backend_name = "local"
+
     def __init__(
         self,
         model_size: str | None = None,
@@ -1231,6 +1245,194 @@ class FasterWhisperTranscriber:
             ) from error
 
 
+def _prepare_remote_audio(audio: bytes) -> tuple[bytes, str, str]:
+    """Return trimmed 16 kHz mono WAV, or the original bytes when decoding is unavailable."""
+    path: Path | None = None
+    try:
+        import io
+        import wave
+
+        import numpy as np
+        from faster_whisper import decode_audio  # pyright: ignore[reportMissingImports]
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as handle:
+            path = Path(handle.name)
+            handle.write(audio)
+        samples = decode_audio(str(path), sampling_rate=AUDIO_SAMPLE_RATE)
+        edge = int(AUDIO_TRIM_EDGE_SECONDS * AUDIO_SAMPLE_RATE)
+        minimum = int(AUDIO_MIN_TRIMMABLE_SECONDS * AUDIO_SAMPLE_RATE)
+        trimmed = samples[edge : len(samples) - edge] if len(samples) > minimum else samples
+        pcm = (np.clip(trimmed, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(AUDIO_SAMPLE_RATE)
+            wav.writeframes(pcm)
+        return buffer.getvalue(), "captcha.wav", "audio/wav"
+    except Exception as error:
+        LOGGER.debug("remote ASR audio trim fell back to the original bytes: %s", type(error).__name__)
+        return audio, "captcha.mp3", "audio/mpeg"
+    finally:
+        if path is not None:
+            path.unlink(missing_ok=True)
+
+
+def _remote_asr_endpoint_is_safe(endpoint: str) -> bool:
+    parsed = urlparse(endpoint)
+    if parsed.username or parsed.password:
+        return False
+    if parsed.scheme == "https" and parsed.hostname:
+        return True
+    return parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+
+
+def _asr_retry_delay(response: Any, default: float) -> float:
+    raw = str(response.headers.get("retry-after", "")).strip()
+    try:
+        return max(1.0, min(float(raw), 30.0))
+    except ValueError:
+        return max(1.0, min(default, 30.0))
+
+
+def _bounded_asr_float(value: float | None, env_name: str, default: float, minimum: float, maximum: float) -> float:
+    raw = value if value is not None else os.environ.get(env_name, "")
+    try:
+        parsed = float(raw) if str(raw).strip() else default
+    except (TypeError, ValueError):
+        parsed = default
+    return max(minimum, min(parsed, maximum))
+
+
+class GroqWhisperTranscriber:
+    """Explicit opt-in remote Whisper backend for CAPTCHA audio transcription."""
+
+    backend_name = "groq"
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str | None = None,
+        endpoint: str | None = None,
+        timeout: float | None = None,
+        retry_delay: float | None = None,
+        *,
+        transport: Any = None,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+        prepare_audio: Callable[[bytes], tuple[bytes, str, str]] = _prepare_remote_audio,
+    ) -> None:
+        self.api_key = (api_key if api_key is not None else os.environ.get(GROQ_API_KEY_ENV, "")).strip()
+        self.model = (model or os.environ.get(ASR_MODEL_ENV, "") or DEFAULT_GROQ_ASR_MODEL).strip()
+        self.endpoint = (endpoint or os.environ.get(ASR_ENDPOINT_ENV, "") or DEFAULT_GROQ_ASR_ENDPOINT).strip()
+        self.timeout = _bounded_asr_float(timeout, ASR_TIMEOUT_ENV, DEFAULT_ASR_TIMEOUT_SECONDS, 1.0, 60.0)
+        self.retry_delay = _bounded_asr_float(
+            retry_delay, ASR_RETRY_DELAY_ENV, DEFAULT_ASR_RETRY_DELAY_SECONDS, 1.0, 30.0
+        )
+        self._transport = transport
+        self._sleep = sleep
+        self._prepare_audio = prepare_audio
+        self.last_confidence: TranscriptConfidence | None = None
+        self.last_attempts = 0
+        self.last_status: int | None = None
+
+    def __repr__(self) -> str:
+        return f"GroqWhisperTranscriber(model={self.model!r})"
+
+    async def transcribe(self, audio: bytes, *, language: str | None = None) -> str:
+        if not self.api_key:
+            raise CaptchaAudioError(
+                "captcha_audio_asr_not_configured",
+                f"set {GROQ_API_KEY_ENV} or set {ASR_PROVIDER_ENV}=local",
+            )
+        if not _remote_asr_endpoint_is_safe(self.endpoint):
+            raise CaptchaAudioError(
+                "captcha_audio_asr_not_configured",
+                "the remote ASR endpoint must use HTTPS, or loopback HTTP for a local test server",
+            )
+        import httpx
+
+        payload, filename, content_type = self._prepare_audio(audio)
+        language_code = normalize_language(language)
+        self.last_confidence = None
+        self.last_attempts = 0
+        self.last_status = None
+        attempts = 0
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                transport=self._transport,
+                follow_redirects=False,
+            ) as client:
+                while attempts < MAX_ASR_ATTEMPTS:
+                    attempts += 1
+                    try:
+                        response = await client.post(
+                            self.endpoint,
+                            headers={"Authorization": f"Bearer {self.api_key}"},
+                            files={"file": (filename, payload, content_type)},
+                            data={
+                                "model": self.model,
+                                "response_format": "json",
+                                "temperature": "0",
+                                "language": language_code,
+                            },
+                        )
+                    except httpx.TimeoutException as error:
+                        self.last_attempts = attempts
+                        raise CaptchaAudioError(
+                            "captcha_audio_asr_timeout",
+                            f"remote ASR timed out after {self.timeout:.1f} seconds",
+                        ) from error
+                    except httpx.HTTPError as error:
+                        self.last_attempts = attempts
+                        raise CaptchaAudioError(
+                            "captcha_audio_asr_failed",
+                            f"remote ASR request failed: {type(error).__name__}",
+                        ) from error
+                    self.last_status = response.status_code
+                    if response.status_code == 429:
+                        self.last_attempts = attempts
+                        if attempts >= MAX_ASR_ATTEMPTS:
+                            raise CaptchaAudioError(
+                                "captcha_audio_asr_rate_limited",
+                                "remote ASR rate limited the request after one bounded retry",
+                            )
+                        await self._sleep(_asr_retry_delay(response, self.retry_delay))
+                        continue
+                    if not 200 <= response.status_code < 300:
+                        self.last_attempts = attempts
+                        raise CaptchaAudioError(
+                            "captcha_audio_asr_failed",
+                            f"remote ASR returned HTTP {response.status_code}",
+                        )
+                    try:
+                        body = response.json()
+                    except ValueError as error:
+                        self.last_attempts = attempts
+                        raise CaptchaAudioError(
+                            "captcha_audio_asr_failed",
+                            "remote ASR returned a non-JSON response",
+                        ) from error
+                    text = body.get("text") if isinstance(body, dict) else None
+                    if not isinstance(text, str):
+                        self.last_attempts = attempts
+                        raise CaptchaAudioError(
+                            "captcha_audio_asr_failed",
+                            "remote ASR returned no text transcript",
+                        )
+                    self.last_attempts = attempts
+                    return text
+        except CaptchaAudioError:
+            raise
+        except Exception as error:
+            self.last_attempts = attempts
+            raise CaptchaAudioError(
+                "captcha_audio_asr_failed",
+                f"remote ASR failed: {type(error).__name__}",
+            ) from error
+        raise CaptchaAudioError("captcha_audio_asr_failed", "remote ASR did not return a transcript")
+
+
 AUDIO_PROVIDER_ALIASES = frozenset({"audio", "recaptcha-audio", "recaptcha_audio", "buster"})
 
 
@@ -1238,6 +1440,20 @@ def is_audio_provider(provider: str | None = None) -> bool:
     """Return True when the requested provider selects the local audio solver."""
     raw = provider if provider is not None else os.environ.get("OPENBROWSER_CAPTCHA_PROVIDER", "")
     return str(raw).strip().lower() in AUDIO_PROVIDER_ALIASES
+
+
+def create_audio_transcriber(provider: str | None = None) -> AudioTranscriber:
+    """Create the configured audio transcriber. The default stays local and sends no challenge audio remotely."""
+    raw = str(provider if provider is not None else os.environ.get(ASR_PROVIDER_ENV, DEFAULT_ASR_PROVIDER))
+    selected = raw.strip().lower()
+    if not selected or selected in {"local", "whisper", "faster-whisper", "faster_whisper"}:
+        return FasterWhisperTranscriber()
+    if selected in {"groq", "remote"}:
+        return GroqWhisperTranscriber()
+    raise CaptchaAudioError(
+        "captcha_audio_asr_provider_unsupported",
+        f"unsupported audio ASR provider: {selected[:40]}",
+    )
 
 
 def normalize_language(value: str | None) -> str:
@@ -1663,6 +1879,28 @@ def _result_phase(state: str | None) -> str:
     return CaptchaAudioPhase.FAILED.value
 
 
+def _asr_metadata(transcriber: AudioTranscriber | None) -> dict[str, Any] | None:
+    """Return non-secret backend provenance for the result payload."""
+    if transcriber is None:
+        return None
+    backend = getattr(transcriber, "backend_name", None)
+    if not isinstance(backend, str) or not backend:
+        backend = type(transcriber).__name__
+    metadata: dict[str, Any] = {"provider": backend}
+    model = getattr(transcriber, "model", None)
+    if not isinstance(model, str) or not model:
+        model = getattr(transcriber, "model_size", None)
+    if isinstance(model, str) and model:
+        metadata["model"] = model
+    attempts = getattr(transcriber, "last_attempts", None)
+    if isinstance(attempts, int) and attempts > 0:
+        metadata["attempts"] = attempts
+    status = getattr(transcriber, "last_status", None)
+    if isinstance(status, int):
+        metadata["http_status"] = status
+    return metadata
+
+
 def _with_provider(
     detected: dict[str, Any],
     *,
@@ -1671,6 +1909,7 @@ def _with_provider(
     confidence: TranscriptConfidence | None = None,
     language: dict[str, Any] | None = None,
     mute_state: dict[str, Any] | None = None,
+    asr: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = dict(detected)
     result["provider"] = AUDIO_PROVIDER
@@ -1682,6 +1921,8 @@ def _with_provider(
         result["language"] = language
     if mute_state is not None:
         result["mute_state"] = mute_state
+    if asr is not None:
+        result["asr"] = asr
     return result
 
 
@@ -1694,6 +1935,7 @@ def _error_result(
     confidence: TranscriptConfidence | None = None,
     language: dict[str, Any] | None = None,
     mute_state: dict[str, Any] | None = None,
+    asr: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = _with_provider(
         detected,
@@ -1702,6 +1944,7 @@ def _error_result(
         confidence=confidence,
         language=language,
         mute_state=mute_state,
+        asr=asr,
     )
     result["error"] = {"code": code, "message": message}
     return result
@@ -1922,9 +2165,11 @@ async def solve_recaptcha_audio(
     """Solve a detected reCAPTCHA v2 audio challenge with bounded rounds.
 
     The caller supplies the detection callable and either a challenge driver or
-    a browser session. The transcriber defaults to local faster-whisper. The
-    deadline covers detection, frame readiness, fetch, transcription, answer,
-    and verification. Every failure is returned as a typed result.
+    a browser session. The transcriber defaults to the configured backend. The
+    default remains local faster-whisper; set OPENBROWSER_CAPTCHA_ASR_PROVIDER=groq
+    and GROQ_API_KEY for the explicit remote backend. The deadline covers
+    detection, frame readiness, fetch, transcription, answer, and verification.
+    Every failure is returned as a typed result.
     """
     deadline = clock() + max(1.0, timeout)
     if audio_source_timeout is None:
@@ -1933,6 +2178,7 @@ async def solve_recaptcha_audio(
     rounds = 0
     last_state: dict[str, Any] = {"state": "unknown", "details": []}
     last_confidence: TranscriptConfidence | None = None
+    last_asr: dict[str, Any] | None = None
     forced_language: dict[str, Any] | None = None
     mute_state: dict[str, Any] | None = None
     try:
@@ -1947,6 +2193,7 @@ async def solve_recaptcha_audio(
                 state=phase_state,
                 language=forced_language,
                 mute_state=mute_state,
+                asr=last_asr,
             )
 
         sitekey = None
@@ -1970,10 +2217,14 @@ async def solve_recaptcha_audio(
                     "a browser session is required for the audio solver",
                     language=forced_language,
                     mute_state=mute_state,
+                    asr=last_asr,
                 )
             driver = CdpChallengeDriver(browser_session, sitekey=sitekey)
         if transcriber is None:
-            transcriber = FasterWhisperTranscriber()
+            transcriber = create_audio_transcriber()
+        last_asr = _asr_metadata(transcriber)
+        if last_asr is not None:
+            LOGGER.info("captcha audio ASR backend=%s model=%s", last_asr.get("provider"), last_asr.get("model"))
         if force_english_enabled():
             force = getattr(driver, "force_language", None)
             if callable(force):
@@ -2091,9 +2342,11 @@ async def solve_recaptcha_audio(
                 )
             transcript = normalize_transcript(await transcriber.transcribe(audio, language=language))
             last_confidence = getattr(transcriber, "last_confidence", None)
+            last_asr = _asr_metadata(transcriber)
             if english_fallback_enabled() and language != "en" and needs_english_retry(transcript, last_confidence):
                 english = normalize_transcript(await transcriber.transcribe(audio, language="en"))
                 english_confidence = getattr(transcriber, "last_confidence", None)
+                last_asr = _asr_metadata(transcriber)
                 if english_retry_is_better(transcript, last_confidence, english, english_confidence):
                     LOGGER.info("captcha audio English fallback replaced the transcript")
                     transcript = english
@@ -2147,6 +2400,7 @@ async def solve_recaptcha_audio(
                     confidence=last_confidence,
                     language=forced_language,
                     mute_state=mute_state,
+                    asr=last_asr,
                 )
         raise CaptchaAudioError(
             "captcha_audio_rounds_exhausted",
@@ -2163,6 +2417,7 @@ async def solve_recaptcha_audio(
             confidence=last_confidence,
             language=forced_language,
             mute_state=mute_state,
+            asr=last_asr,
         )
     except Exception as error:
         LOGGER.info("captcha audio solve failed unexpected=%s", type(error).__name__)
@@ -2175,4 +2430,5 @@ async def solve_recaptcha_audio(
             confidence=last_confidence,
             language=forced_language,
             mute_state=mute_state,
+            asr=last_asr,
         )
