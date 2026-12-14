@@ -7,6 +7,8 @@ __pycache__
 !README.md
 *.png
 !docs/images/*.png
+!extension/icons/
+!extension/icons/*.png
 .env
 !.github/workflows/*.yml
 .DS_Store
