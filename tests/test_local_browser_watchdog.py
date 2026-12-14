@@ -845,16 +845,16 @@ def test_headless_shell_patterns_cover_each_platform_layout():
 
 @pytest.mark.asyncio
 async def test_wait_for_process_exit_returns_promptly_when_the_process_is_gone(monkeypatch):
-    import asyncio
-
     from openbrowser.browser.watchdogs import local_browser_watchdog as module
 
     process = MagicMock(spec=module.psutil.Process)
     process.is_running.side_effect = module.psutil.NoSuchProcess(1234)
+    sleep = AsyncMock()
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
 
-    started = asyncio.get_running_loop().time()
     assert await module.LocalBrowserWatchdog._wait_for_process_exit(process) is True
-    assert asyncio.get_running_loop().time() - started < 0.05
+    sleep.assert_not_awaited()
+    process.is_running.assert_called_once_with()
 
 
 @pytest.mark.asyncio
