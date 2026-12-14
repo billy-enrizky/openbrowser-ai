@@ -524,6 +524,10 @@ enum Mode {
     Delegate,
 }
 
+fn is_execute_code_help(code: &str) -> bool {
+    matches!(code, "--help" | "-h")
+}
+
 fn classify(arguments: &[OsString]) -> Mode {
     if arguments.len() == 2 && arguments[1] == "warm" {
         return Mode::Warm;
@@ -537,7 +541,7 @@ fn classify(arguments: &[OsString]) -> Mode {
     }
     if arguments.len() == 4 && arguments[1] == "-c" && arguments[3] == "--reset-before" {
         let code = match arguments[2].to_str() {
-            Some(code) if code != "-" && code != "--mcp" => code,
+            Some(code) if code != "-" && code != "--mcp" && !is_execute_code_help(code) => code,
             _ => return Mode::Delegate,
         };
         return Mode::FastResetThenExecute(code.to_string());
@@ -558,7 +562,7 @@ fn classify(arguments: &[OsString]) -> Mode {
         return Mode::Delegate;
     }
     let code = match arguments[2].to_str() {
-        Some(code) if code != "-" && code != "--mcp" => code,
+        Some(code) if code != "-" && code != "--mcp" && !is_execute_code_help(code) => code,
         _ => return Mode::Delegate,
     };
     Mode::Fast(code.to_string())
@@ -1851,6 +1855,178 @@ mod prewarm_tests {
     fn encode_reset_request_marks_prewarm() {
         let encoded = String::from_utf8(encode_reset_request(true)).unwrap();
         assert!(encoded.contains("\"prewarm\":true"));
+    }
+
+    #[test]
+    fn classify_execute_code_help_delegates() {
+        assert!(matches!(
+            classify(&args(&["openbrowser-ai", "-c", "--help"])),
+            Mode::Delegate
+        ));
+        assert!(matches!(
+            classify(&args(&["openbrowser-ai", "-c", "-h"])),
+            Mode::Delegate
+        ));
+        assert!(matches!(
+            classify(&args(&["openbrowser-ai", "-c", "--help", "--reset-before"])),
+            Mode::Delegate
+        ));
+        assert!(matches!(
+            classify(&args(&["openbrowser-ai", "-c", "-h", "--reset-before"])),
+            Mode::Delegate
+        ));
+    }
+
+    #[test]
+    fn classify_help_like_execute_code_inputs_always_delegate() {
+        for code in ["--help", "-h", "-", "--mcp"] {
+            assert!(matches!(
+                classify(&args(&["openbrowser-ai", "-c", code])),
+                Mode::Delegate
+            ));
+            assert!(matches!(
+                classify(&args(&["openbrowser-ai", "-c", code, "--reset-before"])),
+                Mode::Delegate
+            ));
+        }
+        for code in ["print(1)", "x = 1"] {
+            assert!(matches!(
+                classify(&args(&["openbrowser-ai", "-c", code])),
+                Mode::Fast(_)
+            ));
+            assert!(matches!(
+                classify(&args(&["openbrowser-ai", "-c", code, "--reset-before"])),
+                Mode::FastResetThenExecute(_)
+            ));
+        }
+    }
+
+    fn mode_key(mode: &Mode) -> String {
+        match mode {
+            Mode::Warm => "Warm".to_string(),
+            Mode::Fast(code) => format!("Fast:{code}"),
+            Mode::FastResetThenExecute(code) => format!("FastResetThenExecute:{code}"),
+            Mode::FastReset => "FastReset".to_string(),
+            Mode::FastResetPrewarm => "FastResetPrewarm".to_string(),
+            Mode::FastStop => "FastStop".to_string(),
+            Mode::FastForceStop => "FastForceStop".to_string(),
+            Mode::Delegate => "Delegate".to_string(),
+        }
+    }
+
+    fn contract_key(arguments: &[OsString]) -> String {
+        let at = |index: usize| arguments[index].to_str().expect("generated argv is UTF-8");
+        if arguments.len() == 2 && at(1) == "warm" {
+            return "Warm".to_string();
+        }
+        if arguments.len() == 4 && at(1) == "daemon" && at(2) == "reset" && at(3) == "--prewarm" {
+            return "FastResetPrewarm".to_string();
+        }
+        if arguments.len() == 4 && at(1) == "-c" && at(3) == "--reset-before" {
+            let code = at(2);
+            return if matches!(code, "-" | "--mcp" | "--help" | "-h") {
+                "Delegate".to_string()
+            } else {
+                format!("FastResetThenExecute:{code}")
+            };
+        }
+        if arguments.len() != 3 {
+            return "Delegate".to_string();
+        }
+        if at(1) == "daemon" && at(2) == "reset" {
+            return "FastReset".to_string();
+        }
+        if at(1) == "daemon" && at(2) == "stop" {
+            return "FastStop".to_string();
+        }
+        if at(1) == "daemon" && at(2) == "force-stop" {
+            return "FastForceStop".to_string();
+        }
+        if at(1) != "-c" {
+            return "Delegate".to_string();
+        }
+        let code = at(2);
+        if matches!(code, "-" | "--mcp" | "--help" | "-h") {
+            "Delegate".to_string()
+        } else {
+            format!("Fast:{code}")
+        }
+    }
+
+    #[test]
+    fn classify_bounded_argv_matrix_matches_contract() {
+        use std::collections::BTreeSet;
+
+        const FIRST: [&str; 6] = ["-c", "--code", "daemon", "warm", "--version", "foo"];
+        const SECOND: [&str; 10] = [
+            "-c",
+            "daemon",
+            "reset",
+            "stop",
+            "force-stop",
+            "--help",
+            "-h",
+            "-",
+            "--mcp",
+            "print(1)",
+        ];
+        const THIRD: [&str; 6] = ["--reset-before", "--prewarm", "extra", "--help", "-h", "-"];
+        const FOURTH: [&str; 3] = ["--reset-before", "--prewarm", "extra"];
+
+        let mut space: BTreeSet<Vec<String>> = BTreeSet::new();
+        space.insert(vec!["openbrowser-ai".to_string()]);
+        for first in FIRST {
+            space.insert(vec!["openbrowser-ai".to_string(), first.to_string()]);
+        }
+        for first in FIRST {
+            for second in SECOND {
+                space.insert(vec![
+                    "openbrowser-ai".to_string(),
+                    first.to_string(),
+                    second.to_string(),
+                ]);
+            }
+        }
+        for first in FIRST {
+            for second in SECOND {
+                for third in THIRD {
+                    space.insert(vec![
+                        "openbrowser-ai".to_string(),
+                        first.to_string(),
+                        second.to_string(),
+                        third.to_string(),
+                    ]);
+                }
+            }
+        }
+        for first in ["-c", "daemon", "foo"] {
+            for second in SECOND {
+                for third in THIRD {
+                    for fourth in FOURTH {
+                        space.insert(vec![
+                            "openbrowser-ai".to_string(),
+                            first.to_string(),
+                            second.to_string(),
+                            third.to_string(),
+                            fourth.to_string(),
+                        ]);
+                    }
+                }
+            }
+        }
+
+        for values in &space {
+            let arguments = args(&values.iter().map(String::as_str).collect::<Vec<_>>());
+            let mode = classify(&arguments);
+            assert_eq!(mode_key(&mode), contract_key(&arguments), "argv={values:?}");
+            if let Mode::Fast(code) | Mode::FastResetThenExecute(code) = &mode {
+                assert!(
+                    !matches!(code.as_str(), "-" | "--mcp" | "--help" | "-h"),
+                    "sentinel reached the Fast path: argv={values:?} code={code:?}"
+                );
+            }
+        }
+        assert_eq!(space.len(), 967);
     }
 
     #[test]
