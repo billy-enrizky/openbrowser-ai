@@ -55,6 +55,7 @@ MIN_AVG_LOGPROB_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MIN_AVG_LOGPROB"
 MAX_NO_SPEECH_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MAX_NO_SPEECH"
 DEFAULT_MIN_AVG_LOGPROB = -1.5
 DEFAULT_MAX_NO_SPEECH = 0.6
+WORD_ESCALATION_LOGPROB = -0.7
 # Buster trims 1.5 s from each edge before speech recognition. reCAPTCHA audio
 # clips carry a short tone at the start and end that Whisper can turn into
 # spurious words, so the same trim is applied when the clip is long enough.
@@ -1122,27 +1123,46 @@ class FasterWhisperTranscriber:
         try:
             text, confidence = self._transcribe_source(self.model_size, source, language)
             self.last_primary_text = text
-            if not escalation_decision(
+            numeric_reason = escalation_decision(
                 model_size=self.model_size,
                 escalation_model_size=self.escalation_model_size,
                 language=language,
                 text=text,
-            ):
+            )
+            word_reason = (
+                False
+                if numeric_reason
+                else word_escalation_decision(
+                    model_size=self.model_size,
+                    escalation_model_size=self.escalation_model_size,
+                    language=language,
+                    text=text,
+                    confidence=confidence,
+                )
+            )
+            if not numeric_reason and not word_reason:
                 return text, confidence
             escalated_text, escalated_confidence = self._transcribe_source(
                 self.escalation_model_size,
                 source,
                 language,
             )
-            use_escalated = escalated_transcript_is_better(text, escalated_text)
+            if numeric_reason:
+                use_escalated = escalated_transcript_is_better(text, escalated_text)
+                reason = "partial_numeric"
+            else:
+                use_escalated = escalated_word_is_better(confidence, escalated_text, escalated_confidence)
+                reason = "low_confidence_word"
             self.last_escalation = {
                 "from": self.model_size,
                 "to": self.escalation_model_size,
-                "reason": "partial_numeric",
+                "reason": reason,
                 "primary_answer": normalize_transcript(text),
                 "escalated_answer": normalize_transcript(escalated_text),
                 "primary_digits": _numeric_content_score(text),
                 "escalated_digits": _numeric_content_score(escalated_text),
+                "primary_logprob": _confidence_logprob(confidence),
+                "escalated_logprob": _confidence_logprob(escalated_confidence),
                 "chosen": "escalated" if use_escalated else "primary",
             }
             if use_escalated:
@@ -1486,6 +1506,10 @@ def normalize_transcript(text: str) -> str:
     single digit words keep their original form.
     """
     lowered = unicodedata.normalize("NFKC", str(text)).casefold()
+    # Turkish capital İ casefolds to i plus a combining dot. The lowercase
+    # answer uses a plain i, so drop that casefold artifact without touching
+    # meaningful accents or the Turkish dotless i.
+    lowered = lowered.replace("i\u0307", "i")
     kept = "".join(char for char in lowered if _keep_transcript_char(char))
     normalized = re.sub(r"\s+", " ", kept).strip()
     tokens = normalized.split()
@@ -1537,6 +1561,49 @@ def escalation_decision(
 def escalated_transcript_is_better(primary: str, escalated: str) -> bool:
     """Choose the escalated transcript only when it contains more digits."""
     return _numeric_content_score(escalated) > _numeric_content_score(primary)
+
+
+def _confidence_logprob(confidence: TranscriptConfidence | None) -> float | None:
+    if not isinstance(confidence, TranscriptConfidence):
+        return None
+    return confidence.avg_logprob
+
+
+def word_escalation_decision(
+    *,
+    model_size: str,
+    escalation_model_size: str,
+    language: str | None,
+    text: str,
+    confidence: TranscriptConfidence | None,
+) -> bool:
+    """Return True for a low-confidence non-English word transcript."""
+    if not escalation_model_size or escalation_model_size == model_size:
+        return False
+    if normalize_language(language) == "en":
+        return False
+    answer = normalize_transcript(text)
+    if not answer or answer.isdigit():
+        return False
+    if _numeric_content_score(text) > 0:
+        return False
+    logprob = _confidence_logprob(confidence)
+    return logprob is not None and logprob < WORD_ESCALATION_LOGPROB
+
+
+def escalated_word_is_better(
+    primary_confidence: TranscriptConfidence | None,
+    escalated_text: str,
+    escalated_confidence: TranscriptConfidence | None,
+) -> bool:
+    """Choose an escalated word transcript only when its confidence is higher."""
+    if not normalize_transcript(escalated_text):
+        return False
+    primary_logprob = _confidence_logprob(primary_confidence)
+    escalated_logprob = _confidence_logprob(escalated_confidence)
+    if primary_logprob is None or escalated_logprob is None:
+        return False
+    return escalated_logprob > primary_logprob
 
 
 def _answer_expression(answer: str) -> str:
