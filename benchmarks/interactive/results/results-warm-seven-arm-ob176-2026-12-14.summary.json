@@ -1,0 +1,378 @@
+{
+  "environment": {
+    "methodology": "native-session-readiness-v4",
+    "methodology_label": "Warm-session readiness",
+    "context_layout_version": "private-token-v2",
+    "cold_results": null,
+    "tasks": [
+      "wizard",
+      "modal",
+      "download",
+      "tabs"
+    ],
+    "samples": 6,
+    "rotate_arms": true,
+    "load_before": [
+      4.638,
+      4.079,
+      3.917
+    ],
+    "load_after": [
+      3.457,
+      3.758,
+      3.806
+    ],
+    "arms": {
+      "agent-browser": {
+        "platform": "macOS-26.6-arm64-arm-64bit",
+        "machine": "arm64",
+        "binary": "$HOME/.cache/openbrowser-interactive-bench/npm/node_modules/.bin/agent-browser",
+        "version": "agent-browser 0.45.0",
+        "warmup_ms": 967.084,
+        "warmup_payload": {
+          "ok": true,
+          "session": "wc8a1b4a2c2",
+          "keychain_verified": true
+        }
+      },
+      "browser-use": {
+        "platform": "macOS-26.6-arm64-arm-64bit",
+        "machine": "arm64",
+        "binary": "$HOME/.cache/openbrowser-interactive-bench/browser-use-venv/bin/browser-use",
+        "version": "browser-use 1.0.12 (browser-harness 0.1.16)",
+        "warmup_ms": 609.53,
+        "warmup_payload": {
+          "ok": true,
+          "cdp_url": "http://127.0.0.1:52397",
+          "keychain_verified": true,
+          "execution_ready": true,
+          "adapter_version": "native-session-readiness-v4"
+        }
+      },
+      "chrome-devtools-mcp": {
+        "platform": "macOS-26.6-arm64-arm-64bit",
+        "machine": "arm64",
+        "binary": "$HOME/.cache/openbrowser-interactive-bench/npm/node_modules/.bin/chrome-devtools-mcp",
+        "version": "1.16.0",
+        "warmup_ms": 545.808,
+        "warmup_payload": {
+          "ok": true,
+          "page_id": 1,
+          "browser_version": "1.16.0",
+          "keychain_verified": true
+        }
+      },
+      "openbrowser-fast": {
+        "platform": "macOS-26.6-arm64-arm-64bit",
+        "machine": "arm64",
+        "binary": "$HOME/.cache/openbrowser-interactive-bench/native-venv-0176-pypi/bin/openbrowser-ai",
+        "version": "0.1.176",
+        "warmup_ms": 535.218,
+        "warmup_payload": {
+          "ok": true,
+          "elapsed_ms": 485.6,
+          "url": "about:blank",
+          "keychain_verified": true,
+          "launch_proof_captured": true
+        }
+      },
+      "openbrowser-mcp-fast": {
+        "platform": "macOS-26.6-arm64-arm-64bit",
+        "machine": "arm64",
+        "binary": "$HOME/.cache/openbrowser-interactive-bench/native-venv-0176-pypi/bin/openbrowser-ai",
+        "version": "0.1.176",
+        "warmup_ms": 459.236,
+        "warmup_payload": {
+          "server": "started",
+          "context_id": "71448f2c5ba545b58fff30ce50965705",
+          "keychain_verified": true,
+          "launch_proof_captured": true
+        }
+      },
+      "playwright-cli": {
+        "platform": "macOS-26.6-arm64-arm-64bit",
+        "machine": "arm64",
+        "binary": "$HOME/.cache/openbrowser-interactive-bench/playwright-native-0.0.87-0.1.26/node_modules/.bin/playwright-cli",
+        "version": "Google Chrome for Testing 159.0.8154.59 ",
+        "warmup_ms": 1144.501,
+        "warmup_payload": {
+          "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+          "server": "playwright-cli",
+          "package": "0.1.26",
+          "playwright": "1.66.0-alpha-2026-12-10",
+          "browser_version": "Google Chrome for Testing 159.0.8154.59 ",
+          "keychain_verified": true
+        }
+      },
+      "playwright-mcp": {
+        "platform": "macOS-26.6-arm64-arm-64bit",
+        "machine": "arm64",
+        "binary": "$HOME/.cache/openbrowser-interactive-bench/playwright-native-0.0.87-0.1.26/node_modules/.bin/playwright-mcp",
+        "version": "Google Chrome for Testing 159.0.8154.59 ",
+        "warmup_ms": 539.251,
+        "warmup_payload": {
+          "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+          "server": "playwright-mcp",
+          "package": "0.0.87",
+          "playwright": "1.66.0-alpha-2026-12-10",
+          "browser_version": "Google Chrome for Testing 159.0.8154.59 ",
+          "keychain_verified": true
+        }
+      }
+    }
+  },
+  "rows": [
+    {
+      "task": "wizard",
+      "arm": "agent-browser",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 569.883417,
+      "warm_p95_ms": 606.092249,
+      "errors": []
+    },
+    {
+      "task": "wizard",
+      "arm": "browser-use",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 549.486625,
+      "warm_p95_ms": 580.2085,
+      "errors": []
+    },
+    {
+      "task": "wizard",
+      "arm": "chrome-devtools-mcp",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 3524.345042,
+      "warm_p95_ms": 3561.729667,
+      "errors": []
+    },
+    {
+      "task": "wizard",
+      "arm": "openbrowser-fast",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 76.889209,
+      "warm_p95_ms": 80.959375,
+      "errors": []
+    },
+    {
+      "task": "wizard",
+      "arm": "openbrowser-mcp-fast",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 56.007626,
+      "warm_p95_ms": 72.373249,
+      "errors": []
+    },
+    {
+      "task": "wizard",
+      "arm": "playwright-cli",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 535.489125,
+      "warm_p95_ms": 556.813,
+      "errors": []
+    },
+    {
+      "task": "wizard",
+      "arm": "playwright-mcp",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 373.803792,
+      "warm_p95_ms": 387.11375,
+      "errors": []
+    },
+    {
+      "task": "modal",
+      "arm": "agent-browser",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 1026.505333,
+      "warm_p95_ms": 1061.619209,
+      "errors": []
+    },
+    {
+      "task": "modal",
+      "arm": "browser-use",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 944.303875,
+      "warm_p95_ms": 1480.135875,
+      "errors": []
+    },
+    {
+      "task": "modal",
+      "arm": "chrome-devtools-mcp",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 2795.107542,
+      "warm_p95_ms": 2810.077917,
+      "errors": []
+    },
+    {
+      "task": "modal",
+      "arm": "openbrowser-fast",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 219.636084,
+      "warm_p95_ms": 227.130666,
+      "errors": []
+    },
+    {
+      "task": "modal",
+      "arm": "openbrowser-mcp-fast",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 203.144166,
+      "warm_p95_ms": 212.023541,
+      "errors": []
+    },
+    {
+      "task": "modal",
+      "arm": "playwright-cli",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 465.5915,
+      "warm_p95_ms": 477.833,
+      "errors": []
+    },
+    {
+      "task": "modal",
+      "arm": "playwright-mcp",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 289.226375,
+      "warm_p95_ms": 325.63225,
+      "errors": []
+    },
+    {
+      "task": "download",
+      "arm": "agent-browser",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 393.145042,
+      "warm_p95_ms": 404.552333,
+      "errors": []
+    },
+    {
+      "task": "download",
+      "arm": "browser-use",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 562.893125,
+      "warm_p95_ms": 664.205,
+      "errors": []
+    },
+    {
+      "task": "download",
+      "arm": "chrome-devtools-mcp",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 796.778417,
+      "warm_p95_ms": 798.418542,
+      "errors": []
+    },
+    {
+      "task": "download",
+      "arm": "openbrowser-fast",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 359.728584,
+      "warm_p95_ms": 373.156167,
+      "errors": []
+    },
+    {
+      "task": "download",
+      "arm": "openbrowser-mcp-fast",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 337.818874,
+      "warm_p95_ms": 353.291291,
+      "errors": []
+    },
+    {
+      "task": "download",
+      "arm": "playwright-cli",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 556.75375,
+      "warm_p95_ms": 594.787,
+      "errors": []
+    },
+    {
+      "task": "download",
+      "arm": "playwright-mcp",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 406.597042,
+      "warm_p95_ms": 418.849083,
+      "errors": []
+    },
+    {
+      "task": "tabs",
+      "arm": "agent-browser",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 263.441875,
+      "warm_p95_ms": 280.376791,
+      "errors": []
+    },
+    {
+      "task": "tabs",
+      "arm": "browser-use",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 152.795625,
+      "warm_p95_ms": 197.475041,
+      "errors": []
+    },
+    {
+      "task": "tabs",
+      "arm": "chrome-devtools-mcp",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 1509.801584,
+      "warm_p95_ms": 1520.264583,
+      "errors": []
+    },
+    {
+      "task": "tabs",
+      "arm": "openbrowser-fast",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 101.456084,
+      "warm_p95_ms": 106.229917,
+      "errors": []
+    },
+    {
+      "task": "tabs",
+      "arm": "openbrowser-mcp-fast",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 76.006292,
+      "warm_p95_ms": 80.111292,
+      "errors": []
+    },
+    {
+      "task": "tabs",
+      "arm": "playwright-cli",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 287.624375,
+      "warm_p95_ms": 300.266542,
+      "errors": []
+    },
+    {
+      "task": "tabs",
+      "arm": "playwright-mcp",
+      "runs": 6,
+      "ok": 6,
+      "warm_p50_ms": 137.213042,
+      "warm_p95_ms": 143.292084,
+      "errors": []
+    }
+  ]
+}
