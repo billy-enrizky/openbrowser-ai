@@ -1754,6 +1754,155 @@ impl Browser {
             })
     }
 
+    pub async fn helper_click_text(
+        &self,
+        text: &str,
+        exact: bool,
+        timeout_ms: u64,
+        role: Option<&str>,
+    ) -> Result<PyValue, PyException> {
+        if text.trim().is_empty() {
+            return Err(PyException {
+                class: "ValueError",
+                message: "click_text() text must be a non-empty string".to_string(),
+            });
+        }
+        if let Some(role) = role {
+            if role.trim().is_empty() {
+                return Err(PyException {
+                    class: "ValueError",
+                    message: "click_text() role must be a non-empty string or None".to_string(),
+                });
+            }
+        }
+        let params = json!({"text": text, "exact": exact, "role": role});
+        let script = CLICK_TEXT_SCRIPT.replace("__PARAMS__", &params.to_string());
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut first = true;
+        loop {
+            let value = self
+                .cdp
+                .evaluate(&self.session, &script)
+                .await
+                .map_err(|error| PyException {
+                    class: "EvaluateError",
+                    message: error,
+                })?;
+            match value.get("status").and_then(|item| item.as_str()) {
+                Some("matched") => {
+                    if value.get("mayNavigate").and_then(|item| item.as_bool()) == Some(true) {
+                        let token = value.get("navToken").cloned().unwrap_or(Value::Null);
+                        self.wait_click_navigation(&token, timeout_ms).await?;
+                    }
+                    return Ok(PyValue::Bool(true));
+                }
+                Some("special") => {
+                    let element_id = value
+                        .get("element_id")
+                        .and_then(|item| item.as_str())
+                        .unwrap_or("");
+                    if element_id.is_empty() {
+                        return Err(PyException {
+                            class: "RuntimeError",
+                            message: "click_text() cannot safely handle an anchor that opens a new tab or download without an id. Use click_element() or click() so the browser can manage the action.".to_string(),
+                        });
+                    }
+                    let real_selector = format!("#{}", element_id.trim_start_matches('#'));
+                    click_selector(
+                        &self.cdp,
+                        &self.session,
+                        &real_selector,
+                        Duration::from_millis(timeout_ms),
+                    )
+                    .await
+                    .map_err(|error| PyException {
+                        class: "LookupError",
+                        message: error,
+                    })?;
+                    return Ok(PyValue::Bool(true));
+                }
+                _ => {}
+            }
+            if first {
+                first = false;
+                if timeout_ms == 0 {
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
+        }
+        Err(PyException {
+            class: "LookupError",
+            message: format!(
+                "No visible element with text {text:?} within {} seconds",
+                timeout_ms as f64 / 1000.0
+            ),
+        })
+    }
+
+    pub async fn helper_fill_by_label(
+        &self,
+        label: &str,
+        text: &str,
+        exact: bool,
+        timeout_ms: u64,
+    ) -> Result<PyValue, PyException> {
+        if label.trim().is_empty() {
+            return Err(PyException {
+                class: "ValueError",
+                message: "fill_by_label() label must be a non-empty string".to_string(),
+            });
+        }
+        let params = json!({"label": label, "text": text, "exact": exact});
+        let script = FILL_BY_LABEL_SCRIPT.replace("__PARAMS__", &params.to_string());
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut first = true;
+        loop {
+            let value = self
+                .cdp
+                .evaluate(&self.session, &script)
+                .await
+                .map_err(|error| PyException {
+                    class: "EvaluateError",
+                    message: error,
+                })?;
+            match value.get("status").and_then(|item| item.as_str()) {
+                Some("matched") => return Ok(PyValue::Bool(true)),
+                Some("unsupported") => {
+                    let message = value
+                        .get("message")
+                        .and_then(|item| item.as_str())
+                        .unwrap_or("unsupported control");
+                    return Err(PyException {
+                        class: "TypeError",
+                        message: format!("fill_by_label() cannot use {label:?}: {message}"),
+                    });
+                }
+                _ => {}
+            }
+            if first {
+                first = false;
+                if timeout_ms == 0 {
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))).await;
+        }
+        Err(PyException {
+            class: "LookupError",
+            message: format!(
+                "No visible labeled input {label:?} within {} seconds",
+                timeout_ms as f64 / 1000.0
+            ),
+        })
+    }
+
     pub async fn helper_fill(
         &self,
         selector: &str,
@@ -3762,6 +3911,143 @@ const navToken = params.arm === false || !mayNavigate
   : (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1);
 return {status:'ok', x, y, width: rect.width, height: rect.height, mayNavigate, navToken};
 })"#;
+
+const CLICK_TEXT_SCRIPT: &str = r#"(function(params){
+const norm = value => String(value || '').replace(/\s+/g, ' ').trim();
+const visible = element => {
+  if (!element || element.hidden || element.disabled) return false;
+  if (element.closest('[hidden], [aria-hidden="true"]')) return false;
+  const style = getComputedStyle(element);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+};
+const target = norm(params.text);
+const wanted = params.exact ? target : target.toLowerCase();
+let candidates;
+try {
+  candidates = Array.from(document.querySelectorAll('button,a,label,input[type="submit"],input[type="button"],[role="button"],[role="option"],[role="radio"],[role="checkbox"],[role="tab"],[role="link"],[role="menuitem"],li'));
+} catch (error) {
+  return {status:'invalid', message: error.message};
+}
+const matches = candidates.filter(element => {
+  if (!visible(element)) return false;
+  if (params.role) {
+    const actual = element.getAttribute('role') || element.tagName.toLowerCase();
+    if (actual !== params.role) return false;
+  }
+  const value = norm(
+    element.innerText || element.textContent ||
+    element.value || element.getAttribute('aria-label') || ''
+  );
+  return params.exact ? value === target : value.toLowerCase().includes(wanted);
+});
+if (!matches.length) return {status:'missing'};
+const element = matches[0];
+if (element instanceof HTMLAnchorElement &&
+  (element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
+  return {status:'special', element_id: element.id || null};
+}
+const form = element.form || element.closest('form');
+const isSubmit = (
+  (element instanceof HTMLButtonElement &&
+    (element.type || 'submit').toLowerCase() === 'submit' && !!form) ||
+  (element instanceof HTMLInputElement &&
+    (element.type || '').toLowerCase() === 'submit' && !!form)
+) && (typeof form.checkValidity !== 'function' || form.checkValidity());
+const href = element instanceof HTMLAnchorElement
+  ? (element.getAttribute('href') || '').trim()
+  : '';
+const isNavLink = (
+  !!href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:')
+);
+let mayNavigate = isSubmit || isNavLink;
+const navToken = mayNavigate
+  ? (window.__obClickNavToken = (window.__obClickNavToken || 0) + 1)
+  : null;
+let clickEvent = null;
+let submitEvent = null;
+const captureClick = event => { clickEvent = event; };
+const captureSubmit = event => { submitEvent = event; };
+if (mayNavigate) {
+  window.addEventListener('click', captureClick, true);
+  document.addEventListener('submit', captureSubmit, true);
+}
+element.click();
+if (mayNavigate) {
+  window.removeEventListener('click', captureClick, true);
+  document.removeEventListener('submit', captureSubmit, true);
+  const preventedByParent = Boolean(
+    (clickEvent && clickEvent.defaultPrevented) ||
+    (submitEvent && submitEvent.defaultPrevented)
+  );
+  if (preventedByParent) mayNavigate = false;
+}
+return mayNavigate ? {status:'matched', mayNavigate:true, navToken} : {status:'matched'};
+})(__PARAMS__)"#;
+
+const FILL_BY_LABEL_SCRIPT: &str = r#"(function(params){
+const norm = value => String(value || '').replace(/\s+/g, ' ').trim();
+const matches = value => {
+  const actual = norm(value);
+  return params.exact
+    ? actual === norm(params.label)
+    : actual.toLowerCase().includes(norm(params.label).toLowerCase());
+};
+const visible = element => {
+  if (!element || element.hidden || element.disabled) return false;
+  if (element.closest('[hidden], [aria-hidden="true"]')) return false;
+  const style = getComputedStyle(element);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+};
+const inputs = Array.from(
+  document.querySelectorAll('input:not([type="hidden"]),textarea')
+).filter(visible);
+let element = null;
+for (const input of inputs) {
+  for (const value of [input.getAttribute('aria-label'), input.getAttribute('placeholder')]) {
+    if (value && matches(value)) { element = input; break; }
+  }
+  if (element) break;
+  let labels = input.labels ? Array.from(input.labels) : [];
+  if (!labels.length && input.id) {
+    labels = Array.from(document.querySelectorAll('label[for="' + CSS.escape(input.id) + '"]'));
+  }
+  if (!labels.length) {
+    const parent = input.closest('label');
+    if (parent) labels = [parent];
+  }
+  if (labels.some(item => matches(item.innerText || item.textContent))) {
+    element = input;
+    break;
+  }
+  if (!element && (matches(input.getAttribute('name')) || matches(input.id))) element = input;
+}
+if (!element) return {status:'missing'};
+if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) {
+  return {status:'unsupported', message:'use a standard input or textarea'};
+}
+const nonTextInputTypes = [
+  'button', 'checkbox', 'file', 'hidden', 'image', 'radio', 'reset', 'submit'
+];
+if (element instanceof HTMLInputElement && nonTextInputTypes.includes(element.type)) {
+  return {
+    status: 'unsupported',
+    message: 'use click_text() or an indexed helper for this input type'
+  };
+}
+const prototype = element instanceof HTMLTextAreaElement
+  ? HTMLTextAreaElement.prototype
+  : HTMLInputElement.prototype;
+const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+if (!setter) return {status: 'unsupported', message: 'the native value setter is unavailable'};
+setter.call(element, params.text);
+element.dispatchEvent(new Event('input', {bubbles: true}));
+element.dispatchEvent(new Event('change', {bubbles: true}));
+return {status: 'matched'};
+})(__PARAMS__)"#;
 
 const CLICK_SYNTHETIC_SCRIPT: &str = r#"(function(params){
 let candidates;

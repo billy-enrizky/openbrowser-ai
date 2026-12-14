@@ -523,9 +523,11 @@ impl Interp {
         for helper in [
             "navigate",
             "click_selector",
+            "click_text",
             "human_click_selector",
             "human_type",
             "fill_selector",
+            "fill_by_label",
             "wait_for_selector",
             "wait",
             "page_title",
@@ -1279,9 +1281,11 @@ impl Interp {
         const HELPER_NAMES: &[&str] = &[
             "navigate",
             "click_selector",
+            "click_text",
             "human_click_selector",
             "human_type",
             "fill_selector",
+            "fill_by_label",
             "wait_for_selector",
             "wait",
             "evaluate",
@@ -1555,9 +1559,11 @@ impl Interp {
             }
             "navigate"
             | "click_selector"
+            | "click_text"
             | "human_click_selector"
             | "human_type"
             | "fill_selector"
+            | "fill_by_label"
             | "wait_for_selector"
             | "wait"
             | "page_title"
