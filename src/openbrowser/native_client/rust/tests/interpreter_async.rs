@@ -91,12 +91,12 @@ fn json_dumps_serializes_supported_values() {
     let mut interp = Interp::new();
     interp
         .run_module(
-            "import json as _json\nvalue = _json.dumps({'a': [1, None, True]})\n",
+            "import json\nvalue = json.dumps({'a': [1, None, True]})\n",
             "<test>",
         )
         .expect("module");
     let value = interp.lookup("value").expect("value");
-    assert_eq!(py_repr(&value), "'{\"a\":[1,null,true]}'");
+    assert_eq!(py_repr(&value), "'{\"a\": [1, null, true]}'");
 }
 
 #[test]
