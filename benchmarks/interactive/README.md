@@ -19,6 +19,7 @@
   - [2.12. Six-sample cohort, published 0.1.176](#212-six-sample-cohort-published-01176)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
+    - [3.1.1. Cold resource cohort, 0.1.176](#311-cold-resource-cohort-01176)
   - [3.2. Warm resource results](#32-warm-resource-results)
   - [3.3. WebMCP capability lane](#33-webmcp-capability-lane)
   - [3.4. Warm resource cohort, 0.1.135](#34-warm-resource-cohort-01135)
@@ -480,13 +481,53 @@ Raw data:
 
 Lower memory, footprint, and CPU are better.
 
-The cold resource lane is not published for `0.1.154`. Two independent full-lane attempts at N=5 produced a harness-level resource verification failure in a comparator cleanup, even when every task oracle passed. Replacing a failed observation would bias the lane, so the lane is excluded and disclosed. The valid memory evidence for this release is the warm interactive resource lane and the scraping resource lane.
+The cold resource lane is not published for `0.1.154`. Two independent full-lane attempts at N=5 produced a harness-level resource verification failure in a comparator cleanup, even when every task oracle passed. Replacing a failed observation would bias the lane, so the lane is excluded and disclosed. The valid memory evidence for that release is the warm interactive resource lane and the scraping resource lane. A valid cold resource cohort was measured on `0.1.176` in section 3.1.1.
 
 The warm resource lane has 140 of 140 valid observations at five samples per cell. It scores every collected sample and uses the process-tree RSS, child footprint, and task CPU delta fields. The worker is inside the warm tree.
 
 ### 3.1. Cold resource results
 
 Not published. The repeated failure occurred in the benchmark sampler and cleanup proof. OpenBrowser task oracles passed in both attempts. Cold memory is not used in any public claim for this release.
+
+#### 3.1.1. Cold resource cohort, 0.1.176
+
+Seven arms, five tasks, five scored samples after one warmup, published
+OpenBrowser `0.1.176`. All 175 observations passed the task oracle and the
+resource sampler. The end record reports `cleanup_verified: true`,
+`provenance_verified: true`, `source_unchanged: true`,
+`binding_unchanged: true`, and `valid: true`, with zero failures.
+
+Cold process-tree RSS (MiB), median. Lower is better. Summed RSS can count
+shared pages more than once.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 1236.2 | 1068.5 | 776.0 | 620.7 | **615.9** | 955.5 | 840.5 |
+| `modal` | 1228.4 | 1065.5 | 837.4 | 621.6 | **619.8** | 938.4 | 824.3 |
+| `download` | 1212.3 | 1007.3 | 755.9 | **608.0** | 613.2 | 901.0 | 806.7 |
+| `tabs` | 1213.8 | 938.0 | 770.4 | 609.9 | **606.3** | 931.5 | 826.9 |
+| `auth` | 1234.1 | 1052.5 | 763.2 | **607.6** | 609.2 | 933.5 | 802.9 |
+
+Cold task CPU delta (seconds), median. Lower is better. CPU is a sampled lower
+bound.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 1.603 | 1.482 | 1.696 | 1.044 | **1.033** | 2.074 | 1.323 |
+| `modal` | 1.446 | 1.373 | 1.569 | 1.048 | **1.009** | 1.919 | 1.151 |
+| `download` | 1.374 | 1.318 | 1.383 | 1.014 | **1.008** | 1.807 | 1.104 |
+| `tabs` | 1.501 | 1.214 | 1.529 | 1.028 | **1.013** | 1.965 | 1.215 |
+| `auth` | 2.507 | 2.316 | 2.402 | 1.645 | **1.605** | 3.482 | 1.801 |
+
+OpenBrowser has the lowest cold p50 RSS on all five tasks and the lowest cold
+CPU on all five tasks. The 0.1.154 exclusion applies to that release only.
+This cohort does not replace the warm resource tables because the methods and
+lifecycles differ.
+
+Raw data:
+
+- [results-cold-resources-seven-arm-ob176-2026-12-14.jsonl](results/results-cold-resources-seven-arm-ob176-2026-12-14.jsonl)
+- [results-cold-resources-seven-arm-ob176-2026-12-14.summary.json](results/results-cold-resources-seven-arm-ob176-2026-12-14.summary.json)
 
 ### 3.2. Warm resource results
 
