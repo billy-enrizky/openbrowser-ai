@@ -1,0 +1,74 @@
+[
+  {
+    "task": "download",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 5,
+    "ok": 5,
+    "p50_ms": 1125.970874,
+    "p95_ms": 1247.397501,
+    "median_tool_calls": 3,
+    "median_process_starts": 1,
+    "median_output_bytes": 518,
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "playwright-mcp",
+    "runs": 5,
+    "ok": 5,
+    "p50_ms": 1062.888375,
+    "p95_ms": 1143.607792,
+    "median_tool_calls": 1,
+    "median_process_starts": 1,
+    "median_output_bytes": 272,
+    "errors": []
+  },
+  {
+    "task": "tabs",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 5,
+    "ok": 5,
+    "p50_ms": 872.816917,
+    "p95_ms": 952.998042,
+    "median_tool_calls": 3,
+    "median_process_starts": 1,
+    "median_output_bytes": 388,
+    "errors": []
+  },
+  {
+    "task": "tabs",
+    "arm": "playwright-mcp",
+    "runs": 5,
+    "ok": 5,
+    "p50_ms": 877.056082,
+    "p95_ms": 981.273041,
+    "median_tool_calls": 1,
+    "median_process_starts": 1,
+    "median_output_bytes": 278,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 5,
+    "ok": 5,
+    "p50_ms": 1330.492208,
+    "p95_ms": 1536.8155,
+    "median_tool_calls": 4,
+    "median_process_starts": 1,
+    "median_output_bytes": 64,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "playwright-mcp",
+    "runs": 5,
+    "ok": 5,
+    "p50_ms": 1310.39975,
+    "p95_ms": 1427.712958,
+    "median_tool_calls": 5,
+    "median_process_starts": 1,
+    "median_output_bytes": 694,
+    "errors": []
+  }
+]
