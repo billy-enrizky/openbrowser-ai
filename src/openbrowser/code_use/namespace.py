@@ -1262,21 +1262,20 @@ def create_namespace(
         Uses OPENBROWSER_CAPTCHA_PROVIDER (2captcha, capsolver, or audio).
         The 2captcha and capsolver paths require OPENBROWSER_CAPTCHA_API_KEY and
         inject the returned token into the page response field. The audio path
-        solves reCAPTCHA v2 audio challenges locally and requires the
-        captcha-audio extra. The provider default deadline is 120 seconds and the
-        local audio default is 90 seconds, which stays under the daemon execution
-        timeout. Without a provider or key the provider path returns a typed
-        captcha_solver_not_configured error and sends no network request.
+        solves reCAPTCHA v2 audio challenges and requires the captcha-audio extra.
+        It uses local faster-whisper by default. Set
+        OPENBROWSER_CAPTCHA_ASR_PROVIDER=groq and GROQ_API_KEY only when an explicit
+        remote Whisper backend is wanted. The provider default deadline is 120
+        seconds and the audio default is 90 seconds, which stays under the daemon
+        execution timeout. Without a provider or key the provider path returns a
+        typed captcha_solver_not_configured error and sends no network request.
         """
         from openbrowser.browser.captcha_audio import is_audio_provider, solve_recaptcha_audio
 
         if is_audio_provider(provider):
-            from openbrowser.browser.captcha_audio import FasterWhisperTranscriber
-
             return await solve_recaptcha_audio(
                 detect_captcha,
                 browser_session=browser_session,
-                transcriber=FasterWhisperTranscriber(),
                 timeout=90.0 if timeout is None else timeout,
                 poll=min(max(poll, 0.2), 1.0),
             )
