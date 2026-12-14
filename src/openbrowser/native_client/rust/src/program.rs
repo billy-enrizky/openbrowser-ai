@@ -277,6 +277,11 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
             Ok(PyValue::None)
         }
         "page_title" => browser.helper_evaluate("document.title").await,
+        "page_text" => {
+            browser
+                .helper_evaluate("document.body ? document.body.innerText : ''")
+                .await
+        }
         other => Err(exception(
             "RuntimeError",
             format!("helper not implemented in this engine build: {other}"),

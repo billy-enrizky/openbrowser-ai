@@ -145,7 +145,7 @@ Optional configuration:
 Modern `2026-07-28` clients see seven tools. The legacy handshakes `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` see four tools. Both catalogs include stateless `web_search`.
 
 <Note>
-OpenBrowser `0.1.172` keeps `web_search` in the modern and legacy MCP catalogs. Upgrade an older install to `0.1.172` or later, and use `web_search` in new integrations.
+OpenBrowser `0.1.173` keeps `web_search` in the modern and legacy MCP catalogs. Upgrade an older install to `0.1.173` or later, and use `web_search` in new integrations.
 </Note>
 
 | Tool | Use |
@@ -183,6 +183,7 @@ For a managed local browser, use `reset_browser` to close the owned browser befo
 | **Coordinate interaction** | `click_xy(x, y, button, click_count)`, `hover_xy(x, y)`, `scroll_xy(x, y, delta_x, delta_y)` for no-index canvas, PDF, embedded, and native-rendered targets |
 | **Dropdowns** | `select_dropdown(index, text)`, `dropdown_options(index)` |
 | **Tabs** | `get_tabs()`: list tabs without a DOM scan; `switch(tab_id)`, `close(tab_id)`: accepts the four-character suffix or the full CDP target ID |
+| **Page context** | `page_title()` returns `document.title`. `page_text()` returns the visible body text |
 | **JavaScript** | `evaluate(code)` -- run JS in page context, returns Python objects |
 | **Downloads** | `download_file(url, filename)`; `wait_for_download(timeout, url, lookback, download_ref)`; `download_outcomes()` and `download_failures()` (sync); `list_downloads()` (sync) |
 | **Scraping** | `scrape_page(url, format, selector, wait_for, engine)`, `scrape_pages(urls, concurrency, format, engine)` |

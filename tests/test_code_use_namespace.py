@@ -878,6 +878,8 @@ class TestInteractiveHelpers:
         assert '## fill_selector' in docs
         assert '## wait_for_selector' in docs
         assert '## get_tabs' in docs
+        assert '## page_title' in docs
+        assert '## page_text' in docs
 
         code_use_dir = Path(__file__).parents[1] / 'src' / 'openbrowser' / 'code_use'
         assert 'click_selector' in (code_use_dir / 'README.md').read_text()
@@ -886,6 +888,8 @@ class TestInteractiveHelpers:
         assert 'fill_by_label' in (code_use_dir / 'README.md').read_text()
         assert 'fill_selector' in (code_use_dir / 'README.md').read_text()
         assert 'wait_for_selector' in (code_use_dir / 'README.md').read_text()
+        assert 'page_title' in (code_use_dir / 'README.md').read_text()
+        assert 'page_text' in (code_use_dir / 'README.md').read_text()
         assert 'map_urls' in (code_use_dir / 'README.md').read_text()
         assert 'crawl_site' in (code_use_dir / 'README.md').read_text()
         assert 'only_main_content' in (code_use_dir / 'README.md').read_text()
@@ -895,8 +899,43 @@ class TestInteractiveHelpers:
         assert 'fill_by_label' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'fill_selector' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'wait_for_selector' in (code_use_dir / 'system_prompt.md').read_text()
+        assert 'page_title' in (code_use_dir / 'system_prompt.md').read_text()
+        assert 'page_text' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'map_urls' in (code_use_dir / 'system_prompt.md').read_text()
         assert 'crawl_site' in (code_use_dir / 'system_prompt.md').read_text()
+
+    @pytest.mark.asyncio
+    async def test_page_title_returns_the_document_title(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value='Example Domain')
+
+        result = await ns['page_title']()
+
+        assert result == 'Example Domain'
+        ns['evaluate'].assert_awaited_once_with('document.title')
+
+    @pytest.mark.asyncio
+    async def test_page_text_returns_visible_body_text(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value='Visible body text')
+
+        result = await ns['page_text']()
+
+        assert result == 'Visible body text'
+        expression = ns['evaluate'].await_args.args[0]
+        assert 'document.body' in expression
+        assert 'innerText' in expression
+
+    @pytest.mark.asyncio
+    async def test_page_helpers_normalize_non_string_values(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(side_effect=[None, {'unexpected': True}])
+
+        assert await ns['page_title']() == ''
+        assert await ns['page_text']() == ''
 
     @pytest.mark.asyncio
     async def test_click_selector_uses_dom_click_without_browser_state_summary(self):
