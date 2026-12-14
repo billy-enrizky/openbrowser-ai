@@ -148,6 +148,7 @@ await switch(tab_id=detail_tab_id)
 - `click_selector_and_wait_for_new_tab(selector, timeout=5.0)` clicks a visible `<a target="_blank">` with CDP mouse input and returns the full new page target ID. It does not switch tabs. Use `switch(tab_id=target_id)` to focus the new tab.
 - `fill_selector(selector, text, timeout=0.0)` sets a standard `<input>` or `<textarea>` with the native value setter. It dispatches bubbling `input` and `change` events. Use `input_text(index, text)` for rich editors or controls that need indexed interaction.
 - `wait_for_selector(selector, timeout=10.0)` returns the number of matches. Its timeout must be positive and finite.
+- `page_title()` returns `document.title`. `page_text()` returns the visible body text. They avoid a separate JavaScript evaluate for these common reads.
 - Invalid selectors raise `ValueError`. Missing click or fill targets raise `LookupError`. A timed-out wait raises `TimeoutError`.
 - Use `click_selector_and_wait_for_new_tab()` when a blank-target link must open a tab and you need its target ID. Use `click_element()` or `click(index=...)` for download links.
 - Ordinary selector actions do not request a browser-state summary. The CodeAgent may still need fresh browser state for its next model call.
