@@ -267,7 +267,7 @@ Every interactive claim refers to the measured native fast-path arms. The defaul
 
 ### 4.3. Startup modes and deep research
 
-Interactive CLI and MCP sessions use full Chrome by default. The Playwright headless shell is an explicit opt-in for scraping, headless text work, and memory-constrained runs. Full Chrome used `639.4` to `645.3 MiB` warm process-tree RSS on the four interactive tasks; the shell used `356.3` to `359.8 MiB` and was `123` to `372 ms` faster cold, but failed five of six public anti-bot detectors. Set `OPENBROWSER_USE_HEADLESS_SHELL=1` to opt in, or `0` to force full Chrome. A separate 2026-12-13 external sweep passed all six detector pages on the 0.1.154 native wheel at 390x844, 768x1024, and 1280x800 with Chrome for Testing. An earlier 0.1.152 sweep also passed at 1280x800 with the system Chrome default. The 0.1.177 published wheel passed all seven detector pages on attempt 1 at 390x844, 768x1024, and 1280x800 on 2026-12-14. This is dated detector evidence scoped to these pages.
+Interactive CLI and MCP sessions use full Chrome by default. The Playwright headless shell is an explicit opt-in for scraping, headless text work, and memory-constrained runs. Full Chrome used `639.4` to `645.3 MiB` warm process-tree RSS on the four interactive tasks; the shell used `356.3` to `359.8 MiB` and was `123` to `372 ms` faster cold, but failed five of six public anti-bot detectors. Set `OPENBROWSER_USE_HEADLESS_SHELL=1` to opt in, or `0` to force full Chrome. A separate 2026-12-13 external sweep passed all six detector pages on the 0.1.154 native wheel at 390x844, 768x1024, and 1280x800 with Chrome for Testing. An earlier 0.1.152 sweep also passed at 1280x800 with the system Chrome default. The 0.1.178 published wheel passed all seven detector pages on attempt 1 at 390x844, 768x1024, and 1280x800 on 2026-12-14. This is dated detector evidence scoped to these pages.
 
 The opt-in single-process low-memory mode remains available. It is opt-in because single-process Chromium removes site isolation.
 
@@ -279,7 +279,7 @@ The fast search chain has a `2.02 s` median and zero zero-result runs in the con
 
 Use `openbrowser-ai web-search "your query"` to search with the package-native DDGS client without starting a browser. The command runs the package DDGS client in process. Use `--json` for a JSON array or `--urls-only` for one URL per line. Search snippets are discovery previews. Scrape and read source pages before you cite them.
 
-OpenBrowser `0.1.177` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.178` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json
