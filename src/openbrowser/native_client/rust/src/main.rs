@@ -1919,11 +1919,7 @@ mod prewarm_tests {
         if arguments.len() == 2 && at(1) == "warm" {
             return "Warm".to_string();
         }
-        if arguments.len() == 4
-            && at(1) == "daemon"
-            && at(2) == "reset"
-            && at(3) == "--prewarm"
-        {
+        if arguments.len() == 4 && at(1) == "daemon" && at(2) == "reset" && at(3) == "--prewarm" {
             return "FastResetPrewarm".to_string();
         }
         if arguments.len() == 4 && at(1) == "-c" && at(3) == "--reset-before" {
@@ -1974,8 +1970,7 @@ mod prewarm_tests {
             "--mcp",
             "print(1)",
         ];
-        const THIRD: [&str; 6] =
-            ["--reset-before", "--prewarm", "extra", "--help", "-h", "-"];
+        const THIRD: [&str; 6] = ["--reset-before", "--prewarm", "extra", "--help", "-h", "-"];
         const FOURTH: [&str; 3] = ["--reset-before", "--prewarm", "extra"];
 
         let mut space: BTreeSet<Vec<String>> = BTreeSet::new();
@@ -2023,11 +2018,7 @@ mod prewarm_tests {
         for values in &space {
             let arguments = args(&values.iter().map(String::as_str).collect::<Vec<_>>());
             let mode = classify(&arguments);
-            assert_eq!(
-                mode_key(&mode),
-                contract_key(&arguments),
-                "argv={values:?}"
-            );
+            assert_eq!(mode_key(&mode), contract_key(&arguments), "argv={values:?}");
             if let Mode::Fast(code) | Mode::FastResetThenExecute(code) = &mode {
                 assert!(
                     !matches!(code.as_str(), "-" | "--mcp" | "--help" | "-h"),
