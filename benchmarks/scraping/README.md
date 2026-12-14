@@ -12,6 +12,7 @@
   - [2.5. Latest comparator smoke, 2026-12-11](#25-latest-comparator-smoke-2026-12-11)
   - [2.6. Latest comparator refresh, 2026-12-14: Lightpanda 1.0.9](#26-latest-comparator-refresh-2026-12-14-lightpanda-109)
   - [2.7. Seven-arm cohorts at 0.1.176](#27-seven-arm-cohorts-at-01176)
+  - [2.8. Published 0.1.177 size-profile cohorts](#28-published-01177-size-profile-cohorts)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -30,7 +31,7 @@ The benchmark measures OpenBrowser render modes on deterministic local pages. Th
 
 Cohort last updated: December 13, 2026.
 
-Current scraping lanes use OpenBrowser `0.1.154`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.8`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7.
+Current scraping lanes use OpenBrowser `0.1.154`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.8`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7. The published `0.1.177` size-profile cohorts supply the homepage proof in section 2.8.
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
@@ -275,10 +276,9 @@ unknowns, and zero validation errors. Service-tree RSS p50 on `asset_heavy`:
 The same proof pair as the homepage gives `160x` faster
 (`243.298` ms Playwright CLI `static_article` divided by `1.525` ms OpenBrowser
 full, `159.5x`) and `321x` lighter (`1984.797` MiB Firecrawl Local
-`asset_heavy` divided by `6.188` MiB OpenBrowser full, `320.8x`). The homepage proof remains the quiet-host
-0.1.154 cohort at `338x` memory and `144x` time. The 0.1.176 memory comparison
-is lower, and cohorts must not be mixed. Advancing the public proof requires a
-measured scraping memory improvement. This cohort stays as separate evidence.
+`asset_heavy` divided by `6.188` MiB OpenBrowser full, `320.8x`). At the time of this cohort the homepage proof remained the quiet-host 0.1.154
+cohort. The 0.1.177 size-profile release in section 2.8 supplies the current
+homepage proof. This cohort stays as separate evidence.
 
 The strict Lightpanda audit reran five samples on `1.0.9`; child RSS stayed in
 the `27.19` to `27.39 MB` range with CPU `16.45` to `17.14 ms` per sample.
@@ -291,6 +291,37 @@ Raw data:
 - [results-scraping-resources-seven-arm-ob176-2026-12-14.jsonl](results/results-scraping-resources-seven-arm-ob176-2026-12-14.jsonl)
 - [results-scraping-resources-all-arms-scoreboard-ob176-2026-12-14.json](results/results-scraping-resources-all-arms-scoreboard-ob176-2026-12-14.json)
 - [results-scraping-resources-lightpanda-strict-ob176-2026-12-14-n5.json](results/results-scraping-resources-lightpanda-strict-ob176-2026-12-14-n5.json)
+
+### 2.8. Published 0.1.177 size-profile cohorts
+
+The 2026-12-14 release cohorts rerun all seven arms on the published `0.1.177`
+wheel with the size-optimized native build. Comparators are Firecrawl Local
+`0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`,
+and Chrome for Testing `159.0.8154.59`.
+
+Latency uses ten interleaved samples after two warmups. All 35 cells and 350
+rows passed. On `static_article`, OpenBrowser full measured `1.071` ms p50 and
+Playwright CLI measured `179.875` ms p50, a `168x` advantage.
+
+Resources use five samples after one warmup. All 35 cells and 175 rows passed.
+The scoreboard reports 180 of 180 winning comparisons with zero losses. On
+`asset_heavy`, OpenBrowser full service-tree RSS was `5.375` MiB against
+Firecrawl Local at `1987.297` MiB, a `370x` advantage. The same pair on the
+0.1.176 wheel measured `6.188` MiB, so the size profile removed `13.1%` of the
+OpenBrowser worker RSS.
+
+The homepage proof now uses this cohort: `370x` more efficient, `168x` faster,
+and `269x` more revenue. The strict Lightpanda audit reran five samples on
+`1.0.9` and passed.
+
+Raw data:
+
+- [results-scraping-latency-seven-arm-ob177-2026-12-14.json](results/results-scraping-latency-seven-arm-ob177-2026-12-14.json)
+- [results-scraping-latency-seven-arm-ob177-2026-12-14.jsonl](results/results-scraping-latency-seven-arm-ob177-2026-12-14.jsonl)
+- [results-scraping-resources-seven-arm-ob177-2026-12-14.json](results/results-scraping-resources-seven-arm-ob177-2026-12-14.json)
+- [results-scraping-resources-seven-arm-ob177-2026-12-14.jsonl](results/results-scraping-resources-seven-arm-ob177-2026-12-14.jsonl)
+- [results-scraping-resources-all-arms-scoreboard-ob177-2026-12-14.json](results/results-scraping-resources-all-arms-scoreboard-ob177-2026-12-14.json)
+- [results-scraping-resources-lightpanda-strict-ob177-2026-12-14-n5.json](results/results-scraping-resources-lightpanda-strict-ob177-2026-12-14-n5.json)
 
 ## 3. Arms
 
