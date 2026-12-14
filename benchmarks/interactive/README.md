@@ -18,6 +18,7 @@
   - [2.11. Latest-version smoke, published 0.1.176](#211-latest-version-smoke-published-01176)
   - [2.12. Six-sample cohort, published 0.1.176](#212-six-sample-cohort-published-01176)
   - [2.13. Full cohort, published 0.1.177](#213-full-cohort-published-01177)
+  - [2.14. Functional smoke, published 0.1.181, load-exposed](#214-functional-smoke-published-01181-load-exposed)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
     - [3.1.1. Cold resource cohort, 0.1.176](#311-cold-resource-cohort-01176)
