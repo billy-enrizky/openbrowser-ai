@@ -10,6 +10,7 @@
   - [2.3. Latest-version resource sweep, 2026-12-10](#23-latest-version-resource-sweep-2026-12-10)
   - [2.4. Latest-version latency sweep, 0.1.106](#24-latest-version-latency-sweep-01106)
   - [2.5. Latest comparator smoke, 2026-12-11](#25-latest-comparator-smoke-2026-12-11)
+  - [2.6. Latest comparator refresh, 2026-12-14: Lightpanda 1.0.9](#26-latest-comparator-refresh-2026-12-14-lightpanda-109)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -28,7 +29,7 @@ The benchmark measures OpenBrowser render modes on deterministic local pages. Th
 
 Cohort last updated: December 13, 2026.
 
-Current scraping lanes use OpenBrowser `0.1.154`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.8`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`.
+Current scraping lanes use OpenBrowser `0.1.154`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.8`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6.
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
@@ -197,7 +198,7 @@ OpenBrowser wins all five tasks on p50 and p95. Raw data:
 
 ### 2.5. Latest comparator smoke, 2026-12-11
 
-Lightpanda 1.0.8 is the latest release. A two-arm smoke reran the five scraping
+Lightpanda 1.0.8 was the latest release when this smoke ran on 2026-12-11. A two-arm smoke reran the five scraping
 tasks on OpenBrowser 0.1.125 source commit `313dab81` with five interleaved
 samples after one warmup and exact correctness checks. Both arms passed 5/5 on
 every task. OpenBrowser no-render won every task:
@@ -215,6 +216,29 @@ The 1.0.8 smoke below is retained as prior evidence. Raw data:
 [results-scraping-lightpanda-1.0.8-smoke-ob125-2026-12-11.json](results/results-scraping-lightpanda-1.0.8-smoke-ob125-2026-12-11.json)
 and
 [results-scraping-lightpanda-1.0.8-smoke-ob125-2026-12-11.jsonl](results/results-scraping-lightpanda-1.0.8-smoke-ob125-2026-12-11.jsonl).
+
+### 2.6. Latest comparator refresh, 2026-12-14: Lightpanda 1.0.9
+
+Lightpanda 1.0.9 is the current release. A two-arm refresh reran the five
+scraping tasks on OpenBrowser 0.1.176 source commit `03a93ca8` with five
+interleaved samples after one warmup and exact correctness checks. Both arms
+passed 5/5 on every task. OpenBrowser no-render won every task on p50 and p95:
+
+| Task | OpenBrowser no-render p50 / p95 | Lightpanda 1.0.9 p50 / p95 | p50 advantage |
+| --- | --- | --- | ---: |
+| `asset_heavy` | 15.2 / 24.8 ms | 129.3 / 131.7 ms | 8.5x |
+| `js_list` | 14.0 / 20.0 ms | 128.5 / 133.4 ms | 9.2x |
+| `pagination` | 7.5 / 9.4 ms | 709.2 / 741.2 ms | 94.9x |
+| `static_article` | 2.9 / 3.6 ms | 140.7 / 152.7 ms | 48.8x |
+| `table` | 3.0 / 4.2 ms | 134.5 / 154.5 ms | 45.4x |
+
+The Lightpanda binary was `lightpanda-aarch64-macos` with SHA-256
+`89eae2ee0520f6b0c80519ba2fe3eb1395c52d80c1e41d6265cf3953943bf5a8`.
+Host load was 3.20, 3.02, and 3.15 at the start and 3.48, 3.09, and 3.17 at
+the end. Raw data:
+[results-scraping-lightpanda-1.0.9-smoke-ob176-2026-12-14.json](results/results-scraping-lightpanda-1.0.9-smoke-ob176-2026-12-14.json)
+and
+[results-scraping-lightpanda-1.0.9-smoke-ob176-2026-12-14.jsonl](results/results-scraping-lightpanda-1.0.9-smoke-ob176-2026-12-14.jsonl).
 
 ## 3. Arms
 
