@@ -25,3 +25,4 @@ rquickjs = { version = "=0.15.0", default-features = false, features = ["std"] }
 lto = true
 codegen-units = 1
 strip = true
+opt-level = "s"
