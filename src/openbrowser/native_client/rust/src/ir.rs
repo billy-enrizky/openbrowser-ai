@@ -221,9 +221,11 @@ fn known_call_name(name: &str, defined: &HashSet<String>) -> bool {
     const HELPERS: &[&str] = &[
         "navigate",
         "click_selector",
+        "click_text",
         "human_click_selector",
         "human_type",
         "fill_selector",
+        "fill_by_label",
         "wait_for_selector",
         "wait",
         "page_title",
@@ -1340,9 +1342,11 @@ fn validate_helper_call(
     let allowed_keywords: &[&str] = match name {
         "navigate" => &["url"],
         "click_selector" => &["timeout", "visible_only"],
+        "click_text" => &["exact", "timeout", "role"],
         "human_click_selector" => &["timeout"],
         "human_type" => &["typo_rate"],
         "fill_selector" => &["timeout"],
+        "fill_by_label" => &["exact", "timeout"],
         "wait_for_selector" => &["timeout"],
         "wait" => &[],
         "page_title" => &[],
@@ -1364,6 +1368,7 @@ fn validate_helper_call(
     let max_positional = match name {
         "navigate" | "get_tabs" => 1,
         "click_selector"
+        | "click_text"
         | "human_click_selector"
         | "human_type"
         | "wait_for_selector"
@@ -1373,7 +1378,7 @@ fn validate_helper_call(
         | "switch"
         | "close"
         | "click_selector_and_wait_for_new_tab" => 1,
-        "fill_selector" => 2,
+        "fill_selector" | "fill_by_label" => 2,
         "Path" => 1,
         "open" => 2,
         "__import__" => 1,
@@ -1383,12 +1388,13 @@ fn validate_helper_call(
     };
     let required_positional = match name {
         "click_selector"
+        | "click_text"
         | "human_click_selector"
         | "human_type"
         | "wait_for_selector"
         | "evaluate"
         | "click_selector_and_wait_for_new_tab" => 1,
-        "fill_selector" => 2,
+        "fill_selector" | "fill_by_label" => 2,
         "Path" | "__import__" => 1,
         _ => 0,
     };
@@ -1771,6 +1777,68 @@ fn normalize_storage_state(text: &str) -> String {
 
 pub fn program_template_sha256(ir: &Value) -> String {
     canonical_sha256(&normalize_program_template(ir))
+}
+
+#[cfg(test)]
+mod dom_helper_recognition_tests {
+    use super::*;
+
+    #[test]
+    fn click_text_literal_recognizes() {
+        assert!(recognize_program("await click_text('Next')").is_ok());
+    }
+
+    #[test]
+    fn click_text_keywords_recognize() {
+        assert!(recognize_program(
+            "await click_text('Next', exact=False, timeout=1.5, role='button')"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn click_text_rejects_unknown_keyword() {
+        let error = recognize_program("await click_text('Next', typo_rate=0.1)").unwrap_err();
+        assert!(
+            error.contains("unexpected keyword argument 'typo_rate'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn click_text_requires_text() {
+        let error = recognize_program("await click_text()").unwrap_err();
+        assert!(error.contains("requires 1 positional"), "{error}");
+    }
+
+    #[test]
+    fn fill_by_label_literal_recognizes() {
+        assert!(recognize_program("await fill_by_label('Email', 'reader@example.test')").is_ok());
+    }
+
+    #[test]
+    fn fill_by_label_keywords_recognize() {
+        assert!(recognize_program(
+            "await fill_by_label('Email', 'reader@example.test', exact=False, timeout=2)"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn fill_by_label_rejects_unknown_keyword() {
+        let error =
+            recognize_program("await fill_by_label('Email', 'x', role='button')").unwrap_err();
+        assert!(
+            error.contains("unexpected keyword argument 'role'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn fill_by_label_requires_text_argument() {
+        let error = recognize_program("await fill_by_label('Email')").unwrap_err();
+        assert!(error.contains("requires 2 positional"), "{error}");
+    }
 }
 
 #[cfg(test)]
