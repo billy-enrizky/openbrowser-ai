@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "OpenBrowser - Browser Operator",
   "description": "Let OpenBrowser AI control your current browser with your cookies, profile, and logged-in sessions.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minimum_chrome_version": "116",
   "permissions": [
     "debugger",
@@ -20,7 +20,7 @@
         "*://localhost/*",
         "*://*.openbrowser.me/*"
       ],
-      "js": ["content.js"],
+      "js": ["auth.js", "content.js"],
       "run_at": "document_idle"
     }
   ],

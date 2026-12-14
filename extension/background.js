@@ -1,3 +1,5 @@
+importScripts("auth.js");
+
 /**
  * OpenBrowser Background Service Worker
  *
@@ -26,6 +28,9 @@ let ws = null;
 
 /** @type {string|null} */
 let backendUrl = null;
+
+/** @type {string|null} In-memory only; never persisted to extension storage */
+let authToken = null;
 
 /** @type {number|null} Current tab being debugged */
 let activeTabId = null;
@@ -69,26 +74,36 @@ function persistState() {
 // WebSocket management
 // ---------------------------------------------------------------------------
 
-function connect(url) {
+function websocketUrl(url, token) {
+  const auth = globalThis.OpenBrowserExtensionAuth;
+  return auth ? auth.withAuthToken(url, token) : url;
+}
+
+function connect(url, token) {
+  const nextToken = token || null;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-    if (url === backendUrl) {
-      return; // already connected / connecting to same URL
+    if (url === backendUrl && nextToken === authToken) {
+      return; // already connected / connecting to the same URL and identity
     }
     ws.close();
   }
 
   backendUrl = url;
+  authToken = nextToken;
   persistState();
 
+  let socket;
   try {
-    ws = new WebSocket(url);
+    socket = new WebSocket(websocketUrl(url, authToken));
   } catch (err) {
     console.error("[OpenBrowser] Failed to create WebSocket:", err);
     scheduleReconnect();
     return;
   }
+  ws = socket;
 
-  ws.onopen = function () {
+  socket.onopen = function () {
+    if (ws !== socket) return;
     console.log("[OpenBrowser] WebSocket connected to", url);
     reconnectDelay = 1000; // reset backoff
     persistState();
@@ -96,7 +111,8 @@ function connect(url) {
     sendBrowserInfo();
   };
 
-  ws.onmessage = function (event) {
+  socket.onmessage = function (event) {
+    if (ws !== socket) return;
     let msg;
     try {
       msg = JSON.parse(event.data);
@@ -107,13 +123,15 @@ function connect(url) {
     handleBackendMessage(msg);
   };
 
-  ws.onclose = function (event) {
+  socket.onclose = function (event) {
+    if (ws !== socket) return;
     console.log("[OpenBrowser] WebSocket closed. Code:", event.code, "Reason:", event.reason);
     cleanup();
     scheduleReconnect();
   };
 
-  ws.onerror = function (err) {
+  socket.onerror = function (err) {
+    if (ws !== socket) return;
     console.error("[OpenBrowser] WebSocket error:", err);
     // onclose will fire after onerror, which triggers reconnect
   };
@@ -155,7 +173,7 @@ function scheduleReconnect() {
 
   console.log("[OpenBrowser] Reconnecting in", reconnectDelay, "ms");
   reconnectTimer = setTimeout(function () {
-    connect(backendUrl);
+    connect(backendUrl, authToken);
   }, reconnectDelay);
 
   reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY);
@@ -483,9 +501,16 @@ chrome.runtime.onMessage.addListener(function (message, _sender, sendResponse) {
   }
 
   switch (message.type) {
+    case "set_backend_config":
+      if (message.url) {
+        connect(message.url, message.token || null);
+      }
+      sendResponse({ ok: true });
+      break;
+
     case "set_backend_url":
       if (message.url) {
-        connect(message.url);
+        connect(message.url, authToken);
       }
       sendResponse({ ok: true });
       break;
@@ -494,6 +519,7 @@ chrome.runtime.onMessage.addListener(function (message, _sender, sendResponse) {
       sendResponse({
         connected: ws !== null && ws.readyState === WebSocket.OPEN,
         backendUrl: backendUrl,
+        authenticated: authToken !== null,
         activeTabId: activeTabId,
         debuggerAttached: debuggerAttached,
       });
@@ -501,7 +527,7 @@ chrome.runtime.onMessage.addListener(function (message, _sender, sendResponse) {
 
     case "manual_connect":
       if (message.url) {
-        connect(message.url);
+        connect(message.url, message.token || null);
       }
       sendResponse({ ok: true });
       break;

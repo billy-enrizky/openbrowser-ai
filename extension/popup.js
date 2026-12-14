@@ -24,6 +24,7 @@
   const overrideBody = document.getElementById("overrideBody");
 
   const manualUrlInput = document.getElementById("manualUrl");
+  const manualTokenInput = document.getElementById("manualToken");
   const connectBtn = document.getElementById("connectBtn");
   const disconnectBtn = document.getElementById("disconnectBtn");
 
@@ -121,8 +122,9 @@
       return;
     }
 
+    const token = manualTokenInput.value.trim();
     chrome.runtime.sendMessage(
-      { type: "manual_connect", url: url },
+      { type: "manual_connect", url: url, token: token || null },
       function (_response) {
         if (chrome.runtime.lastError) {
           console.error("[OpenBrowser Popup] Connect error:", chrome.runtime.lastError.message);
