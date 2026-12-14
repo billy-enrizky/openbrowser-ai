@@ -559,7 +559,7 @@ fn make_fake_venv(temp: &Path) -> PathBuf {
         fs::write(package.join("daemon").join("__init__.py"), "").unwrap();
         fs::write(
             package.join("daemon").join("server.py"),
-            r#"import json, os, socket
+            r#"import json, os, socket, time
 path = os.environ["OPENBROWSER_SOCKET"]
 try:
     os.unlink(path)
@@ -580,6 +580,9 @@ while not data.endswith(b"\n"):
         break
     data += chunk
 conn.sendall(json.dumps({"id": 1, "success": True, "output": "bootstrapped"}).encode() + b"\n")
+# Keep the stream open while the native client reads. Closing immediately can
+# surface EINVAL on macOS x86_64 under load, the same race documented in serve_once.
+time.sleep(0.02)
 conn.close()
 server.close()
 "#,
