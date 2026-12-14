@@ -140,6 +140,15 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
                 .helper_click(&selector, timeout_ms, visible_only, timeout_ms)
                 .await
         }
+        "click_text" => {
+            let text = str_arg(&request.args, 0)?;
+            let exact = strict_bool_kwarg(&request.kwargs, "exact", true)?;
+            let timeout_ms = strict_timeout_kwarg(&request.kwargs, "timeout", 0)?;
+            let role = strict_optional_str_kwarg(&request.kwargs, "role", "click_text")?;
+            browser
+                .helper_click_text(&text, exact, timeout_ms, role.as_deref())
+                .await
+        }
         "human_click_selector" => {
             let selector = str_arg(&request.args, 0)?;
             let timeout_ms = float_kwarg(&request.kwargs, "timeout")
@@ -170,6 +179,15 @@ async fn dispatch(browser: &mut Browser, request: &HelperRequest) -> Result<PyVa
                 .or_else(|| int_arg(&request.args, 2))
                 .unwrap_or(0);
             browser.helper_fill(&selector, &text, timeout_ms).await
+        }
+        "fill_by_label" => {
+            let label = str_arg(&request.args, 0)?;
+            let text = str_arg(&request.args, 1)?;
+            let exact = strict_bool_kwarg(&request.kwargs, "exact", true)?;
+            let timeout_ms = strict_timeout_kwarg(&request.kwargs, "timeout", 0)?;
+            browser
+                .helper_fill_by_label(&label, &text, exact, timeout_ms)
+                .await
         }
         "wait_for_selector" => {
             let selector = str_arg(&request.args, 0)?;
@@ -272,6 +290,68 @@ fn str_arg(args: &[SendValue], index: usize) -> Result<String, PyException> {
         _ => Err(exception(
             "TypeError",
             format!("argument {index} must be a string"),
+        )),
+    }
+}
+
+fn strict_bool_kwarg(
+    kwargs: &[(String, SendValue)],
+    name: &str,
+    default: bool,
+) -> Result<bool, PyException> {
+    match kwargs.iter().find(|(key, _)| key == name) {
+        None => Ok(default),
+        Some((_, SendValue::Bool(value))) => Ok(*value),
+        Some(_) => Err(exception("TypeError", format!("{name} must be a boolean"))),
+    }
+}
+
+fn strict_optional_str_kwarg(
+    kwargs: &[(String, SendValue)],
+    name: &str,
+    helper: &str,
+) -> Result<Option<String>, PyException> {
+    match kwargs.iter().find(|(key, _)| key == name) {
+        None | Some((_, SendValue::None)) => Ok(None),
+        Some((_, SendValue::Str(text))) => Ok(Some(text.clone())),
+        Some(_) => Err(exception(
+            "TypeError",
+            format!("{helper}() {name} must be a string or None"),
+        )),
+    }
+}
+
+fn strict_timeout_kwarg(
+    kwargs: &[(String, SendValue)],
+    name: &str,
+    default_ms: u64,
+) -> Result<u64, PyException> {
+    match kwargs.iter().find(|(key, _)| key == name) {
+        None => Ok(default_ms),
+        Some((_, SendValue::Int(value))) => {
+            if *value >= 0 {
+                Ok((*value as f64 * 1000.0) as u64)
+            } else {
+                Err(exception(
+                    "ValueError",
+                    "timeout must be a non-negative number",
+                ))
+            }
+        }
+        Some((_, SendValue::Float(bits))) => {
+            let seconds = f64::from_bits(*bits);
+            if seconds.is_finite() && seconds >= 0.0 {
+                Ok((seconds * 1000.0) as u64)
+            } else {
+                Err(exception(
+                    "ValueError",
+                    "timeout must be a non-negative number",
+                ))
+            }
+        }
+        Some(_) => Err(exception(
+            "TypeError",
+            "timeout must be a non-negative number",
         )),
     }
 }
