@@ -16,6 +16,7 @@
   - [2.9. Quiet-host seven-arm cohort, published 0.1.135](#29-quiet-host-seven-arm-cohort-published-01135)
   - [2.10. Latest-version smoke, published 0.1.154](#210-latest-version-smoke-published-01154)
   - [2.11. Latest-version smoke, published 0.1.176](#211-latest-version-smoke-published-01176)
+  - [2.12. Six-sample cohort, published 0.1.176](#212-six-sample-cohort-published-01176)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
   - [3.2. Warm resource results](#32-warm-resource-results)
@@ -38,7 +39,7 @@ Deterministic local benchmark for scripted interactive browser tasks. No LLM, no
 
 Cohort last updated: December 13, 2026.
 
-Versions compared: OpenBrowser `0.1.154`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins.
+Versions compared: OpenBrowser `0.1.154`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins. Section 2.12 is the six-sample cohort on the same build.
 
 The benchmark runs the published `0.1.154` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `3e46ee7e`.
 
@@ -431,6 +432,49 @@ Raw data:
 - [results-latest-smoke-ob176-2026-12-14.meta.json](results/results-latest-smoke-ob176-2026-12-14.meta.json)
 - [results-warm-latest-smoke-ob176-2026-12-14.jsonl](results/results-warm-latest-smoke-ob176-2026-12-14.jsonl)
 - [results-warm-latest-smoke-ob176-2026-12-14.summary.json](results/results-warm-latest-smoke-ob176-2026-12-14.summary.json)
+
+### 2.12. Six-sample cohort, published 0.1.176
+
+Seven arms, five cold tasks, four warm tasks, six interleaved samples per cell,
+published OpenBrowser `0.1.176`. The comparators are the latest published
+releases as of 2026-12-14: agent-browser `0.45.0`, browser-use `1.0.12`,
+Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP
+`0.0.87`. Chrome is Chrome for Testing `159.0.8154.59`, revision 1739869.
+
+All 210 cold rows and all 168 warm rows passed the exact oracle and the
+mock-keychain check. Cold latency, p50 / p95 in milliseconds:
+
+| Task | OpenBrowser CLI | OpenBrowser MCP | Best other framework | Other p50 / p95 |
+| --- | ---: | ---: | --- | ---: |
+| `wizard` | **516 / 527** | 528 / 538 | `playwright-mcp` | 833 / 849 |
+| `modal` | **666 / 673** | 679 / 691 | `playwright-mcp` | 786 / 797 |
+| `download` | 813 / 829 | **803 / 813** | `playwright-mcp` | 878 / 890 |
+| `tabs` | **532 / 566** | 537 / 551 | `playwright-mcp` | 585 / 610 |
+| `auth` | **874 / 883** | 883 / 915 | `playwright-mcp` | 920 / 938 |
+
+Warm-session readiness latency, p50 / p95 in milliseconds:
+
+| Task | OpenBrowser CLI | OpenBrowser MCP | Best other framework | Other p50 / p95 |
+| --- | ---: | ---: | --- | ---: |
+| `wizard` | 77 / 81 | **56 / 72** | `playwright-mcp` | 374 / 387 |
+| `modal` | 220 / 227 | **203 / 212** | `playwright-mcp` | 289 / 326 |
+| `download` | 360 / 373 | **338 / 353** | `agent-browser` | 393 / 405 |
+| `tabs` | 101 / 106 | **76 / 80** | `playwright-mcp` | 137 / 143 |
+
+The two OpenBrowser surfaces beat the best other framework on every cold and
+warm p50 and p95. Cold-lane load was `2.891`, `3.413`, and `3.763` before, and
+`5.581`, `4.207`, and `3.958` after. Warm-lane load was `4.638`, `4.079`, and
+`3.917` before, and `3.457`, `3.758`, and `3.806` after. The cohort is
+load-exposed relative to the quiet-host 0.1.154 tables and does not replace
+them or any public landing number.
+
+Raw data:
+
+- [results-cold-seven-arm-ob176-2026-12-14.jsonl](results/results-cold-seven-arm-ob176-2026-12-14.jsonl)
+- [results-cold-seven-arm-ob176-2026-12-14.summary.json](results/results-cold-seven-arm-ob176-2026-12-14.summary.json)
+- [results-cold-seven-arm-ob176-2026-12-14.meta.json](results/results-cold-seven-arm-ob176-2026-12-14.meta.json)
+- [results-warm-seven-arm-ob176-2026-12-14.jsonl](results/results-warm-seven-arm-ob176-2026-12-14.jsonl)
+- [results-warm-seven-arm-ob176-2026-12-14.summary.json](results/results-warm-seven-arm-ob176-2026-12-14.summary.json)
 
 ## 3. Interactive resource lane
 
