@@ -1154,3 +1154,115 @@ def test_arkose_success_flow_injects_the_provider_token(monkeypatch):
     assert result["widget"] == "arkose"
     assert post.calls[0][1]["task"]["type"] == "FunCaptchaTaskProxyless"
     assert inject_calls == [("arkose-token", ("fc-token", "funcaptcha-token", "arkose-token"))]
+
+
+def test_solve_waits_for_a_late_sitekey_before_provider_selection(monkeypatch):
+    incomplete = {
+        "state": "needs_human",
+        "present": True,
+        "solved": False,
+        "providers": ["friendlycaptcha"],
+        "details": [
+            {
+                "provider": "friendlycaptcha",
+                "kind": "widget",
+                "sitekey": None,
+                "solution_field": None,
+                "token_present": False,
+            }
+        ],
+    }
+    complete = {
+        "state": "needs_human",
+        "present": True,
+        "solved": False,
+        "providers": ["friendlycaptcha"],
+        "details": [
+            {
+                "provider": "friendlycaptcha",
+                "kind": "v2",
+                "sitekey": "FCMTROQPGU36Q253",
+                "solution_field": None,
+                "token_present": False,
+            }
+        ],
+    }
+    calls = {"count": 0}
+
+    async def detect():
+        index = min(calls["count"], 1)
+        calls["count"] += 1
+        source = incomplete if index == 0 else complete
+        return {**source, "details": [dict(item) for item in source["details"]]}
+
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
+        raise AssertionError("must not inject without a key")
+
+    clock = FakeClock()
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "capsolver")
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_API_KEY", raising=False)
+    post = FakePost([])
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://friendlycaptcha.com/demo/",
+            provider="capsolver",
+            post_json=post,
+            sleep=sleep,
+            clock=clock,
+        )
+    )
+
+    assert result["error"]["code"] == "captcha_solver_not_configured"
+    assert calls["count"] >= 2
+    assert post.calls == []
+
+
+def test_solve_returns_page_solved_during_discovery(monkeypatch):
+    incomplete = {
+        "state": "needs_human",
+        "present": True,
+        "solved": False,
+        "providers": ["friendlycaptcha"],
+        "details": [{"provider": "friendlycaptcha", "kind": "widget", "sitekey": None}],
+    }
+    calls = {"count": 0}
+
+    async def detect():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return incomplete
+        return solved_detection("friendlycaptcha", "v2", "FCMTROQPGU36Q253")
+
+    async def inject(values: dict[str, str], fields: tuple[str, ...], detail: dict) -> dict:
+        raise AssertionError("must not inject after the page solved itself")
+
+    clock = FakeClock()
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_PROVIDER", "capsolver")
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_API_KEY", raising=False)
+    post = FakePost([])
+    result = asyncio.run(
+        solver.solve_captcha_state(
+            detect,
+            inject,
+            page_url="https://friendlycaptcha.com/demo/",
+            provider="capsolver",
+            post_json=post,
+            sleep=sleep,
+            clock=clock,
+        )
+    )
+
+    assert result["state"] == "solved"
+    assert result["solved"] is True
+    assert calls["count"] == 2
+    assert post.calls == []
