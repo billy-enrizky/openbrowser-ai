@@ -7,6 +7,7 @@ import base64
 import json
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -2037,6 +2038,77 @@ async def test_submit_answer_fills_then_trusted_clicks_verify():
     assert any('input.value = "hello"' in expression for expression in expressions)
     assert selectors == ["#recaptcha-verify-button"]
     assert not any("verify.click()" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_submit_answer_types_with_trusted_cdp_input():
+    expressions = []
+    insert_text = AsyncMock()
+    session = SimpleNamespace(
+        session_id="frame-session",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Input=SimpleNamespace(insertText=insert_text),
+            )
+        ),
+    )
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self._session = session
+
+        async def evaluate(self, expression):
+            expressions.append(expression)
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+    driver = Driver()
+
+    assert await driver.submit_answer("hello") is True
+    insert_text.assert_awaited_once_with(
+        params={"text": "hello"},
+        session_id="frame-session",
+    )
+    assert any('input.value !== "hello"' in expression for expression in expressions)
+    assert not any('input.value = "hello"' in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_submit_answer_falls_back_when_trusted_typing_does_not_match():
+    expressions = []
+    insert_text = AsyncMock()
+    session = SimpleNamespace(
+        session_id="frame-session",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Input=SimpleNamespace(insertText=insert_text),
+            )
+        ),
+    )
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self._session = session
+
+        async def evaluate(self, expression):
+            expressions.append(expression)
+            return "input.value !==" not in expression
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+    driver = Driver()
+
+    assert await driver.submit_answer("hello") is True
+    insert_text.assert_awaited_once_with(
+        params={"text": "hello"},
+        session_id="frame-session",
+    )
+    assert any('input.value = "hello"' in expression for expression in expressions)
 
 
 @pytest.mark.asyncio
