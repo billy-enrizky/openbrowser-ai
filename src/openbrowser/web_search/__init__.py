@@ -35,6 +35,7 @@ _BING_RSS_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 )
+_BING_SAFE_SEARCH = {"on": "Strict", "moderate": "Moderate", "off": "Off"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,9 +199,10 @@ def _web_search_sync(request: _WebSearchRequest) -> list[WebSearchResult]:
         fast = _fast_backend_chain(request)
         if fast:
             return fast
-        bing = _bing_rss_search(request)
-        if bing:
-            return bing
+        if request.timelimit is None:
+            bing = _bing_rss_search(request)
+            if bing:
+                return bing
         time.sleep(_FAST_RETRY_BACKOFF_SECONDS)
         fast = _fast_backend_chain(request)
         if fast:
@@ -249,7 +251,16 @@ def _bing_rss_search(request: _WebSearchRequest) -> list[WebSearchResult]:
     backend returns JavaScript-cloaked relative links. Bing RSS returns
     absolute source URLs and needs no browser or API key.
     """
-    query = urlencode({"q": request.query, "format": "rss"})
+    params = {
+        "q": request.query,
+        "format": "rss",
+        "safeSearch": _BING_SAFE_SEARCH[request.safe_search],
+    }
+    country, _, language = request.region.partition("-")
+    if country and language:
+        params["cc"] = country.upper()
+        params["setlang"] = language.lower()
+    query = urlencode(params)
     url_request = UrlRequest(
         f"{_BING_RSS_URL}?{query}",
         headers={"User-Agent": _BING_RSS_USER_AGENT},
