@@ -216,6 +216,32 @@ def test_auto_uses_bing_rss_after_fast_chain_miss(monkeypatch):
     assert calls == ["yahoo", "startpage", "brave", "duckduckgo"]
 
 
+def test_auto_skips_bing_rss_when_timelimit_is_set(monkeypatch):
+    calls: list[str] = []
+
+    def respond(_attempt: int, _query: str, kwargs: dict[str, Any]):
+        backend = kwargs["backend"]
+        calls.append(backend)
+        if backend == "auto":
+            return [{"title": "Auto", "href": "https://example.com/auto"}]
+        return []
+
+    _install_provider(monkeypatch, respond)
+    bing_calls: list[object] = []
+    monkeypatch.setattr(
+        search_module,
+        "_bing_rss_search",
+        lambda request: bing_calls.append(request) or [WebSearchResult("Bing", "https://example.com/bing", "")],
+    )
+    monkeypatch.setattr(search_module.time, "sleep", lambda _seconds: None)
+
+    results = web_search("query", timelimit="w")
+
+    assert results == [WebSearchResult("Auto", "https://example.com/auto", "")]
+    assert bing_calls == []
+    assert calls[-1] == "auto"
+
+
 def test_bing_rss_search_normalizes_and_deduplicates(monkeypatch):
     payload = b"""<?xml version="1.0" encoding="utf-8" ?>
 <rss version="2.0"><channel>
@@ -241,13 +267,23 @@ def test_bing_rss_search_normalizes_and_deduplicates(monkeypatch):
         def read(self, _limit: int):
             return payload
 
-    monkeypatch.setattr(search_module, "urlopen", lambda *_args, **_kwargs: FakeResponse())
-    request = search_module._WebSearchRequest("query", 5, "auto", "us-en", "moderate", None)
+    urls: list[str] = []
+
+    def fake_urlopen(request, **_kwargs):
+        urls.append(request.full_url)
+        return FakeResponse()
+
+    monkeypatch.setattr(search_module, "urlopen", fake_urlopen)
+    request = search_module._WebSearchRequest("query", 5, "auto", "ca-en", "on", None)
 
     assert search_module._bing_rss_search(request) == [
         WebSearchResult("First", "https://example.com/path", "first preview"),
         WebSearchResult("Second", "http://example.org/?x=1", "second preview"),
     ]
+    assert len(urls) == 1
+    assert "safeSearch=Strict" in urls[0]
+    assert "cc=CA" in urls[0]
+    assert "setlang=en" in urls[0]
 
 
 def test_bing_rss_search_returns_empty_on_network_or_status_failure(monkeypatch):
