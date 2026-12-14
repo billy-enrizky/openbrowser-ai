@@ -101,6 +101,7 @@ The agent has access to browser control functions:
 - `navigate(url, new_tab=False)` - Navigate to a URL
 - `go_back()` - Go back in browser history
 - `wait(seconds=3)` - Wait for a specified time
+- `browser.wait_for_timeout(milliseconds)` - Playwright-style pause; the page and event loop keep running
 - `click(index)` - Click an element by index
 - `click_xy(x, y, button='left', click_count=1)` - Click a no-index canvas, PDF, embed, or native-rendered target
 - `hover_xy(x, y)` - Move over a no-index canvas, PDF, embed, or native-rendered target

@@ -32,6 +32,7 @@ The namespace is initialized with:
 - `navigate(url, new_tab=False)` - Navigate to a URL
 - `go_back()` - Go back to the previous page
 - `wait(seconds=3)` - Wait for specified seconds
+- `browser.wait_for_timeout(milliseconds)` - Playwright-compatible pause on the `browser` object; the page keeps running
 - `click(index)` - Click an element by index
 - `click_xy(x, y, button='left', click_count=1)` - Click a no-index canvas, PDF, embed, or native-rendered target using CSS viewport pixels
 - `hover_xy(x, y)` - Move over a no-index canvas, PDF, embed, or native-rendered target using CSS viewport pixels

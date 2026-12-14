@@ -4837,6 +4837,21 @@ class BrowserSession(BaseModel):
 			event_timeout=event_timeout,
 		)
 
+	async def wait_for_timeout(self, milliseconds: float) -> None:
+		"""Wait for ``milliseconds`` without touching the page or blocking the event loop.
+
+		Playwright-compatible alias for agents that call ``page.wait_for_timeout``.
+		The browser keeps running: pending downloads, events, and CDP traffic are
+		not paused. Zero and negative values return immediately, and cancelling the
+		calling task cancels the wait.
+		"""
+		timeout_ms = float(milliseconds)
+		if not math.isfinite(timeout_ms):
+			raise ValueError(f'wait_for_timeout() needs a finite number of milliseconds, got {milliseconds!r}')
+		delay = max(0.0, timeout_ms) / 1000.0
+		if delay:
+			await asyncio.sleep(delay)
+
 	async def on_SwitchTabEvent(self, event: SwitchTabEvent) -> TargetID:
 		"""Switch focus to a live page through the serialized focus transaction."""
 		budget = FocusTransitionBudget.from_event(

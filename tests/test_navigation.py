@@ -3196,3 +3196,45 @@ async def test_stale_tab_viewport_acquisition_does_not_command_or_register():
             await asyncio.wait_for(task, timeout=5.0)
     client.send.Emulation.setDeviceMetricsOverride.assert_not_awaited()
     assert session.tab_snapshot() == []
+
+
+async def test_wait_for_timeout_sleeps_at_least_the_requested_milliseconds():
+    from openbrowser.browser import BrowserSession
+
+    session = BrowserSession()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    await session.wait_for_timeout(60)
+    assert loop.time() - started >= 0.055
+
+
+async def test_wait_for_timeout_zero_and_negative_return_immediately():
+    from openbrowser.browser import BrowserSession
+
+    session = BrowserSession()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    await session.wait_for_timeout(0)
+    await session.wait_for_timeout(-500)
+    assert loop.time() - started < 0.1
+
+
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')])
+async def test_wait_for_timeout_rejects_non_finite_values(value):
+    from openbrowser.browser import BrowserSession
+
+    session = BrowserSession()
+    with pytest.raises(ValueError, match='finite number of milliseconds'):
+        await session.wait_for_timeout(value)
+
+
+async def test_wait_for_timeout_is_cancellable():
+    from openbrowser.browser import BrowserSession
+
+    session = BrowserSession()
+    task = asyncio.create_task(session.wait_for_timeout(60_000))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert task.cancelled()
