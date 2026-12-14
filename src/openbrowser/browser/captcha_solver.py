@@ -574,6 +574,26 @@ def _error_result(
     return result
 
 
+_DISCOVERY_TIMEOUT_SECONDS = 5.0
+_DISCOVERY_POLL_SECONDS = 0.25
+
+
+def _select_solvable_detail(
+    provider_name: str,
+    details: list[Any],
+    *,
+    page_url: str,
+    action: str | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        task = build_task(provider_name, detail, page_url=page_url, action=action)
+        if task is not None:
+            return detail, task
+    return None, None
+
+
 async def solve_captcha_state(
     detect: Callable[[], Awaitable[dict[str, Any]]],
     inject: Callable[[dict[str, str], tuple[str, ...], dict[str, Any]], Awaitable[dict[str, Any]]],
@@ -600,19 +620,7 @@ async def solve_captcha_state(
 
     raw_details = detected.get("details")
     details: list[Any] = raw_details if isinstance(raw_details, list) else []
-    selected: dict[str, Any] | None = None
-    selected_task: dict[str, Any] | None = None
     provider_name = resolve_provider(provider)
-    if provider_name is not None:
-        for detail in details:
-            if not isinstance(detail, dict):
-                continue
-            task = build_task(provider_name, detail, page_url=page_url, action=action)
-            if task is not None:
-                selected = detail
-                selected_task = task
-                break
-
     if provider_name is None:
         return _error_result(
             detected,
@@ -620,6 +628,24 @@ async def solve_captcha_state(
             "set OPENBROWSER_CAPTCHA_PROVIDER to 2captcha or capsolver and "
             "OPENBROWSER_CAPTCHA_API_KEY to an authorized key",
         )
+    selected, selected_task = _select_solvable_detail(provider_name, details, page_url=page_url, action=action)
+    if selected_task is None:
+        discovery_timeout = min(_DISCOVERY_TIMEOUT_SECONDS, max(1.0, timeout))
+        deadline = clock() + discovery_timeout
+        polls = max(1, int(discovery_timeout / _DISCOVERY_POLL_SECONDS) + 1)
+        for _ in range(polls):
+            remaining = deadline - clock()
+            if remaining <= 0:
+                break
+            await sleep(min(_DISCOVERY_POLL_SECONDS, remaining))
+            detected = await detect()
+            if detected.get("state") != "needs_human":
+                return detected
+            raw_details = detected.get("details")
+            details = raw_details if isinstance(raw_details, list) else []
+            selected, selected_task = _select_solvable_detail(provider_name, details, page_url=page_url, action=action)
+            if selected_task is not None:
+                break
     if selected_task is None or selected is None:
         found = (
             ", ".join(
