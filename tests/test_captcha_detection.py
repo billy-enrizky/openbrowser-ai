@@ -12,6 +12,7 @@ import pytest
 
 from openbrowser.browser.captcha import (
     CAPTCHA_PROBE_JS,
+    _merge_frame_results,
     captcha_state,
     detect_captcha_in_frames,
     normalize_captcha_result,
@@ -478,3 +479,60 @@ def test_captcha_probe_js_collects_open_shadow_roots():
     assert "element.shadowRoot" in CAPTCHA_PROBE_JS
     assert "collectShadowRoots" in CAPTCHA_PROBE_JS
     assert "roots.length < 128" in CAPTCHA_PROBE_JS
+
+
+def test_merge_drops_bare_recaptcha_v3_when_hcaptcha_widget_is_present():
+    result = _merge_frame_results(
+        [
+            {
+                "present": True,
+                "solved": False,
+                "providers": ["recaptcha", "hcaptcha"],
+                "details": [
+                    {
+                        "provider": "recaptcha",
+                        "kind": "v3_score",
+                        "sitekey": None,
+                        "action": None,
+                        "token_present": False,
+                        "frame_depth": 0,
+                    },
+                    {
+                        "provider": "hcaptcha",
+                        "kind": "checkbox",
+                        "sitekey": "a5f74b19-9e45-40e0-b45d-47ff91b7a6c2",
+                        "token_present": False,
+                        "frame_depth": 0,
+                    },
+                ],
+            }
+        ]
+    )
+
+    assert result["providers"] == ["hcaptcha"]
+    assert [detail["provider"] for detail in result["details"]] == ["hcaptcha"]
+
+
+def test_merge_keeps_a_genuine_recaptcha_v3_detail():
+    result = _merge_frame_results(
+        [
+            {
+                "present": True,
+                "solved": False,
+                "providers": ["recaptcha"],
+                "details": [
+                    {
+                        "provider": "recaptcha",
+                        "kind": "v3_score",
+                        "sitekey": "v3-key",
+                        "action": "login",
+                        "token_present": False,
+                        "frame_depth": 0,
+                    }
+                ],
+            }
+        ]
+    )
+
+    assert result["providers"] == ["recaptcha"]
+    assert result["details"][0]["kind"] == "v3_score"

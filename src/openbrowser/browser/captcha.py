@@ -603,6 +603,37 @@ def _detail_score(detail: dict[str, Any]) -> tuple[int, int, int, int, int]:
     )
 
 
+def _drop_spurious_v3_details(
+    details: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Drop a bare reCAPTCHA v3 heuristic when another provider has a real widget.
+
+    hCaptcha's reCAPTCHA compatibility shim defines ``grecaptcha``. Without this
+    filter, an hCaptcha page reports both hcaptcha and a sitekey-less recaptcha
+    v3 detail, and a caller can route to the wrong provider.
+    """
+    strong_widget = any(
+        str(detail.get("provider")) != "recaptcha" or str(detail.get("kind")) != "v3_score" for detail in details
+    )
+    if not strong_widget:
+        return details, False
+    kept: list[dict[str, Any]] = []
+    dropped = False
+    for detail in details:
+        spurious = (
+            str(detail.get("provider")) == "recaptcha"
+            and str(detail.get("kind")) == "v3_score"
+            and not detail.get("sitekey")
+            and not detail.get("action")
+            and not detail.get("token_present")
+        )
+        if spurious:
+            dropped = True
+            continue
+        kept.append(detail)
+    return kept, dropped
+
+
 def _merge_frame_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     """Merge frame probes, prefer richer inner details, and drop outer markers."""
     present = False
@@ -639,7 +670,7 @@ def _merge_frame_results(results: list[dict[str, Any]]) -> dict[str, Any]:
             for field, value in detail.items():
                 current.setdefault(field, value)
 
-    merged_details = list(deduped.values())
+    merged_details, dropped_bare_v3 = _drop_spurious_v3_details(list(deduped.values()))
     rich_providers = {
         str(detail.get("provider"))
         for detail in merged_details
@@ -664,6 +695,8 @@ def _merge_frame_results(results: list[dict[str, Any]]) -> dict[str, Any]:
             and not detail.get("solution_field")
         )
     ]
+    if dropped_bare_v3 and not any(str(detail.get("provider")) == "recaptcha" for detail in filtered):
+        providers.discard("recaptcha")
     return {
         "present": present or bool(filtered),
         "solved": solved,
