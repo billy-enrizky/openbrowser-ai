@@ -1,0 +1,254 @@
+{
+  "samples": 5,
+  "warmups": 1,
+  "arms": [
+    "openbrowser-no-render",
+    "lightpanda"
+  ],
+  "tasks": [
+    "asset_heavy",
+    "js_list",
+    "pagination",
+    "static_article",
+    "table"
+  ],
+  "environment": {
+    "platform": "macOS-26.6-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.12.12",
+    "openbrowser": "0.1.176",
+    "openbrowser_version_source": "src/openbrowser/mcp/manifest.json",
+    "source_commit": "03a93ca870c43b8c0c4f26f96853d445336b2aba",
+    "chrome_path": null,
+    "chrome_version": "",
+    "firecrawl": null,
+    "lightpanda": {
+      "version": "1.0.9",
+      "binary": "/Users/billy/.cache/openbrowser-lightpanda-bench/1.0.9/lightpanda",
+      "wait_policy": {
+        "static": "wait-until load, wait-ms 100",
+        "js": "wait-script, default wait budget",
+        "resources": "Lightpanda fetch default, no subresources"
+      }
+    },
+    "load_average": [
+      3.2001953125,
+      3.02294921875,
+      3.1513671875
+    ],
+    "load_average_start": [
+      3.2001953125,
+      3.02294921875,
+      3.1513671875
+    ],
+    "cleanup_completed": true,
+    "cleanup_errors": [],
+    "load_average_end": [
+      3.48291015625,
+      3.087890625,
+      3.1728515625
+    ]
+  },
+  "groups": [
+    {
+      "task": "asset_heavy",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 129.274,
+        "p95_ms": 131.661,
+        "mean_ms": 128.718
+      },
+      "mean_output_bytes": 1228.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 1165.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "asset_heavy",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 15.242,
+        "p95_ms": 24.813,
+        "mean_ms": 17.73
+      },
+      "mean_output_bytes": 242.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 1165.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "js_list",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 128.549,
+        "p95_ms": 133.363,
+        "mean_ms": 128.325
+      },
+      "mean_output_bytes": 410.0,
+      "mean_requests": 2.0,
+      "mean_response_bytes": 2091.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "js_list",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 13.995,
+        "p95_ms": 20.009,
+        "mean_ms": 16.145
+      },
+      "mean_output_bytes": 330.0,
+      "mean_requests": 2.0,
+      "mean_response_bytes": 2091.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "pagination",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 709.225,
+        "p95_ms": 741.172,
+        "mean_ms": 708.258
+      },
+      "mean_output_bytes": 6927.0,
+      "mean_requests": 5.0,
+      "mean_response_bytes": 6923.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "pagination",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 7.476,
+        "p95_ms": 9.402,
+        "mean_ms": 7.564
+      },
+      "mean_output_bytes": 1650.0,
+      "mean_requests": 5.0,
+      "mean_response_bytes": 6923.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "static_article",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 140.696,
+        "p95_ms": 152.737,
+        "mean_ms": 141.944
+      },
+      "mean_output_bytes": 1213.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 3631.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "static_article",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 2.884,
+        "p95_ms": 3.552,
+        "mean_ms": 2.619
+      },
+      "mean_output_bytes": 1168.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 3631.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "table",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 134.473,
+        "p95_ms": 154.515,
+        "mean_ms": 138.327
+      },
+      "mean_output_bytes": 13067.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 13067.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "table",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 2.96,
+        "p95_ms": 4.186,
+        "mean_ms": 2.883
+      },
+      "mean_output_bytes": 8430.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 13067.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    }
+  ]
+}
