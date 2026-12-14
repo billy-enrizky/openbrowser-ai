@@ -531,6 +531,7 @@ impl Interp {
             "wait_for_selector",
             "wait",
             "page_title",
+            "page_text",
             "evaluate",
             "send_keys",
             "get_tabs",
@@ -1567,6 +1568,7 @@ impl Interp {
             | "wait_for_selector"
             | "wait"
             | "page_title"
+            | "page_text"
             | "evaluate"
             | "send_keys"
             | "get_tabs"
