@@ -151,7 +151,7 @@ Optional configuration:
 Modern `2026-07-28` clients see seven tools. The legacy handshakes `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` see four tools. Both catalogs include stateless `web_search`.
 
 <Note>
-OpenBrowser `0.1.175` keeps `web_search` in the modern and legacy MCP catalogs. Upgrade an older install to `0.1.175` or later, and use `web_search` in new integrations.
+OpenBrowser `0.1.176` keeps `web_search` in the modern and legacy MCP catalogs. Upgrade an older install to `0.1.176` or later, and use `web_search` in new integrations.
 </Note>
 
 | Tool | Use |
@@ -184,7 +184,7 @@ For a managed local browser, use `reset_browser` to close the owned browser befo
 
 | Category | Functions |
 |----------|-----------|
-| **Navigation** | `navigate(url, new_tab)`, `go_back()`, `wait(seconds)` |
+| **Navigation** | `navigate(url, new_tab)`, `go_back()`, `wait(seconds)`, `browser.wait_for_timeout(milliseconds)` |
 | **Interaction** | `find_element(role, name, element_id, tag, *, timeout)`, `click_element(...)`, `fill_element(text, ...)`, `click(index)`, `input_text(index, text, clear)`, `scroll(down, pages, index)`, `send_keys(keys)`, `upload_file(index, path)` |
 | **Coordinate interaction** | `click_xy(x, y, button, click_count)`, `hover_xy(x, y)`, `scroll_xy(x, y, delta_x, delta_y)` for no-index canvas, PDF, embedded, and native-rendered targets |
 | **Dropdowns** | `select_dropdown(index, text)`, `dropdown_options(index)` |

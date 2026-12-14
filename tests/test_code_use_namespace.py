@@ -326,6 +326,18 @@ class TestCreateNamespace:
         assert "datetime" in ns
         assert "requests" in ns
 
+    async def test_namespace_browser_is_the_session_and_exposes_wait_for_timeout(self):
+        from openbrowser.browser.session import BrowserSession
+
+        session = BrowserSession()
+        ns = create_namespace(session, tools=self._make_mock_tools())
+
+        assert ns["browser"] is session
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await ns["browser"].wait_for_timeout(10)
+        assert loop.time() - started >= 0.008
+
     def test_namespace_contains_browser_session(self):
         bs = self._make_mock_browser_session()
         tools = self._make_mock_tools()
