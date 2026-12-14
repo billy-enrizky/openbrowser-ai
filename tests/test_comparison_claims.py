@@ -253,7 +253,8 @@ def test_scraping_latency_counts_and_strict_ranges_match_the_artifacts():
     assert "All 350 measured samples" in text
     assert "598 of 600 paired samples" in text
     assert "at least 47 of 50 pairs" in text
-    strict = json.loads((root / "results-scraping-resources-lightpanda-strict-ob177-gated-2026-12-14-n5.json").read_text())
+    strict_path = root / "results-scraping-resources-lightpanda-strict-ob177-gated-2026-12-14-n5.json"
+    strict = json.loads(strict_path.read_text())
     medians = [group["rss_median"] for group in strict["groups"]]
     maxima = [group["rss_max"] for group in strict["groups"]]
     assert min(medians) == 25.328
