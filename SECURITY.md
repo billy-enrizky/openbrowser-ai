@@ -34,6 +34,8 @@ Include the affected surface (CLI, MCP, Python package, scraper, deep research, 
 - Backend `AUTH_ENABLED` defaults to true. Auth-off requires a loopback bind or the explicit `ALLOW_INSECURE_LOCAL` override.
 - Local Docker composition publishes backend and VNC ports on `127.0.0.1`.
 - `OPENBROWSER_BLOCK_PRIVATE_NETWORKS` blocks private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations for top-level navigation and the native launch-spec client.
+- The backend passes that policy to every hosted agent browser profile and defaults to blocking through `AGENT_ALLOW_PRIVATE_NETWORKS=false`. Private, loopback, link-local, and metadata destinations stay blocked on redirects and new tabs. Set it true only for a deployment that intentionally reaches internal targets.
+- The Chrome extension CDP bridge requires authentication when auth is enabled, and extension connections and task attachment are scoped to the authenticated owner.
 - `OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS` optionally extends the policy to documents and subresources through CDP Fetch. It is off by default because of a measured per-request cost.
 - `OPENBROWSER_ALLOW_PRIVATE_SCRAPE` is off by default.
 - An egress firewall is recommended for multi-tenant or remote deployments. DNS rebinding between a policy check and the connection remains outside the in-process policy.
