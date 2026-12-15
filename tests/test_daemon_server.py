@@ -233,7 +233,7 @@ class TestDaemonServerHandleRequest:
         async def ensure():
             order.append("ensure")
 
-            async def execute(code):
+            async def execute(code, **kwargs):
                 order.append(("execute", code))
                 return SimpleNamespace(success=True, output="ok", error=None)
 
@@ -304,7 +304,7 @@ class TestDaemonServerHandleRequest:
         async def ensure():
             order.append("ensure")
 
-            async def execute(code):
+            async def execute(code, **kwargs):
                 order.append(("execute", code))
                 return SimpleNamespace(success=True, output="ok", error=None)
 

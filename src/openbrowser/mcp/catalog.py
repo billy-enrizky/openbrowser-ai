@@ -59,6 +59,33 @@ def compact_descriptions_enabled() -> bool:
     return True
 
 
+def codex_compat_descriptions_enabled() -> bool:
+    """Return True when the Codex CLI compatibility catalog is requested.
+
+    Codex CLI rejects the full prose descriptions in some local stdio MCP
+    sessions. The compatibility catalog keeps the same tool names and input
+    schemas but uses short, operational descriptions. It never changes tool
+    behavior.
+    """
+    return _env_flag("OPENBROWSER_MCP_CODEX_COMPAT")
+
+
+CODEX_DESCRIPTIONS: dict[str, str] = {
+    "create_context": "Create an isolated OpenBrowser context and return context_id.",
+    "execute_code": (
+        "No separate model API key is required. Execute Python with OpenBrowser browser helpers. "
+        "Functions are async: navigate, click_selector, fill_selector, click_text, evaluate, "
+        "scroll, browser.take_screenshot(path=...), scrape_page, web_search. Print results. "
+        "State persists. Requires context_id."
+    ),
+    "get_status": "Return OpenBrowser status JSON for context_id.",
+    "reset_browser": "Reset the browser for context_id.",
+    "close_context": "Close context_id.",
+    "web_search": "Search the web and return title, url, and snippet records.",
+    "scrape_web": "Scrape one HTTP(S) URL and return content.",
+}
+
+
 def execute_code_enabled() -> bool:
     """Return False when the operator disables MCP execute_code."""
     return not _env_flag("OPENBROWSER_MCP_DISABLE_EXECUTE_CODE")
@@ -80,6 +107,14 @@ def load_tool_definitions(*, modern: bool, compact: bool | None = None) -> tuple
     if not isinstance(definitions, list):
         raise ValueError(f"MCP tool catalog entry {key} must be a list")
     copied = deepcopy(definitions)
+    if codex_compat_descriptions_enabled():
+        for tool in copied:
+            name = tool.get("name")
+            if not isinstance(name, str):
+                continue
+            description = CODEX_DESCRIPTIONS.get(name)
+            if description:
+                tool["description"] = description
     if not execute_code_enabled():
         copied = [tool for tool in copied if tool.get("name") != "execute_code"]
     return tuple(copied)

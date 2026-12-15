@@ -201,3 +201,13 @@ async def test_known_stateless_invalid_arguments_return_tool_error():
     assert result["isError"] is True
     assert result["content"][0]["type"] == "text"
     assert result["content"][0]["text"].startswith("Error:")
+
+
+@pytest.mark.asyncio
+async def test_legacy_progress_token_meta_keeps_legacy_catalog():
+    server = _lean_without_transport()
+    server._initialize_result(_initialize_params("2025-11-25"))
+
+    catalog = await server._handle_request(2, "tools/list", {"_meta": {"progressToken": 0}})
+
+    assert {tool["name"] for tool in catalog["tools"]} == LEGACY_TOOLS
