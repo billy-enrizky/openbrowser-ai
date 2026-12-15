@@ -4,7 +4,7 @@ import json
 import logging
 import math
 import os
-from typing import Generic, TypeVar, cast
+from typing import Any, Generic, TypeVar, cast
 
 try:
 	from lmnr import Laminar  # type: ignore
@@ -191,7 +191,12 @@ class Tools(Generic[Context]):
 		async def navigate(params: NavigateAction, browser_session: BrowserSession):
 			try:
 				# Dispatch navigation event
-				await browser_session.navigate_to(params.url, new_tab=params.new_tab)
+				navigation_kwargs: dict[str, Any] = {}
+				if params.wait_until is not None:
+					navigation_kwargs['wait_until'] = params.wait_until
+				if params.timeout_ms is not None:
+					navigation_kwargs['timeout_ms'] = params.timeout_ms
+				await browser_session.navigate_to(params.url, new_tab=params.new_tab, **navigation_kwargs)
 
 				if params.new_tab:
 					memory = f'Opened new tab with URL {params.url}'
