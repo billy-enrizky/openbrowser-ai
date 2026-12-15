@@ -3930,17 +3930,47 @@ try {
 } catch (error) {
   return {status:'invalid', message: error.message};
 }
+const labelParts = value => String(value || '')
+  .split(/[\n|;]|\.\s+/).map(norm).filter(Boolean);
+const names = element => {
+  const values = [];
+  const seen = new Set();
+  const add = value => {
+    const normalized = norm(value);
+    if (!normalized || seen.has(normalized)) return;
+    seen.add(normalized);
+    values.push(normalized);
+  };
+  for (const value of [
+    element.innerText, element.textContent, element.value,
+    element.getAttribute('aria-label'), element.getAttribute('title'),
+    element.getAttribute('alt')
+  ]) add(value);
+  const countLike = value => /^\s*\d[\d,]*(?:\s|$)/.test(String(value || ''));
+  const actionSegment = value => {
+    const parts = labelParts(value);
+    if (parts.length < 2) return '';
+    const first = parts[0];
+    const last = parts[parts.length - 1];
+    if (countLike(first) && !countLike(last)) return last;
+    if (countLike(last) && !countLike(first)) return first;
+    return '';
+  };
+  for (const value of [element.getAttribute('aria-label'), element.getAttribute('title')]) {
+    add(actionSegment(value));
+  }
+  return values;
+};
 const matches = candidates.filter(element => {
   if (!visible(element)) return false;
   if (params.role) {
     const actual = element.getAttribute('role') || element.tagName.toLowerCase();
     if (actual !== params.role) return false;
   }
-  const value = norm(
-    element.innerText || element.textContent ||
-    element.value || element.getAttribute('aria-label') || ''
-  );
-  return params.exact ? value === target : value.toLowerCase().includes(wanted);
+  const values = names(element);
+  return params.exact
+    ? values.includes(target)
+    : values.some(value => value.toLowerCase().includes(wanted));
 });
 if (!matches.length) return {status:'missing'};
 const element = matches[0];
@@ -4816,6 +4846,16 @@ mod tests {
         stealth.device_scale_factor = 0.0;
         spec.stealth = Some(stealth);
         assert!(spec.validate().unwrap_err().contains("device_scale_factor"));
+    }
+
+    #[test]
+    fn click_text_script_matches_accessible_action_segments() {
+        assert!(CLICK_TEXT_SCRIPT.contains("element.getAttribute('aria-label')"));
+        assert!(CLICK_TEXT_SCRIPT.contains("element.getAttribute('title')"));
+        assert!(CLICK_TEXT_SCRIPT.contains("element.getAttribute('alt')"));
+        assert!(CLICK_TEXT_SCRIPT.contains("labelParts"));
+        assert!(CLICK_TEXT_SCRIPT.contains("countLike"));
+        assert!(CLICK_TEXT_SCRIPT.contains("values.includes(target)"));
     }
 
     #[test]

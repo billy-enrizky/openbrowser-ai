@@ -279,6 +279,26 @@ async def test_humanized_click_text_missing_has_hint(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_humanized_click_text_matches_accessible_names(monkeypatch):
+    browser_session, _ = _session()
+    evaluate = AsyncMock(return_value={"status": "matched", "x": 10.0, "y": 20.0, "width": 30.0, "height": 40.0})
+    monkeypatch.setattr(humanize, "_evaluate", evaluate)
+    clicked = {}
+
+    async def click_at(session_arg, x, y, **kwargs):
+        clicked.update({"x": x, "y": y})
+
+    monkeypatch.setattr(humanize, "humanized_click_at", click_at)
+    await humanize.humanized_click_text(browser_session, "Reply", rng=random.Random(0))
+    expression = evaluate.await_args.args[1]
+    assert "getAttribute('aria-label')" in expression
+    assert "labelParts" in expression
+    assert "countLike" in expression
+    assert "values.includes(target)" in expression
+    assert clicked
+
+
+@pytest.mark.asyncio
 async def test_humanized_type_rejects_bulk_text():
     browser_session, _ = _session()
     with pytest.raises(ValueError, match="send_keys"):
