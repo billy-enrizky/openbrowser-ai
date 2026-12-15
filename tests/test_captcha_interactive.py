@@ -50,13 +50,17 @@ def sequence(*items: dict):
 
 
 class FakeDriver:
-    def __init__(self, results: list[bool]) -> None:
+    def __init__(self, results: list[bool], contains: set[str] | None = None) -> None:
         self.results = list(results)
         self.calls: list[tuple[str, str]] = []
+        self.contains = set(contains or ())
 
     async def click_frame_element(self, frame_id: str, selector: str) -> bool:
         self.calls.append((frame_id, selector))
         return self.results.pop(0) if self.results else False
+
+    async def frame_contains(self, frame_id: str, selector: str) -> bool:
+        return frame_id in self.contains
 
 
 class FakeFrames:
@@ -213,3 +217,39 @@ def test_module_has_no_provider_transport():
     source = Path(interactive.__file__).read_text(encoding="utf-8")
     for token in ("2captcha", "capsolver", "_post_json", "urlopen", "requests."):
         assert token not in source
+
+
+def test_hcaptcha_prefers_the_checkbox_frame_over_the_challenge_frame():
+    driver = FakeDriver([False, True], contains={"checkbox-frame"})
+    frames = FakeFrames(
+        {
+            "challenge-frame": {
+                "id": "challenge-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge&sitekey=s",
+            },
+            "checkbox-frame": {
+                "id": "checkbox-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox&sitekey=s",
+            },
+        }
+    )
+    detail = {"provider": "hcaptcha", "kind": "checkbox", "sitekey": "site-key"}
+    detected = {
+        "state": "needs_human",
+        "present": True,
+        "solved": False,
+        "providers": ["hcaptcha"],
+        "details": [detail],
+    }
+    result = run(
+        sequence(detected, detection(state="solved", provider="hcaptcha", kind="checkbox", token_present=True)),
+        browser_session=frames,
+        driver=driver,
+        timeout=1.0,
+        poll=0.01,
+    )
+    assert result["state"] == "solved"
+    assert driver.calls == [
+        ("checkbox-frame", "#checkbox"),
+        ("checkbox-frame", "[role=checkbox]"),
+    ]
