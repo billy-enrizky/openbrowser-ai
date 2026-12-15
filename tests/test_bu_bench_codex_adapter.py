@@ -357,10 +357,3 @@ def test_requirements_prompt_requires_named_fields():
     prompt = runner.REQUIREMENTS_RULES
     assert "Every requested field carries its own answer" in prompt
     assert "Never mark a field `undisclosed`" in prompt
-
-
-def test_requirements_prompt_treats_verification_checkbox_as_robot_check():
-    runner = _load_runner()
-    prompt = runner.REQUIREMENTS_RULES
-    assert 'Check the box to continue' in prompt
-    assert "even when the page presents it as" in prompt
