@@ -37,6 +37,20 @@ def _resolve_headless(enable_vnc: bool, configured: bool | None) -> bool:
     return not enable_vnc
 
 
+def _private_network_policy() -> dict[str, bool]:
+    """Return the hosted-agent private network policy.
+
+    The backend is reachable by multiple authenticated users, so agent
+    navigation blocks private, loopback, link-local, and metadata targets by
+    default. A deployment that needs internal targets must opt in explicitly.
+    """
+    allowed = settings.AGENT_ALLOW_PRIVATE_NETWORKS
+    return {
+        "block_private_networks": not allowed,
+        "block_private_network_requests": not allowed,
+    }
+
+
 class AgentSession:
     """Manages a single agent session."""
 
@@ -215,6 +229,7 @@ class AgentSession:
             cdp_url=bridge_url,
             headless=False,
             keep_alive=True,
+            **_private_network_policy(),
         )
         self.browser_session = BrowserSession(browser_profile=browser_profile)
 
@@ -232,6 +247,7 @@ class AgentSession:
             headless=self.headless,
             keep_alive=False,
             args=extra_args,
+            **_private_network_policy(),
         )
 
         # Set up environment for VNC display
