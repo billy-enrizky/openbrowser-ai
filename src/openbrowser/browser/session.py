@@ -7294,7 +7294,8 @@ class BrowserSession(BaseModel):
 			timeout_detail = (
 				f'Navigation deadline expired for {url} while waiting for {wait_until} '
 				f'after {asyncio.get_running_loop().time() - started:.1f}s. '
-				'The page may still be loading.'
+				'The page may still be loading. Retry with wait_until="domcontentloaded" '
+				'to continue once the document is parsed, or pass a larger timeout_ms.'
 			)
 			phase = (
 				NavigationPhase.TIMED_OUT
