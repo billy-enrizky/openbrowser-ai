@@ -1,0 +1,234 @@
+"""Local CAPTCHA checkbox interaction with trusted CDP input.
+
+The interactive provider clicks the checkbox that reCAPTCHA v2, hCaptcha, and
+managed Turnstile render, then waits for the provider response token. It never
+creates a provider task and never reports solved without a token. A visual
+challenge returns a typed result so the caller can choose the audio or provider
+route.
+
+The click runs through the same cross-origin frame chain as the reCAPTCHA audio
+solver. Buster's "simulate user interactions" behavior is the reference; no
+Buster source is copied.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+LOGGER = logging.getLogger(__name__)
+
+INTERACTIVE_PROVIDER = "interactive"
+INTERACTIVE_PROVIDER_ALIASES = frozenset({"interactive", "local"})
+
+# Selectors are tried in order inside the widget frame. The first selector that
+# yields a trusted click wins. Invisible widgets have no checkbox entry.
+INTERACTIVE_SELECTORS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("recaptcha", "v2_checkbox"): ("#recaptcha-anchor",),
+    ("hcaptcha", "checkbox"): ("#checkbox", "[role=checkbox]", "input[type=checkbox]"),
+    ("turnstile", "managed"): ("input[type=checkbox]", "#cf-challenge-input", "[role=checkbox]"),
+}
+
+FRAME_MARKERS: dict[str, tuple[str, ...]] = {
+    "recaptcha": ("/recaptcha/api2/anchor", "/recaptcha/enterprise/anchor"),
+    "hcaptcha": ("hcaptcha.com",),
+    "turnstile": ("challenges.cloudflare.com",),
+}
+
+# A visual challenge opened after the checkbox click. Turnstile is excluded
+# because its widget URL always contains challenge-platform.
+CHALLENGE_MARKERS: dict[str, tuple[str, ...]] = {
+    "recaptcha": ("/bframe",),
+    "hcaptcha": ("frame=challenge",),
+}
+
+
+def interactive_provider_selected(provider: str | None = None) -> bool:
+    """Return true when the caller selected the local interactive provider."""
+    value = provider
+    if value is None:
+        value = os.environ.get("OPENBROWSER_CAPTCHA_PROVIDER")
+    return str(value or "").strip().lower() in INTERACTIVE_PROVIDER_ALIASES
+
+
+def _details(detected: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = detected.get("details")
+    if not isinstance(raw, list):
+        return []
+    return [detail for detail in raw if isinstance(detail, dict)]
+
+
+def _select_interactive_detail(details: list[dict[str, Any]]) -> dict[str, Any] | None:
+    candidates = [
+        detail for detail in details if (str(detail.get("provider")), str(detail.get("kind"))) in INTERACTIVE_SELECTORS
+    ]
+    if not candidates:
+        return None
+    return max(
+        candidates,
+        key=lambda detail: (
+            int(detail.get("frame_depth") or 0),
+            int(bool(detail.get("frame_id"))),
+            int(bool(detail.get("sitekey"))),
+        ),
+    )
+
+
+async def _resolve_frame_id(browser_session: Any, detail: dict[str, Any]) -> str | None:
+    frame_id = detail.get("frame_id")
+    depth = int(detail.get("frame_depth") or 0)
+    if isinstance(frame_id, str) and frame_id and depth > 0:
+        return frame_id
+    provider = str(detail.get("provider") or "")
+    markers = FRAME_MARKERS.get(provider, ())
+    if not markers or browser_session is None:
+        return None
+    try:
+        frames, _ = await browser_session.get_all_frames()
+    except Exception:
+        LOGGER.debug("captcha interactive frame discovery failed provider=%s", provider, exc_info=True)
+        return None
+    for key, frame in frames.items():
+        url = str(frame.get("url") or "")
+        if not any(marker in url for marker in markers):
+            continue
+        resolved = frame.get("id") or key
+        if isinstance(resolved, str) and resolved:
+            return resolved
+    if isinstance(frame_id, str) and frame_id:
+        return frame_id
+    return None
+
+
+def _challenge_opened(detected: dict[str, Any]) -> bool:
+    for detail in _details(detected):
+        markers = CHALLENGE_MARKERS.get(str(detail.get("provider") or ""), ())
+        if not markers:
+            continue
+        url = str(detail.get("frame_document_url") or detail.get("frame_url") or "")
+        if any(marker in url for marker in markers):
+            return True
+    return False
+
+
+def _error_result(detected: dict[str, Any], code: str, message: str) -> dict[str, Any]:
+    result = dict(detected)
+    result["provider"] = INTERACTIVE_PROVIDER
+    result["error"] = {"code": code, "message": message}
+    return result
+
+
+async def solve_captcha_interactive(
+    detect: Callable[[], Awaitable[dict[str, Any]]],
+    *,
+    browser_session: Any = None,
+    driver: Any = None,
+    timeout: float = 30.0,  # noqa: ASYNC109 - bounded polling owns the deadline
+    poll: float = 0.25,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Click one checkbox widget and wait for its response token.
+
+    The function performs at most one trusted click. It returns the post-click
+    detection state, with ``provider`` set to ``interactive``. A visual
+    challenge, missing frame, or missing checkbox returns a typed
+    ``captcha_interactive_*`` error. It never reports solved without the
+    detection callable observing a response token.
+    """
+    started = time.perf_counter()
+    detected = await detect()
+    if detected.get("state") != "needs_human":
+        result = dict(detected)
+        result["provider"] = INTERACTIVE_PROVIDER
+        result["interactive_clicked"] = False
+        return result
+
+    selected = _select_interactive_detail(_details(detected))
+    if selected is None:
+        found = (
+            ", ".join(f"{detail.get('provider')}/{detail.get('kind')}" for detail in _details(detected))
+            or "no widget detail"
+        )
+        return _error_result(
+            detected,
+            "captcha_interactive_unsupported",
+            f"no local checkbox path for {found}; use the audio or provider route",
+        )
+
+    if driver is None:
+        if browser_session is None:
+            return _error_result(
+                detected,
+                "captcha_interactive_not_configured",
+                "a browser session is required for the local checkbox solver",
+            )
+        from openbrowser.browser.captcha_audio import CdpChallengeDriver
+
+        driver = CdpChallengeDriver(browser_session, sitekey=selected.get("sitekey"))
+
+    session = browser_session or getattr(driver, "browser_session", None)
+    frame_id = await _resolve_frame_id(session, selected)
+    if frame_id is None:
+        return _error_result(
+            detected,
+            "captcha_interactive_frame_missing",
+            "the widget frame is not reachable for a trusted click",
+        )
+
+    provider = str(selected.get("provider"))
+    kind = str(selected.get("kind"))
+    clicked: str | None = None
+    for selector in INTERACTIVE_SELECTORS[(provider, kind)]:
+        if await driver.click_frame_element(frame_id, selector):
+            clicked = selector
+            break
+    if clicked is None:
+        return _error_result(
+            detected,
+            "captcha_interactive_click_failed",
+            "no visible checkbox matched the widget frame",
+        )
+
+    deadline = clock() + max(1.0, timeout)
+    last = detected
+    while clock() < deadline:
+        remaining = deadline - clock()
+        await sleep(min(max(poll, 0.05), max(0.05, remaining)))
+        last = await detect()
+        if last.get("state") == "solved":
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            result = dict(last)
+            result.update(
+                {
+                    "provider": INTERACTIVE_PROVIDER,
+                    "method": "checkbox",
+                    "clicked_selector": clicked,
+                    "interactive_clicked": True,
+                    "token_present": True,
+                    "solve_ms": elapsed_ms,
+                }
+            )
+            LOGGER.info(
+                "captcha interactive solved widget=%s/%s selector=%s elapsed_ms=%s",
+                provider,
+                kind,
+                clicked,
+                elapsed_ms,
+            )
+            return result
+        if _challenge_opened(last):
+            return _error_result(
+                last,
+                "captcha_interactive_challenge",
+                "the checkbox opened a visual challenge; use the audio or provider route",
+            )
+    return _error_result(
+        last,
+        "captcha_interactive_timeout",
+        "the checkbox did not produce a response token before the deadline",
+    )

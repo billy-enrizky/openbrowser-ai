@@ -1232,9 +1232,7 @@ def create_namespace(
                 await browser_session.kill()
                 await browser_session.start()
             except Exception as error:
-                raise RuntimeError(
-                    f"reset_browser failed: {type(error).__name__}: {error}"
-                ) from error
+                raise RuntimeError(f"reset_browser failed: {type(error).__name__}: {error}") from error
         return "Browser restarted with the same profile"
 
     async def detect_captcha() -> dict[str, Any]:
@@ -1281,10 +1279,13 @@ def create_namespace(
         action: str | None = None,
         return_token: bool = False,
     ) -> dict[str, Any]:
-        """Solve a detected CAPTCHA through a provider or the local audio solver.
+        """Solve a detected CAPTCHA through a local solver or a provider.
 
-        Uses OPENBROWSER_CAPTCHA_PROVIDER (2captcha, capsolver, or audio).
-        The 2captcha and capsolver paths require OPENBROWSER_CAPTCHA_API_KEY and
+        Uses OPENBROWSER_CAPTCHA_PROVIDER (interactive, 2captcha, capsolver, or
+        audio). The interactive path clicks reCAPTCHA v2, hCaptcha, and managed
+        Turnstile checkboxes with trusted CDP input, waits for the response
+        token, and needs no key. The 2captcha and capsolver paths require
+        OPENBROWSER_CAPTCHA_API_KEY and
         inject the returned token into the page response field. The audio path
         solves reCAPTCHA v2 audio challenges and requires the captcha-audio extra.
         It uses local faster-whisper by default. Set
@@ -1295,6 +1296,18 @@ def create_namespace(
         typed captcha_solver_not_configured error and sends no network request.
         """
         from openbrowser.browser.captcha_audio import is_audio_provider, solve_recaptcha_audio
+        from openbrowser.browser.captcha_interactive import (
+            interactive_provider_selected,
+            solve_captcha_interactive,
+        )
+
+        if interactive_provider_selected(provider):
+            return await solve_captcha_interactive(
+                detect_captcha,
+                browser_session=browser_session,
+                timeout=30.0 if timeout is None else timeout,
+                poll=min(max(poll, 0.05), 1.0),
+            )
 
         if is_audio_provider(provider):
             return await solve_recaptcha_audio(
