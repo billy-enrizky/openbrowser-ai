@@ -2,7 +2,7 @@
 // Regenerate with uv run python scripts/build_docs_benchmark_data.py.
 
 export const benchmarkData = {
-  "lastUpdated": "December 13, 2026",
+  "lastUpdated": "December 14, 2026",
   "releaseVersion": "0.1.182",
   "sourceCommit": "0643929f8ec04b40bd4405dab2a10266ac59dc4d",
   "lanes": [
