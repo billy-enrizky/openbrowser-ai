@@ -79,11 +79,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--task-timeout", type=int, default=DEFAULT_TIMEOUT)
     parser.add_argument("--model", default=os.environ.get("OPENBROWSER_CODEX_MODEL", DEFAULT_MODEL))
     parser.add_argument("--reasoning-effort", default="max")
+    parser.add_argument(
+        "--prompt-style",
+        choices=["oneshot", "stepwise"],
+        default="oneshot",
+        help=(
+            "oneshot asks the agent to finish the task in one execute_code call; "
+            "stepwise is the earlier one-action-per-turn prompt kept for provenance."
+        ),
+    )
     parser.add_argument("--codex-bin", default=shutil.which("codex") or "codex")
     parser.add_argument(
         "--openbrowser-bin",
         type=Path,
         default=Path(os.environ.get("OPENBROWSER_BIN", _repo_root() / ".venv" / "bin" / "openbrowser-ai")),
+    )
+    parser.add_argument(
+        "--exec-timeout-reserve",
+        type=float,
+        default=18.0,
+        help=(
+            "Seconds of the task budget held back so the browser tool returns a typed "
+            "timeout before the harness kills the agent."
+        ),
     )
     parser.add_argument("--judge", choices=["none", "official", "codex"], default="none")
     parser.add_argument("--judge-model", default=None)
@@ -147,6 +165,11 @@ def _toml_string(value: str) -> str:
     return json.dumps(value)
 
 
+def _tool_exec_timeout(args: argparse.Namespace) -> float:
+    """Tool-side deadline that expires before the harness task timeout."""
+    return max(5.0, float(args.task_timeout) - float(args.exec_timeout_reserve))
+
+
 def _codex_home(task_dir: Path, args: argparse.Namespace) -> Path:
     home = task_dir / "codex-home"
     home.mkdir(parents=True, exist_ok=True)
@@ -182,6 +205,8 @@ def _codex_home(task_dir: Path, args: argparse.Namespace) -> Path:
             "OPENBROWSER_PROFILES_DIR": str(task_dir / "openbrowser-profiles"),
             "TMPDIR": str(task_dir / "tmp"),
             "OPENBROWSER_MCP_CODEX_COMPAT": "true",
+            "OPENBROWSER_MCP_EXEC_TIMEOUT": f"{_tool_exec_timeout(args):g}",
+            "OPENBROWSER_EXEC_TIMEOUT": f"{_tool_exec_timeout(args):g}",
         }
         config += [
             "",
@@ -199,32 +224,7 @@ def _codex_home(task_dir: Path, args: argparse.Namespace) -> Path:
     return home
 
 
-def _prompt(task: dict, args: argparse.Namespace, task_dir: Path) -> str:
-    workspace = task_dir / "workspace"
-    screenshots = task_dir / "screenshots"
-    screenshots.mkdir(parents=True, exist_ok=True)
-    if args.transport == "mcp":
-        browser_instruction = (
-            "Use only the `openbrowser` MCP tools. Call `create_context` once if it is available, "
-            "then call `execute_code` with that `context_id`. If `create_context` is not available, "
-            "call `execute_code` directly. Do not use shell commands to control a browser."
-        )
-    else:
-        browser_instruction = (
-            "Use only the `openbrowser-ai -c -` CLI through the shell. Run each code block with\n"
-            f"{args.openbrowser_bin} -c - <<'PY'\n<python code>\nPY\n"
-            "The CLI code namespace persists between calls. Do not use the `-p` prompt mode. "
-            "Do not use Playwright, browser-use, Selenium, curl, or any other browser automation."
-        )
-    return f"""You are running one BU Bench V2.1 task.
-
-{browser_instruction}
-
-Task:
-{task['confirmed_task']}
-
-OpenBrowser code API contract (do not spend turns inspecting signatures):
-- `await navigate(url, new_tab=False)`
+API_CONTRACT = """- `await navigate(url, new_tab=False)`
 - `await evaluate(js_string)`
 - `await click_text(text, *, exact=True, timeout=0.0, role=None)`
 - `await click_selector(selector, *, timeout=0.0, visible_only=True)`
@@ -234,19 +234,97 @@ OpenBrowser code API contract (do not spend turns inspecting signatures):
 - `await input_text(index, text, clear=True)`, `await click(index)`, `await send_keys(keys)`
 - `await page_text()`, `await web_search(query, max_results=5)`, `await scrape_page(url, format="markdown")`
 - `await browser.take_screenshot(path="/absolute/path.png")`
-- `Path`, `json`, `asyncio`, `csv`, `re`, and `datetime` are available in the code namespace.
+- `Path`, `json`, `asyncio`, `csv`, `re`, and `datetime` are available in the code namespace."""
 
-Execution rules:
-- Start the task immediately. Do not run discovery commands, inspect signatures, or explore the API.
+
+def _browser_instruction(args: argparse.Namespace, *, oneshot: bool) -> str:
+    if args.transport == "mcp":
+        if oneshot:
+            return (
+                "Your only browser tool is `execute_code`. The `openbrowser` MCP server also exposes "
+                "`get_status`, `reset_browser`, and `web_search`; do not call them for this task. "
+                "Do not run any shell command and do not inspect the filesystem."
+            )
+        return (
+            "Use only the `openbrowser` MCP tools. Call `create_context` once if it is available, "
+            "then call `execute_code` with that `context_id`. If `create_context` is not available, "
+            "call `execute_code` directly. Do not use shell commands to control a browser."
+        )
+    if oneshot:
+        return (
+            "Use only the `openbrowser-ai -c -` CLI through the shell. Run the whole task as one "
+            "code block with\n"
+            f"{args.openbrowser_bin} -c - <<'PY'\n<python code>\nPY\n"
+            "Do not run any other shell command. Do not use the `-p` prompt mode. Do not use "
+            "Playwright, browser-use, Selenium, curl, or any other browser automation."
+        )
+    return (
+        "Use only the `openbrowser-ai -c -` CLI through the shell. Run each code block with\n"
+        f"{args.openbrowser_bin} -c - <<'PY'\n<python code>\nPY\n"
+        "The CLI code namespace persists between calls. Do not use the `-p` prompt mode. "
+        "Do not use Playwright, browser-use, Selenium, curl, or any other browser automation."
+    )
+
+
+ONESHOT_RULES = """Turn budget (the whole task has one wall-clock budget):
+- Solve the task in ONE `execute_code` call. Do not spend a turn per click, scroll, or screenshot.
+- Put the whole plan in that single script: navigate, inspect the live page, act, extract, write
+  deliverables, and take evidence screenshots, all in the same code block.
+- Do not hardcode selectors you have never seen. Discover them at runtime inside the script:
+  use `await evaluate(...)` or `await page_text()`, then filter elements by visible text or role
+  in Python. Never assume a fixed result count, page count, or element order.
+- Build small polling helpers inside the script, for example a loop that retries `click_text` or
+  `fill_selector` with `await asyncio.sleep(0.25)` for up to a few seconds, and confirm progress
+  with `await evaluate("location.href")` or the new page text.
+- Take at most three screenshots, inside the same script, after the page reaches the states that
+  matter. Each screenshot is a file write, not a separate turn.
+- Print a compact evidence report from the same script: final URL, page title, extracted values,
+  counts, and absolute deliverable paths.
+- Each `execute_code` call is cut off near {tool_timeout:.0f} seconds and then returns a timeout
+  message. Files you already wrote are kept. Checkpoint partial deliverables as you go, print
+  progress after each major step, and after a cut-off continue from the checkpoint instead of
+  restarting the task.
+- If the script raises, read the traceback, fix the code, and run at most one more `execute_code`
+  call. Do not restart the task and do not redo steps that already succeeded.
+- Do not call `get_status` or `reset_browser`, and do not re-list the tools. The browser is warm."""
+
+STEPWISE_RULES = """Execution rules:
+- Start the task immediately. Do not run discovery commands, inspect signatures, or explore the API."""
+
+COMMON_RULES = """- The workspace and screenshots directories already exist. Write into them; do not create or list them.
 - Save every deliverable under {workspace} using absolute paths.
-- Put screenshots under {screenshots}. In `execute_code`, call
-  `await browser.take_screenshot(path="{screenshots}/step-N.png")` after the main page loads
-  and after important state changes. Take at least one screenshot.
+- Put screenshots under {screenshots}.
 - Use `Path` and `open()` in the code namespace for files. Do not use a third-party notepad.
 - Do not read `task.json`, benchmark metadata, rubrics, or canaries. The task text above is the only task input.
 - Do not sign in, enter personal data, contact sellers, make purchases, or bypass access controls.
 - A blocked page is a recorded failure, not proof of absence. Preserve partial evidence.
-- When finished, reply with a concise final result and the absolute paths of deliverables.
+- When finished, reply with a concise final result and the absolute paths of deliverables."""
+
+
+def _prompt(task: dict, args: argparse.Namespace, task_dir: Path) -> str:
+    workspace = task_dir / "workspace"
+    screenshots = task_dir / "screenshots"
+    screenshots.mkdir(parents=True, exist_ok=True)
+    oneshot = args.prompt_style == "oneshot"
+    browser_instruction = _browser_instruction(args, oneshot=oneshot)
+    rules = (
+        ONESHOT_RULES.format(tool_timeout=_tool_exec_timeout(args)) if oneshot else STEPWISE_RULES
+    )
+    common = COMMON_RULES.format(workspace=workspace, screenshots=screenshots)
+    return f"""You are running one BU Bench V2.1 task.
+
+{browser_instruction}
+
+Task:
+{task['confirmed_task']}
+
+OpenBrowser code API contract (do not spend turns inspecting signatures):
+{API_CONTRACT}
+
+{rules}
+
+Output rules:
+{common}
 """
 
 
@@ -277,11 +355,23 @@ def _run_process(
     stop = threading.Event()
     lock = threading.Lock()
 
+    timeline_handle = None
+    if metrics_out is not None:
+        try:
+            timeline_handle = open(Path(cwd) / "codex-timeline.jsonl", "w", encoding="utf-8")  # noqa: SIM115
+        except OSError:
+            timeline_handle = None
+
     def read_stdout() -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
+            offset = time.perf_counter() - started
             with lock:
-                stdout_lines.append((time.perf_counter() - started, line))
+                stdout_lines.append((offset, line))
+                if timeline_handle is not None:
+                    with contextlib.suppress(Exception):
+                        timeline_handle.write(json.dumps({"offset": round(offset, 4), "line": line.rstrip("\n")}) + "\n")
+                        timeline_handle.flush()
 
     def read_stderr() -> None:
         assert proc.stderr is not None
@@ -339,6 +429,9 @@ def _run_process(
         reader.join(timeout=5)
     stop.set()
     sampler.join(timeout=5)
+    if timeline_handle is not None:
+        with contextlib.suppress(Exception):
+            timeline_handle.close()
     with lock:
         stdout = "".join(line for _, line in stdout_lines)
         stderr = "".join(stderr_lines)
@@ -648,6 +741,12 @@ async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, 
             "steps": 0,
             "duration": 0.0,
             "cost": 0.0,
+            "model": args.model,
+            "reasoning_effort": args.reasoning_effort,
+            "prompt_style": args.prompt_style,
+            "task_timeout": args.task_timeout,
+            "tool_exec_timeout": _tool_exec_timeout(args),
+            "concurrency": args.concurrency,
         }
         env = os.environ.copy()
         env["CODEX_HOME"] = str(_codex_home(task_dir, args))
@@ -656,6 +755,8 @@ async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, 
         env["OPENBROWSER_SOCKET"] = str(socket_path)
         env["OPENBROWSER_CONFIG_DIR"] = str(task_dir / "openbrowser-config")
         env["OPENBROWSER_PROFILES_DIR"] = str(task_dir / "openbrowser-profiles")
+        env["OPENBROWSER_EXEC_TIMEOUT"] = f"{_tool_exec_timeout(args):g}"
+        env["OPENBROWSER_MCP_EXEC_TIMEOUT"] = f"{_tool_exec_timeout(args):g}"
         env["TMPDIR"] = str(task_dir / "tmp")
         (task_dir / "tmp").mkdir(parents=True, exist_ok=True)
         final_file = task_dir / "codex-final.txt"
@@ -678,7 +779,8 @@ async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, 
         stdout = stderr = ""
         try:
             run_metrics: dict[str, Any] = {}
-            code, stdout, stderr, timed_out, run_metrics = _run_process(
+            code, stdout, stderr, timed_out, run_metrics = await asyncio.to_thread(
+                _run_process,
                 command,
                 env=env,
                 cwd=task_dir,
