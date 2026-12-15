@@ -342,3 +342,24 @@ def test_requirements_prompt_treats_robot_check_as_blocked_content():
     prompt = runner.REQUIREMENTS_RULES
     assert "robot check, CAPTCHA, or human-verification interstitial is blocked content" in prompt
     assert "never claim that every page loaded" in prompt
+
+
+def test_requirements_prompt_checks_chart_pattern_geometry():
+    runner = _load_runner()
+    prompt = runner.REQUIREMENTS_RULES
+    assert "A chart-pattern name is a claim about the recorded touches" in prompt
+    assert "Never apply a name that" in prompt
+
+
+def test_requirements_prompt_requires_named_fields():
+    runner = _load_runner()
+    prompt = runner.REQUIREMENTS_RULES
+    assert "Every requested field carries its own answer" in prompt
+    assert "Never mark a field `undisclosed`" in prompt
+
+
+def test_requirements_prompt_requires_named_surfaces():
+    runner = _load_runner()
+    prompt = runner.REQUIREMENTS_RULES
+    assert "Every named step, tab, or surface in the task is required coverage" in prompt
+    assert "coverage gap, not a result" in prompt

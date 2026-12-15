@@ -340,6 +340,8 @@ Requirements:
 
 Gather:
 - Fetch independent URLs in parallel with `await scrape_pages(urls, concurrency=6, engine="auto")`.
+- Every named step, tab, or surface in the task is required coverage. Open each one before the audit and
+  record what it shows. A note that a required surface was not opened is a coverage gap, not a result.
 - Use the browser for interaction, sign-in walls, infinite scroll, or JavaScript rendering. Bound each
   navigation with wait_until="domcontentloaded" and a timeout_ms near 8000.
 - Never fabricate a value. Record a blocked source, the exact wall, and the timestamp instead.
@@ -370,6 +372,9 @@ Evidence discipline, this decides the score:
 - `req_id` means the employer's own requisition id from its career or ATS page, never a job-board
   listing id. If the employer id is not visible, write `undisclosed`.
 - Every field must name its source domain. Never label a 104 reading as LinkedIn or the reverse.
+- Every requested field carries its own answer. Write a value in the field that asks for it, not only in
+  a notes or extras section. Never mark a field `undisclosed` while another part of the same answer
+  quotes the value that field asks for.
 - Log every loaded URL in {workspace}/coverage_log.json with the time and the fields it supports.
   A workbook row may only cite a URL that appears in that log.
 - When the task asks for an official employer or ATS link and you did not reach one, write
@@ -377,6 +382,12 @@ Evidence discipline, this decides the score:
 - Every qualitative claim must agree with the numbers in the same artifact. If swing points, counts,
   or dates contradict a label such as "lower highs", change the label. Re-read each sentence against
   the data before finishing.
+- A chart-pattern name is a claim about the recorded touches. Check the geometry before you use it:
+  flat support with falling resistance is a descending triangle, flat resistance with rising support is
+  an ascending triangle, rising support with falling resistance is a symmetrical triangle, near-parallel
+  boundaries are a channel, and expanding width is an expanding pattern. If no name fits the touches,
+  describe the boundaries numerically and write `unclassified` for the type. Never apply a name that
+  the touches contradict.
 - Every identifier referenced anywhere must be defined in the artifact's primary array. A dependency
   must agree with the recorded visibility. Before finishing, check that every reference resolves and
   that no field is described two contradictory ways.
