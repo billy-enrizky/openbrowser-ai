@@ -147,7 +147,7 @@ openbrowser-ai install
 
 ### 3.1. Native web search
 
-The base OpenBrowser package includes the DDGS client at `openbrowser.web_search` plus a keyless Bing RSS fallback. Do not install DDGS separately and do not shell out to a `ddgs` CLI. The `web-search` command does not start a browser.
+The base OpenBrowser package includes the DDGS client at `openbrowser.web_search` plus a relevance-checked, deadline-bounded provider fallback. Do not install DDGS separately and do not shell out to a `ddgs` CLI. The `web-search` command does not start a browser.
 
 OpenBrowser `0.1.182` provides the canonical `web-search` command. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 

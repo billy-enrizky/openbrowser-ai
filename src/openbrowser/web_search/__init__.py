@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import queue
+import re
+import threading
 import time
-import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, cast
-from urllib.parse import urlencode, urlsplit, urlunsplit
-from urllib.request import Request as UrlRequest
-from urllib.request import urlopen
+from urllib.parse import urlsplit, urlunsplit
 
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException
@@ -22,20 +22,127 @@ MAX_WEB_SEARCH_RESULTS = 20
 MAX_QUERY_LENGTH = 2048
 _MAX_OPTION_LENGTH = 256
 _RETRY_BACKOFF_SECONDS = (0.2, 0.4)
-_FAST_RETRY_BACKOFF_SECONDS = 0.2
+_PROVIDER_TIMEOUT_SECONDS = 3
+_AUTO_TIMEOUT_SECONDS = 3
+_TOTAL_SEARCH_BUDGET_SECONDS = 5.0
 # Preferred text backends for the fast chain, in order. The provider's
 # installed engine set decides which names are usable; a name it does not know
 # silently falls back to the slow auto route.
 _FAST_BACKEND_PREFERENCE = ("yahoo", "startpage", "brave", "duckduckgo")
 _NO_RESULTS_MESSAGE = "No results found."
-_BING_RSS_URL = "https://www.bing.com/search"
-_BING_RSS_TIMEOUT_SECONDS = 5.0
-_BING_RSS_MAX_BYTES = 2 * 1024 * 1024
-_BING_RSS_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+# A provider can return a generic portal page for a query it does not
+# understand, such as webmail, dictionary, or support links. Results that
+# share no significant query token are treated as a provider miss so the next
+# route runs instead.
+_RELEVANCE_STOPWORDS = frozenset(
+    (
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "that",
+        "this",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "how",
+        "why",
+        "are",
+        "was",
+        "were",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "not",
+        "but",
+        "you",
+        "your",
+        "yours",
+        "can",
+        "could",
+        "will",
+        "would",
+        "should",
+        "may",
+        "might",
+        "must",
+        "about",
+        "into",
+        "onto",
+        "over",
+        "under",
+        "than",
+        "then",
+        "them",
+        "they",
+        "their",
+        "there",
+        "here",
+        "its",
+        "our",
+        "ours",
+        "all",
+        "any",
+        "some",
+        "more",
+        "most",
+        "very",
+        "just",
+        "also",
+        "only",
+        "out",
+        "off",
+        "per",
+        "via",
+        "www",
+        "http",
+        "https",
+        "com",
+    )
 )
-_BING_SAFE_SEARCH = {"on": "Strict", "moderate": "Moderate", "off": "Off"}
+
+
+def _significant_tokens(text: str) -> frozenset[str]:
+    """Return lowercase alphanumeric query tokens that can prove relevance."""
+    return frozenset(
+        token
+        for token in re.findall(r"[a-z0-9]+", text.lower())
+        if len(token) >= 3 and token not in _RELEVANCE_STOPWORDS
+    )
+
+
+_STRONG_TOKEN_LENGTH = 8
+
+
+def _result_is_relevant(query_tokens: frozenset[str], result: WebSearchResult) -> bool:
+    """Return True when a result is specific enough for the query.
+
+    A long query with a distinctive token such as ``openbrowser`` must match
+    that token, not a generic word like ``browser`` that appears on unrelated
+    pages. Short queries keep the one-token rule so a synonym-heavy result is
+    not rejected.
+    """
+    if not query_tokens:
+        return True
+    haystack = _significant_tokens(f"{result.title} {result.snippet} {result.url}")
+    matched = query_tokens & haystack
+    if not matched:
+        return False
+    strong = frozenset(token for token in query_tokens if len(token) >= _STRONG_TOKEN_LENGTH)
+    if len(query_tokens) >= 3 and strong:
+        return bool(matched & strong)
+    return True
+
+
+def _relevant_results(query: str, results: list[WebSearchResult]) -> list[WebSearchResult]:
+    """Drop provider rows that share no significant token with the query."""
+    tokens = _significant_tokens(query)
+    return [result for result in results if _result_is_relevant(tokens, result)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,43 +303,121 @@ def _fast_backends() -> tuple[str, ...]:
 
 def _web_search_sync(request: _WebSearchRequest) -> list[WebSearchResult]:
     if request.backend == "auto":
-        fast = _fast_backend_chain(request)
+        deadline = time.monotonic() + _TOTAL_SEARCH_BUDGET_SECONDS
+        fast = _run_with_deadline(
+            lambda: _fast_backend_chain(request, deadline),
+            deadline - time.monotonic(),
+        )
         if fast:
             return fast
-        if request.timelimit is None:
-            bing = _bing_rss_search(request)
-            if bing:
-                return bing
-        time.sleep(_FAST_RETRY_BACKOFF_SECONDS)
-        fast = _fast_backend_chain(request)
-        if fast:
-            return fast
-        try:
-            return _web_search_attempts(request)
-        except _UnusableResultsError:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.2:
             return []
+        return _recover_after_fast_miss(request, remaining)
     return _web_search_attempts(request)
 
 
-def _fast_backend_chain(request: _WebSearchRequest) -> list[WebSearchResult]:
-    """Try the fast providers in order and return the first non-empty result.
+def _run_with_deadline(fn, timeout: float) -> list[WebSearchResult]:
+    """Run one provider route on a daemon thread and wait at most timeout."""
+    outcomes: queue.Queue = queue.Queue()
+    if timeout <= 0:
+        return []
 
-    The DDGS ``auto`` route can spend several seconds walking providers that
-    return nothing. This chain stops at the first useful answer and leaves the
-    slower auto route as the fallback.
-    """
-    for backend in _fast_backends():
+    def run() -> None:
         try:
-            rows = _search_one_backend(request, backend)
+            outcomes.put(fn())
         except Exception:
-            continue
+            outcomes.put([])
+
+    threading.Thread(target=run, daemon=True, name="web-search-route").start()
+    try:
+        rows = outcomes.get(timeout=timeout)
+    except queue.Empty:
+        return []
+    return rows if isinstance(rows, list) else []
+
+
+def _recover_after_fast_miss(request: _WebSearchRequest, timeout: float) -> list[WebSearchResult]:
+    """Race one fast retry against one bounded auto attempt.
+
+    The fast retry often recovers a transient Yahoo miss in about a second.
+    The auto route covers a broader engine set but needs several seconds. Both
+    are bounded, and the first relevant answer wins, so a provider outage does
+    not add the full retry plus auto cost to the tail.
+    """
+    outcomes: queue.Queue = queue.Queue()
+    routes = (
+        lambda: _fast_backend_chain(request),
+        lambda: _auto_search_once(request, timeout),
+    )
+
+    def run(route) -> None:
+        try:
+            outcomes.put(route())
+        except Exception:
+            outcomes.put([])
+
+    for route in routes:
+        threading.Thread(target=run, args=(route,), daemon=True, name="web-search-recover").start()
+    deadline = time.monotonic() + timeout
+    for _ in routes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            rows = outcomes.get(timeout=remaining)
+        except queue.Empty:
+            break
         if rows:
             return rows
     return []
 
 
-def _search_one_backend(request: _WebSearchRequest, backend: str) -> list[WebSearchResult]:
-    with DDGS() as provider:
+def _auto_search_once(request: _WebSearchRequest, timeout: float = _AUTO_TIMEOUT_SECONDS) -> list[WebSearchResult]:
+    """Run one bounded auto attempt as the last provider route."""
+    try:
+        with DDGS(timeout=max(1, min(_AUTO_TIMEOUT_SECONDS, int(timeout)))) as provider:
+            rows = provider.text(
+                request.query,
+                max_results=request.max_results,
+                backend="auto",
+                region=request.region,
+                safesearch=request.safe_search,
+                timelimit=request.timelimit,
+            )
+        return _relevant_results(request.query, _normalize_results(rows, request.max_results))
+    except Exception:
+        return []
+
+
+def _fast_backend_chain(request: _WebSearchRequest, deadline: float | None = None) -> list[WebSearchResult]:
+    """Try the fast providers in order and return the first relevant result.
+
+    A deadline bounds the whole search so a throttled provider cannot spend
+    the full per-request timeout on every backend. Each request gets the
+    smaller of the provider timeout and the remaining budget.
+    """
+    for backend in _fast_backends():
+        timeout = _PROVIDER_TIMEOUT_SECONDS
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.2:
+                break
+            timeout = max(1, min(_PROVIDER_TIMEOUT_SECONDS, int(remaining)))
+        try:
+            rows = _search_one_backend(request, backend, timeout)
+        except Exception:
+            continue
+        relevant = _relevant_results(request.query, rows)
+        if relevant:
+            return relevant
+    return []
+
+
+def _search_one_backend(
+    request: _WebSearchRequest, backend: str, timeout: int = _PROVIDER_TIMEOUT_SECONDS
+) -> list[WebSearchResult]:
+    with DDGS(timeout=max(1, min(_PROVIDER_TIMEOUT_SECONDS, timeout))) as provider:
         rows = provider.text(
             request.query,
             max_results=request.max_results,
@@ -242,57 +427,6 @@ def _search_one_backend(request: _WebSearchRequest, backend: str) -> list[WebSea
             timelimit=request.timelimit,
         )
     return _normalize_results(rows, request.max_results)
-
-
-def _bing_rss_search(request: _WebSearchRequest) -> list[WebSearchResult]:
-    """Try Bing's keyless RSS endpoint when every DDGS route misses.
-
-    DDGS 9.16.1 can exhaust Yahoo and Startpage transiently, while its Brave
-    backend returns JavaScript-cloaked relative links. Bing RSS returns
-    absolute source URLs and needs no browser or API key.
-    """
-    params = {
-        "q": request.query,
-        "format": "rss",
-        "safeSearch": _BING_SAFE_SEARCH[request.safe_search],
-    }
-    country, _, language = request.region.partition("-")
-    if country and language:
-        params["cc"] = country.upper()
-        params["setlang"] = language.lower()
-    query = urlencode(params)
-    url_request = UrlRequest(
-        f"{_BING_RSS_URL}?{query}",
-        headers={"User-Agent": _BING_RSS_USER_AGENT},
-    )
-    try:
-        with urlopen(url_request, timeout=_BING_RSS_TIMEOUT_SECONDS) as response:
-            if getattr(response, "status", 200) != 200:
-                return []
-            payload = response.read(_BING_RSS_MAX_BYTES)
-    except Exception:
-        return []
-    try:
-        root = ET.fromstring(payload)
-    except ET.ParseError:
-        return []
-    results: list[WebSearchResult] = []
-    seen_urls: set[str] = set()
-    for item in root.findall(".//item"):
-        url = _normalize_url(item.findtext("link"))
-        if url is None or url in seen_urls:
-            continue
-        seen_urls.add(url)
-        results.append(
-            WebSearchResult(
-                title=_clean_result_text(item.findtext("title")),
-                url=url,
-                snippet=_clean_result_text(item.findtext("description")),
-            )
-        )
-        if len(results) == request.max_results:
-            break
-    return results
 
 
 def _web_search_attempts(request: _WebSearchRequest) -> list[WebSearchResult]:
@@ -319,7 +453,7 @@ def _web_search_attempts(request: _WebSearchRequest) -> list[WebSearchResult]:
         except Exception as error:
             last_error = error
         else:
-            return _normalize_results(rows, request.max_results)
+            return _relevant_results(request.query, _normalize_results(rows, request.max_results))
 
         if attempt < len(_RETRY_BACKOFF_SECONDS):
             time.sleep(_RETRY_BACKOFF_SECONDS[attempt])
