@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import shutil
@@ -32,6 +33,7 @@ BENCH = Path(os.environ.get("BROWSER_USE_BENCHMARK_ROOT", "/Users/billy/Document
 BENCH_PY = BENCH / ".venv" / "bin" / "python3"
 RUNNER = Path(__file__).with_name("run_codex_eval.py")
 MUSIC = REPO / "docs" / "images" / "not-a-robot-speedrun.mp4"
+OPENBROWSER_BIN = Path(os.environ.get("OPENBROWSER_BIN", REPO / ".venv" / "bin" / "openbrowser-ai"))
 
 OVERLAY = r"""
 (() => {
@@ -87,7 +89,7 @@ def find_port(task_dir: Path) -> int | None:
     needles = {f"--user-data-dir={value.rstrip('/')}" for value in candidates}
     for process in psutil.process_iter(["cmdline"]):
         cmdline = process.info.get("cmdline") or []
-        if not any(part.rstrip("/") in needles for part in cmdline):
+        if not any(needle in part for part in cmdline for needle in needles):
             continue
         for part in cmdline:
             if part.startswith("--remote-debugging-port="):
@@ -108,17 +110,26 @@ async def wait_for_port(task_dir: Path, timeout: float = 90.0) -> int:
     raise TimeoutError("browser port not found")
 
 
-def page_target(port: int) -> str:
-    with urlopen(f"http://127.0.0.1:{port}/json", timeout=5) as response:
-        targets = json.load(response)
-    for target in targets:
-        if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
-            return target["webSocketDebuggerUrl"]
-    raise RuntimeError("no page target")
+def page_target(port: int, timeout: float = 20.0) -> str:
+    deadline = time.monotonic() + timeout
+    last: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            with urlopen(f"http://127.0.0.1:{port}/json", timeout=5) as response:
+                targets = json.load(response)
+            for target in targets:
+                if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+                    return target["webSocketDebuggerUrl"]
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+        time.sleep(0.25)
+    raise RuntimeError(f"no page target: {last}")
 
 
-async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seconds: float, prompt_style: str = "requirements") -> dict:
+async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seconds: float, prompt_style: str = "requirements", reserve: int = 18) -> dict:
     task_dir = out_dir / task_id
+    if task_dir.exists():
+        shutil.rmtree(task_dir)
     frames_dir = out_dir / "frames"
     if frames_dir.exists():
         shutil.rmtree(frames_dir)
@@ -133,14 +144,15 @@ async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seco
         "--transport", "mcp",
         "--prompt-style", prompt_style,
         "--task-timeout", str(budget),
-        "--exec-timeout-reserve", "45",
+        "--exec-timeout-reserve", str(reserve),
         "--reasoning-effort", "medium",
         "--concurrency", "1",
         "--judge", "none",
         "--task-ids", task_id,
-        "--openbrowser-bin", str(REPO / ".venv" / "bin" / "openbrowser-ai"),
+        "--openbrowser-bin", str(OPENBROWSER_BIN),
     ]
-    runner = subprocess.Popen(command, env=env, cwd=REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    log = open(out_dir / "runner.log", "w", encoding="utf-8")
+    runner = subprocess.Popen(command, env=env, cwd=REPO, stdout=log, stderr=subprocess.STDOUT)
     try:
         port = await wait_for_port(task_dir)
         ws_url = page_target(port)
@@ -179,10 +191,14 @@ async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seco
                     times.append(time.monotonic() - started)
                     count += 1
                     last_save = time.monotonic()
-                    await send("Page.screencastFrameAck", {"sessionId": params["sessionId"]}, msg_id=1000 + count)
+                    try:
+                        await send("Page.screencastFrameAck", {"sessionId": params["sessionId"]}, msg_id=1000 + count)
+                    except Exception:  # noqa: BLE001
+                        break
                 elif method == "Page.screencastFrameStop":
                     break
-            await send("Page.stopScreencast", msg_id=900000)
+            with contextlib.suppress(Exception):
+                await send("Page.stopScreencast", msg_id=900000)
         elapsed = max(time.monotonic() - started, 0.001)
         if count == 0:
             raise RuntimeError("no frames captured")
@@ -231,12 +247,13 @@ def main() -> int:
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--budget", type=int, default=120)
     parser.add_argument("--prompt-style", default="requirements", choices=["requirements", "oneshot"])
+    parser.add_argument("--reserve", type=int, default=18)
     parser.add_argument("--max-seconds", type=float, default=59.5)
     parser.add_argument("--out", type=Path, default=Path("/tmp/bu-bench-run.mp4"))
     parser.add_argument("--dir", type=Path, default=Path("/tmp/bu-bench-record"))
     args = parser.parse_args()
     args.dir.mkdir(parents=True, exist_ok=True)
-    result = asyncio.run(record(args.task_id, args.dir, args.budget, args.out, args.max_seconds, args.prompt_style))
+    result = asyncio.run(record(args.task_id, args.dir, args.budget, args.out, args.max_seconds, args.prompt_style, args.reserve))
     print(json.dumps(result, indent=2))
     return 0
 
