@@ -130,7 +130,7 @@ Use `openbrowser-ai web-search` for CLI source discovery, `openbrowser.web_searc
 </Note>
 
 ```bash
-# Run OpenBrowser web search with the package-native DDGS client and a relevance-checked, deadline-bounded fallback. This does not start a browser.
+# Run OpenBrowser web search with the package-native DDGS client, a relevance-checked fallback, and a headless Bing fallback on a keyless miss. The fast path is browserless.
 openbrowser-ai web-search "OpenBrowser MCP docs" --max-results 5
 
 # OpenBrowser no-browser mode: no Chrome, Blink, or V8 process.
