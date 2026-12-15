@@ -1,0 +1,87 @@
+{
+  "kind": "bu_bench_codex",
+  "benchmark": {
+    "name": "BU_Bench_V2",
+    "version": "2.1",
+    "clone_tag": "v2.1.1",
+    "tasks": 200
+  },
+  "harness": {
+    "task_timeout_seconds": 60,
+    "tool_deadline_seconds": 42,
+    "concurrency": 2,
+    "prompt_style": "oneshot",
+    "reasoning_effort": "medium"
+  },
+  "agent": {
+    "cli": "codex exec",
+    "model_label": "DeepSeek-V4.1-Flash-1017",
+    "model_sha256": "bb42488698871e67"
+  },
+  "judge": {
+    "type": "codex_findings_subagent",
+    "model_label": "gpt-6-luna",
+    "model_sha256": "9a7e60cd1c7bb9d5",
+    "official": false,
+    "fresh_subagent": true,
+    "fallbacks": 0,
+    "errors": 0
+  },
+  "entries": {
+    "mcp": {
+      "scored": 200,
+      "score_mean": 0.1648,
+      "score_median": 0.12,
+      "score_min": 0.0,
+      "score_max": 1.0,
+      "score_ge_0_25": 44,
+      "score_ge_0_5": 10,
+      "score_ge_0_8": 3,
+      "timeouts": 123,
+      "returned": 77,
+      "timeout_mean": 0.1363,
+      "returned_mean": 0.2104,
+      "with_output": 53,
+      "with_screenshot": 26,
+      "output_chars": 1812126,
+      "duration_p50": 60.01,
+      "duration_p95": 60.021,
+      "duration_max": 60.833,
+      "steps_p50": 8,
+      "steps_total": 1523,
+      "peak_rss_median_mb": 1184.5,
+      "peak_rss_max_mb": 6616.9,
+      "cpu_seconds": 1304.2
+    },
+    "cli": {
+      "scored": 200,
+      "score_mean": 0.1633,
+      "score_median": 0.12,
+      "score_min": 0.0,
+      "score_max": 0.88,
+      "score_ge_0_25": 41,
+      "score_ge_0_5": 8,
+      "score_ge_0_8": 1,
+      "timeouts": 168,
+      "returned": 32,
+      "timeout_mean": 0.1449,
+      "returned_mean": 0.26,
+      "with_output": 96,
+      "with_screenshot": 70,
+      "output_chars": 2708684,
+      "duration_p50": 60.015,
+      "duration_p95": 61.851,
+      "duration_max": 65.805,
+      "steps_p50": 6,
+      "steps_total": 1221,
+      "peak_rss_median_mb": 816.6,
+      "peak_rss_max_mb": 2573.1,
+      "cpu_seconds": 575.1
+    }
+  },
+  "artifacts": {
+    "mcp_lane": "local_docs/verification/bu-bench/20261215T260000Z-codex-mcp-full200-60s",
+    "cli_lane": "local_docs/verification/bu-bench/20261215T270000Z-codex-cli-full200-60s",
+    "post": "docs/blog/openbrowser-codex-bu-bench.mdx"
+  }
+}
