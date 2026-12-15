@@ -728,14 +728,24 @@ async def _rescore_existing(evaluation, args: argparse.Namespace, judge_llm) -> 
             continue
         trace = json.loads((task_dir / "trace.json").read_text(encoding="utf-8"))
         logger.info("Rescoring %s with %s", task_id, args.judge)
-        if args.judge == "codex":
-            judged = await _judge_with_codex(evaluation, task_map[task_id], trace, task_dir, args)
-            result["status"] = "judged_nonofficial"
-        else:
-            from evaluation import judge_trace
+        try:
+            if args.judge == "codex":
+                judged = await _judge_with_codex(evaluation, task_map[task_id], trace, task_dir, args)
+                result["status"] = "judged_nonofficial"
+            else:
+                from evaluation import judge_trace
 
-            judged = await judge_trace(task_map[task_id], trace, judge_llm, DEFAULT_BENCHMARK, artifact_dir=task_dir)
-            result["status"] = "judged"
+                judged = await judge_trace(
+                    task_map[task_id], trace, judge_llm, DEFAULT_BENCHMARK, artifact_dir=task_dir
+                )
+                result["status"] = "judged"
+        except Exception as exc:
+            result["status"] = "judge_error"
+            result["judge_error"] = f"{type(exc).__name__}: {exc}"
+            _write_json(result_path, result)
+            results.append(result)
+            logger.warning("Judge failed for %s: %s", task_id, exc)
+            continue
         result.pop("error", None)
         result.pop("traceback", None)
         result.pop("judge_error", None)
