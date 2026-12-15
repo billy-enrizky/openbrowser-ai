@@ -48,6 +48,12 @@ PREFERRED_FRAME_MARKERS: dict[str, tuple[str, ...]] = {
     "turnstile": ("turnstile",),
 }
 
+# A visual challenge opened after the checkbox click. The hCaptcha challenge
+# frame exposes the accessibility menu and an image-challenge canvas.
+CHALLENGE_SELECTORS: dict[str, tuple[str, ...]] = {
+    "hcaptcha": ("#menu-info", "canvas[aria-label*='CAPTCHA challenge']"),
+}
+
 # A visual challenge opened after the checkbox click. Turnstile is excluded
 # because its widget URL always contains challenge-platform.
 CHALLENGE_MARKERS: dict[str, tuple[str, ...]] = {
@@ -150,6 +156,36 @@ def _challenge_opened(detected: dict[str, Any]) -> bool:
     return False
 
 
+async def _challenge_frame_present(browser_session: Any, provider: str, driver: Any) -> bool:
+    """Return whether a provider challenge frame is present after the click."""
+    selectors = CHALLENGE_SELECTORS.get(provider, ())
+    markers = FRAME_MARKERS.get(provider, ())
+    probe = getattr(driver, "frame_contains", None)
+    if not selectors or not markers or browser_session is None or not callable(probe):
+        return False
+    try:
+        frames, _ = await browser_session.get_all_frames()
+    except Exception:
+        return False
+    for key, frame in frames.items():
+        url = str(frame.get("url") or "")
+        if not any(marker in url for marker in markers):
+            continue
+        frame_id = frame.get("id") or key
+        if not isinstance(frame_id, str) or not frame_id:
+            continue
+        for selector in selectors:
+            try:
+                outcome = probe(frame_id, selector)
+                if inspect.isawaitable(outcome):
+                    outcome = await outcome
+                if outcome:
+                    return True
+            except Exception:
+                continue
+    return False
+
+
 def _error_result(detected: dict[str, Any], code: str, message: str) -> dict[str, Any]:
     result = dict(detected)
     result["provider"] = INTERACTIVE_PROVIDER
@@ -235,6 +271,7 @@ async def solve_captcha_interactive(
         )
 
     deadline = clock() + max(1.0, timeout)
+    settle_deadline = clock() + min(1.0, max(0.2, timeout / 4.0))
     last = detected
     while clock() < deadline:
         remaining = deadline - clock()
@@ -262,6 +299,12 @@ async def solve_captcha_interactive(
             )
             return result
         if _challenge_opened(last):
+            return _error_result(
+                last,
+                "captcha_interactive_challenge",
+                "the checkbox opened a visual challenge; use the audio or provider route",
+            )
+        if clock() >= settle_deadline and await _challenge_frame_present(session, provider, driver):
             return _error_result(
                 last,
                 "captcha_interactive_challenge",
