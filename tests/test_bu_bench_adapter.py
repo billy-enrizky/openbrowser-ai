@@ -73,3 +73,70 @@ def test_summary_reports_scored_and_timeout_counts():
     assert summary["mean_score"] == 0.375
     assert summary["timeouts"] == 1
     assert summary["unjudged"] is False
+
+
+def test_trace_task_dirs_only_returns_directories_with_traces(tmp_path):
+    runner = _load_runner()
+    good = tmp_path / "bu2-001"
+    empty = tmp_path / "bu2-002"
+    nested = tmp_path / "notes"
+    for path in (good, empty, nested):
+        path.mkdir()
+    (good / "trace.json").write_text("{}")
+    assert runner._trace_task_dirs(tmp_path) == [good]
+
+
+def test_parse_rescore_dir():
+    runner = _load_runner()
+    args = runner.parse_args(["--rescore-dir", "/tmp/run"])
+    assert str(args.rescore_dir) == "/tmp/run"
+
+
+@pytest.mark.asyncio
+async def test_agent_deadline_stops_and_kills_on_hang():
+    import asyncio
+
+    runner = _load_runner()
+
+    class FakeAgent:
+        def __init__(self):
+            self.stopped = False
+            self.history = "partial"
+
+        def stop(self):
+            self.stopped = True
+            return True
+
+        async def run(self, max_steps):
+            await asyncio.sleep(10)
+            return self.history
+
+    class FakeBrowser:
+        def __init__(self):
+            self.killed = False
+
+        async def kill(self):
+            self.killed = True
+
+    agent = FakeAgent()
+    browser = FakeBrowser()
+    with pytest.raises(TimeoutError):
+        await runner._run_agent_with_deadline(agent, browser, 3, 0.01)
+    assert agent.stopped is True
+    assert browser.killed is True
+
+
+@pytest.mark.asyncio
+async def test_agent_deadline_returns_fast_result():
+    runner = _load_runner()
+
+    class FakeAgent:
+        async def run(self, max_steps):
+            return {"max_steps": max_steps}
+
+    class FakeBrowser:
+        async def kill(self):
+            raise AssertionError("browser should not be killed on a fast run")
+
+    result = await runner._run_agent_with_deadline(FakeAgent(), FakeBrowser(), 4, 1)
+    assert result == {"max_steps": 4}

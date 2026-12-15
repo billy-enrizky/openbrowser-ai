@@ -55,6 +55,18 @@ timeout and it is not evidence that the full task is complete. Complex tasks in
 the suite request large source inventories or multi-page verification that a
 single minute may not cover.
 
+## Rescore existing traces
+
+When a judged key becomes available after an unjudged run, rejudge the saved
+traces without rerunning the agent:
+
+```bash
+... --rescore-dir /path/to/run_data/openbrowser_<stamp>
+```
+
+Use `--force-rescore` to replace an existing score. The original `config.json`
+is preserved and the new judge configuration is written to `rescore.json`.
+
 ## Unjudged and nonofficial modes
 
 - `--unjudged` runs the agent and saves the trace without a rubric score. It is
