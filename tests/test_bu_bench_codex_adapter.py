@@ -335,3 +335,10 @@ def test_requirements_prompt_requires_one_count_per_moment():
     prompt = runner.REQUIREMENTS_RULES
     assert "Counts are observations with a moment" in prompt
     assert "Never put different first-paint counts in two files" in prompt
+
+
+def test_requirements_prompt_treats_robot_check_as_blocked_content():
+    runner = _load_runner()
+    prompt = runner.REQUIREMENTS_RULES
+    assert "robot check, CAPTCHA, or human-verification interstitial is blocked content" in prompt
+    assert "never claim that every page loaded" in prompt
