@@ -194,6 +194,7 @@ def test_public_surfaces_are_fail_closed() -> None:
     env_example = (ROOT / "backend/env.example").read_text()
     assert "AUTH_ENABLED=true" in env_example
     assert "ALLOW_INSECURE_LOCAL=false" in env_example
+    assert "AGENT_ALLOW_PRIVATE_NETWORKS=false" in env_example
     assert "OPENBROWSER_BLOCK_PRIVATE_NETWORKS=false" in env_example
     assert "OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS=false" in env_example
 
@@ -218,3 +219,122 @@ def test_headless_is_the_default_when_vnc_is_off() -> None:
     assert _resolve_headless(True, None) is False
     assert _resolve_headless(False, False) is False
     assert _resolve_headless(True, True) is True
+
+
+def test_agent_private_network_access_is_opt_in() -> None:
+    assert Settings.model_fields["AGENT_ALLOW_PRIVATE_NETWORKS"].default is False
+
+
+def test_agent_private_network_policy_blocks_by_default(monkeypatch) -> None:
+    from app.services.agent_service import _private_network_policy
+
+    monkeypatch.setattr(settings, "AGENT_ALLOW_PRIVATE_NETWORKS", False)
+    assert _private_network_policy() == {
+        "block_private_networks": True,
+        "block_private_network_requests": True,
+    }
+
+    monkeypatch.setattr(settings, "AGENT_ALLOW_PRIVATE_NETWORKS", True)
+    assert _private_network_policy() == {
+        "block_private_networks": False,
+        "block_private_network_requests": False,
+    }
+
+
+def test_new_browser_profile_receives_private_network_policy(monkeypatch) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.agent_service import AgentSession
+
+    monkeypatch.setattr(settings, "AGENT_ALLOW_PRIVATE_NETWORKS", False)
+
+    session = AgentSession(task_id="task-1", task="test", enable_vnc=False)
+    profile_calls = []
+    profile = MagicMock(side_effect=lambda **kwargs: profile_calls.append(kwargs) or MagicMock())
+    browser_session = MagicMock()
+    browser_session.start = AsyncMock()
+    session_factory = MagicMock(return_value=browser_session)
+
+    asyncio.run(session._setup_new_browser(session_factory, profile))
+
+    assert profile_calls[0]["block_private_networks"] is True
+    assert profile_calls[0]["block_private_network_requests"] is True
+    session_factory.assert_called_once()
+    browser_session.start.assert_awaited_once()
+
+
+def test_extension_bridge_requires_auth_when_enabled(monkeypatch) -> None:
+    import app.main as backend_main
+
+    class _WebSocket:
+        def __init__(self) -> None:
+            self.closed = None
+
+        async def close(self, code: int | None = None, reason: str | None = None) -> None:
+            self.closed = (code, reason)
+
+    async def _deny(_websocket):
+        return None
+
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+    monkeypatch.setattr(backend_main, "authenticate_websocket", _deny)
+
+    websocket = _WebSocket()
+    assert asyncio.run(backend_main._extension_ws_owner(websocket)) is None
+    assert websocket.closed == (4001, "Authentication required")
+
+
+def test_extension_bridge_returns_the_principal_subject(monkeypatch) -> None:
+    import app.main as backend_main
+
+    async def _allow(_websocket):
+        return _principal("alice")
+
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+    monkeypatch.setattr(backend_main, "authenticate_websocket", _allow)
+
+    assert asyncio.run(backend_main._extension_ws_owner(SimpleNamespace())) == "alice"
+
+
+def test_extension_bridge_local_mode_is_anonymous(monkeypatch) -> None:
+    import app.main as backend_main
+
+    monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+    assert asyncio.run(backend_main._extension_ws_owner(SimpleNamespace())) == "anonymous-local-user"
+
+
+def test_extension_registry_is_owner_scoped() -> None:
+    from app.websocket.extension_handler import ExtensionConnectionManager
+
+    class _WebSocket:
+        async def accept(self) -> None:
+            return None
+
+        async def close(self, code: int | None = None, reason: str | None = None) -> None:
+            return None
+
+    manager = ExtensionConnectionManager()
+    asyncio.run(manager.connect(_WebSocket(), "extension-1", "alice"))
+
+    assert manager.get_any_extension_id("alice") == "extension-1"
+    assert manager.get_any_extension_id("bob") is None
+
+    with pytest.raises(PermissionError):
+        asyncio.run(manager.connect(_WebSocket(), "extension-1", "bob"))
+
+
+def test_current_browser_lookup_is_owner_scoped(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.services.agent_service import AgentSession
+    from app.websocket import extension_handler
+
+    manager = MagicMock()
+    manager.get_any_extension_id.return_value = None
+    monkeypatch.setattr(extension_handler, "extension_manager", manager)
+
+    session = AgentSession(task_id="task-1", task="test", use_current_browser=True, owner="alice")
+    with pytest.raises(RuntimeError, match="Chrome extension not connected"):
+        asyncio.run(session._setup_current_browser(MagicMock(), MagicMock()))
+
+    manager.get_any_extension_id.assert_called_once_with("alice")

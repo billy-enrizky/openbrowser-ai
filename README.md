@@ -956,8 +956,10 @@ The backend is a FastAPI application in `backend/` with a multi-stage Dockerfile
 > to start with `AUTH_ENABLED=false` on a non-loopback host unless
 > `ALLOW_INSECURE_LOCAL=true` is explicitly set for a stack whose host ports
 > are published on `127.0.0.1` only. Tasks, projects, and event streams
-> are scoped to the authenticated owner. For any remote deployment, enable
-> Cognito auth and set `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true`.
+> are scoped to the authenticated owner. Hosted agent navigation blocks
+> private, loopback, link-local, and metadata destinations by default,
+> including redirects and new tabs. For any remote deployment, enable Cognito
+> auth and keep `AGENT_ALLOW_PRIVATE_NETWORKS=false`.
 >
 > See [SECURITY.md](SECURITY.md) for the reporting process, supported versions, and security defaults.
 
@@ -1003,6 +1005,7 @@ Key environment variables for the backend (see `backend/env.example` for the ful
 | `DEFAULT_LLM_MODEL` | Default model for agents | `gemini-3-flash-preview` |
 | `AUTH_ENABLED` | Require Cognito JWT auth | `true` |
 | `ALLOW_INSECURE_LOCAL` | Allow auth-off on a non-loopback bind for loopback-published local stacks | `false` |
+| `AGENT_ALLOW_PRIVATE_NETWORKS` | Allow hosted agent navigation to private, loopback, link-local, and metadata destinations. Blocks by default, including redirects and new tabs | `false` |
 | `OPENBROWSER_BLOCK_PRIVATE_NETWORKS` | Block browser navigation to private, loopback, link-local, metadata, reserved, multicast, and unspecified destinations. Rechecked on redirects and new tabs. Enable for remote or multi-user deployments | `false` |
 | `OPENBROWSER_BLOCK_PRIVATE_NETWORK_REQUESTS` | Opt-in interception of every document and subresource request. Requires `OPENBROWSER_BLOCK_PRIVATE_NETWORKS=true` | `false` |
 | `VNC_ENABLED` | Enable VNC browser viewing. The public image does not include the VNC tools | `false` |

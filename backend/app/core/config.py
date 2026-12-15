@@ -101,6 +101,13 @@ class Settings(BaseSettings):
         default=False,
         description="Allow AUTH_ENABLED=false on a non-loopback HOST for loopback-published local stacks.",
     )
+    AGENT_ALLOW_PRIVATE_NETWORKS: bool = Field(
+        default=False,
+        description=(
+            "Allow hosted agent browser sessions to navigate private, loopback, link-local, "
+            "and metadata destinations. Keep false for multi-user or remote deployments."
+        ),
+    )
     COGNITO_REGION: str | None = Field(default=None, description="AWS region of the Cognito User Pool")
     COGNITO_USER_POOL_ID: str | None = Field(default=None, description="Cognito User Pool ID")
     COGNITO_APP_CLIENT_ID: str | None = Field(default=None, description="Cognito App Client ID")
