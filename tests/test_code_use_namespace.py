@@ -1016,6 +1016,23 @@ class TestInteractiveHelpers:
         session.get_browser_state_summary.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_click_text_matches_accessible_action_names(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'matched'})
+
+        result = await ns['click_text']('Reply')
+
+        assert result is True
+        expression = ns['evaluate'].await_args.args[0]
+        assert "element.getAttribute('aria-label')" in expression
+        assert "element.getAttribute('title')" in expression
+        assert "element.getAttribute('alt')" in expression
+        assert 'labelParts' in expression
+        assert 'countLike' in expression
+        assert 'values.includes(target)' in expression
+
+    @pytest.mark.asyncio
     async def test_click_text_routes_special_anchor_to_click_element(self):
         session = self._make_session([])
         ns = self._namespace(session)

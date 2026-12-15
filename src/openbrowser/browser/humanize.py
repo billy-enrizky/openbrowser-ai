@@ -185,15 +185,45 @@ CLICK_TEXT_CENTER_JS = """(function(params) {
   const candidates = Array.from(document.querySelectorAll(
     'button,a,label,input[type="submit"],input[type="button"],[role="button"],[role="option"],[role="radio"],[role="checkbox"],[role="tab"],[role="link"],[role="menuitem"],li'
   ));
+  const labelParts = value => String(value || '')
+    .split(/[\\n|;]|\\.\\s+/).map(norm).filter(Boolean);
+  const names = element => {
+    const values = [];
+    const seen = new Set();
+    const add = value => {
+      const normalized = norm(value);
+      if (!normalized || seen.has(normalized)) return;
+      seen.add(normalized);
+      values.push(normalized);
+    };
+    for (const value of [
+      element.innerText, element.textContent, element.value,
+      element.getAttribute('aria-label'), element.getAttribute('title'),
+      element.getAttribute('alt')
+    ]) add(value);
+    const countLike = value => /^\\s*\\d[\\d,]*(?:\\s|$)/.test(String(value || ''));
+    const actionSegment = value => {
+      const parts = labelParts(value);
+      if (parts.length < 2) return '';
+      const first = parts[0];
+      const last = parts[parts.length - 1];
+      if (countLike(first) && !countLike(last)) return last;
+      if (countLike(last) && !countLike(first)) return first;
+      return '';
+    };
+    for (const value of [element.getAttribute('aria-label'), element.getAttribute('title')]) {
+      add(actionSegment(value));
+    }
+    return values;
+  };
   const match = candidates.find(element => {
     if (!visible(element)) return false;
     if (params.role) {
       const actual = element.getAttribute('role') || element.tagName.toLowerCase();
       if (actual !== params.role) return false;
     }
-    const value = norm(element.innerText || element.textContent || element.value ||
-      element.getAttribute('aria-label') || '');
-    return params.exact ? value === target : value.toLowerCase().includes(wanted);
+    const values = names(element);
+    return params.exact ? values.includes(target) : values.some(value => value.toLowerCase().includes(wanted));
   });
   if (!match) return {status: 'missing'};
   const rect = match.getBoundingClientRect();
@@ -353,7 +383,7 @@ async def humanized_click_text(
     rng: random.Random | None = None,
     sleep: Any = asyncio.sleep,
 ) -> None:
-    """Click the first visible element whose text matches with a humanized pointer path."""
+    """Click the first visible element whose text or accessible name matches with a humanized pointer path."""
     _validate_text(text, "human_click_text")
     if not isinstance(exact, bool):
         raise TypeError("human_click_text() exact must be a boolean")

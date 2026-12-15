@@ -1375,12 +1375,14 @@ def create_namespace(
         timeout: float = 0.0,  # noqa: ASYNC109 - text polling owns the deadline
         role: str | None = None,
     ) -> bool:
-        """Click the first visible element whose text matches.
+        """Click the first visible element whose text or accessible name matches.
 
         The helper reads the DOM directly. It does not request a browser-state
         summary, so it is the cheap path for buttons, links, labels, radio
-        labels, checkboxes, and ARIA roles. ``role`` optionally restricts the
-        match to an ARIA role or tag name.
+        labels, checkboxes, and ARIA roles. It matches visible text, aria-label,
+        title, alt text, and the action segment of count-prefixed labels such
+        as "1 Reply. Reply". ``role`` optionally restricts the match to an ARIA
+        role or tag name.
         """
         if not isinstance(text, str) or not text.strip():
             raise ValueError("click_text() text must be a non-empty string")
@@ -1410,17 +1412,47 @@ def create_namespace(
 					const candidates = Array.from(document.querySelectorAll(
 						'button,a,label,input[type="submit"],input[type="button"],[role="button"],[role="option"],[role="radio"],[role="checkbox"],[role="tab"],[role="link"],[role="menuitem"],li'
 					));
+					const labelParts = value => String(value || '')
+						.split(/[\\n|;]|\\.\\s+/).map(norm).filter(Boolean);
+					const names = element => {
+						const values = [];
+						const seen = new Set();
+						const add = value => {
+							const normalized = norm(value);
+							if (!normalized || seen.has(normalized)) return;
+							seen.add(normalized);
+							values.push(normalized);
+						};
+						for (const value of [
+							element.innerText, element.textContent, element.value,
+							element.getAttribute('aria-label'), element.getAttribute('title'),
+							element.getAttribute('alt')
+						]) add(value);
+						const countLike = value => /^\\s*\\d[\\d,]*(?:\\s|$)/.test(String(value || ''));
+						const actionSegment = value => {
+							const parts = labelParts(value);
+							if (parts.length < 2) return '';
+							const first = parts[0];
+							const last = parts[parts.length - 1];
+							if (countLike(first) && !countLike(last)) return last;
+							if (countLike(last) && !countLike(first)) return first;
+							return '';
+						};
+						for (const value of [element.getAttribute('aria-label'), element.getAttribute('title')]) {
+							add(actionSegment(value));
+						}
+						return values;
+					};
 					const matches = candidates.filter(element => {
 						if (!visible(element)) return false;
 						if (params.role) {
 							const actual = element.getAttribute('role') || element.tagName.toLowerCase();
 							if (actual !== params.role) return false;
 						}
-						const value = norm(
-							element.innerText || element.textContent ||
-							element.value || element.getAttribute('aria-label') || ''
-						);
-						return params.exact ? value === target : value.toLowerCase().includes(wanted);
+						const values = names(element);
+						return params.exact
+							? values.includes(target)
+							: values.some(value => value.toLowerCase().includes(wanted));
 					});
 					if (!matches.length) return {status: 'missing'};
 					const element = matches[0];
