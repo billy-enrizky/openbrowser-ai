@@ -14,6 +14,7 @@
   - [2.7. Seven-arm cohorts at 0.1.176](#27-seven-arm-cohorts-at-01176)
   - [2.8. Published 0.1.177 size-profile cohorts](#28-published-01177-size-profile-cohorts)
   - [2.9. Published 0.1.182 cohorts](#29-published-01182-cohorts)
+  - [2.10. Published 0.1.185 resource lane](#210-published-01185-resource-lane)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -359,6 +360,36 @@ Raw data:
 - [resource JSON](results/results-scraping-resources-seven-arm-ob182-2026-12-14.json) and [raw JSONL](results/results-scraping-resources-seven-arm-ob182-2026-12-14.jsonl)
 - [scoreboard](results/results-scraping-resources-all-arms-scoreboard-ob182-2026-12-14.json)
 - [strict child audit](results/results-scraping-resources-lightpanda-strict-ob182-2026-12-14-n5.json) and [strict scoreboard](results/results-scraping-resources-all-arms-strict-scoreboard-ob182-2026-12-14.json)
+
+### 2.10. Published 0.1.185 resource lane
+
+The 2026-12-15 resource lane reruns all seven arms on the published `0.1.185`
+wheel at source commit `2243c683b6e330358ca7db6ebd88cb5c57714db9`.
+Comparators are unchanged: Firecrawl Local `0.1.1`, Lightpanda `1.0.9`,
+Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and Chrome for Testing
+`159.0.8154.59`.
+
+Resources use five samples after one warmup. All 175 rows passed their exact
+oracles with `cleanup_completed: true` and zero cleanup errors, and 180 of 180
+normal and strict cells passed with zero losses. On `asset_heavy`, the
+OpenBrowser full service-tree RSS median is `5.469` MiB against Firecrawl
+Local at `1985.766` MiB, a `363.1x` advantage. OpenBrowser service-tree RSS
+task medians span `2.734` to `5.469` MiB. Playwright MCP spans `772.766` to
+`974.297` MiB and Playwright CLI `785.453` to `986.875` MiB. The strict
+Lightpanda audit measured `25.219` to `27.516` MiB with a `26.000` MiB median.
+
+Host load was `7.54`, `8.59`, and `7.33` at lane start and `7.55`, `8.41`,
+and `7.32` after it. The resource lane makes no latency claim, so the load
+exposure does not weaken the structural RSS comparison.
+
+The homepage proof stays on the `0.1.182` cohort until the `0.1.185` latency
+lane runs on a quiet host.
+
+Raw data:
+
+- [resource JSON](results/results-scraping-resources-seven-arm-ob185-2026-12-15.json) and [raw JSONL](results/results-scraping-resources-seven-arm-ob185-2026-12-15.jsonl)
+- [scoreboard](results/results-scraping-resources-all-arms-scoreboard-ob185-2026-12-15.json)
+- [strict child audit](results/results-scraping-resources-lightpanda-strict-ob185-2026-12-15-n5.json) and [strict scoreboard](results/results-scraping-resources-all-arms-strict-scoreboard-ob185-2026-12-15.json)
 
 ## 3. Arms
 
