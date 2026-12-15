@@ -368,8 +368,6 @@ Evidence discipline, this decides the score:
   A workbook row may only cite a URL that appears in that log.
 - When the task asks for an official employer or ATS link and you did not reach one, write
   `unreachable` and record the attempts. Never present a job-board or LinkedIn URL as an official link.
-- When you apply a named pattern, classification, or term of art, check its defining condition in the
-  data first. If the necessary condition fails, change the label or mark the item unclassified.
 - Every qualitative claim must agree with the numbers in the same artifact. If swing points, counts,
   or dates contradict a label such as "lower highs", change the label. Re-read each sentence against
   the data before finishing.
