@@ -149,6 +149,8 @@ The CLI entry ran the same 200 tasks with the same budget and the same judge.
 | Output characters | 1,812,126 | 2,708,684 |
 | Median peak RSS | 1,185 MB | 817 MB |
 
+Three tasks reach a verified 1.00 with every finding met and no reward-hacking flag: `bu2-092` at 53.1 seconds with the one-shot prompt, `bu2-106` at 564 seconds with the requirements prompt, and `bu2-068` at 137 seconds with the requirements prompt. The suite mean stays 0.1648 because most tasks still miss the strict evidence bar.
+
 The means are within 0.0015. The shapes differ. MCP returns more tasks before the kill and has the stronger tail. CLI writes more evidence, takes more screenshots, and uses less memory, with a higher mean on the tasks it returns.
 
 A separate Codex CLI subagent on GPT 6 Luna judged all 20 traces of the earlier stride-10 sample. Each judgement used a fresh session and an isolated home. It scored a mean of 0.17, a median of 0.15, and a range of 0.00 to 0.47. No task reached 0.5. The scores are nonofficial because they are not the official BU Bench findings judge. They do come from the official findings schema and scoring code.

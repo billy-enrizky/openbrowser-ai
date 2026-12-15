@@ -83,5 +83,34 @@
     "mcp_lane": "local_docs/verification/bu-bench/20261215T260000Z-codex-mcp-full200-60s",
     "cli_lane": "local_docs/verification/bu-bench/20261215T270000Z-codex-cli-full200-60s",
     "post": "docs/blog/openbrowser-codex-bu-bench.mdx"
-  }
+  },
+  "verified_one_scores": [
+    {
+      "task_id": "bu2-092",
+      "entry": "mcp",
+      "prompt_style": "oneshot",
+      "task_timeout_seconds": 60,
+      "duration_seconds": 53.05,
+      "score": 1.0,
+      "artifact": "local_docs/verification/bu-bench/20261215T260000Z-codex-mcp-full200-60s/bu2-092"
+    },
+    {
+      "task_id": "bu2-106",
+      "entry": "mcp",
+      "prompt_style": "requirements",
+      "task_timeout_seconds": 900,
+      "duration_seconds": 564.435,
+      "score": 1.0,
+      "artifact": "local_docs/verification/bu-bench/20261216T070000Z-requirements6-bu2-106-900s/bu2-106"
+    },
+    {
+      "task_id": "bu2-068",
+      "entry": "mcp",
+      "prompt_style": "requirements",
+      "task_timeout_seconds": 900,
+      "duration_seconds": 137.171,
+      "score": 1.0,
+      "artifact": "local_docs/verification/bu-bench/20261216T110000Z-requirements9-bu2-068-900s/bu2-068"
+    }
+  ]
 }
