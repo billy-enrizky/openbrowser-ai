@@ -68,9 +68,19 @@ def _cohort_version(path: Path) -> tuple[int, ...]:
     return tuple(int(part) for part in stem.split("."))
 
 
+def _version_manifests(root: Path) -> list[Path]:
+    """Only release-shaped manifests; auxiliary manifests carry other names."""
+    found = []
+    for path in (root / "benchmarks/public_numbers").glob("openbrowser-*.json"):
+        parts = path.stem.removeprefix("openbrowser-").split(".")
+        if len(parts) >= 2 and all(part.isdigit() for part in parts):
+            found.append(path)
+    return found
+
+
 def test_benchmark_cohort_statements_keep_their_measured_version() -> None:
     current = _current_version()
-    cohort_path = max((ROOT / "benchmarks/public_numbers").glob("openbrowser-*.json"), key=_cohort_version)
+    cohort_path = max(_version_manifests(ROOT), key=_cohort_version)
     cohort = json.loads(cohort_path.read_text(encoding="utf-8"))["release_version"]
     for relative in ("README.md", "plugin/README.md", "docs/comparison.mdx"):
         text = _read(relative)

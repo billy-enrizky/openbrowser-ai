@@ -301,7 +301,11 @@ def test_http_memory_artifact_has_five_complete_observations_per_series():
 
 def test_public_benchmark_markdown_uses_the_current_release():
     manifests = sorted(
-        (ROOT / "benchmarks/public_numbers").glob("openbrowser-*.json"),
+        (
+            p
+            for p in (ROOT / "benchmarks/public_numbers").glob("openbrowser-*.json")
+            if all(part.isdigit() for part in p.stem.removeprefix("openbrowser-").split("."))
+        ),
         key=lambda p: [int(x) for x in p.stem.removeprefix("openbrowser-").split(".")],
     )
     release = json.loads(manifests[-1].read_text())["release_version"]
