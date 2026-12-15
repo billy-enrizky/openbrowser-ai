@@ -39,6 +39,7 @@ logger = logging.getLogger("openbrowser.bu_bench_codex")
 
 DEFAULT_BENCHMARK = "BU_Bench_V2"
 DEFAULT_MODEL = os.environ.get("OPENBROWSER_CODEX_MODEL", "")
+DEFAULT_JUDGE_MODEL = os.environ.get("OPENBROWSER_CODEX_JUDGE_MODEL", "gpt-6-luna")
 DEFAULT_TIMEOUT = 60
 MAX_TEXT_CHARS = 200_000
 TEXT_SUFFIXES = {".csv", ".json", ".jsonl", ".md", ".txt"}
@@ -104,7 +105,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument("--judge", choices=["none", "official", "codex"], default="none")
-    parser.add_argument("--judge-model", default=None)
+    parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
     parser.add_argument("--judge-reasoning", default="xhigh")
     parser.add_argument("--judge-timeout", type=int, default=300)
     parser.add_argument("--keep-state", action="store_true")
@@ -583,6 +584,37 @@ def _normalize_judgement_reasons(payload: dict[str, Any]) -> int:
     return normalized
 
 
+def _strict_json_schema(schema: dict) -> dict:
+    """Make every object in a JSON schema acceptable to strict structured outputs.
+
+    Strict modes require explicit ``additionalProperties: false`` and every
+    property listed in ``required``. Free-form map fields are left alone.
+    """
+    def visit(node: object) -> None:
+        if isinstance(node, dict):
+            properties = node.get("properties")
+            if isinstance(properties, dict) and properties:
+                node["required"] = list(properties)
+                node.setdefault("additionalProperties", False)
+            for value in node.values():
+                visit(value)
+        elif isinstance(node, list):
+            for value in node:
+                visit(value)
+
+    visit(schema)
+    return schema
+
+
+def _judge_model_unavailable(stderr: str) -> bool:
+    text = (stderr or "").lower()
+    return (
+        "not available for this api key" in text
+        or "model name is invalid" in text
+        or ("403" in text and "model" in text)
+    )
+
+
 async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path, args: argparse.Namespace) -> dict:
     judge_dir = task_dir / "judge"
     judge_dir.mkdir(parents=True, exist_ok=True)
@@ -615,7 +647,9 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
         image_files.append(str(path))
     schema = evaluation.findings_result_model(tuple(task["weights"]))
     schema_path = judge_dir / "schema.json"
-    schema_path.write_text(json.dumps(schema.model_json_schema(), indent=2), encoding="utf-8")
+    schema_path.write_text(
+        json.dumps(_strict_json_schema(schema.model_json_schema()), indent=2), encoding="utf-8"
+    )
     prompt = (
         f"{system_text}\n\n{user_text}\n\n"
         "Return exactly one JSON object matching the output schema. Do not run tools. "
@@ -624,37 +658,54 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
     )
     (judge_dir / "judge-input.txt").write_text(prompt, encoding="utf-8")
     final_path = judge_dir / "judge-final.json"
-    judge_args = argparse.Namespace(**vars(args))
-    judge_args.transport = "cli"
-    env = os.environ.copy()
-    env["CODEX_HOME"] = str(_codex_home(judge_dir, judge_args))
-    command = [
-        args.codex_bin,
-        "exec",
-        "--json",
-        "--skip-git-repo-check",
-        "-C",
-        str(judge_dir),
-        "--dangerously-bypass-approvals-and-sandbox",
-        "-m",
-        args.model,
-        "--output-schema",
-        str(schema_path),
-        "-o",
-        str(final_path),
-    ]
-    for image_file in image_files[:20]:
-        command.extend(["-i", image_file])
-    judge_metrics: dict[str, Any] = {}
-    code, stdout, stderr, timed_out, judge_metrics = await asyncio.to_thread(
-        _run_process,
-        command,
-        env=env,
-        cwd=judge_dir,
-        prompt=prompt,
-        timeout=args.judge_timeout,
-        metrics_out=judge_metrics,
-    )
+    def judge_command(model: str) -> list[str]:
+        command = [
+            args.codex_bin,
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "-C",
+            str(judge_dir),
+            "--dangerously-bypass-approvals-and-sandbox",
+            "-m",
+            model,
+            "--output-schema",
+            str(schema_path),
+            "-o",
+            str(final_path),
+        ]
+        for image_file in image_files[:20]:
+            command.extend(["-i", image_file])
+        return command
+
+    async def run_judge(model: str) -> tuple[int, str, str, bool, dict[str, Any]]:
+        # A fresh Codex CLI process and a fresh CODEX_HOME per task, so every
+        # judgement is an independent subagent with no agent history.
+        judge_args = argparse.Namespace(**vars(args))
+        judge_args.transport = "cli"
+        judge_args.model = model
+        judge_args.reasoning_effort = args.judge_reasoning
+        env = os.environ.copy()
+        env["CODEX_HOME"] = str(_codex_home(judge_dir, judge_args))
+        metrics: dict[str, Any] = {}
+        return await asyncio.to_thread(
+            _run_process,
+            judge_command(model),
+            env=env,
+            cwd=judge_dir,
+            prompt=prompt,
+            timeout=args.judge_timeout,
+            metrics_out=metrics,
+        )
+
+    judge_model_used = args.judge_model
+    judge_fallback = False
+    code, stdout, stderr, timed_out, judge_metrics = await run_judge(judge_model_used)
+    if not timed_out and code != 0 and judge_model_used != args.model and _judge_model_unavailable(stderr):
+        logger.warning("Judge model %s unavailable, falling back", judge_model_used)
+        judge_model_used = args.model
+        judge_fallback = True
+        code, stdout, stderr, timed_out, judge_metrics = await run_judge(judge_model_used)
     (judge_dir / "codex-events.jsonl").write_text(stdout, encoding="utf-8")
     (judge_dir / "codex-stderr.txt").write_text(stderr, encoding="utf-8")
     if timed_out:
@@ -679,9 +730,13 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
         "raw_score": scoring["score"],
         "judge_reason_normalizations": normalized_count,
         "judge": {
-            "type": "codex_deepseek_findings",
+            "type": "codex_findings_subagent",
             "official": False,
-            **_model_provenance(args.model),
+            "agent_model": _model_label(args.model),
+            "agent_model_sha256": _model_hash(args.model),
+            **_model_provenance(judge_model_used),
+            "model_fallback": judge_fallback,
+            "fresh_subagent": True,
             "thread_id": parsed.get("thread_id"),
             "usage": parsed.get("usage"),
             "run_metrics": judge_metrics,
@@ -740,6 +795,10 @@ async def _rescore_existing(evaluation, args: argparse.Namespace, judge_llm) -> 
                 )
                 result["status"] = "judged"
         except Exception as exc:
+            if result.get("score") is not None:
+                result["previous_score"] = result.get("score")
+            result["score"] = None
+            result["raw_score"] = None
             result["status"] = "judge_error"
             result["judge_error"] = f"{type(exc).__name__}: {exc}"
             _write_json(result_path, result)
