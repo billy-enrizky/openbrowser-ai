@@ -450,11 +450,15 @@ async def test_execution_real_executor_failure_preserves_traceback_after_redacti
 
 @pytest.mark.asyncio
 async def test_execution_returns_a_structured_timeout(daemon_server):
-	async def slow_execute(code):
+	async def slow_execute(code, *, stdout=None):
+		if stdout is not None:
+			stdout.write('partial-progress\n')
+			stdout.flush()
 		await asyncio.sleep(1)
 
 	daemon_server._executor = MagicMock()
 	daemon_server._executor.execute = AsyncMock(side_effect=slow_execute)
+	daemon_server._executor.max_output_chars = 10_000
 	daemon_server._session = MagicMock()
 	daemon_server._exec_timeout = 0.01
 
@@ -463,6 +467,8 @@ async def test_execution_returns_a_structured_timeout(daemon_server):
 	assert response['success'] is False
 	assert response['error_code'] == 'execution_timeout'
 	assert 'may still be running' in response['hint']
+	assert 'Output before the timeout' in response['error']
+	assert 'partial-progress' in response['error']
 
 
 @pytest.mark.asyncio
