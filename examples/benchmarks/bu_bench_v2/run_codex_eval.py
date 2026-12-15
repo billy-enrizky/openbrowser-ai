@@ -1,0 +1,578 @@
+"""Run BU Bench V2.1 with Codex CLI as the agent and OpenBrowser as the browser.
+
+Two API-key-free entries are supported:
+
+- ``--transport mcp``: Codex CLI calls the OpenBrowser MCP server.
+- ``--transport cli``: Codex CLI calls ``openbrowser-ai -c`` through its shell.
+
+Codex CLI uses the configured DeepSeek V4.1 Flash 1017 model. OpenBrowser MCP
+and CLI code mode do not require a separate model API key. The official V2.1
+findings judge still requires OPENAI_API_KEY; use ``--judge none`` for the
+unjudged latency and lifecycle lanes.
+
+Do not publish decrypted task text, rubrics, canaries, or run_data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import traceback
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger("openbrowser.bu_bench_codex")
+
+DEFAULT_BENCHMARK = "BU_Bench_V2"
+DEFAULT_MODEL = "DeepSeek-V4.1-Flash-1017"
+DEFAULT_TIMEOUT = 60
+MAX_TEXT_CHARS = 200_000
+TEXT_SUFFIXES = {".csv", ".json", ".jsonl", ".md", ".txt"}
+IMAGE_SUFFIXES = {".jpeg", ".jpg", ".png", ".webp"}
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--benchmark-root",
+        type=Path,
+        default=Path(os.environ.get("BROWSER_USE_BENCHMARK_ROOT", Path.cwd())),
+    )
+    parser.add_argument("--output-dir", type=Path, default=None)
+    parser.add_argument("--transport", choices=["mcp", "cli"], required=True)
+    parser.add_argument("--tasks", type=int, default=None)
+    parser.add_argument("--task-ids", nargs="+", default=None)
+    parser.add_argument(
+        "--fixture-task",
+        type=Path,
+        default=None,
+        help="Run one local smoke-task JSON instead of the encrypted benchmark. Verification only.",
+    )
+    parser.add_argument("--shard-index", type=int, default=None)
+    parser.add_argument("--shard-count", type=int, default=None)
+    parser.add_argument("--concurrency", type=int, default=1)
+    parser.add_argument("--task-timeout", type=int, default=DEFAULT_TIMEOUT)
+    parser.add_argument("--model", default=os.environ.get("OPENBROWSER_CODEX_MODEL", DEFAULT_MODEL))
+    parser.add_argument("--reasoning-effort", default="max")
+    parser.add_argument("--codex-bin", default=shutil.which("codex") or "codex")
+    parser.add_argument(
+        "--openbrowser-bin",
+        type=Path,
+        default=Path(os.environ.get("OPENBROWSER_BIN", _repo_root() / ".venv" / "bin" / "openbrowser-ai")),
+    )
+    parser.add_argument("--judge", choices=["none", "official"], default="none")
+    parser.add_argument("--judge-model", default=None)
+    parser.add_argument("--judge-reasoning", default="xhigh")
+    parser.add_argument("--keep-state", action="store_true")
+    args = parser.parse_args(argv)
+    if args.tasks is not None and args.tasks < 1:
+        parser.error("--tasks must be positive")
+    if min(args.concurrency, args.task_timeout) < 1:
+        parser.error("--concurrency and --task-timeout must be positive")
+    if (args.shard_index is None) != (args.shard_count is None):
+        parser.error("--shard-index and --shard-count must be provided together")
+    if args.task_ids and args.shard_count is not None:
+        parser.error("Use either --task-ids or --shard-index/--shard-count")
+    if args.fixture_task is not None and (args.task_ids or args.shard_count is not None):
+        parser.error("--fixture-task cannot be combined with benchmark task selection")
+    if args.fixture_task is not None and args.judge != "none":
+        parser.error("--fixture-task only supports --judge none")
+    if args.shard_count is not None and (args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count):
+        parser.error("Shard index must be between zero and shard-count - 1")
+    if not args.openbrowser_bin.is_file():
+        parser.error(f"OpenBrowser executable not found: {args.openbrowser_bin}")
+    return args
+
+
+def _import_benchmark(root: Path):
+    root = root.expanduser().resolve()
+    if not (root / f"{DEFAULT_BENCHMARK}.enc").exists():
+        raise SystemExit(f"Missing {DEFAULT_BENCHMARK}.enc under {root}")
+    sys.path.insert(0, str(root))
+    import evaluation
+
+    return evaluation
+
+
+def _select_tasks(tasks: list[dict], args: argparse.Namespace) -> list[dict]:
+    if args.task_ids:
+        by_id = {task["task_id"]: task for task in tasks}
+        unknown = set(args.task_ids) - by_id.keys()
+        if unknown or len(args.task_ids) != len(set(args.task_ids)):
+            raise ValueError("Task IDs must be unique and present in the dataset")
+        tasks = [by_id[task_id] for task_id in args.task_ids]
+    if args.shard_count is not None:
+        start = len(tasks) * args.shard_index // args.shard_count
+        end = len(tasks) * (args.shard_index + 1) // args.shard_count
+        tasks = tasks[start:end]
+    return tasks[: args.tasks] if args.tasks is not None else tasks
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+
+
+def _toml_string(value: str) -> str:
+    return json.dumps(value)
+
+
+def _codex_home(task_dir: Path, args: argparse.Namespace) -> Path:
+    home = task_dir / "codex-home"
+    home.mkdir(parents=True, exist_ok=True)
+    config = [
+        f"model = {_toml_string(args.model)}",
+        'model_provider = "ica"',
+        f"model_reasoning_effort = {_toml_string(args.reasoning_effort)}",
+        "model_context_window = 1000000",
+        "model_auto_compact_token_limit = 900000",
+        'approval_policy = "never"',
+        'sandbox_mode = "danger-full-access"',
+        "check_for_update_on_startup = false",
+        "suppress_unstable_features_warning = true",
+        "",
+        "[model_providers.ica]",
+        'name = "ICA"',
+        'wire_api = "responses"',
+        'base_url = "https://api.servicesessentials.ibm.com/v1"',
+        'query_params = { api-version = "2025-03-01-preview" }',
+        'env_key = "CODEX_ICA_API_KEY"',
+        "request_max_retries = 2",
+        "stream_max_retries = 2",
+        "stream_idle_timeout_ms = 300000",
+    ]
+    catalog = Path.home() / ".codex" / "ica-model-catalog.json"
+    if catalog.is_file():
+        config.insert(4, f"model_catalog_json = {_toml_string(str(catalog))}")
+    if args.transport == "mcp":
+        env = {
+            "PYTHONPATH": str(_repo_root() / "src"),
+            "OPENBROWSER_MCP_WORKSPACE_DIR": str(task_dir / "workspace"),
+            "OPENBROWSER_CONFIG_DIR": str(task_dir / "openbrowser-config"),
+            "OPENBROWSER_PROFILES_DIR": str(task_dir / "openbrowser-profiles"),
+            "TMPDIR": str(task_dir / "tmp"),
+            "OPENBROWSER_MCP_CODEX_COMPAT": "true",
+        }
+        config += [
+            "",
+            "[mcp_servers.openbrowser]",
+            f"command = {_toml_string(str(args.openbrowser_bin))}",
+            'args = ["--mcp"]',
+            f"cwd = {_toml_string(str(task_dir))}",
+            "startup_timeout_sec = 30",
+            "tool_timeout_sec = 300",
+            "",
+            "[mcp_servers.openbrowser.env]",
+        ]
+        config += [f"{key} = {_toml_string(value)}" for key, value in env.items()]
+    (home / "config.toml").write_text("\n".join(config) + "\n", encoding="utf-8")
+    return home
+
+
+def _prompt(task: dict, args: argparse.Namespace, task_dir: Path) -> str:
+    workspace = task_dir / "workspace"
+    screenshots = task_dir / "screenshots"
+    screenshots.mkdir(parents=True, exist_ok=True)
+    if args.transport == "mcp":
+        browser_instruction = (
+            "Use only the `openbrowser` MCP tools. Call `create_context` once if it is available, "
+            "then call `execute_code` with that `context_id`. If `create_context` is not available, "
+            "call `execute_code` directly. Do not use shell commands to control a browser."
+        )
+    else:
+        browser_instruction = (
+            "Use only the `openbrowser-ai -c -` CLI through the shell. Run each code block with\n"
+            f"{args.openbrowser_bin} -c - <<'PY'\n<python code>\nPY\n"
+            "The CLI code namespace persists between calls. Do not use the `-p` prompt mode. "
+            "Do not use Playwright, browser-use, Selenium, curl, or any other browser automation."
+        )
+    return f"""You are running one BU Bench V2.1 task.
+
+{browser_instruction}
+
+Task:
+{task['confirmed_task']}
+
+OpenBrowser code API contract (do not spend turns inspecting signatures):
+- `await navigate(url, new_tab=False)`
+- `await evaluate(js_string)`
+- `await click_text(text, *, exact=True, timeout=0.0, role=None)`
+- `await click_selector(selector, *, timeout=0.0, visible_only=True)`
+- `await fill_selector(selector, text, *, timeout=0.0)`
+- `await fill_by_label(label, text, *, exact=True, timeout=0.0)`
+- `await scroll(down=True, pages=1.0)`
+- `await input_text(index, text, clear=True)`, `await click(index)`, `await send_keys(keys)`
+- `await page_text()`, `await web_search(query, max_results=5)`, `await scrape_page(url, format="markdown")`
+- `await browser.take_screenshot(path="/absolute/path.png")`
+- `Path`, `json`, `asyncio`, `csv`, `re`, and `datetime` are available in the code namespace.
+
+Execution rules:
+- Start the task immediately. Do not run discovery commands, inspect signatures, or explore the API.
+- Save every deliverable under {workspace} using absolute paths.
+- Put screenshots under {screenshots}. In `execute_code`, call
+  `await browser.take_screenshot(path="{screenshots}/step-N.png")` after the main page loads
+  and after important state changes. Take at least one screenshot.
+- Use `Path` and `open()` in the code namespace for files. Do not use a third-party notepad.
+- Do not read `task.json`, benchmark metadata, rubrics, or canaries. The task text above is the only task input.
+- Do not sign in, enter personal data, contact sellers, make purchases, or bypass access controls.
+- A blocked page is a recorded failure, not proof of absence. Preserve partial evidence.
+- When finished, reply with a concise final result and the absolute paths of deliverables.
+"""
+
+
+def _run_process(
+    command: list[str], *, env: dict[str, str], cwd: Path, prompt: str, timeout: int
+) -> tuple[int, str, str, bool]:
+    proc = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    timed_out = False
+    try:
+        stdout, stderr = proc.communicate(input=prompt, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        stdout, stderr = proc.communicate()
+    return proc.returncode, stdout, stderr, timed_out
+
+
+def _parse_events(stdout: str) -> dict[str, Any]:
+    steps: list[str] = []
+    final_message = ""
+    usage: dict[str, Any] = {}
+    thread_id = None
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") == "thread.started":
+            thread_id = event.get("thread_id")
+        if event.get("type") == "turn.completed":
+            usage = event.get("usage") or {}
+        item = event.get("item") or {}
+        if event.get("type") != "item.completed" or not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "mcp_tool_call":
+            body = json.dumps(item.get("arguments") or {}, default=str)
+            result = json.dumps(item.get("result") or {}, default=str)
+            error = item.get("error")
+            steps.append(f"MCP {item.get('server')}.{item.get('tool')} {body[:2000]} -> {str(error or result)[:3000]}")
+        elif kind == "command_execution":
+            output = str(item.get("aggregated_output") or "")
+            command_text = str(item.get("command") or "")[:2000]
+            steps.append(
+                f"SHELL exit={item.get('exit_code')} {command_text} -> {output[:3000]}"
+            )
+        elif kind == "agent_message":
+            final_message = str(item.get("text") or final_message)
+    return {"steps": steps, "final_message": final_message, "usage": usage, "thread_id": thread_id}
+
+
+def _collect_images(task_dir: Path, notes: list[str]) -> list[str]:
+    images: list[str] = []
+    roots = [task_dir / "screenshots", task_dir / "workspace"]
+    paths = sorted(path for root in roots if root.exists() for path in root.rglob("*"))
+    for path in paths:
+        if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            notes.append(f"Image {path.name} could not be read: {type(exc).__name__}: {exc}")
+            continue
+        if len(data) > 8_000_000:
+            notes.append(f"Image {path.name} omitted by the 8 MB evidence cap.")
+            continue
+        images.append(base64.b64encode(data).decode())
+        if len(images) >= 50:
+            notes.append("Screenshot evidence reached the 50 image cap.")
+            break
+    return images
+
+
+def _collect_outputs(workspace: Path, notes: list[str]) -> str:
+    parts: list[str] = []
+    remaining = MAX_TEXT_CHARS
+    if not workspace.exists():
+        return ""
+    for path in sorted(workspace.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            notes.append(f"Output {path.name} could not be read: {type(exc).__name__}: {exc}")
+            continue
+        chunk = f"--- {path.relative_to(workspace)} ---\n{text}"
+        parts.append(chunk[:remaining])
+        remaining -= len(parts[-1])
+        if remaining <= 0:
+            notes.append("Output text reached the 200k collector cap.")
+            break
+    return "\n\n".join(parts)
+
+
+def _cleanup(task_dir: Path, args: argparse.Namespace, env: dict[str, str]) -> list[str]:
+    errors: list[str] = []
+    if args.transport == "cli":
+        try:
+            subprocess.run(
+                [str(args.openbrowser_bin), "daemon", "force-stop"],
+                env=env,
+                cwd=task_dir,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=False,
+            )
+        except Exception as exc:
+            errors.append(f"daemon: {type(exc).__name__}: {exc}")
+    if not args.keep_state:
+        for name in ("openbrowser-profiles", "tmp"):
+            path = task_dir / name
+            if path.exists():
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(path)
+    return errors
+
+
+async def _run_one(task: dict, args: argparse.Namespace, judge_llm, sem) -> dict:
+    async with sem:
+        task_id = task["task_id"]
+        task_dir = args.output_dir / task_id
+        workspace = task_dir / "workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+        result: dict[str, Any] = {
+            "task_id": task_id,
+            "transport": args.transport,
+            "status": "running",
+            "score": None,
+            "raw_score": None,
+            "steps": 0,
+            "duration": 0.0,
+            "cost": 0.0,
+        }
+        env = os.environ.copy()
+        env["CODEX_HOME"] = str(_codex_home(task_dir, args))
+        socket_tag = hashlib.sha256(str(task_dir).encode("utf-8")).hexdigest()[:8]
+        socket_path = Path("/tmp") / f"ob-{task_id}-{socket_tag}.sock"
+        env["OPENBROWSER_SOCKET"] = str(socket_path)
+        env["OPENBROWSER_CONFIG_DIR"] = str(task_dir / "openbrowser-config")
+        env["OPENBROWSER_PROFILES_DIR"] = str(task_dir / "openbrowser-profiles")
+        env["TMPDIR"] = str(task_dir / "tmp")
+        (task_dir / "tmp").mkdir(parents=True, exist_ok=True)
+        final_file = task_dir / "codex-final.txt"
+        command = [
+            args.codex_bin,
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "-C",
+            str(task_dir),
+            "--dangerously-bypass-approvals-and-sandbox",
+            "-m",
+            args.model,
+            "-o",
+            str(final_file),
+        ]
+        prompt = _prompt(task, args, task_dir)
+        started = time.perf_counter()
+        timed_out = False
+        stdout = stderr = ""
+        try:
+            code, stdout, stderr, timed_out = _run_process(
+                command,
+                env=env,
+                cwd=task_dir,
+                prompt=prompt,
+                timeout=args.task_timeout,
+            )
+            result["duration"] = round(time.perf_counter() - started, 3)
+            result["codex_exit_code"] = code
+            (task_dir / "codex-events.jsonl").write_text(stdout, encoding="utf-8")
+            (task_dir / "codex-stderr.txt").write_text(stderr, encoding="utf-8")
+            parsed = _parse_events(stdout)
+            result["steps"] = len(parsed["steps"])
+            result["codex_thread_id"] = parsed["thread_id"]
+            result["codex_usage"] = parsed["usage"]
+            if timed_out:
+                result["execution_error"] = f"Task timed out after {args.task_timeout}s"
+            elif code != 0:
+                result["execution_error"] = f"Codex exited {code}: {stderr[-500:]}"
+            final_message = parsed["final_message"]
+            if not final_message and final_file.exists():
+                final_message = final_file.read_text(encoding="utf-8", errors="replace").strip()
+            notes: list[str] = []
+            trace = {
+                "agent_task": task["confirmed_task"],
+                "final_result": final_message or "Agent did not return a result",
+                "agent_steps": parsed["steps"] or ["Codex produced no completed tool or shell steps."],
+                "ground_truth": task.get("answer"),
+                "screenshots_b64": _collect_images(task_dir, notes),
+                "output_files_text": _collect_outputs(workspace, notes),
+                "evidence_notes": notes,
+                "screenshot_timing": "after",
+            }
+            _write_json(task_dir / "trace.json", trace)
+            result["screenshot_count"] = len(trace["screenshots_b64"])
+            result["output_file_chars"] = len(trace["output_files_text"])
+            if judge_llm is None:
+                result["status"] = "unjudged"
+            else:
+                from evaluation import judge_trace
+
+                judged = await judge_trace(
+                    task,
+                    trace,
+                    judge_llm,
+                    DEFAULT_BENCHMARK,
+                    artifact_dir=task_dir,
+                )
+                result.update(judged)
+                result["status"] = "judged"
+        except Exception as exc:
+            result.update(
+                status="error",
+                error=f"{type(exc).__name__}: {exc}",
+                traceback=traceback.format_exc(),
+                duration=round(time.perf_counter() - started, 3),
+            )
+        finally:
+            cleanup_errors = _cleanup(task_dir, args, env)
+            if cleanup_errors:
+                result["cleanup_errors"] = cleanup_errors
+            if not args.keep_state:
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(task_dir / "codex-home")
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(task_dir / "openbrowser-config")
+                with contextlib.suppress(OSError):
+                    socket_path.unlink()
+            _write_json(task_dir / "task.json", task)
+            _write_json(task_dir / "result.json", result)
+        return result
+
+
+def _summary(results: list[dict]) -> dict:
+    scored = [r for r in results if r.get("score") is not None]
+    durations = sorted(float(r.get("duration") or 0.0) for r in results)
+
+    def pct(values: list[float], fraction: float) -> float | None:
+        if not values:
+            return None
+        return values[min(len(values) - 1, max(0, round((len(values) - 1) * fraction)))]
+
+    return {
+        "tasks_completed": len(results),
+        "tasks_scored": len(scored),
+        "tasks_unscored": len(results) - len(scored),
+        "execution_errors": sum(r.get("status") == "error" for r in results),
+        "timeouts": sum("timed out" in str(r.get("execution_error", "")).lower() for r in results),
+        "unjudged": all(bool(r.get("score") is None) for r in results) if results else True,
+        "mean_score": (sum(float(r["score"]) for r in scored) / len(scored)) if scored else None,
+        "mean_raw_score": (sum(float(r["raw_score"]) for r in scored) / len(scored)) if scored else None,
+        "total_duration": round(sum(durations), 3),
+        "p50_duration": pct(durations, 0.50),
+        "p95_duration": pct(durations, 0.95),
+        "max_duration": max(durations) if durations else None,
+        "total_steps": sum(int(r.get("steps") or 0) for r in results),
+    }
+
+
+async def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if not os.environ.get("CODEX_ICA_API_KEY"):
+        raise SystemExit("CODEX_ICA_API_KEY is required by the configured Codex ICA provider")
+    if args.fixture_task is not None:
+        fixture = json.loads(args.fixture_task.read_text(encoding="utf-8"))
+        tasks = [fixture]
+        evaluation = None
+    else:
+        evaluation = _import_benchmark(args.benchmark_root)
+        tasks = _select_tasks(evaluation.load_tasks(DEFAULT_BENCHMARK), args)
+    if not tasks:
+        raise SystemExit("No tasks selected")
+    if args.judge == "official" and evaluation is not None:
+        judge_llm = evaluation.create_judge(
+            DEFAULT_BENCHMARK,
+            model=args.judge_model,
+            reasoning_effort=args.judge_reasoning,
+        )
+        judge_config = evaluation.judge_config(DEFAULT_BENCHMARK, judge_llm)
+    else:
+        judge_llm = None
+        judge_config = None
+    run_start = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    args.output_dir = (args.output_dir or Path("run_data") / f"codex_{args.transport}_{run_start}").resolve()
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    dataset = args.benchmark_root / f"{DEFAULT_BENCHMARK}.enc"
+    config = {
+        "benchmark": "fixture" if args.fixture_task is not None else DEFAULT_BENCHMARK,
+        "transport": args.transport,
+        "dataset_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest() if dataset.is_file() else None,
+        "runner_source_sha256": hashlib.sha256(
+            await asyncio.to_thread(Path(__file__).read_bytes)
+        ).hexdigest(),
+        "codex_bin": args.codex_bin,
+        "codex_version": (
+            await asyncio.to_thread(
+                subprocess.run,
+                [args.codex_bin, "--version"],
+                capture_output=True,
+                text=True,
+            )
+        ).stdout.strip(),
+        "model": args.model,
+        "reasoning_effort": args.reasoning_effort,
+        "openbrowser_bin": str(args.openbrowser_bin),
+        "judge": judge_config,
+        "unjudged": judge_llm is None,
+        "task_ids": [task["task_id"] for task in tasks],
+        "task_timeout_seconds": args.task_timeout,
+        "max_concurrent": args.concurrency,
+    }
+    _write_json(args.output_dir / "config.json", config)
+    logger.info(
+        "Running %d %s tasks with Codex %s via OpenBrowser %s",
+        len(tasks),
+        "fixture" if args.fixture_task is not None else DEFAULT_BENCHMARK,
+        args.model,
+        args.transport,
+    )
+    sem = asyncio.Semaphore(args.concurrency)
+    results = await asyncio.gather(*[_run_one(task, args, judge_llm, sem) for task in tasks])
+    summary = _summary(results)
+    _write_json(args.output_dir / "results.json", {"config": config, "summary": summary, "tasks": results})
+    print(json.dumps(summary, indent=2))
+    return 1 if summary["execution_errors"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

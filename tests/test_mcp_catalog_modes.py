@@ -183,3 +183,27 @@ async def test_disabled_execute_code_direct_calls_are_tool_errors(monkeypatch, i
         MODERN_PROTOCOL_VERSION,
         {"context_id": "ctx-not-created", "code": "print('modern')"},
     )
+
+
+def test_codex_compat_catalog_keeps_schemas_and_shortens_descriptions(monkeypatch):
+    _clear_description_env(monkeypatch)
+    monkeypatch.setenv("OPENBROWSER_MCP_CODEX_COMPAT", "true")
+
+    for modern in (False, True):
+        tools = load_tool_definitions(modern=modern)
+        default_tools = load_tool_definitions(modern=modern, compact=True)
+        assert {tool["name"]: tool["inputSchema"] for tool in tools} == {
+            tool["name"]: tool["inputSchema"] for tool in default_tools
+        }
+        for tool in tools:
+            assert len(tool["description"]) <= 320
+
+
+def test_codex_compat_execute_code_declares_keyless_execution(monkeypatch):
+    _clear_description_env(monkeypatch)
+    monkeypatch.setenv("OPENBROWSER_MCP_CODEX_COMPAT", "true")
+
+    execute = _execute_tool(load_tool_definitions(modern=True))
+    assert "No separate model API key is required" in execute["description"]
+    assert "browser.take_screenshot" in execute["description"]
+    assert "Requires context_id" in execute["description"]
