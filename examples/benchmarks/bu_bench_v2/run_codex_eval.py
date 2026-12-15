@@ -82,7 +82,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--reasoning-effort", default="max")
     parser.add_argument(
         "--prompt-style",
-        choices=["oneshot", "stepwise"],
+        choices=["oneshot", "requirements", "stepwise"],
         default="oneshot",
         help=(
             "oneshot asks the agent to finish the task in one execute_code call; "
@@ -313,6 +313,71 @@ ONESHOT_RULES = """Turn budget (the whole task has one wall-clock budget):
   call. Do not restart the task and do not redo steps that already succeeded.
 - Do not call `get_status` or `reset_browser`, and do not re-list the tools. The browser is warm."""
 
+REQUIREMENTS_RULES = """This task is judged against a rubric. Build to the requirements, and finish with every artifact filled.
+
+Clock, use it inside your code:
+- In your first script, record `T0 = time.monotonic()` and write it to {workspace}/progress.json.
+- The call is cut off near {tool_timeout:.0f} seconds. Treat 0.8 of that as the hard stop for gathering.
+- Phase 1, 0 to 25 percent: extract the anchor and save it in the exact requested shape. If the task asks
+  for a JSON array, the file is a top-level array, not an object with metadata wrapped around it.
+- Phase 2, 25 to 35 percent: build every deliverable from the anchor immediately, even with few rows.
+  A filled artifact beats a pending one. Write the workbook, conflict sheet, comparison, and shortlist.
+- Phase 3, 35 to 75 percent: widen to the other sources and append rows. Re-save every artifact.
+- Phase 4, 75 percent on: stop gathering. Fill every empty artifact from what you have, run the audit,
+  and write the final answer.
+- Never leave an artifact with only headers. Never write "pending" or "to be filled" into a deliverable.
+
+Requirements:
+- Restate every explicit deliverable, field, format, count, ordering rule, and condition as a numbered
+  checklist in {workspace}/plan.json.
+- List every source the task names and every source it asks you to widen to.
+
+Gather:
+- Fetch independent URLs in parallel with `await scrape_pages(urls, concurrency=6, engine="auto")`.
+- Use the browser for interaction, sign-in walls, infinite scroll, or JavaScript rendering. Bound each
+  navigation with wait_until="domcontentloaded" and a timeout_ms near 8000.
+- Never fabricate a value. Record a blocked source, the exact wall, and the timestamp instead.
+
+Evidence discipline, this decides the score:
+- Every value is either an exact quote from a page you loaded in this run, or the literal
+  `undisclosed`. Never paraphrase, infer, or upgrade a label into a requirement. An entry-level label
+  is not a "no experience required" statement.
+- The anchor is a raw capture. Keep every card in displayed order, including duplicates. Deduplicate
+  only in the workbook, and state the dedup rule there.
+- Never write "no work can satisfy", "none exists", or "exactly N" unless the check was exhaustive
+  and used the canonical source. Qualify every claim to the set you actually observed.
+- For tag or filter semantics, read the source's canonical tag page and its synonyms. A literal
+  substring test across results is not a synonym check.
+- An honest empty result is correct when the filtered evidence yields zero qualifying records. Report
+  zero with the exact filter echo and a screenshot. Never relax a criterion or include a near-match
+  to fill a row.
+- Cohort membership: include a role only if the captured page text explicitly shows the program type
+  the task defines. If the text does not show it, exclude the role and record the reason.
+- An official link is an employer career page or ATS URL for that specific role. A generic corporate
+  homepage is not an official role link. Write `unreachable` and record the attempts instead.
+- A role is in the cohort only if a captured source shows it inside the task's stated date window.
+  When a job board and an ATS disagree, record both dates and keep the role only if one is in-window.
+- `req_id` means the employer's own requisition id from its career or ATS page, never a job-board
+  listing id. If the employer id is not visible, write `undisclosed`.
+- Every field must name its source domain. Never label a 104 reading as LinkedIn or the reverse.
+- Log every loaded URL in {workspace}/coverage_log.json with the time and the fields it supports.
+  A workbook row may only cite a URL that appears in that log.
+- When the task asks for an official employer or ATS link and you did not reach one, write
+  `unreachable` and record the attempts. Never present a job-board or LinkedIn URL as an official link.
+- Use one canonical role id everywhere (R1 through Rn). After writing every artifact, reconcile them:
+  the same ids, the same counts, the same values in the workbook, conflict sheet, comparison, and
+  shortlist. A role id that exists in one file and not another is a violation.
+- Do not copy a snippet from a search result as if you had opened the page.
+
+Audit before finishing:
+- For every checklist item, name the exact file and field that satisfies it. Fix every gap.
+- Reconcile every artifact against the workbook and the coverage log. Remove any claim whose source is
+  not in the coverage log.
+- Confirm every requested count and every requested order.
+- Take screenshots at the states that prove the key evidence.
+- Keep {workspace}/progress.json current and print a compact evidence report with counts and paths.
+"""
+
 STEPWISE_RULES = """Execution rules:
 - Start the task immediately. Do not run discovery commands, inspect signatures, or explore the API."""
 
@@ -330,11 +395,16 @@ def _prompt(task: dict, args: argparse.Namespace, task_dir: Path) -> str:
     workspace = task_dir / "workspace"
     screenshots = task_dir / "screenshots"
     screenshots.mkdir(parents=True, exist_ok=True)
-    oneshot = args.prompt_style == "oneshot"
+    oneshot = args.prompt_style in {"oneshot", "requirements"}
     browser_instruction = _browser_instruction(args, oneshot=oneshot)
-    rules = (
-        ONESHOT_RULES.format(tool_timeout=_tool_exec_timeout(args)) if oneshot else STEPWISE_RULES
-    )
+    if args.prompt_style == "oneshot":
+        rules = ONESHOT_RULES.format(tool_timeout=_tool_exec_timeout(args))
+    elif args.prompt_style == "requirements":
+        rules = REQUIREMENTS_RULES.format(
+            tool_timeout=_tool_exec_timeout(args), workspace=workspace
+        )
+    else:
+        rules = STEPWISE_RULES
     common = COMMON_RULES.format(workspace=workspace, screenshots=screenshots)
     return f"""You are running one BU Bench V2.1 task.
 
