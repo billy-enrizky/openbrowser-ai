@@ -375,10 +375,11 @@ Resources use five samples after one warmup. All 175 rows passed their exact
 oracles with `cleanup_completed: true` and zero cleanup errors, and 180 of 180
 normal and strict cells passed with zero losses. On `asset_heavy`, the
 OpenBrowser full service-tree RSS median is `5.469` MiB against Firecrawl
-Local at `1985.766` MiB, a `363.1x` advantage. OpenBrowser service-tree RSS
-task medians span `2.734` to `5.469` MiB. Playwright MCP spans `772.766` to
-`974.297` MiB and Playwright CLI `785.453` to `986.875` MiB. The strict
-Lightpanda audit measured `25.219` to `27.516` MiB with a `26.000` MiB median.
+Local at `1985.766` MiB, a `363.1x` advantage. OpenBrowser full service-tree
+RSS task medians span `2.734` to `5.469` MiB. Playwright MCP spans `772.766`
+to `974.297` MiB and Playwright CLI `785.453` to `986.875` MiB. The strict
+Lightpanda audit measured group medians from `25.234` to `27.484` MiB with a
+`26.000` MiB median.
 
 Host load was `7.54`, `8.59`, and `7.33` at lane start and `7.55`, `8.41`,
 and `7.32` after it. The resource lane makes no latency claim, so the load
@@ -402,7 +403,7 @@ Lightpanda `1.0.9`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and
 Chrome for Testing `159.0.8154.59`.
 
 All 350 measured samples and all 35 groups passed their exact oracles with
-cleanup completed, and the OpenBrowser full arm won all 180 of 180 paired
+cleanup completed, and the OpenBrowser full arm won all 200 of 200 paired
 samples against the four comparators. Latency p50 / p95 in milliseconds:
 
 | Task | OB full | OB lightweight | OB no-render | firecrawl-local | lightpanda | playwright-cli | playwright-mcp |
@@ -421,7 +422,7 @@ tasks, and OpenBrowser leads those by `1.7x` to `2.4x`.
 
 Host load was `5.64`, `5.74`, and `6.05` at lane start and `7.74`, `6.36`, and
 `6.26` after it. This lane started above the quiet-host threshold and is
-labeled load-exposed. The 180 of 180 pair wins make the win direction clear,
+labeled load-exposed. The 200 of 200 pair wins make the win direction clear,
 but the exact ratios do not replace the quiet-host `0.1.185` lane in section
 2.12 for public numbers.
 
@@ -438,7 +439,7 @@ Lightpanda `1.0.9`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and
 Chrome for Testing `159.0.8154.59`.
 
 All 350 measured samples and all 35 groups passed their exact oracles with
-cleanup completed. The OpenBrowser full arm won 179 of 180 paired samples
+cleanup completed. The OpenBrowser full arm won 199 of 200 paired samples
 against the four comparators. The single loss is `static_article` sample 9 at
 `2.09` ms against Firecrawl Local at `1.95` ms, and every p50 and p95 group
 belongs to OpenBrowser. Latency p50 / p95 in milliseconds:
