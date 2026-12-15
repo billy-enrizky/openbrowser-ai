@@ -24,6 +24,7 @@
   - [2.17. Full cold and warm cohort, published 0.1.185, agent-browser 0.45.1](#217-full-cold-and-warm-cohort-published-01185-agent-browser-0451)
   - [2.18. Warm resource cohort, published 0.1.185](#218-warm-resource-cohort-published-01185)
   - [2.19. Cold and warm cohort, published 0.1.189](#219-cold-and-warm-cohort-published-01189)
+  - [2.20. Warm resource cohort, published 0.1.189](#220-warm-resource-cohort-published-01189)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
     - [3.1.1. Cold resource cohort, 0.1.176](#311-cold-resource-cohort-01176)
@@ -780,6 +781,43 @@ Raw data:
 
 - [cold JSONL](results/results-cold-seven-arm-ob189-native-2026-12-15.jsonl), [summary](results/results-cold-seven-arm-ob189-native-2026-12-15.summary.json), and [meta](results/results-cold-seven-arm-ob189-native-2026-12-15.meta.json)
 - [warm JSONL](results/results-warm-seven-arm-ob189-native-2026-12-15.jsonl) and [summary](results/results-warm-seven-arm-ob189-native-2026-12-15.summary.json)
+
+### 2.20. Warm resource cohort, published 0.1.189
+
+Seven arms, four warm tasks, published OpenBrowser `0.1.189`, five samples per
+cell, one warmup outside every capture window. The lane recorded 140 of 140
+valid observations with zero failures, verified cleanup, unchanged source, and
+an unchanged package binding. It makes no latency claim.
+
+Warm process-tree RSS (MiB), median. This is the memory score.
+
+| Task | agent-browser | browser-use | chrome-devtools-mcp | OB CLI | OB MCP | playwright-cli | playwright-mcp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 945.1 | 1048.3 | 741.8 | **530.0** | 536.6 | 862.0 | 748.4 |
+| `modal` | 922.7 | 1059.6 | 759.6 | **529.2** | 536.5 | 871.6 | 747.9 |
+| `download` | 920.7 | 1056.2 | 760.3 | **530.1** | 534.5 | 846.4 | 750.5 |
+| `tabs` | 922.0 | 1042.6 | 780.3 | **529.3** | 536.4 | 866.9 | 754.9 |
+
+Warm child footprint (MiB), median. Lower is better.
+
+| Task | agent-browser | browser-use | chrome-devtools-mcp | OB CLI | OB MCP | playwright-cli | playwright-mcp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 485.8 | 498.9 | 491.9 | 334.1 | **330.9** | 540.0 | 464.5 |
+| `modal` | 474.9 | 488.1 | 489.8 | 327.6 | **326.8** | 543.4 | 453.6 |
+| `download` | 470.2 | 491.8 | 491.1 | **320.0** | 320.4 | 458.2 | 449.5 |
+| `tabs` | 478.9 | 488.4 | 495.7 | **324.0** | 325.8 | 538.9 | 459.8 |
+
+Both OpenBrowser surfaces win 40 of 40 median groups, 40 of 40 maximum groups,
+and 200 of 200 pairs for each metric, 600 of 600 across the three metrics. RSS
+task medians are `529.8` to `536.4 MiB` overall, against `750.7 MiB` for
+Playwright MCP; footprint medians are `326.1 MiB` against `459.7 MiB`.
+
+Host load was measured at the boundary during this window. The lane makes no
+latency claim, so the structural comparison stands.
+
+Raw data:
+
+- [warm resources JSONL](results/results-warm-resources-seven-arm-ob189-native-2026-12-15.jsonl)
 
 ## 3. Interactive resource lane
 
