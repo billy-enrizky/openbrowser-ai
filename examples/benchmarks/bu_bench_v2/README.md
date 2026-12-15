@@ -66,8 +66,18 @@ For an optional local fixture smoke test:
 ```
 
 The official findings judge still requires `OPENAI_API_KEY`; use
-`--judge official` only when that key is available. Do not publish unjudged or
-fixture results as BU Bench scores.
+`--judge official` only when that key is available. `--judge codex` runs the
+same rubric prompt through Codex CLI and DeepSeek without another API key. It is
+an internal approximation and is labeled `official: false`; do not publish it
+as an official BU Bench score.
+
+Rejudge an existing trace without rerunning the agent:
+
+```bash
+... --rescore-dir /path/to/run_data/codex_mcp_<stamp> --judge codex
+```
+
+Do not publish unjudged, fixture, or Codex-judge results as official scores.
 
 ## Official run
 

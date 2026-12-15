@@ -65,6 +65,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Run one local smoke-task JSON instead of the encrypted benchmark. Verification only.",
     )
+    parser.add_argument(
+        "--rescore-dir",
+        type=Path,
+        default=None,
+        help="Rejudge existing traces without rerunning the agent.",
+    )
+    parser.add_argument("--force-rescore", action="store_true")
     parser.add_argument("--shard-index", type=int, default=None)
     parser.add_argument("--shard-count", type=int, default=None)
     parser.add_argument("--concurrency", type=int, default=1)
@@ -77,9 +84,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=Path(os.environ.get("OPENBROWSER_BIN", _repo_root() / ".venv" / "bin" / "openbrowser-ai")),
     )
-    parser.add_argument("--judge", choices=["none", "official"], default="none")
+    parser.add_argument("--judge", choices=["none", "official", "codex"], default="none")
     parser.add_argument("--judge-model", default=None)
     parser.add_argument("--judge-reasoning", default="xhigh")
+    parser.add_argument("--judge-timeout", type=int, default=300)
     parser.add_argument("--keep-state", action="store_true")
     args = parser.parse_args(argv)
     if args.tasks is not None and args.tasks < 1:
@@ -92,6 +100,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("Use either --task-ids or --shard-index/--shard-count")
     if args.fixture_task is not None and (args.task_ids or args.shard_count is not None):
         parser.error("--fixture-task cannot be combined with benchmark task selection")
+    if args.rescore_dir is not None and args.fixture_task is not None:
+        parser.error("--rescore-dir cannot be combined with --fixture-task")
+    if args.rescore_dir is not None and args.judge == "none":
+        parser.error("--rescore-dir requires a judge")
     if args.fixture_task is not None and args.judge != "none":
         parser.error("--fixture-task only supports --judge none")
     if args.shard_count is not None and (args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count):
@@ -339,6 +351,115 @@ def _collect_outputs(workspace: Path, notes: list[str]) -> str:
     return "\n\n".join(parts)
 
 
+def _image_parts(trace: dict[str, Any]):
+    from browser_use.llm.messages import ContentPartImageParam, ImageURL
+
+    parts = []
+    for encoded in trace.get("screenshots_b64") or []:
+        media_type = "image/png" if encoded.startswith("iVBOR") else "image/jpeg"
+        image_url = ImageURL(url=f"data:{media_type};base64,{encoded}", media_type=media_type)
+        parts.append(ContentPartImageParam(image_url=image_url))
+    return parts
+
+
+async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path, args: argparse.Namespace) -> dict:
+    judge_dir = task_dir / "judge"
+    judge_dir.mkdir(parents=True, exist_ok=True)
+    messages = evaluation.construct_findings_judge_messages(
+        task=task["confirmed_task"],
+        rubric=task["rubric"],
+        final_result=trace["final_result"],
+        agent_steps=trace["agent_steps"],
+        screenshots_b64=_image_parts(trace),
+        task_id=task["task_id"],
+        website=task.get("website"),
+        output_files_text=trace.get("output_files_text"),
+        screenshot_timing=trace.get("screenshot_timing", "after"),
+        evidence_notes=trace.get("evidence_notes"),
+    )
+    system_text = messages[0].content
+    text_parts = [part.text for part in messages[1].content if hasattr(part, "text")]
+    user_text = "\n".join(text_parts)
+    image_files: list[str] = []
+    for index, part in enumerate(messages[1].content, start=1):
+        if not hasattr(part, "image_url"):
+            continue
+        url = part.image_url.url
+        if not url.startswith("data:") or "," not in url:
+            continue
+        metadata, encoded = url.split(",", 1)
+        suffix = ".png" if "png" in metadata else ".jpg"
+        path = judge_dir / f"evidence-{index}{suffix}"
+        path.write_bytes(base64.b64decode(encoded))
+        image_files.append(str(path))
+    schema = evaluation.findings_result_model(tuple(task["weights"]))
+    schema_path = judge_dir / "schema.json"
+    schema_path.write_text(json.dumps(schema.model_json_schema(), indent=2), encoding="utf-8")
+    prompt = (
+        f"{system_text}\n\n{user_text}\n\n"
+        "Return exactly one JSON object matching the output schema. Do not run tools."
+    )
+    (judge_dir / "judge-input.txt").write_text(prompt, encoding="utf-8")
+    final_path = judge_dir / "judge-final.json"
+    judge_args = argparse.Namespace(**vars(args))
+    judge_args.transport = "cli"
+    env = os.environ.copy()
+    env["CODEX_HOME"] = str(_codex_home(judge_dir, judge_args))
+    command = [
+        args.codex_bin,
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "-C",
+        str(judge_dir),
+        "--dangerously-bypass-approvals-and-sandbox",
+        "-m",
+        args.model,
+        "--output-schema",
+        str(schema_path),
+        "-o",
+        str(final_path),
+    ]
+    for image_file in image_files[:20]:
+        command.extend(["-i", image_file])
+    code, stdout, stderr, timed_out = await asyncio.to_thread(
+        _run_process,
+        command,
+        env=env,
+        cwd=judge_dir,
+        prompt=prompt,
+        timeout=args.judge_timeout,
+    )
+    (judge_dir / "codex-events.jsonl").write_text(stdout, encoding="utf-8")
+    (judge_dir / "codex-stderr.txt").write_text(stderr, encoding="utf-8")
+    if timed_out:
+        raise TimeoutError(f"Codex judge timed out after {args.judge_timeout}s")
+    if code != 0:
+        raise RuntimeError(f"Codex judge exited {code}: {stderr[-500:]}")
+    payload = final_path.read_text(encoding="utf-8") if final_path.exists() else ""
+    if not payload:
+        parsed = _parse_events(stdout)
+        payload = parsed["final_message"]
+    judgement = schema.model_validate_json(payload)
+    scoring = evaluation.score_findings(
+        task,
+        judgement,
+        agent_texts=[trace["final_result"], *trace["agent_steps"], trace.get("output_files_text") or ""],
+    )
+    parsed = _parse_events(stdout)
+    return {
+        **scoring,
+        "raw_score": scoring["score"],
+        "judge": {
+            "type": "codex_deepseek_findings",
+            "official": False,
+            "model": args.model,
+            "thread_id": parsed.get("thread_id"),
+            "usage": parsed.get("usage"),
+        },
+    }
+
+
 def _cleanup(task_dir: Path, args: argparse.Namespace, env: dict[str, str]) -> list[str]:
     errors: list[str] = []
     if args.transport == "cli":
@@ -363,7 +484,41 @@ def _cleanup(task_dir: Path, args: argparse.Namespace, env: dict[str, str]) -> l
     return errors
 
 
-async def _run_one(task: dict, args: argparse.Namespace, judge_llm, sem) -> dict:
+async def _rescore_existing(evaluation, args: argparse.Namespace, judge_llm) -> int:
+    run_dir = args.rescore_dir.expanduser().resolve()
+    task_map = {task["task_id"]: task for task in evaluation.load_tasks(DEFAULT_BENCHMARK)}
+    results: list[dict] = []
+    for task_dir in sorted(path for path in run_dir.iterdir() if path.is_dir() and (path / "trace.json").is_file()):
+        task_id = task_dir.name
+        if task_id not in task_map:
+            raise SystemExit(f"Trace directory is not a V2.1 task id: {task_id}")
+        result_path = task_dir / "result.json"
+        result = json.loads(result_path.read_text(encoding="utf-8")) if result_path.exists() else {"task_id": task_id}
+        if result.get("score") is not None and not args.force_rescore:
+            results.append(result)
+            continue
+        trace = json.loads((task_dir / "trace.json").read_text(encoding="utf-8"))
+        logger.info("Rescoring %s with %s", task_id, args.judge)
+        if args.judge == "codex":
+            judged = await _judge_with_codex(evaluation, task_map[task_id], trace, task_dir, args)
+            result["status"] = "judged_nonofficial"
+        else:
+            from evaluation import judge_trace
+
+            judged = await judge_trace(task_map[task_id], trace, judge_llm, DEFAULT_BENCHMARK, artifact_dir=task_dir)
+            result["status"] = "judged"
+        result.update(judged)
+        _write_json(result_path, result)
+        results.append(result)
+    if not results:
+        raise SystemExit("No trace directories were found to rescore")
+    summary = _summary(results)
+    _write_json(run_dir / "results.rescored.json", {"judge": args.judge, "summary": summary, "tasks": results})
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, sem) -> dict:
     async with sem:
         task_id = task["task_id"]
         task_dir = args.output_dir / task_id
@@ -443,8 +598,12 @@ async def _run_one(task: dict, args: argparse.Namespace, judge_llm, sem) -> dict
             _write_json(task_dir / "trace.json", trace)
             result["screenshot_count"] = len(trace["screenshots_b64"])
             result["output_file_chars"] = len(trace["output_files_text"])
-            if judge_llm is None:
+            if args.judge == "none":
                 result["status"] = "unjudged"
+            elif args.judge == "codex":
+                judged = await _judge_with_codex(evaluation, task, trace, task_dir, args)
+                result.update(judged)
+                result["status"] = "judged_nonofficial"
             else:
                 from evaluation import judge_trace
 
@@ -497,7 +656,12 @@ def _summary(results: list[dict]) -> dict:
         "timeouts": sum("timed out" in str(r.get("execution_error", "")).lower() for r in results),
         "unjudged": all(bool(r.get("score") is None) for r in results) if results else True,
         "mean_score": (sum(float(r["score"]) for r in scored) / len(scored)) if scored else None,
-        "mean_raw_score": (sum(float(r["raw_score"]) for r in scored) / len(scored)) if scored else None,
+        "mean_raw_score": (
+            sum(float(r.get("raw_score") if r.get("raw_score") is not None else r.get("score") or 0.0) for r in scored)
+            / len(scored)
+        )
+        if scored
+        else None,
         "total_duration": round(sum(durations), 3),
         "p50_duration": pct(durations, 0.50),
         "p95_duration": pct(durations, 0.95),
@@ -526,9 +690,19 @@ async def main(argv: list[str] | None = None) -> int:
             reasoning_effort=args.judge_reasoning,
         )
         judge_config = evaluation.judge_config(DEFAULT_BENCHMARK, judge_llm)
+    elif args.judge == "codex":
+        judge_llm = None
+        judge_config = {
+            "type": "codex_deepseek_findings",
+            "official": False,
+            "model": args.model,
+            "warning": "Internal approximation only. Do not publish as an official BU Bench score.",
+        }
     else:
         judge_llm = None
         judge_config = None
+    if args.rescore_dir is not None:
+        return await _rescore_existing(evaluation, args, judge_llm)
     run_start = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     args.output_dir = (args.output_dir or Path("run_data") / f"codex_{args.transport}_{run_start}").resolve()
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -553,7 +727,7 @@ async def main(argv: list[str] | None = None) -> int:
         "reasoning_effort": args.reasoning_effort,
         "openbrowser_bin": str(args.openbrowser_bin),
         "judge": judge_config,
-        "unjudged": judge_llm is None,
+        "unjudged": args.judge == "none",
         "task_ids": [task["task_id"] for task in tasks],
         "task_timeout_seconds": args.task_timeout,
         "max_concurrent": args.concurrency,
@@ -567,7 +741,7 @@ async def main(argv: list[str] | None = None) -> int:
         args.transport,
     )
     sem = asyncio.Semaphore(args.concurrency)
-    results = await asyncio.gather(*[_run_one(task, args, judge_llm, sem) for task in tasks])
+    results = await asyncio.gather(*[_run_one(task, args, evaluation, judge_llm, sem) for task in tasks])
     summary = _summary(results)
     _write_json(args.output_dir / "results.json", {"config": config, "summary": summary, "tasks": results})
     print(json.dumps(summary, indent=2))

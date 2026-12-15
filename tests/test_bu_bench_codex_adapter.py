@@ -117,3 +117,35 @@ def test_summary_marks_unjudged_runs_unscored():
     assert summary["mean_score"] is None
     assert summary["unjudged"] is True
     assert summary["total_duration"] == 30.0
+
+
+def test_rescore_requires_a_judge():
+    runner = _load_runner()
+    with pytest.raises(SystemExit):
+        runner.parse_args(["--transport", "mcp", "--rescore-dir", "/tmp/run", "--judge", "none"])
+
+
+def test_rescore_accepts_codex_judge():
+    runner = _load_runner()
+    args = runner.parse_args(
+        ["--transport", "mcp", "--rescore-dir", "/tmp/run", "--judge", "codex"]
+    )
+    assert args.judge == "codex"
+
+
+def test_image_parts_detects_png_and_jpeg():
+    pytest.importorskip("browser_use")
+    runner = _load_runner()
+    parts = runner._image_parts({"screenshots_b64": ["iVBORw0KGgo=", "/9j/4AAQ"]})
+    assert len(parts) == 2
+    assert parts[0].image_url.media_type == "image/png"
+    assert parts[1].image_url.media_type == "image/jpeg"
+
+
+def test_summary_tolerates_missing_raw_score():
+    runner = _load_runner()
+    summary = runner._summary(
+        [{"task_id": "a", "status": "judged_nonofficial", "score": 1.0, "duration": 1.0, "steps": 1}]
+    )
+    assert summary["mean_score"] == 1.0
+    assert summary["mean_raw_score"] == 1.0
