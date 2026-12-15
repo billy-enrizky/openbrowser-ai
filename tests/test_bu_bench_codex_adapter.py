@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -76,9 +78,9 @@ def test_parse_events_collects_mcp_shell_and_final_message():
     assert "openbrowser-ai -c -" in parsed["steps"][1]
 
 
-def test_cli_prompt_uses_stdin_code_mode_and_api_contract(tmp_path):
+def test_cli_stepwise_prompt_uses_stdin_code_mode_and_api_contract(tmp_path):
     runner = _load_runner()
-    args = runner.parse_args(["--transport", "cli"])
+    args = runner.parse_args(["--transport", "cli", "--prompt-style", "stepwise"])
     prompt = runner._prompt({"confirmed_task": "Do the task."}, args, tmp_path)
     assert "openbrowser-ai -c -" in prompt
     assert "await browser.take_screenshot" in prompt
@@ -86,13 +88,43 @@ def test_cli_prompt_uses_stdin_code_mode_and_api_contract(tmp_path):
     assert "Do not run discovery commands" in prompt
 
 
-def test_mcp_prompt_requires_context_creation_or_direct_execute(tmp_path):
+def test_mcp_stepwise_prompt_requires_context_creation_or_direct_execute(tmp_path):
     runner = _load_runner()
-    args = runner.parse_args(["--transport", "mcp"])
+    args = runner.parse_args(["--transport", "mcp", "--prompt-style", "stepwise"])
     prompt = runner._prompt({"confirmed_task": "Do the task."}, args, tmp_path)
     assert "create_context" in prompt
     assert "execute_code" in prompt
     assert "Do not use shell commands to control a browser" in prompt
+
+
+def test_oneshot_is_the_default_prompt_style():
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "mcp"])
+    assert args.prompt_style == "oneshot"
+
+
+def test_mcp_oneshot_prompt_demands_a_single_execute_code_call(tmp_path):
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "mcp"])
+    prompt = runner._prompt({"confirmed_task": "Do the task."}, args, tmp_path)
+    assert "Your only browser tool is `execute_code`" in prompt
+    assert "ONE `execute_code` call" in prompt
+    assert "at most one more `execute_code`" in prompt
+    assert "do not call them for this task" in prompt
+    assert "Do not hardcode selectors you have never seen" in prompt
+    assert "await browser.take_screenshot" in prompt
+    assert "Do not read `task.json`" in prompt
+    assert "create_context" not in prompt
+
+
+def test_cli_oneshot_prompt_keeps_stdin_code_mode(tmp_path):
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "cli"])
+    prompt = runner._prompt({"confirmed_task": "Do the task."}, args, tmp_path)
+    assert "openbrowser-ai -c -" in prompt
+    assert "Run the whole task as one" in prompt
+    assert "ONE `execute_code` call" in prompt
+    assert "Do not use the `-p` prompt mode" in prompt
 
 
 def test_codex_home_writes_mcp_environment(tmp_path):
@@ -103,6 +135,71 @@ def test_codex_home_writes_mcp_environment(tmp_path):
     assert "[mcp_servers.openbrowser]" in config
     assert "OPENBROWSER_MCP_WORKSPACE_DIR" in config
     assert "OPENBROWSER_MCP_CODEX_COMPAT" in config
+
+
+def test_agent_processes_overlap_when_concurrency_is_two(tmp_path, monkeypatch):
+    runner = _load_runner()
+    seen: list[Path] = []
+
+    def fake_run_process(command, *, env, cwd, prompt, timeout, metrics_out=None):
+        seen.append(cwd)
+        time.sleep(0.4)
+        return 0, "", "", False, {"first_event_seconds": 0.0}
+
+    monkeypatch.setattr(runner, "_run_process", fake_run_process)
+    monkeypatch.setattr(runner, "_prompt", lambda task, args, task_dir: "prompt")
+    monkeypatch.setattr(runner, "_codex_home", lambda task_dir, args: tmp_path)
+    monkeypatch.setattr(runner, "_cleanup", lambda task_dir, args, env: [])
+    monkeypatch.setattr(runner, "_collect_images", lambda task_dir, notes: [])
+    monkeypatch.setattr(runner, "_collect_outputs", lambda workspace, notes: "")
+    monkeypatch.setattr(
+        runner,
+        "_parse_events",
+        lambda stdout: {"steps": ["step"], "thread_id": "t", "usage": {}, "final_message": "done"},
+    )
+    args = runner.parse_args(
+        ["--transport", "mcp", "--concurrency", "2", "--output-dir", str(tmp_path / "out")]
+    )
+
+    async def run_two() -> float:
+        sem = asyncio.Semaphore(2)
+        started = time.perf_counter()
+        await asyncio.gather(
+            *[
+                runner._run_one({"task_id": f"task-{i}", "confirmed_task": "x"}, args, None, None, sem)
+                for i in range(2)
+            ]
+        )
+        return time.perf_counter() - started
+
+    elapsed = asyncio.run(run_two())
+    assert len(seen) == 2
+    assert elapsed < 0.72, f"concurrency two serialized: {elapsed:.2f}s for two 0.4s tasks"
+
+
+def test_tool_exec_timeout_stays_inside_the_task_budget():
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "mcp", "--task-timeout", "60", "--exec-timeout-reserve", "18"])
+    assert runner._tool_exec_timeout(args) == 42.0
+    tiny = runner.parse_args(["--transport", "mcp", "--task-timeout", "20", "--exec-timeout-reserve", "18"])
+    assert runner._tool_exec_timeout(tiny) == 5.0
+
+
+def test_codex_home_bounds_the_tool_deadline(tmp_path):
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "mcp", "--task-timeout", "60"])
+    home = runner._codex_home(tmp_path, args)
+    config = (home / "config.toml").read_text()
+    assert 'OPENBROWSER_MCP_EXEC_TIMEOUT = "42"' in config
+    assert 'OPENBROWSER_EXEC_TIMEOUT = "42"' in config
+
+
+def test_oneshot_prompt_states_the_tool_deadline(tmp_path):
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "mcp", "--task-timeout", "60"])
+    prompt = runner._prompt({"confirmed_task": "Do the task."}, args, tmp_path)
+    assert "cut off near 42 seconds" in prompt
+    assert "Checkpoint partial deliverables" in prompt
 
 
 def test_summary_marks_unjudged_runs_unscored():
