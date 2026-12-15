@@ -708,6 +708,11 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
         code, stdout, stderr, timed_out, judge_metrics = await run_judge(judge_model_used)
     (judge_dir / "codex-events.jsonl").write_text(stdout, encoding="utf-8")
     (judge_dir / "codex-stderr.txt").write_text(stderr, encoding="utf-8")
+    if not args.keep_state:
+        # The judge home holds session transcripts that repeat the model id.
+        # The verdict files are the evidence; the home is not.
+        with contextlib.suppress(OSError):
+            shutil.rmtree(judge_dir / "codex-home")
     if timed_out:
         raise TimeoutError(f"Codex judge timed out after {args.judge_timeout}s")
     if code != 0:
