@@ -86,19 +86,19 @@ Latency (ms), median / p95. Lower is better.
 
 | Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 1131.5 / 1165.1 | 971.0 / 1050.9 | 4057.7 / 4142.1 | **554.6 / 591.9** | 558.9 / 581.5 | 1505.9 / 1650.6 | 874.2 / 898.3 |
-| `modal` | 1707.3 / 1806.7 | 1347.5 / 1869.6 | 3345.4 / 3365.1 | **690.2 / 723.7** | 695.1 / 758.8 | 1434.1 / 1551.4 | 799.7 / 820.9 |
-| `download` | 873.2 / 908.3 | 1063.8 / 1803.4 | 1366.7 / 1440.1 | **822.6 / 871.3** | 837.8 / 900.0 | 1515.0 / 1750.6 | 865.8 / 996.7 |
-| `tabs` | 759.7 / 813.6 | 694.9 / 808.0 | 2061.2 / 2137.6 | 579.1 / 613.9 | **579.0 / 646.7** | 1315.3 / 1521.9 | 645.1 / 695.1 |
-| `auth` | 1387.1 / 1425.4 | 1524.7 / 1607.8 | 3342.2 / 3386.5 | 917.1 / 1033.1 | **909.0 / 1065.5** | 2626.1 / 2780.0 | 998.5 / 1100.8 |
+| `wizard` | 1161.0 / 1220.2 | 965.1 / 997.4 | 4084.9 / 4106.7 | **539.1 / 579.1** | 558.9 / 646.9 | 1584.6 / 1700.0 | 865.5 / 913.6 |
+| `modal` | 1724.5 / 1754.2 | 1616.1 / 1851.4 | 3356.1 / 3376.6 | **698.7 / 773.3** | 709.6 / 754.5 | 1533.7 / 1680.6 | 805.8 / 875.7 |
+| `download` | 866.0 / 927.6 | 1060.1 / 1094.6 | 1355.0 / 1378.6 | 837.1 / 1022.7 | **835.8 / 863.0** | 1596.4 / 2715.8 | 901.7 / 996.6 |
+| `tabs` | 745.2 / 856.9 | 694.6 / 771.3 | 2065.1 / 2089.5 | 569.6 / 600.3 | **567.0 / 641.5** | 1349.9 / 2530.8 | 638.6 / 661.1 |
+| `auth` | 1398.7 / 1462.2 | 1561.3 / 1665.2 | 3350.1 / 3541.6 | **926.3 / 1252.4** | 969.5 / 1029.6 | 2741.9 / 3792.8 | 983.1 / 1060.1 |
 
-Both OpenBrowser surfaces win 25 of 25 cold median groups and 25 of 25 cold p95 groups. CLI wins 249 of 250 cold pairs against the five other interfaces; MCP wins 247 of 250. The losses are against agent-browser and Playwright MCP. OpenBrowser CLI has the lowest cold p50 on `wizard`, `modal`, and `download`; OpenBrowser MCP has it on `tabs` and `auth`. OpenBrowser CLI has the lowest cold p95 on `modal`, `download`, `tabs`, and `auth`; OpenBrowser MCP has it on `wizard`. The current 0.1.185 head-to-head is 28 to 22 in section 2.17.
+Both OpenBrowser surfaces win 25 of 25 cold median groups. OpenBrowser MCP wins 25 of 25 cold p95 groups; OpenBrowser CLI wins 22 of 25. CLI wins 243 of 250 cold pairs against the five other interfaces; MCP wins 245 of 250. The losses are against agent-browser and Playwright MCP. OpenBrowser CLI has the lowest cold p50 on `wizard`, `modal`, and `auth`; OpenBrowser MCP has it on `download` and `tabs`. OpenBrowser CLI has the lowest cold p95 on `wizard` and `tabs`; OpenBrowser MCP has it on `modal`, `download`, and `auth`. The current 0.1.189 head-to-head is 31 to 19 in section 2.19.
 
 Raw evidence:
 
-- [results-cold-seven-arm-ob154-native-2026-12-13.jsonl](results/results-cold-seven-arm-ob154-native-2026-12-13.jsonl)
-- [results-cold-seven-arm-ob154-native-2026-12-13.summary.json](results/results-cold-seven-arm-ob154-native-2026-12-13.summary.json)
-- [results-cold-seven-arm-ob154-native-2026-12-13.meta.json](results/results-cold-seven-arm-ob154-native-2026-12-13.meta.json)
+- [results-cold-seven-arm-ob189-native-2026-12-15.jsonl](results/results-cold-seven-arm-ob189-native-2026-12-15.jsonl)
+- [results-cold-seven-arm-ob189-native-2026-12-15.summary.json](results/results-cold-seven-arm-ob189-native-2026-12-15.summary.json)
+- [results-cold-seven-arm-ob189-native-2026-12-15.meta.json](results/results-cold-seven-arm-ob189-native-2026-12-15.meta.json)
 
 ### 2.2. Warm interactive
 
@@ -110,25 +110,25 @@ Latency (ms), median / p95. Lower is better.
 
 | Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 661.0 / 686.7 | 541.5 / 729.7 | 3479.0 / 3514.1 | 60.6 / 120.9 | **46.2 / 59.8** | 520.9 / 684.6 | 355.0 / 366.2 |
-| `modal` | 1202.9 / 1269.1 | 763.0 / 1245.0 | 2740.4 / 2782.8 | 212.3 / 224.8 | **198.3 / 276.2** | 455.9 / 467.9 | 287.4 / 309.8 |
-| `download` | 377.1 / 404.4 | 639.4 / 664.3 | 785.6 / 792.3 | 351.0 / 366.6 | **329.2 / 335.2** | 559.4 / 587.7 | 394.3 / 401.8 |
-| `tabs` | 288.3 / 316.4 | 159.9 / 240.4 | 1495.8 / 1502.8 | 97.4 / 99.8 | **68.7 / 76.9** | 291.1 / 298.8 | 121.0 / 143.0 |
+| `wizard` | 668.9 / 724.8 | 548.8 / 671.9 | 3456.2 / 3506.0 | 67.7 / 73.2 | **52.6 / 90.8** | 539.9 / 562.3 | 361.4 / 376.8 |
+| `modal` | 1227.5 / 1251.0 | 807.6 / 1324.4 | 2759.8 / 2778.6 | 219.5 / 221.2 | **198.9 / 232.5** | 480.7 / 508.2 | 291.1 / 292.9 |
+| `download` | 390.2 / 400.4 | 630.9 / 659.9 | 776.8 / 791.4 | 349.9 / 355.4 | **338.8 / 345.4** | 556.1 / 560.7 | 374.6 / 382.0 |
+| `tabs` | 314.9 / 342.9 | 168.8 / 194.1 | 1483.6 / 1485.5 | 110.4 / 114.3 | **82.8 / 103.9** | 287.0 / 320.5 | 127.2 / 147.0 |
 
-OpenBrowser MCP has the lowest warm p50 on all four tasks. It has the lowest warm p95 on `wizard`, `download`, and `tabs`; OpenBrowser CLI has it on `modal`. Both surfaces win all 20 of their p50 groups and all 20 of their p95 groups against the five comparators. Both win 20 of 20 pairs against each of the five other interfaces. OpenBrowser CLI wins 1 of 20 head-to-head pairs against MCP. The current 0.1.185 warm head-to-head is 19 to 1 in section 2.17. No comparator group is a loss for either surface.
+OpenBrowser MCP has the lowest warm p50 on all four tasks. It has the lowest warm p95 on `download` and `tabs`; OpenBrowser CLI has it on `wizard` and `modal`. Both surfaces win 20 of 20 warm p50 groups and 20 of 20 warm p95 groups. OpenBrowser MCP wins 20 of 20 pairs against each of the five other interfaces. OpenBrowser CLI wins 20 of 20 pairs against four comparators and 18 of 20 against Playwright MCP. OpenBrowser CLI wins 3 of 20 head-to-head pairs against MCP. The current 0.1.189 warm head-to-head is 17 to 3 in section 2.19. No comparator group is a loss for either surface.
 
 Raw data:
 
-- [results-warm-seven-arm-ob154-native-2026-12-13.jsonl](results/results-warm-seven-arm-ob154-native-2026-12-13.jsonl)
-- [results-warm-seven-arm-ob154-native-2026-12-13.summary.json](results/results-warm-seven-arm-ob154-native-2026-12-13.summary.json)
+- [results-warm-seven-arm-ob189-native-2026-12-15.jsonl](results/results-warm-seven-arm-ob189-native-2026-12-15.jsonl)
+- [results-warm-seven-arm-ob189-native-2026-12-15.summary.json](results/results-warm-seven-arm-ob189-native-2026-12-15.summary.json)
 
 ### 2.3. Pair results
 
 A pair is one OpenBrowser sample and one comparator sample on the same task and sample index.
 
-Cold: CLI won 249 of 250 pairs and MCP won 247 of 250 against the five other interfaces. The current 0.1.185 head-to-head is 28 to 22.
+Cold: CLI won 243 of 250 pairs and MCP won 245 of 250 against the five other interfaces. The current 0.1.189 head-to-head is 31 to 19.
 
-Warm: both surfaces won 20 of 20 pairs against each of the five other interfaces. MCP won the 20-pair OpenBrowser head-to-head 19 to 1.
+Warm: OpenBrowser MCP won 20 of 20 pairs against each of the five other interfaces. OpenBrowser CLI won 20 of 20 pairs against four comparators and 18 of 20 against Playwright MCP. MCP won the 20-pair OpenBrowser head-to-head 17 to 3.
 
 The raw artifacts keep the per-sample ledger.
 
@@ -140,7 +140,7 @@ An earlier harness version also ran cleanup inside `arm.run`, so every arm paid 
 
 The timer excludes final adapter cleanup. It includes any restart inside the task, such as the `auth` restart.
 
-**Typing budget.** A paired interleaved N=10 A/B on the Python CLI to daemon `send_keys` path, against a 23-character email and an exact value oracle, measured baseline p50/p95/p99 `527.98` / `540.91` / `571.35 ms` and candidate `53.39` / `54.13` / `54.37 ms`. Candidate won 10 of 10 pairs; median paired saving `475.22 ms` with bootstrap 95% CI `470.85` to `482.30 ms`. All 20 values matched exactly.
+**Typing budget.** A paired interleaved N=10 A/B on the Python CLI to daemon `send_keys` path, against a 23-character email and an exact value oracle, measured baseline p50/p95/p99 `517.41` / `522.23` / `522.86 ms` and candidate `63.08` / `66.78` / `74.13 ms`. Candidate won 10 of 10 pairs; median paired saving `456.70 ms` with bootstrap 95% CI `450.52` to `459.74 ms`. All 20 values matched exactly.
 
 ### 2.5. Latest-version sweep, 2026-12-10
 

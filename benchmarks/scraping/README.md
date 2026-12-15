@@ -17,6 +17,8 @@
   - [2.10. Published 0.1.185 resource lane](#210-published-01185-resource-lane)
   - [2.11. Published 0.1.185 latency lane, load-exposed](#211-published-01185-latency-lane-load-exposed)
   - [2.12. Published 0.1.185 quiet latency lane](#212-published-01185-quiet-latency-lane)
+  - [2.13. Published 0.1.189 resource lane](#213-published-01189-resource-lane)
+  - [2.14. Published 0.1.189 quiet latency lane](#214-published-01189-quiet-latency-lane)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -35,11 +37,11 @@ The benchmark measures OpenBrowser render modes on deterministic local pages. Th
 
 Cohort last updated: December 15, 2026.
 
-Current scraping lanes use OpenBrowser `0.1.185`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7. The published `0.1.185` quiet lane and resource lane supply the homepage proof in sections 2.10 and 2.12.
+Sections 2.1 and 2.2 are the retained 0.1.154 cohort. Sections 2.10 through 2.12 are the 0.1.185 cohort. Sections 2.13 and 2.14 are the current OpenBrowser `0.1.189` cohort, and they supply the homepage proof. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7.
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
-The benchmark runs the published `0.1.185` native wheel for resources and the byte-identical source package for latency. Both share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `2243c683`.
+The benchmark runs the published `0.1.189` native wheel for resources and the byte-identical source package for latency. Both share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `36f9e81e`.
 
 The OpenBrowser resource rows use native HTTP for the three static tasks. The two JavaScript tasks use the embedded QuickJS DOM. Unsupported pages use the pinned Playwright headless shell `159.0.8154.59` as the fallback.
 
@@ -466,6 +468,74 @@ losses. This lane supplies the homepage proof.
 Raw data:
 
 - [latency JSON](results/results-scraping-latency-seven-arm-ob185-quiet-2026-12-15.json) and [raw JSONL](results/results-scraping-latency-seven-arm-ob185-quiet-2026-12-15.jsonl)
+
+### 2.13. Published 0.1.189 resource lane
+
+The 2026-12-15 resource lane reruns all seven arms on the published `0.1.189`
+wheel at source commit `36f9e81e18dbc3a3218b37177857d0b251167a69`.
+Comparators are unchanged: Firecrawl Local `0.1.1`, Lightpanda `1.0.9`,
+Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and Chrome for Testing
+`159.0.8154.59`.
+
+Resources use five samples after one warmup. All 175 rows passed their exact
+oracles with `cleanup_completed: true` and zero cleanup errors, and 180 of 180
+normal and strict cells passed with zero losses. On `asset_heavy`, the
+OpenBrowser full service-tree RSS median is `5.531` MiB against Firecrawl
+Local at `1983.641` MiB, a `358.6x` advantage. OpenBrowser full service-tree
+RSS task medians span `2.797` to `5.531` MiB. Playwright MCP spans `770.172`
+to `977.844` MiB and Playwright CLI `777.672` to `981.641` MiB. The strict
+Lightpanda audit measured `25.297` to `27.641` MiB with a `26.109` MiB median.
+
+Host load was `4.729`, `5.047`, and `5.135` at lane start and `5.003`, `5.031`,
+and `5.119` after it. The resource lane makes no latency claim, so the load
+exposure does not weaken the structural RSS comparison.
+
+The quiet latency lane in section 2.14 completes this cohort for the homepage
+proof.
+
+Raw data:
+
+- [resource JSON](results/results-scraping-resources-seven-arm-ob189-2026-12-15.json) and [raw JSONL](results/results-scraping-resources-seven-arm-ob189-2026-12-15.jsonl)
+- [scoreboard](results/results-scraping-resources-all-arms-scoreboard-ob189-2026-12-15.json)
+- [strict child audit](results/results-scraping-resources-lightpanda-strict-ob189-2026-12-15-n5.json) and [strict scoreboard](results/results-scraping-resources-all-arms-strict-scoreboard-ob189-2026-12-15.json)
+
+### 2.14. Published 0.1.189 quiet latency lane
+
+The 2026-12-15 quiet lane reruns all seven arms on the published OpenBrowser
+`0.1.189` source package at commit `36f9e81e18dbc3a3218b37177857d0b251167a69` with ten
+interleaved samples after two warmups. Comparators are Firecrawl Local `0.1.1`,
+Lightpanda `1.0.9`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and
+Chrome for Testing `159.0.8154.59`.
+
+All 350 measured samples and all 35 groups passed their exact oracles with
+cleanup completed. The OpenBrowser full and lightweight arms each won 200 of
+200 paired samples against the four comparators; the no-render arm won 195 of
+200. The five losses are against Playwright MCP on `js_list` and `asset_heavy`,
+and every p50 and p95 group belongs to OpenBrowser. Latency p50 / p95 in
+milliseconds:
+
+| Task | OB full | OB lightweight | OB no-render | firecrawl-local | lightpanda | playwright-cli | playwright-mcp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `static_article` | **1.1 / 1.5** | 1.3 / 1.6 | 1.3 / 2.2 | 2.2 / 3.8 | 187.6 / 229.2 | 178.3 / 192.2 | 10.8 / 11.7 |
+| `pagination` | 4.9 / 5.7 | **4.8 / 5.6** | 5.6 / 6.9 | 9.4 / 13.3 | 992.6 / 1027.9 | 391.7 / 418.6 | 232.8 / 236.0 |
+| `table` | **1.3 / 1.8** | 1.3 / 1.8 | 1.7 / 2.7 | 4.0 / 6.6 | 192.1 / 204.4 | 183.5 / 239.2 | 19.1 / 21.5 |
+| `js_list` | **13.4 / 16.6** | 13.6 / 16.6 | 15.2 / 27.4 | 551.9 / 559.8 | 195.4 / 216.9 | 188.9 / 211.8 | 24.9 / 26.9 |
+| `asset_heavy` | 21.7 / 24.9 | **18.6 / 20.1** | 19.0 / 30.5 | 575.7 / 583.0 | 201.4 / 215.0 | 213.3 / 337.8 | 33.8 / 38.6 |
+
+OpenBrowser full is `159.1x` faster than Playwright CLI on `static_article`,
+`80.0x` on `pagination`, `141.7x` on `table`, `14.1x` on `js_list`, and
+`9.8x` on `asset_heavy`. The nearest comparator on each task is Firecrawl
+Local on the three static tasks and Playwright MCP on the two JavaScript
+tasks, and OpenBrowser leads those by `1.6x` to `3.1x`.
+
+Host load was `3.37`, `3.69`, and `4.20` at lane start and `4.63`, `3.93`, and
+`4.25` after it. The 1-minute start value is inside the quiet-host threshold,
+the 5-minute value is below 4, and every p50 and p95 group belongs to
+OpenBrowser. This lane supplies the homepage proof.
+
+Raw data:
+
+- [latency JSON](results/results-scraping-latency-seven-arm-ob189-quiet-2026-12-15.json) and [raw JSONL](results/results-scraping-latency-seven-arm-ob189-quiet-2026-12-15.jsonl)
 
 ## 3. Arms
 

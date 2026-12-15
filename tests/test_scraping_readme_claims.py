@@ -89,3 +89,89 @@ def test_openbrowser_full_rss_span_matches_the_resource_lane() -> None:
         if group["arm"] == "openbrowser-full" and group.get("service_tree_rss_mb_p50") is not None
     ]
     assert (low, high) == (min(values), max(values))
+
+
+MANIFEST_189 = ROOT / "benchmarks/public_numbers/openbrowser-0.1.189.json"
+RESOURCES_189 = ROOT / "benchmarks/scraping/results/results-scraping-resources-seven-arm-ob189-2026-12-15.json"
+STRICT_189 = ROOT / "benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-ob189-2026-12-15-n5.json"
+LATENCY_189 = ROOT / "benchmarks/scraping/results/results-scraping-latency-seven-arm-ob189-quiet-2026-12-15.json"
+
+
+def test_ob189_pair_claim_matches_the_manifest() -> None:
+    section = _section(README.read_text(), "### 2.14. Published 0.1.189 quiet latency lane")
+    assert re.search(
+        r"full and lightweight arms each won 200 of\s+200 paired samples against the four comparators;"
+        r" the no-render arm won 195 of\s+200",
+        section,
+    )
+    pair_wins = json.loads(MANIFEST_189.read_text())["scraping"]["latency"]["pair_wins"]
+    for arm in ("openbrowser-full", "openbrowser-lightweight"):
+        assert sum(item["wins"] for item in pair_wins[arm].values()) == 200
+        assert sum(item["pairs"] for item in pair_wins[arm].values()) == 200
+    assert sum(item["wins"] for item in pair_wins["openbrowser-no-render"].values()) == 195
+    assert sum(item["pairs"] for item in pair_wins["openbrowser-no-render"].values()) == 200
+
+
+def test_ob189_strict_claim_matches_the_group_medians() -> None:
+    section = _section(README.read_text(), "### 2.13. Published 0.1.189 resource lane")
+    match = re.search(
+        r"measured `([0-9.]+)` to `([0-9.]+)` MiB with a `([0-9.]+)` MiB median",
+        section,
+    )
+    assert match, section[:600]
+    low, high, median = (float(value) for value in match.groups())
+    medians = [float(group["rss_median"]) for group in json.loads(STRICT_189.read_text())["groups"]]
+    assert (low, high, median) == (min(medians), max(medians), statistics.median(medians))
+
+
+def test_ob189_full_rss_span_matches_the_resource_lane() -> None:
+    section = _section(README.read_text(), "### 2.13. Published 0.1.189 resource lane")
+    match = re.search(
+        r"OpenBrowser full service-tree\s+RSS task medians span `([0-9.]+)` to `([0-9.]+)` MiB",
+        section,
+    )
+    assert match, section[:600]
+    low, high = (float(value) for value in match.groups())
+    groups = json.loads(RESOURCES_189.read_text())["groups"]
+    values = [
+        group["service_tree_rss_mb_p50"]
+        for group in groups
+        if group["arm"] == "openbrowser-full" and group.get("service_tree_rss_mb_p50") is not None
+    ]
+    assert (low, high) == (min(values), max(values))
+
+
+def test_ob189_latency_table_matches_the_manifest() -> None:
+    section = _section(README.read_text(), "### 2.14. Published 0.1.189 quiet latency lane")
+    table_start = section.index("| Task |")
+    header_end = section.find("\n", table_start)
+    header = [cell.strip() for cell in section[table_start:header_end].strip().strip("|").split("|")]
+    labels = {
+        "OB full": "openbrowser-full",
+        "OB lightweight": "openbrowser-lightweight",
+        "OB no-render": "openbrowser-no-render",
+        "firecrawl-local": "firecrawl-local",
+        "lightpanda": "lightpanda",
+        "playwright-cli": "playwright-cli",
+        "playwright-mcp": "playwright-mcp",
+    }
+    assert len(header) == 8
+    cursor = section.find("\n", header_end + 1) + 1
+    rows = []
+    while cursor < len(section):
+        line_end = section.find("\n", cursor)
+        line = section[cursor:line_end]
+        if not line.startswith("| `"):
+            break
+        rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+        cursor = line_end + 1
+    assert len(rows) == 5
+    latency = json.loads(MANIFEST_189.read_text())["scraping"]["latency"]["latency"]
+    for row in rows:
+        task = row[0].strip("`")
+        for label, cell in zip(header[1:], row[1:], strict=True):
+            match = re.fullmatch(r"(?:\*\*)?([0-9.]+) / ([0-9.]+)(?:\*\*)?", cell)
+            assert match, (task, label, cell)
+            expected = latency[task][labels[label]]
+            assert abs(float(match.group(1)) - expected["p50_ms"]) <= 0.051, (task, label, cell, expected)
+            assert abs(float(match.group(2)) - expected["p95_ms"]) <= 0.051, (task, label, cell, expected)
