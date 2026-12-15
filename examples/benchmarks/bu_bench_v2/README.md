@@ -57,7 +57,9 @@ The runner creates a minimal per-task `CODEX_HOME`, uses a short isolated
 daemon socket for the CLI entry, writes private task metadata only after the
 agent finishes, and kills the Codex process group on timeout. The MCP entry
 uses the `OPENBROWSER_MCP_CODEX_COMPAT` catalog so Codex receives short,
-operational tool descriptions.
+operational tool descriptions. Each result records peak process-tree RSS,
+peak process count, CPU seconds, wall time, time to the first event, time to
+`thread.started`, and time to the first browser action.
 
 For an optional local fixture smoke test:
 
