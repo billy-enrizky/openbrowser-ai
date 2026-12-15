@@ -394,6 +394,12 @@ Evidence discipline, this decides the score:
 - A robot check, CAPTCHA, or human-verification interstitial is blocked content. If any loaded page shows
   one, record the page and the challenge in the blocked section, and never claim that every page loaded
   or that blocked content is none. A screenshot that shows the challenge is proof of the block.
+- A checkbox that says "Check the box to continue", "Verify you are human", or similar, and any
+  verification iframe, is a robot check. Record it as blocked content even when the page presents it as
+  a routine continue step.
+- Use one clock. Every reported time must match a timestamp in progress.json, the coverage log, or an
+  artifact from this run. The observation window ends at the last logged observation, not at the moment
+  you write the answer. Never report a finish time later than the last recorded action.
 - Counts are observations with a moment. When you report how many items were visible before an action,
   use one number for that moment in every artifact and name the moment (first paint, after scroll, final).
   Never put different first-paint counts in two files, and never compare counts taken at different moments
