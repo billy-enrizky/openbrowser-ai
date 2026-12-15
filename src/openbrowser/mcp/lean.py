@@ -243,18 +243,24 @@ class LeanStdioServer:
         return result
 
     def _request_era(self, params: dict[str, Any]) -> bool:
-        """Return True for a modern request and False for an initialized legacy request."""
+        """Return True for a modern request and False for an initialized legacy request.
+
+        Legacy JSON-RPC clients may attach a ``_meta`` object carrying only a
+        progress token. Only the modern protocol-version key changes the era.
+        """
+        meta = params.get("_meta")
+        modern_meta = isinstance(meta, dict) and isinstance(meta.get(PROTOCOL_VERSION_META), str)
         if self._era is None:
-            if isinstance(params.get("_meta"), dict):
+            if modern_meta:
                 self._activate_modern(params)
                 return True
             raise ProtocolRpcError(-32600, "Session is not initialized")
         if self._era == "legacy":
-            if isinstance(params.get("_meta"), dict):
+            if modern_meta:
                 raise ProtocolRpcError(-32600, "Modern request arrived on a legacy connection")
             self._require_legacy()
             return False
-        if isinstance(params.get("_meta"), dict):
+        if modern_meta:
             self._activate_modern(params)
         return True
 

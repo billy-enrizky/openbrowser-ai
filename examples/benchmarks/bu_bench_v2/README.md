@@ -25,6 +25,50 @@ uv pip install --python .venv/bin/python \
   filelock selectolax 'ddgs>=9.16.1,<10.0.0' 'numpy>=2.4.0' 'pandas>=2.2.0'
 ```
 
+
+## API-key-free Codex entries
+
+The Codex runner adds two entries that use Codex CLI as the agent and
+DeepSeek V4.1 Flash 1017 as the model. OpenBrowser MCP and OpenBrowser CLI
+code mode do not need a separate model API key.
+
+```bash
+# OpenBrowser MCP plus Codex CLI
+cd /path/to/browser-use-benchmark
+PYTHONPATH=/path/to/openbrowser-production/src \
+  uv run --frozen python \
+  /path/to/openbrowser-production/examples/benchmarks/bu_bench_v2/run_codex_eval.py \
+  --benchmark-root /path/to/browser-use-benchmark \
+  --transport mcp \
+  --task-timeout 60 \
+  --judge none
+
+# OpenBrowser CLI plus Codex CLI
+PYTHONPATH=/path/to/openbrowser-production/src \
+  uv run --frozen python \
+  /path/to/openbrowser-production/examples/benchmarks/bu_bench_v2/run_codex_eval.py \
+  --benchmark-root /path/to/browser-use-benchmark \
+  --transport cli \
+  --task-timeout 60 \
+  --judge none
+```
+
+The runner creates a minimal per-task `CODEX_HOME`, uses a short isolated
+daemon socket for the CLI entry, writes private task metadata only after the
+agent finishes, and kills the Codex process group on timeout. The MCP entry
+uses the `OPENBROWSER_MCP_CODEX_COMPAT` catalog so Codex receives short,
+operational tool descriptions.
+
+For an optional local fixture smoke test:
+
+```bash
+--fixture-task /path/to/verify-openbrowser-codex-bench/fixture.json
+```
+
+The official findings judge still requires `OPENAI_API_KEY`; use
+`--judge official` only when that key is available. Do not publish unjudged or
+fixture results as BU Bench scores.
+
 ## Official run
 
 ```bash
