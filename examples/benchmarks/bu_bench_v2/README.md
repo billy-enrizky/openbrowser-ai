@@ -1,0 +1,84 @@
+# BU Bench V2.1 with OpenBrowser
+
+This runner executes the 200-task BU Bench V2.1 suite with the OpenBrowser
+`Agent` while reusing the benchmark's encrypted dataset, findings judge,
+screenshot preparation, and task selection.
+
+It is a benchmark adapter. It does not ship the benchmark dataset and it does
+not decrypt tasks into the OpenBrowser repository.
+
+## Requirements
+
+- A pinned checkout of `browser-use/benchmark` at `v2.1.1` or a reviewed later tag.
+- OpenBrowser source from this repository on `PYTHONPATH`.
+- `GOOGLE_API_KEY` for the OpenBrowser agent.
+- `OPENAI_API_KEY` for the official V2.1 findings judge.
+- A Chrome or Chrome for Testing executable.
+
+The benchmark virtual environment needs the OpenBrowser base dependencies that
+are not already present in `browser-use`:
+
+```bash
+cd /path/to/browser-use-benchmark
+uv sync --frozen --python 3.12
+uv pip install --python .venv/bin/python \
+  filelock selectolax 'ddgs>=9.16.1,<10.0.0' 'numpy>=2.4.0' 'pandas>=2.2.0'
+```
+
+## Official run
+
+```bash
+cd /path/to/browser-use-benchmark
+PYTHONPATH=/path/to/openbrowser-production/src \
+  uv run --frozen python \
+  /path/to/openbrowser-production/examples/benchmarks/bu_bench_v2/run_openbrowser_eval.py \
+  --benchmark-root /path/to/browser-use-benchmark \
+  --env-file /path/to/openbrowser-production/.env \
+  --chrome-bin "/path/to/Google Chrome for Testing" \
+  --tasks 5
+```
+
+The official judge requires `OPENAI_API_KEY`. A missing key fails before any
+browser starts. Results are written under `run_data/` in the benchmark checkout
+and include the dataset hash, runner hash, model, judge configuration, timeout,
+and per-task metrics.
+
+## 60-second stress lane
+
+```bash
+... --task-timeout 60 --max-steps 10 --model gemini-3.1-flash-lite \
+    --extraction-model gemini-3.1-flash-lite --flash-mode --no-thinking
+```
+
+The 60-second lane is a latency experiment. It is not the benchmark's default
+timeout and it is not evidence that the full task is complete. Complex tasks in
+the suite request large source inventories or multi-page verification that a
+single minute may not cover.
+
+## Unjudged and nonofficial modes
+
+- `--unjudged` runs the agent and saves the trace without a rubric score. It is
+  useful for latency, cleanup, and evidence checks. Do not publish these runs as
+  BU Bench scores.
+- `--nonofficial-google-judge` uses Gemini for an internal-only rubric
+  approximation. The output records `official: false` and must not be published
+  as an official BU Bench result.
+
+## Privacy
+
+- `run_data/` contains decrypted task text and must stay private.
+- Do not commit `run_data/`, task JSON, rubrics, canary values, or judge inputs.
+- The public example and docs must reference aggregate metrics and the pinned
+  runner, not task contents.
+
+## Output
+
+Each task directory contains:
+
+- `task.json`: private task record.
+- `trace.json`: agent result, synthesized steps, screenshots, and output files.
+- `result.json`: status, duration, steps, score, and cleanup errors.
+- `judge_input.json` and `judge_response.json` when a judge runs.
+- `workspace/outputs/`: managed deliverables.
+
+The run root contains `config.json` and `results.json`.
