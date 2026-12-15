@@ -195,15 +195,15 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 4. Benchmark: Native Local Lanes
 
-Last updated: December 14, 2026.
+Last updated: December 15, 2026.
 
-The benchmark reports OpenBrowser `0.1.182`, the cohort release. The published native wheel and the source tree used for the scraping latency lane share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `78163d9d`.
+The benchmark reports OpenBrowser `0.1.185`, the cohort release. The published native wheel and the source tree used for the scraping latency lane share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `2243c683`.
 
-Scraping lanes use OpenBrowser `0.1.182` from the same content. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`.
+Scraping lanes use OpenBrowser `0.1.185` from the same content. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`.
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. The OpenBrowser resource fallback uses the Playwright headless shell at the same version.
 
-Interactive lanes use OpenBrowser `0.1.182`. Comparators are agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
+Interactive lanes use OpenBrowser `0.1.185`. Comparators are agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
 
 ### 4.1. Scraping lanes
 
