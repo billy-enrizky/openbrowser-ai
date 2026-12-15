@@ -192,6 +192,17 @@ class TestPageEvaluate:
         result = await page.evaluate('() => document.title')
         assert result == 'Hello World'
 
+    async def test_evaluate_writes_nothing_to_stdout(self, capsys):
+        session, client = _make_mock_browser_session()
+        client.send.Runtime.evaluate.return_value = {
+            'result': {'value': 'quiet'}
+        }
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        await page.evaluate('() => document.title')
+
+        assert capsys.readouterr().out == ''
+
     async def test_evaluate_returns_none_as_empty_string(self):
         session, client = _make_mock_browser_session()
         client.send.Runtime.evaluate.return_value = {
