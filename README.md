@@ -720,17 +720,17 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 13. Benchmark: Native Local Lanes
 
-Section 13.1 reports the current native local baseline on OpenBrowser `0.1.182`.
+Section 13.1 reports the current native local baseline on OpenBrowser `0.1.185`.
 
 ### 13.1. Native Local Benchmarks
 
-Last updated: December 14, 2026.
+Last updated: December 15, 2026.
 
-The benchmark reports OpenBrowser `0.1.182`, the cohort release. The published native wheel and the source tree used for the scraping latency lane share one application digest. The interactive lanes and the scraping resource lane run the published `0.1.177` native wheel. The scraping latency lane runs the byte-identical source package. Raw artifacts preserve the measured version strings and the pinned release commit `78163d9d`.
+The benchmark reports OpenBrowser `0.1.185`, the cohort release. The published native wheel and the source tree used for the scraping latency lane share one application digest. The interactive lanes, the typing lane, and the scraping resource lane run the published `0.1.185` native wheel. The scraping latency lane runs the byte-identical source package. Raw artifacts preserve the measured version strings and the pinned release commit `2243c683`.
 
-The interactive lanes use OpenBrowser `0.1.182`. Comparator versions are agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
+The interactive lanes use OpenBrowser `0.1.185`. Comparator versions are agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869.
 
-The scraping lanes use OpenBrowser `0.1.182` from the same content. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`.
+The scraping lanes use OpenBrowser `0.1.185` from the same content. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`.
 
 All lanes use local deterministic fixtures with exact oracles. The full method, raw artifacts, and caveats are in [benchmarks/scraping/README.md](benchmarks/scraping/README.md), [benchmarks/interactive/README.md](benchmarks/interactive/README.md), and [the comparison page](https://docs.openbrowser.me/comparison).
 
