@@ -213,12 +213,10 @@ async def run(out: Path, work: Path, seconds: float) -> dict:
                 await asyncio.sleep(0.025)
             await mouse("mouseReleased", 420, 322, button="left", buttons=0, clickCount=1)
             await asyncio.sleep(0.8)
-            await mouse("mousePressed", 900, 520, button="left", buttons=1, clickCount=1)
-            await mouse("mouseReleased", 900, 520, button="left", buttons=0, clickCount=1)
-            await send("Input.synthesizeScrollGesture", {"x": 900, "y": 520, "yDistance": -620, "speed": 900, "gestureSourceType": "mouse"})
-            await asyncio.sleep(1.6)
-            await send("Input.synthesizeScrollGesture", {"x": 900, "y": 520, "yDistance": 320, "speed": 900, "gestureSourceType": "mouse"})
-            await asyncio.sleep(1.2)
+            await send("Runtime.evaluate", {"expression": "document.scrollingElement.scrollTop = 620; window.scrollTo(0, 620)"})
+            await asyncio.sleep(1.8)
+            await send("Runtime.evaluate", {"expression": "document.scrollingElement.scrollTop = 0; window.scrollTo(0, 0)"})
+            await asyncio.sleep(1.5)
             elapsed = time.monotonic() - started
             stop.set()
             with contextlib.suppress(Exception):
