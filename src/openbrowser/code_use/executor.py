@@ -135,12 +135,15 @@ class CodeExecutor:
         """Drop the active namespace without executing anything."""
         self._namespace = None
 
-    async def execute(self, code: str) -> ExecutionResult:
+    async def execute(self, code: str, *, stdout: io.StringIO | None = None) -> ExecutionResult:
         """Execute Python code and return the result.
 
         Code is wrapped in an async function so ``await`` works.
         stdout is captured and returned. Variables persist across calls.
         Serialized via asyncio.Lock to protect sys.stdout from concurrent access.
+
+        Pass ``stdout`` to keep the capture buffer across cancellation, so a
+        caller that times out can report the output produced before the timeout.
         """
         namespace = self._namespace
         if namespace is None:
@@ -165,7 +168,7 @@ class CodeExecutor:
                 '    return __ob_result__\n'
             )
 
-            stdout_capture = io.StringIO()
+            stdout_capture = stdout if stdout is not None else io.StringIO()
 
             try:
                 compiled = compile(wrapped, '<execute_code>', 'exec')

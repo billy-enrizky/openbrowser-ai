@@ -30,6 +30,7 @@ os.environ['OPENBROWSER_SETUP_LOGGING'] = 'false'
 import asyncio
 import contextlib
 import inspect
+import io
 import json
 import logging
 import shutil
@@ -521,6 +522,23 @@ def _exec_timeout_seconds() -> float:
 		return max(1.0, float(raw)) if raw else 110.0
 	except ValueError:
 		return 110.0
+
+
+def _task_deadline_monotonic() -> float | None:
+	"""Return the absolute task deadline in monotonic time, when the owner sets one.
+
+	The owner passes ``OPENBROWSER_MCP_DEADLINE_EPOCH`` so every call is bounded by
+	the task budget, not only by its own timeout. That keeps a late call from
+	running past the budget and being killed with no typed result.
+	"""
+	raw = os.environ.get('OPENBROWSER_MCP_DEADLINE_EPOCH', '')
+	if not raw:
+		return None
+	try:
+		remaining = float(raw) - time.time()
+	except ValueError:
+		return None
+	return time.monotonic() + remaining
 
 
 def _shutdown_timeout_seconds() -> float:
@@ -1741,6 +1759,15 @@ class _BrowserOwner:
 			server._output_lock_loop = loop
 		timeout = _exec_timeout_seconds()
 		deadline = time.monotonic() + timeout
+		task_deadline = _task_deadline_monotonic()
+		if task_deadline is not None:
+			deadline = min(deadline, task_deadline)
+		if time.monotonic() >= deadline:
+			return ToolCallOutcome.text(
+				'Error: No execution time remains in the task budget. Write the deliverables from '
+				'the output you already have, then finish.',
+				is_error=True,
+			)
 
 		async def acquire(lock: asyncio.Lock) -> bool:
 			remaining = deadline - time.monotonic()
@@ -1894,16 +1921,26 @@ class _BrowserOwner:
 					'Error: Execution timed out before user code could run. Run get_status before retrying.',
 					is_error=True,
 				)
+			partial_stdout = io.StringIO()
 			result = await asyncio.wait_for(
-				self._executor.execute(code),
+				self._executor.execute(code, stdout=partial_stdout),
 				timeout=remaining,
 			)
 		except TimeoutError:
-			return ToolCallOutcome.text(
+			partial_text = partial_stdout.getvalue().strip()
+			timeout_message = (
 				f'Error: Execution timed out after {_exec_timeout_seconds():g}s. '
-				'The code may still be running. Run get_status before retrying.',
-				is_error=True,
+				'The code may still be running. Run get_status before retrying.'
 			)
+			if partial_text:
+				limit = output_limit_for_executor(self._executor)
+				if len(partial_text) > limit:
+					partial_text = partial_text[:limit] + f'\n... (truncated, {len(partial_text)} chars total)'
+				return ToolCallOutcome.text(
+					f'Output before the timeout:\n{partial_text}\n\n{timeout_message}',
+					is_error=True,
+				)
+			return ToolCallOutcome.text(timeout_message, is_error=True)
 
 		# If the error looks like a CDP connection issue, recover the browser
 		# but do not run the code again. The first attempt may have changed

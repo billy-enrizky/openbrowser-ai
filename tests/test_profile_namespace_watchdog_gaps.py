@@ -1589,3 +1589,25 @@ class TestBaseWatchdogDelTasksNotDone:
         object.__setattr__(watchdog, "_my_task", done_task)
         watchdog.__del__()
         done_task.cancel.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_code_mode_navigate_forwards_wait_policy_and_timeout():
+    """navigate(url, wait_until=..., timeout_ms=...) must reach the session.
+
+    The fast path used to drop every keyword argument, so a caller that asked
+    for domcontentloaded still waited for load and could not bound the wait.
+    """
+    import openbrowser.code_use.namespace as ns_mod
+
+    session = _make_mock_browser_session()
+    session.navigate_to = AsyncMock(return_value=None)
+    ns = ns_mod.create_namespace(session)
+
+    await ns["navigate"](
+        "https://example.com", wait_until="domcontentloaded", timeout_ms=6000
+    )
+
+    session.navigate_to.assert_awaited_once_with(
+        "https://example.com", new_tab=False, wait_until="domcontentloaded", timeout_ms=6000
+    )

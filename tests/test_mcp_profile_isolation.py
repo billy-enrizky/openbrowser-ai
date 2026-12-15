@@ -369,7 +369,7 @@ async def test_cleanup_waits_for_active_execution(isolated_mcp):
     execution_started = asyncio.Event()
     release_execution = asyncio.Event()
 
-    async def execute(_code):
+    async def execute(_code, **kwargs):
         execution_started.set()
         await release_execution.wait()
         return MagicMock(success=True, error=None, output="done")
@@ -400,7 +400,7 @@ async def test_shutdown_waits_for_active_execution(isolated_mcp):
     execution_started = asyncio.Event()
     release_execution = asyncio.Event()
 
-    async def execute(_code):
+    async def execute(_code, **kwargs):
         execution_started.set()
         await release_execution.wait()
         return MagicMock(success=True, error=None, output="done")

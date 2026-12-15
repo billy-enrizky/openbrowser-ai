@@ -29,6 +29,29 @@ def mock_namespace(mock_browser_session):
     }
 
 
+@pytest.mark.asyncio
+async def test_cancelled_execution_keeps_partial_output(mock_namespace):
+    import asyncio
+    import io
+
+    from openbrowser.code_use.executor import CodeExecutor
+
+    executor = CodeExecutor()
+    executor._namespace = dict(mock_namespace)
+    buffer = io.StringIO()
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(
+            executor.execute(
+                "print('kept-before-timeout')\nimport asyncio\nawait asyncio.sleep(30)",
+                stdout=buffer,
+            ),
+            timeout=0.05,
+        )
+
+    assert "kept-before-timeout" in buffer.getvalue()
+
+
 class TestCodeExecutor:
     """Tests for CodeExecutor code wrapping and execution."""
 
