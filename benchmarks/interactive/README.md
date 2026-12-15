@@ -48,7 +48,7 @@ Deterministic local benchmark for scripted interactive browser tasks. No LLM, no
 
 Cohort last updated: December 15, 2026.
 
-Versions compared: OpenBrowser `0.1.185`, agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins. Section 2.12 is the six-sample cohort on the same build. Section 2.13 is the 0.1.177 full cohort. Section 2.15 is the 0.1.182 full cohort. Section 2.17 is the current 0.1.185 cold and warm cohort, section 2.18 covers its warm resources, and scraping README sections 2.10 through 2.12 cover its resource and quiet latency lanes. Sections 2.1 through 2.4 are the retained 0.1.154 cohort.
+Versions compared: OpenBrowser `0.1.185`, agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins. Section 2.12 is the six-sample cohort on the same build. Section 2.13 is the 0.1.177 full cohort. Section 2.15 is the 0.1.182 full cohort. Section 2.17 is the current 0.1.185 cold and warm cohort, section 2.18 covers its warm resources, and scraping README sections 2.10 through 2.12 cover its resource and quiet latency lanes. Sections 2.1 through 2.4 carry the current 0.1.185 public tables and methodology.
 
 The benchmark runs the published `0.1.185` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `2243c683`.
 
@@ -86,13 +86,13 @@ Latency (ms), median / p95. Lower is better.
 
 | Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 1518.2 / 1649.6 | 947.7 / 1160.0 | 4079.6 / 4109.9 | 410.1 / 510.2 | **397.4 / 513.1** | 1491.9 / 1605.1 | 849.9 / 901.8 |
-| `modal` | 1917.4 / 2368.8 | 1548.3 / 1871.5 | 3347.4 / 3402.2 | 545.8 / 566.2 | **540.0 / 554.5** | 1405.5 / 1443.3 | 793.7 / 824.2 |
-| `download` | 1238.3 / 1587.2 | 1049.5 / 1129.5 | 1352.6 / 1684.5 | 683.2 / 970.4 | **668.1 / 770.2** | 1526.3 / 2706.9 | 899.5 / 1056.2 |
-| `tabs` | 1252.4 / 1518.8 | 688.9 / 860.1 | 2058.3 / 2118.6 | 429.6 / 444.5 | **398.7 / 420.2** | 1215.3 / 3069.3 | 598.6 / 825.6 |
-| `auth` | 2294.3 / 2642.6 | 1494.2 / 1784.8 | 3319.8 / 3726.6 | 758.4 / 1070.2 | **745.8 / 1022.1** | 2582.4 / 4664.0 | 954.4 / 1689.5 |
+| `wizard` | 1131.5 / 1165.1 | 971.0 / 1050.9 | 4057.7 / 4142.1 | **554.6 / 591.9** | 558.9 / 581.5 | 1505.9 / 1650.6 | 874.2 / 898.3 |
+| `modal` | 1707.3 / 1806.7 | 1347.5 / 1869.6 | 3345.4 / 3365.1 | **690.2 / 723.7** | 695.1 / 758.8 | 1434.1 / 1551.4 | 799.7 / 820.9 |
+| `download` | 873.2 / 908.3 | 1063.8 / 1803.4 | 1366.7 / 1440.1 | **822.6 / 871.3** | 837.8 / 900.0 | 1515.0 / 1750.6 | 865.8 / 996.7 |
+| `tabs` | 759.7 / 813.6 | 694.9 / 808.0 | 2061.2 / 2137.6 | 579.1 / 613.9 | **579.0 / 646.7** | 1315.3 / 1521.9 | 645.1 / 695.1 |
+| `auth` | 1387.1 / 1425.4 | 1524.7 / 1607.8 | 3342.2 / 3386.5 | 917.1 / 1033.1 | **909.0 / 1065.5** | 2626.1 / 2780.0 | 998.5 / 1100.8 |
 
-Both OpenBrowser surfaces win 50 of 50 cold median groups and 50 of 50 cold p95 groups. CLI wins 248 of 250 cold pairs against the five other interfaces; MCP wins 249 of 250. The losses are against Playwright MCP. OpenBrowser MCP has the lowest cold p50 on all five tasks. It also has the lowest cold p95 on `modal`, `download`, `tabs`, and `auth`; OpenBrowser CLI has the lowest cold p95 on `wizard`. The current 0.1.177 head-to-head is 42 to 8 in section 2.13.
+Both OpenBrowser surfaces win 25 of 25 cold median groups and 25 of 25 cold p95 groups. CLI wins 249 of 250 cold pairs against the five other interfaces; MCP wins 247 of 250. The losses are against agent-browser and Playwright MCP. OpenBrowser CLI has the lowest cold p50 on `wizard`, `modal`, and `download`; OpenBrowser MCP has it on `tabs` and `auth`. OpenBrowser CLI has the lowest cold p95 on `modal`, `download`, `tabs`, and `auth`; OpenBrowser MCP has it on `wizard`. The current 0.1.185 head-to-head is 28 to 22 in section 2.17.
 
 Raw evidence:
 
@@ -110,14 +110,12 @@ Latency (ms), median / p95. Lower is better.
 
 | Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 620.5 / 689.0 | 542.2 / 563.7 | 3513.8 / 3530.8 | 64.4 / 76.1 | **45.0 / 53.8** | 521.5 / 545.7 | 360.1 / 376.5 |
-| `modal` | 996.9 / 1032.7 | 1133.5 / 1251.9 | 2784.1 / 2793.7 | 211.3 / 219.6 | **190.1 / 197.8** | 460.9 / 487.6 | 291.5 / 294.4 |
-| `download` | 384.5 / 411.3 | 640.4 / 669.5 | 787.1 / 793.2 | 352.0 / 355.8 | **331.5 / 333.6** | 583.8 / 614.4 | 404.0 / 414.1 |
-| `tabs` | 259.6 / 273.2 | 162.0 / 312.6 | 1499.2 / 1503.6 | 88.5 / 100.3 | **69.1 / 70.7** | 287.1 / 336.2 | 112.0 / 146.0 |
+| `wizard` | 661.0 / 686.7 | 541.5 / 729.7 | 3479.0 / 3514.1 | 60.6 / 120.9 | **46.2 / 59.8** | 520.9 / 684.6 | 355.0 / 366.2 |
+| `modal` | 1202.9 / 1269.1 | 763.0 / 1245.0 | 2740.4 / 2782.8 | 212.3 / 224.8 | **198.3 / 276.2** | 455.9 / 467.9 | 287.4 / 309.8 |
+| `download` | 377.1 / 404.4 | 639.4 / 664.3 | 785.6 / 792.3 | 351.0 / 366.6 | **329.2 / 335.2** | 559.4 / 587.7 | 394.3 / 401.8 |
+| `tabs` | 288.3 / 316.4 | 159.9 / 240.4 | 1495.8 / 1502.8 | 97.4 / 99.8 | **68.7 / 76.9** | 291.1 / 298.8 | 121.0 / 143.0 |
 
-OpenBrowser MCP has the lowest warm p50 and p95 on all four tasks. It wins 20 of 20 pairs against each of the five other interfaces and all 40 of its p50 and p95 groups. OpenBrowser CLI wins all 40 of its p50 and p95 groups.
-
-OpenBrowser CLI wins 20 of 20 pairs against each of the five other interfaces and 0 of 20 head-to-head pairs against MCP. The current 0.1.177 warm head-to-head is 19 to 1 in section 2.13. No comparator group is a loss for either surface.
+OpenBrowser MCP has the lowest warm p50 on all four tasks. It has the lowest warm p95 on `wizard`, `download`, and `tabs`; OpenBrowser CLI has it on `modal`. Both surfaces win all 20 of their p50 groups and all 20 of their p95 groups against the five comparators. Both win 20 of 20 pairs against each of the five other interfaces. OpenBrowser CLI wins 1 of 20 head-to-head pairs against MCP. The current 0.1.185 warm head-to-head is 19 to 1 in section 2.17. No comparator group is a loss for either surface.
 
 Raw data:
 
@@ -128,9 +126,9 @@ Raw data:
 
 A pair is one OpenBrowser sample and one comparator sample on the same task and sample index.
 
-Cold: CLI won 248 of 250 pairs and MCP won 249 of 250 against the five other interfaces. The current 0.1.177 head-to-head is 42 to 8.
+Cold: CLI won 249 of 250 pairs and MCP won 247 of 250 against the five other interfaces. The current 0.1.185 head-to-head is 28 to 22.
 
-Warm: both surfaces won 20 of 20 pairs against each of the five other interfaces. MCP won the 20-pair OpenBrowser head-to-head 20 to 0.
+Warm: both surfaces won 20 of 20 pairs against each of the five other interfaces. MCP won the 20-pair OpenBrowser head-to-head 19 to 1.
 
 The raw artifacts keep the per-sample ledger.
 
