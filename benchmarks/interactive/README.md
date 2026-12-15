@@ -20,6 +20,7 @@
   - [2.13. Full cohort, published 0.1.177](#213-full-cohort-published-01177)
   - [2.14. Functional smoke, published 0.1.181, load-exposed](#214-functional-smoke-published-01181-load-exposed)
   - [2.15. Full cohort, published 0.1.182](#215-full-cohort-published-01182)
+  - [2.16. Latest-version smoke, published 0.1.184, agent-browser 0.45.1, load-exposed](#216-latest-version-smoke-published-01184-agent-browser-0451-load-exposed)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
     - [3.1.1. Cold resource cohort, 0.1.176](#311-cold-resource-cohort-01176)
@@ -592,6 +593,39 @@ Raw data:
 - [warm resources JSONL](results/results-warm-resources-seven-arm-ob182-native-2026-12-14.jsonl)
 - [typing summary](results/results-typing-send-keys-ob182-2026-12-14-n10.summary.json) and [raw](results/results-typing-send-keys-ob182-2026-12-14-n10.jsonl)
 
+### 2.16. Latest-version smoke, published 0.1.184, agent-browser 0.45.1, load-exposed
+
+Seven arms, five cold tasks, one interleaved sample per cell, published
+OpenBrowser `0.1.184`. The comparator refresh moves agent-browser from `0.45.0`
+to the latest `0.45.1`; browser-use `1.0.12`, Chrome DevTools MCP `1.16.0`,
+Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and Chrome for Testing
+`159.0.8154.59` are unchanged.
+
+All 35 smoke rows passed the exact oracle and keychain checks. Host load was
+`7.684`, `7.921`, and `7.651` before the smoke, and `13.132`, `9.491`, and
+`8.262` after it. OpenBrowser had the lowest p50 on all five tasks. MCP was
+lowest on `wizard` at `580 ms`, `modal` at `740`, `download` at `848`, and
+`auth` at `1001`; CLI was lowest on `tabs` at `618`. Agent-browser `0.45.1`
+measured `1638`, `1789`, `920`, `779`, and `1517 ms` on the same tasks.
+
+A focused five-sample A/B compared agent-browser `0.45.1` with OpenBrowser CLI
+and MCP across the five tasks. All 75 rows passed. OpenBrowser won all 10 p50
+groups and 41 of 50 paired samples. It won seven of 10 p95 groups; the losses
+were `wizard` CLI, `tabs` MCP, and `auth` CLI. Host load was `14.702`, `10.362`,
+and `8.632` before the lane, and `13.919`, `11.513`, and `9.301` after it.
+
+Those values are above the quiet-host threshold, so the lane is load-exposed.
+The deltas, pair counts, and p95 groups are directional only and are not a win,
+loss, or public-number claim. The last valid latency cohort remains the
+quiet-host `0.1.182` cohort in section 2.15, measured against agent-browser
+`0.45.0`. A quiet-host refresh against `0.45.1` is required before any public
+change.
+
+Raw data:
+
+- [smoke JSONL](results/results-latest-smoke-ob184-ab0451-2026-12-15.jsonl), [summary](results/results-latest-smoke-ob184-ab0451-2026-12-15.summary.json), and [meta](results/results-latest-smoke-ob184-ab0451-2026-12-15.meta.json)
+- [focused A/B JSONL](results/results-latest-ab-ob184-ab0451-load-exposed-2026-12-15.jsonl), [summary](results/results-latest-ab-ob184-ab0451-load-exposed-2026-12-15.summary.json), and [meta](results/results-latest-ab-ob184-ab0451-load-exposed-2026-12-15.meta.json)
+
 ## 3. Interactive resource lane
 
 Lower memory, footprint, and CPU are better.
@@ -819,7 +853,7 @@ Tools live outside the repository:
 ```sh
 mkdir -p ~/.cache/openbrowser-interactive-bench/npm
 npm install --prefix ~/.cache/openbrowser-interactive-bench/npm \
-  chrome-devtools-mcp@1.16.0 agent-browser@0.45.0
+  chrome-devtools-mcp@1.16.0 agent-browser@0.45.1
 
 npm install --prefix \
   ~/.cache/openbrowser-interactive-bench/playwright-native-0.0.87-0.1.26 \
