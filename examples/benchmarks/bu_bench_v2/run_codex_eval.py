@@ -362,6 +362,21 @@ def _image_parts(trace: dict[str, Any]):
     return parts
 
 
+def _normalize_judgement_reasons(payload: dict[str, Any]) -> int:
+    normalized = 0
+    for finding in payload.get("findings", []):
+        status = finding.get("status")
+        reason = finding.get("not_assessable_reason")
+        if status == "not_assessable":
+            if reason not in {"missing_evidence", "absent_scope"}:
+                finding["not_assessable_reason"] = "missing_evidence"
+                normalized += 1
+        elif reason is not None:
+            finding["not_assessable_reason"] = None
+            normalized += 1
+    return normalized
+
+
 async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path, args: argparse.Namespace) -> dict:
     judge_dir = task_dir / "judge"
     judge_dir.mkdir(parents=True, exist_ok=True)
@@ -397,7 +412,9 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
     schema_path.write_text(json.dumps(schema.model_json_schema(), indent=2), encoding="utf-8")
     prompt = (
         f"{system_text}\n\n{user_text}\n\n"
-        "Return exactly one JSON object matching the output schema. Do not run tools."
+        "Return exactly one JSON object matching the output schema. Do not run tools. "
+        "For met and violated findings, not_assessable_reason MUST be null. "
+        "For not_assessable findings, not_assessable_reason MUST be missing_evidence or absent_scope."
     )
     (judge_dir / "judge-input.txt").write_text(prompt, encoding="utf-8")
     final_path = judge_dir / "judge-final.json"
@@ -440,7 +457,9 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
     if not payload:
         parsed = _parse_events(stdout)
         payload = parsed["final_message"]
-    judgement = schema.model_validate_json(payload)
+    normalized = json.loads(payload)
+    normalized_count = _normalize_judgement_reasons(normalized)
+    judgement = schema.model_validate(normalized)
     scoring = evaluation.score_findings(
         task,
         judgement,
@@ -450,6 +469,7 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
     return {
         **scoring,
         "raw_score": scoring["score"],
+        "judge_reason_normalizations": normalized_count,
         "judge": {
             "type": "codex_deepseek_findings",
             "official": False,
@@ -507,6 +527,9 @@ async def _rescore_existing(evaluation, args: argparse.Namespace, judge_llm) -> 
 
             judged = await judge_trace(task_map[task_id], trace, judge_llm, DEFAULT_BENCHMARK, artifact_dir=task_dir)
             result["status"] = "judged"
+        result.pop("error", None)
+        result.pop("traceback", None)
+        result.pop("judge_error", None)
         result.update(judged)
         _write_json(result_path, result)
         results.append(result)
@@ -601,21 +624,29 @@ async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, 
             if args.judge == "none":
                 result["status"] = "unjudged"
             elif args.judge == "codex":
-                judged = await _judge_with_codex(evaluation, task, trace, task_dir, args)
-                result.update(judged)
-                result["status"] = "judged_nonofficial"
+                try:
+                    judged = await _judge_with_codex(evaluation, task, trace, task_dir, args)
+                    result.update(judged)
+                    result["status"] = "judged_nonofficial"
+                except Exception as exc:
+                    result["judge_error"] = f"{type(exc).__name__}: {exc}"
+                    result["status"] = "judge_error"
             else:
                 from evaluation import judge_trace
 
-                judged = await judge_trace(
-                    task,
-                    trace,
-                    judge_llm,
-                    DEFAULT_BENCHMARK,
-                    artifact_dir=task_dir,
-                )
-                result.update(judged)
-                result["status"] = "judged"
+                try:
+                    judged = await judge_trace(
+                        task,
+                        trace,
+                        judge_llm,
+                        DEFAULT_BENCHMARK,
+                        artifact_dir=task_dir,
+                    )
+                    result.update(judged)
+                    result["status"] = "judged"
+                except Exception as exc:
+                    result["judge_error"] = f"{type(exc).__name__}: {exc}"
+                    result["status"] = "judge_error"
         except Exception as exc:
             result.update(
                 status="error",
