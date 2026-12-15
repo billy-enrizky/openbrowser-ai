@@ -19,6 +19,7 @@
   - [2.12. Six-sample cohort, published 0.1.176](#212-six-sample-cohort-published-01176)
   - [2.13. Full cohort, published 0.1.177](#213-full-cohort-published-01177)
   - [2.14. Functional smoke, published 0.1.181, load-exposed](#214-functional-smoke-published-01181-load-exposed)
+  - [2.15. Full cohort, published 0.1.182](#215-full-cohort-published-01182)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
     - [3.1.1. Cold resource cohort, 0.1.176](#311-cold-resource-cohort-01176)
@@ -42,9 +43,9 @@ Deterministic local benchmark for scripted interactive browser tasks. No LLM, no
 
 Cohort last updated: December 14, 2026.
 
-Versions compared: OpenBrowser `0.1.177`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins. Section 2.12 is the six-sample cohort on the same build. Section 2.13 is the 0.1.177 full cohort. Sections 2.1 through 2.4 are the retained 0.1.154 cohort; section 2.13 is the current 0.1.177 cohort.
+Versions compared: OpenBrowser `0.1.182`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins. Section 2.12 is the six-sample cohort on the same build. Section 2.13 is the 0.1.177 full cohort. Section 2.15 is the 0.1.182 full cohort. Sections 2.1 through 2.4 are the retained 0.1.154 cohort; section 2.15 is the current 0.1.182 cohort.
 
-The benchmark runs the published `0.1.177` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `9b884ce9`.
+The benchmark runs the published `0.1.182` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `78163d9d`.
 
 The official `@playwright/cli` `0.1.26` and `@playwright/mcp` `0.0.87` packages declare `playwright-core` `1.66.0-alpha-2026-12-10`. A paired stable `1.66.0` override passed every task but added a median `19.6 ms` on `wizard`, `44.9 ms` on `modal`, and `23.9 ms` on `tabs` for the CLI arm, with MCP neutral. The cohort keeps the official alpha dependency. The crossed N=6 evidence is in the `results-playwright-stable-ab-*-2026-12-12` result files.
 
@@ -557,6 +558,39 @@ Raw data:
 - [results-latest-ab-ob181-load-exposed-2026-12-14.jsonl](results/results-latest-ab-ob181-load-exposed-2026-12-14.jsonl)
 - [results-latest-ab-ob181-load-exposed-2026-12-14.summary.json](results/results-latest-ab-ob181-load-exposed-2026-12-14.summary.json)
 - [results-latest-ab-ob181-load-exposed-2026-12-14.meta.json](results/results-latest-ab-ob181-load-exposed-2026-12-14.meta.json)
+
+### 2.15. Full cohort, published 0.1.182
+
+Seven arms, five cold tasks, four warm tasks, eleven cold samples and six warm
+samples per cell, published OpenBrowser `0.1.182`. The comparators are the
+latest published releases as of 2026-12-14: agent-browser `0.45.0`,
+browser-use `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`,
+and Playwright MCP `0.0.87`. Chrome is Chrome for Testing `159.0.8154.59`.
+
+All 385 cold rows and 168 warm rows passed the exact oracle and keychain
+checks. The cold native gate verified 110 rows across all ten OpenBrowser
+cells with zero failures.
+
+Cold: both OpenBrowser surfaces win 50 of 50 median and p95 groups. CLI wins
+249 of 250 comparator pairs; MCP wins 250 of 250. MCP holds the lowest cold
+p50 and p95 on every task except `wizard` p95, where CLI is lowest. MCP wins
+the 50-pair OpenBrowser head-to-head 43 to 7.
+
+Warm: both surfaces win 40 of 40 groups and 200 of 200 comparator pairs. MCP
+holds the lowest warm p50 and p95 on all four tasks. MCP wins the 20-pair
+OpenBrowser head-to-head 19 to 1.
+
+Warm resources: 140 of 140 observations and 600 of 600 pairs. OpenBrowser RSS
+task medians are 581.3 to 590.2 MiB and footprint medians are 317.2 to
+328.9 MiB; Playwright MCP is 837.5 to 845.0 MiB RSS and 449.7 to 464.7 MiB
+footprint.
+
+Raw data:
+
+- [gated cold JSONL](results/results-cold-seven-arm-ob182-gated-native-2026-12-14.jsonl), [summary](results/results-cold-seven-arm-ob182-gated-native-2026-12-14.summary.json), [meta](results/results-cold-seven-arm-ob182-gated-native-2026-12-14.meta.json), and [native gate](results/results-cold-seven-arm-ob182-gated-native-2026-12-14.native.json)
+- [warm JSONL](results/results-warm-seven-arm-ob182-native-2026-12-14.jsonl) and [summary](results/results-warm-seven-arm-ob182-native-2026-12-14.summary.json)
+- [warm resources JSONL](results/results-warm-resources-seven-arm-ob182-native-2026-12-14.jsonl)
+- [typing summary](results/results-typing-send-keys-ob182-2026-12-14-n10.summary.json) and [raw](results/results-typing-send-keys-ob182-2026-12-14-n10.jsonl)
 
 ## 3. Interactive resource lane
 

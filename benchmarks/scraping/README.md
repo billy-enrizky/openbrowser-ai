@@ -13,6 +13,7 @@
   - [2.6. Latest comparator refresh, 2026-12-14: Lightpanda 1.0.9](#26-latest-comparator-refresh-2026-12-14-lightpanda-109)
   - [2.7. Seven-arm cohorts at 0.1.176](#27-seven-arm-cohorts-at-01176)
   - [2.8. Published 0.1.177 size-profile cohorts](#28-published-01177-size-profile-cohorts)
+  - [2.9. Published 0.1.182 cohorts](#29-published-01182-cohorts)
 - [3. Arms](#3-arms)
 - [4. Tasks](#4-tasks)
 - [5. Run](#5-run)
@@ -31,11 +32,11 @@ The benchmark measures OpenBrowser render modes on deterministic local pages. Th
 
 Cohort last updated: December 14, 2026.
 
-Current scraping lanes use OpenBrowser `0.1.177`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7. The published `0.1.177` size-profile cohorts supply the homepage proof in section 2.8.
+Current scraping lanes use OpenBrowser `0.1.182`. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7. The published `0.1.182` cohorts supply the homepage proof in section 2.9.
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
-The benchmark runs the published `0.1.177` native wheel for resources and the byte-identical source package for latency. Both share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `9b884ce9`.
+The benchmark runs the published `0.1.182` native wheel for resources and the byte-identical source package for latency. Both share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `78163d9d`.
 
 The OpenBrowser resource rows use native HTTP for the three static tasks. The two JavaScript tasks use the embedded QuickJS DOM. Unsupported pages use the pinned Playwright headless shell `159.0.8154.59` as the fallback.
 
@@ -330,6 +331,34 @@ Raw data:
 - [results-scraping-resources-seven-arm-ob177-2026-12-14.jsonl](results/results-scraping-resources-seven-arm-ob177-2026-12-14.jsonl)
 - [results-scraping-resources-all-arms-scoreboard-ob177-2026-12-14.json](results/results-scraping-resources-all-arms-scoreboard-ob177-2026-12-14.json)
 - [results-scraping-resources-lightpanda-strict-ob177-2026-12-14-n5.json](results/results-scraping-resources-lightpanda-strict-ob177-2026-12-14-n5.json)
+
+### 2.9. Published 0.1.182 cohorts
+
+The 2026-12-14 release cohorts rerun all seven arms on the published `0.1.182`
+wheel. Comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright
+CLI `0.1.26`, Playwright MCP `0.0.87`, and Chrome for Testing `159.0.8154.59`.
+
+Latency uses ten interleaved samples after two warmups. All 350 measured
+samples and 600 of 600 paired samples passed. OpenBrowser wins 60 of 60 p50
+groups and 60 of 60 p95 groups. Each OpenBrowser mode wins at least 47 of 50
+pairs against each comparator. On `static_article`, OpenBrowser full measured
+`1.333` ms p50 and Playwright CLI measured `250.254` ms p50, a `187.7x`
+advantage.
+
+Resources use five samples after one warmup. All 175 rows and 180 of 180
+normal and strict cells passed. On `asset_heavy`, OpenBrowser full service-tree
+RSS was `5.406` MiB against Firecrawl Local at `1990.578` MiB, a `368.2x`
+advantage. The strict Lightpanda audit measured `25.312` to `27.453 MiB` median RSS, with a `27.484 MiB` sample maximum.
+
+The homepage proof for this cohort is `368x` more efficient, `188x` faster,
+and `278x` more revenue.
+
+Raw data:
+
+- [latency JSON](results/results-scraping-latency-seven-arm-ob182-2026-12-14.json) and [raw JSONL](results/results-scraping-latency-seven-arm-ob182-2026-12-14.jsonl)
+- [resource JSON](results/results-scraping-resources-seven-arm-ob182-2026-12-14.json) and [raw JSONL](results/results-scraping-resources-seven-arm-ob182-2026-12-14.jsonl)
+- [scoreboard](results/results-scraping-resources-all-arms-scoreboard-ob182-2026-12-14.json)
+- [strict child audit](results/results-scraping-resources-lightpanda-strict-ob182-2026-12-14-n5.json) and [strict scoreboard](results/results-scraping-resources-all-arms-strict-scoreboard-ob182-2026-12-14.json)
 
 ## 3. Arms
 
