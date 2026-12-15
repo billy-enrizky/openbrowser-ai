@@ -83,10 +83,11 @@ OVERLAY = r"""
 
 
 def find_port(task_dir: Path) -> int | None:
-    needle = f"--user-data-dir={task_dir}"
+    candidates = {str(task_dir), str(task_dir.resolve())}
+    needles = {f"--user-data-dir={value.rstrip('/')}" for value in candidates}
     for process in psutil.process_iter(["cmdline"]):
         cmdline = process.info.get("cmdline") or []
-        if not any(needle in part for part in cmdline):
+        if not any(part.rstrip("/") in needles for part in cmdline):
             continue
         for part in cmdline:
             if part.startswith("--remote-debugging-port="):
@@ -116,7 +117,7 @@ def page_target(port: int) -> str:
     raise RuntimeError("no page target")
 
 
-async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seconds: float) -> dict:
+async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seconds: float, prompt_style: str = "requirements") -> dict:
     task_dir = out_dir / task_id
     frames_dir = out_dir / "frames"
     if frames_dir.exists():
@@ -130,7 +131,7 @@ async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seco
         "--benchmark-root", str(BENCH),
         "--output-dir", str(out_dir),
         "--transport", "mcp",
-        "--prompt-style", "requirements",
+        "--prompt-style", prompt_style,
         "--task-timeout", str(budget),
         "--exec-timeout-reserve", "45",
         "--reasoning-effort", "medium",
@@ -168,6 +169,8 @@ async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seco
                     raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
                 except asyncio.TimeoutError:
                     continue
+                except websockets.exceptions.ConnectionClosed:
+                    break
                 message = json.loads(raw)
                 method = message.get("method")
                 if method == "Page.screencastFrame":
@@ -194,10 +197,11 @@ async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seco
         lines.append(f"file '{frames_dir / f'frame-{count - 1:05d}.jpg'}'")
         concat.write_text("\n".join(lines) + "\n", encoding="utf-8")
         silent = out_dir / "capture-silent.mp4"
+        limit = min(max_seconds, elapsed)
         await asyncio.to_thread(
             subprocess.run,
             ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat),
-             "-t", f"{max_seconds:.2f}", "-vf", "fps=30", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", str(silent)],
+             "-t", f"{limit:.3f}", "-vf", "fps=30", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", str(silent)],
             check=True,
         )
         audio = out_dir / "music.m4a"
@@ -226,12 +230,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--budget", type=int, default=120)
+    parser.add_argument("--prompt-style", default="requirements", choices=["requirements", "oneshot"])
     parser.add_argument("--max-seconds", type=float, default=59.5)
     parser.add_argument("--out", type=Path, default=Path("/tmp/bu-bench-run.mp4"))
     parser.add_argument("--dir", type=Path, default=Path("/tmp/bu-bench-record"))
     args = parser.parse_args()
     args.dir.mkdir(parents=True, exist_ok=True)
-    result = asyncio.run(record(args.task_id, args.dir, args.budget, args.out, args.max_seconds))
+    result = asyncio.run(record(args.task_id, args.dir, args.budget, args.out, args.max_seconds, args.prompt_style))
     print(json.dumps(result, indent=2))
     return 0
 

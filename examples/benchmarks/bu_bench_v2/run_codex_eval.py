@@ -344,6 +344,10 @@ Evidence discipline, this decides the score:
   is not a "no experience required" statement.
 - The anchor is a raw capture. Keep every card in displayed order, including duplicates. Deduplicate
   only in the workbook, and state the dedup rule there.
+- Open every task URL exactly as written, including trailing slashes, query order, and encoding. If it
+  redirects, record the redirect and use only the landing page the exact URL produces. Never substitute
+  a variant path for a better result.
+- Report every requested clock time in the exact format, timezone, and label the task states.
 - Never write "no work can satisfy", "none exists", or "exactly N" unless the check was exhaustive
   and used the canonical source. Qualify every claim to the set you actually observed.
 - For tag or filter semantics, read the source's canonical tag page and its synonyms. A literal
@@ -364,6 +368,9 @@ Evidence discipline, this decides the score:
   A workbook row may only cite a URL that appears in that log.
 - When the task asks for an official employer or ATS link and you did not reach one, write
   `unreachable` and record the attempts. Never present a job-board or LinkedIn URL as an official link.
+- Every identifier referenced anywhere must be defined in the artifact's primary array. A dependency
+  must agree with the recorded visibility. Before finishing, check that every reference resolves and
+  that no field is described two contradictory ways.
 - Use one canonical role id everywhere (R1 through Rn). After writing every artifact, reconcile them:
   the same ids, the same counts, the same values in the workbook, conflict sheet, comparison, and
   shortlist. A role id that exists in one file and not another is a violation.
