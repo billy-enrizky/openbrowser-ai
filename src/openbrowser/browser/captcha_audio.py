@@ -37,6 +37,7 @@ LOGGER = logging.getLogger(__name__)
 AUDIO_PROVIDER = "audio"
 CHALLENGE_URL_MARKERS = ("/recaptcha/api2/bframe", "/recaptcha/enterprise/bframe")
 ANCHOR_URL_MARKERS = ("/recaptcha/api2/anchor", "/recaptcha/enterprise/anchor")
+FRAME_CLICK_MARKERS = (*CHALLENGE_URL_MARKERS, *ANCHOR_URL_MARKERS, "hcaptcha.com", "challenges.cloudflare.com")
 CHALLENGE_OPEN_TIMEOUT = 5.0
 CHALLENGE_OPEN_POLL = 0.2
 RECAPTCHA_FRAME_HOSTS = frozenset({"www.google.com", "recaptcha.google.com", "www.recaptcha.net", "recaptcha.net"})
@@ -699,8 +700,8 @@ class CdpChallengeDriver:
         return list(reversed(chain))
 
     def _frame_marker(self, url: str) -> str | None:
-        for marker in (*CHALLENGE_URL_MARKERS, *ANCHOR_URL_MARKERS):
-            if marker in urlparse(url).path:
+        for marker in FRAME_CLICK_MARKERS:
+            if marker in url:
                 return marker
         return None
 
@@ -791,6 +792,10 @@ class CdpChallengeDriver:
                 exc_info=True,
             )
             return False
+
+    async def click_frame_element(self, frame_id: str, selector: str) -> bool:
+        """Click a selector inside a frame with trusted CDP input."""
+        return await self._trusted_click_frame(frame_id, selector)
 
     async def _evaluate_in_session(
         self,
