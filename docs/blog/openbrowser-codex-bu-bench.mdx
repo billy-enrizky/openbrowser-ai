@@ -161,9 +161,9 @@ The official judge is still separate. The internal Codex judge uses the official
 
 ## 6. The video
 
-The under-one-minute video is the separate 48-level Not a Robot run at 54.87 seconds. It is followed by a 4.97 second real scroll scene on a long documentation page. The combined clip is 59.83 seconds with one continuous music bed.
+The under-one-minute video is a real BU Bench V2.1 run, not a synthetic demo. It records the Target review-metadata task from the suite through the agent's own browser over CDP, then a short real-input segment on the same Target search page. The combined clip is 58.4 seconds with one continuous music bed.
 
-The game page has no scroll range at 1280 by 720: `document.documentElement.scrollHeight` equals the viewport and `window.scrollY` stays 0. The scroll is therefore recorded as a separate scene. The clip shows the OpenBrowser cursor, typing, click feedback, drag paths, navigation between levels, and a real smooth page scroll.
+The overlay reflects the agent's real mouse, keyboard, and scroll events: the cursor, click ripples, the typed query, scrolling product results, and a drag across a horizontal result carousel. No Not a Robot footage is used.
 
 <div className="not-prose my-8 overflow-hidden rounded-xl border border-b-default bg-black">
   <video controls playsInline poster="/images/not-a-robot-poster.jpg" width="100%">
@@ -171,7 +171,7 @@ The game page has no scroll range at 1280 by 720: `document.documentElement.scro
   </video>
 </div>
 
-The code is in [`examples/not-a-robot`](https://github.com/billy-enrizky/openbrowser-ai/tree/main/examples/not-a-robot). The existing [Not a Robot speedrun post](/blog/not-a-robot-speedrun) records the unedited 48-level run at 54.87 seconds.
+The recorder is [`examples/benchmarks/bu_bench_v2/record_run.py`](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/benchmarks/bu_bench_v2/record_run.py). It attaches to the agent browser, injects the overlay into every document, captures timestamped frames, and encodes them at the measured rate.
 
 ## 7. Run it
 
