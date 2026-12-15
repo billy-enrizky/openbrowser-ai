@@ -8,7 +8,7 @@ import runpy
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.177.json"
+MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.182.json"
 SCRIPT = ROOT / "scripts/build_public_numbers.py"
 PUBLIC_SURFACES = (
     ROOT / "README.md",
@@ -29,13 +29,13 @@ def test_manifest_matches_the_raw_artifacts() -> None:
     assert expected == MANIFEST.read_text(encoding="utf-8")
     manifest = _manifest()
     assert manifest["schema"] == "openbrowser-public-numbers-v1"
-    assert manifest["release_version"] == "0.1.177"
-    assert manifest["measured_source_commit"] == "9b884ce9ce9b717f3e266f7841cfbe5bf06806f6"
-    assert manifest["release_source_commit"] == "9b884ce9"
-    assert manifest["measured_dist_version"] == "0.1.177"
-    assert manifest["native_dist_version"] == "0.1.177"
-    assert manifest["native_binary_sha256"] == "da3a4b87d243e9993203ae3b3d80258fc888c7f93d188c983903ced0a696489f"
-    assert manifest["native_wheel_sha256"] == "b5a8f64088999c0e9189cfe21792c3e0e91562d8d38fa5af2f734fd2d4eeb8ab"
+    assert manifest["release_version"] == "0.1.182"
+    assert manifest["measured_source_commit"] == "0643929f8ec04b40bd4405dab2a10266ac59dc4d"
+    assert manifest["release_source_commit"] == "78163d9d"
+    assert manifest["measured_dist_version"] == "0.1.182"
+    assert manifest["native_dist_version"] == "0.1.182"
+    assert manifest["native_binary_sha256"] == "9bcbd679efa3c748897d90b699f16a68ddf835aa3c1b7e0d2bb9b02aea50cb45"
+    assert manifest["native_wheel_sha256"] == "9b6d23913c63f51a54f37e2b0d9947a0cd0a2065c129f477e5e62465c5cb51f7"
     assert manifest["browser"] == "Google Chrome for Testing 159.0.8154.59"
     assert manifest["artifact_hashes"]
     for name, relative in manifest["artifacts"].items():
@@ -54,14 +54,13 @@ def test_interactive_claims_match_the_manifest() -> None:
     assert warm["collected_rows"] == 168
     assert warm["scored_rows"] == 140
     assert warm["all_collected_ok"] is True
-    assert cold["group_wins"]["openbrowser-fast"]["p50_ms"] == {"wins": 25, "losses": 0, "groups": 25}
-    assert cold["group_wins"]["openbrowser-fast"]["p95_ms"] == {"wins": 24, "losses": 1, "groups": 25}
-    assert cold["group_wins"]["openbrowser-mcp-fast"]["p50_ms"] == {"wins": 25, "losses": 0, "groups": 25}
-    assert cold["group_wins"]["openbrowser-mcp-fast"]["p95_ms"] == {"wins": 25, "losses": 0, "groups": 25}
+    for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
+        assert cold["group_wins"][arm]["p50_ms"] == {"wins": 25, "losses": 0, "groups": 25}
+        assert cold["group_wins"][arm]["p95_ms"] == {"wins": 25, "losses": 0, "groups": 25}
     expected_cold_pairs = {
         "openbrowser-fast": {
             "agent-browser": 50,
-            "browser-use": 49,
+            "browser-use": 50,
             "chrome-devtools-mcp": 50,
             "playwright-cli": 50,
             "playwright-mcp": 49,
@@ -71,14 +70,14 @@ def test_interactive_claims_match_the_manifest() -> None:
             "browser-use": 50,
             "chrome-devtools-mcp": 50,
             "playwright-cli": 50,
-            "playwright-mcp": 49,
+            "playwright-mcp": 50,
         },
     }
     for arm, comparators in expected_cold_pairs.items():
         for comparator, wins in comparators.items():
             assert cold["pair_wins"][arm][comparator] == {"wins": wins, "pairs": 50}
-    assert cold["pair_wins"]["openbrowser-fast"]["openbrowser-mcp-fast"] == {"wins": 8, "pairs": 50}
-    assert cold["pair_wins"]["openbrowser-mcp-fast"]["openbrowser-fast"] == {"wins": 42, "pairs": 50}
+    assert cold["pair_wins"]["openbrowser-fast"]["openbrowser-mcp-fast"] == {"wins": 7, "pairs": 50}
+    assert cold["pair_wins"]["openbrowser-mcp-fast"]["openbrowser-fast"] == {"wins": 43, "pairs": 50}
     for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
         for statistic in ("p50_ms", "p95_ms"):
             assert warm["group_wins"][arm][statistic] == {"wins": 20, "losses": 0, "groups": 20}
@@ -140,7 +139,7 @@ def test_public_surfaces_use_the_current_version_and_date() -> None:
     dated_surfaces = set(PUBLIC_SURFACES) - {ROOT / "plugin/skills/web-scraping/SKILL.md"}
     for path in PUBLIC_SURFACES:
         text = path.read_text(encoding="utf-8")
-        assert "0.1.177" in text, path.relative_to(ROOT)
+        assert "0.1.182" in text, path.relative_to(ROOT)
         assert "0.1.71" not in text, path.relative_to(ROOT)
         if path in dated_surfaces:
             assert "December 14, 2026" in text, path.relative_to(ROOT)
@@ -152,12 +151,14 @@ def test_old_win_claims_are_gone() -> None:
     for path in PUBLIC_SURFACES:
         text = path.read_text(encoding="utf-8")
         for stale in (
+            "OpenBrowser MCP wins 50 of 50 cold median and p95 groups. "
+            "OpenBrowser CLI wins 25 of 25 median groups and 24 of 25 p95 groups.",
+            "MCP wins the 50-pair OpenBrowser head-to-head 42 to 8.",
             "Both OpenBrowser surfaces win 50 of 50 median groups and 50 of 50 p95 groups.",
             "MCP wins the 50-pair OpenBrowser head-to-head 37 to 13.",
             "MCP wins 20 of 20 head-to-head pairs.",
             "CLI wins 20 of 20 pairs against each of the five other interfaces and 0 of 20 head-to-head pairs.",
             "49 of 50 p95 groups",
-            "249 of 250 pairs",
             "717 of 720",
             "OpenBrowser CLI holds the lowest cold p50 and p95 on `wizard`",
         ):
@@ -165,12 +166,9 @@ def test_old_win_claims_are_gone() -> None:
 
 
 def test_headline_claims_name_the_current_measurements() -> None:
-    headline = (
-        "OpenBrowser MCP wins 50 of 50 cold median and p95 groups. "
-        "OpenBrowser CLI wins 25 of 25 median groups and 24 of 25 p95 groups."
-    )
-    pairs = "CLI wins 248 of 250 sample pairs against the five other interfaces; MCP wins 249 of 250."
-    head_to_head = "MCP wins the 50-pair OpenBrowser head-to-head 42 to 8."
+    headline = "Both OpenBrowser surfaces win 50 of 50 cold median and p95 groups."
+    pairs = "CLI wins 249 of 250 sample pairs against the five other interfaces; MCP wins 250 of 250."
+    head_to_head = "MCP wins the 50-pair OpenBrowser head-to-head 43 to 7."
     readme = (ROOT / "README.md").read_text()
     assert "All 385 rows passed." in readme
     assert headline in readme
