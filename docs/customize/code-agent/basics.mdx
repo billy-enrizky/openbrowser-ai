@@ -100,6 +100,7 @@ The agent has access to browser control functions:
 
 - `navigate(url, new_tab=False)` - Navigate to a URL
 - `go_back()` - Go back in browser history
+- `reset_browser()` - Restart the local browser with the same profile inside the running program. Variables defined earlier persist, and the program continues against the restarted browser.
 - `wait(seconds=3)` - Wait for a specified time
 - `browser.wait_for_timeout(milliseconds)` - Playwright-style pause; the page and event loop keep running
 - `click(index)` - Click an element by index

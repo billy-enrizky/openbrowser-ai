@@ -821,3 +821,65 @@ class TestGetNamespaceDocumentationEdgeCases:
         doc = get_namespace_documentation(ns)
         assert "data" not in doc
         assert "count" not in doc
+
+class TestResetBrowser:
+    @pytest.mark.asyncio
+    async def test_reset_browser_restarts_the_same_session(self):
+        session = _make_mock_browser_session()
+        session.browser_profile.is_local = True
+        calls: list[str] = []
+        session.kill = AsyncMock(side_effect=lambda: calls.append("kill"))
+        session.start = AsyncMock(side_effect=lambda: calls.append("start"))
+        ns = create_namespace(session)
+
+        result = await ns["reset_browser"]()
+
+        assert result == "Browser restarted with the same profile"
+        assert calls == ["kill", "start"]
+
+    @pytest.mark.asyncio
+    async def test_reset_browser_requires_a_local_session(self):
+        session = _make_mock_browser_session()
+        session.browser_profile.is_local = False
+        session.kill = AsyncMock()
+        session.start = AsyncMock()
+        ns = create_namespace(session)
+
+        with pytest.raises(RuntimeError, match="only available for local"):
+            await ns["reset_browser"]()
+        session.kill.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_reset_browser_failure_is_typed(self):
+        session = _make_mock_browser_session()
+        session.browser_profile.is_local = True
+        session.kill = AsyncMock()
+        session.start = AsyncMock(side_effect=RuntimeError("boom"))
+        ns = create_namespace(session)
+
+        with pytest.raises(RuntimeError, match="reset_browser failed: RuntimeError: boom"):
+            await ns["reset_browser"]()
+        session.kill.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_reset_browser_rejects_reentry(self):
+        session = _make_mock_browser_session()
+        session.browser_profile.is_local = True
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def kill() -> None:
+            entered.set()
+            await release.wait()
+
+        session.kill = AsyncMock(side_effect=kill)
+        session.start = AsyncMock()
+        ns = create_namespace(session)
+
+        first = asyncio.create_task(ns["reset_browser"]())
+        await entered.wait()
+        with pytest.raises(RuntimeError, match="already running"):
+            await ns["reset_browser"]()
+        release.set()
+        assert await first == "Browser restarted with the same profile"
+
