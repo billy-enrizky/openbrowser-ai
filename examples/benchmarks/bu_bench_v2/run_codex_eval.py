@@ -240,7 +240,7 @@ def _codex_home(task_dir: Path, args: argparse.Namespace, *, deadline_epoch: flo
     return home
 
 
-API_CONTRACT = """- `await navigate(url, new_tab=False)`
+API_CONTRACT = """- `await navigate(url, new_tab=False, wait_until="domcontentloaded", timeout_ms=8000)`
 - `await evaluate(js_string)`
 - `await click_text(text, *, exact=True, timeout=0.0, role=None)`
 - `await click_selector(selector, *, timeout=0.0, visible_only=True)`
@@ -286,6 +286,11 @@ ONESHOT_RULES = """Turn budget (the whole task has one wall-clock budget):
 - Solve the task in ONE `execute_code` call. Do not spend a turn per click, scroll, or screenshot.
 - Put the whole plan in that single script: navigate, inspect the live page, act, extract, write
   deliverables, and take evidence screenshots, all in the same code block.
+- Bound every navigation: pass `wait_until="domcontentloaded"` and a `timeout_ms` near 8000.
+  Ad-heavy pages can hang until the harness timeout, and a blocked page is a failure you must record,
+  not a stall you wait out.
+- If a navigation raises, the page may still be usable. Catch the error, inspect the DOM, and decide
+  from what loaded; do not retry the same URL with the same policy.
 - Do not hardcode selectors you have never seen. Discover them at runtime inside the script:
   use `await evaluate(...)` or `await page_text()`, then filter elements by visible text or role
   in Python. Never assume a fixed result count, page count, or element order.

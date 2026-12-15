@@ -2919,11 +2919,11 @@ def create_namespace(
         async def _fast_navigate(url: str | None = None, new_tab: bool = False, **kwargs: Any) -> str:
             if url is None:
                 url = kwargs.pop("url", None)
-            if not isinstance(url, str) or type(new_tab) is not bool or kwargs:
+            if not isinstance(url, str) or type(new_tab) is not bool:
                 _materialize_tools()
                 return await namespace["navigate"](url=url, new_tab=new_tab, **kwargs)
             try:
-                await browser_session.navigate_to(url, new_tab=new_tab)
+                await browser_session.navigate_to(url, new_tab=new_tab, **kwargs)
                 msg = f"🔗  Opened new tab with url {url}" if new_tab else f"🔗 Navigated to {url}"
                 logger.info(msg)
                 return msg
