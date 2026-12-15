@@ -44,11 +44,11 @@
 
 Deterministic local benchmark for scripted interactive browser tasks. No LLM, no cloud browser, no AWS, and no external network. Every task is scored by a server-side oracle.
 
-Cohort last updated: December 14, 2026.
+Cohort last updated: December 15, 2026.
 
-Versions compared: OpenBrowser `0.1.182`, agent-browser CLI `0.45.0`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins. Section 2.12 is the six-sample cohort on the same build. Section 2.13 is the 0.1.177 full cohort. Section 2.15 is the 0.1.182 full cohort. Sections 2.1 through 2.4 are the retained 0.1.154 cohort; section 2.15 is the current 0.1.182 cohort.
+Versions compared: OpenBrowser `0.1.185`, agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins. Section 2.12 is the six-sample cohort on the same build. Section 2.13 is the 0.1.177 full cohort. Section 2.15 is the 0.1.182 full cohort. Section 2.17 is the current 0.1.185 cold and warm cohort, section 2.18 covers its warm resources, and scraping README sections 2.10 through 2.12 cover its resource and quiet latency lanes. Sections 2.1 through 2.4 are the retained 0.1.154 cohort.
 
-The benchmark runs the published `0.1.182` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `78163d9d`.
+The benchmark runs the published `0.1.185` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `2243c683`.
 
 The official `@playwright/cli` `0.1.26` and `@playwright/mcp` `0.0.87` packages declare `playwright-core` `1.66.0-alpha-2026-12-10`. A paired stable `1.66.0` override passed every task but added a median `19.6 ms` on `wizard`, `44.9 ms` on `modal`, and `23.9 ms` on `tabs` for the CLI arm, with MCP neutral. The cohort keeps the official alpha dependency. The crossed N=6 evidence is in the `results-playwright-stable-ab-*-2026-12-12` result files.
 
@@ -639,9 +639,10 @@ All 385 cold rows and 168 warm rows passed the exact oracle and keychain
 checks. The public scoring convention drops sample 0, so the cold lane scores
 ten of eleven collected samples and the warm lane five of six.
 
-Cold: both OpenBrowser surfaces win 25 of 25 median groups, 25 of 25 p95
-groups, and 250 of 250 comparator pairs. Cold latency, scored p50 / p95 in
-milliseconds:
+Cold: both OpenBrowser surfaces win 25 of 25 median groups and 25 of 25 p95
+groups. The CLI wins 249 of 250 comparator pairs and the MCP arm 247 of 250;
+head-to-head the CLI takes 28 and the MCP arm 22 of 50. Cold latency, scored
+p50 / p95 in milliseconds:
 
 | Task | OpenBrowser CLI | OpenBrowser MCP | Best other framework | Other p50 / p95 |
 | --- | ---: | ---: | --- | ---: |
@@ -652,8 +653,8 @@ milliseconds:
 | `auth` | 917 / **1033** | **909** / 1066 | `playwright-mcp` | 999 / 1101 |
 
 Warm: both surfaces win 20 of 20 median groups, 20 of 20 p95 groups, and 100
-of 100 comparator pairs. Warm-session readiness, scored p50 / p95 in
-milliseconds:
+of 100 comparator pairs; head-to-head the MCP arm takes 19 of 20.
+Warm-session readiness, scored p50 / p95 in milliseconds:
 
 | Task | OpenBrowser CLI | OpenBrowser MCP | Best other framework | Other p50 / p95 |
 | --- | ---: | ---: | --- | ---: |
@@ -668,9 +669,9 @@ before the lane. The cold 5-minute value is at the quiet-host boundary; the
 scored result has no pair losses, so the lane stands as latest-version
 evidence.
 
-The public benchmark cohort remains `0.1.182` until the warm resource and
-scraping lanes are refreshed on `0.1.185`. This section is the complete
-interactive cold and warm latest-version evidence.
+The public benchmark cohort is `0.1.185`: this section supplies the cold and
+warm latency, section 2.18 the warm resources, and scraping README sections
+2.10 through 2.12 the resource and quiet latency lanes.
 
 Raw data:
 

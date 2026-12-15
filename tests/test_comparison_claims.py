@@ -300,9 +300,14 @@ def test_http_memory_artifact_has_five_complete_observations_per_series():
 
 
 def test_public_benchmark_markdown_uses_the_current_release():
+    manifests = sorted(
+        (ROOT / "benchmarks/public_numbers").glob("openbrowser-*.json"),
+        key=lambda p: [int(x) for x in p.stem.removeprefix("openbrowser-").split(".")],
+    )
+    release = json.loads(manifests[-1].read_text())["release_version"]
     for name in ("benchmarks/interactive/README.md", "benchmarks/scraping/README.md", "docs/comparison.mdx"):
         text = (ROOT / name).read_text()
-        assert "OpenBrowser `0.1.182`" in text, name
+        assert f"OpenBrowser `{release}`" in text, name
         assert "0.1.71.dev1" not in text, name
         assert "OpenBrowser `0.1.71`" not in text, name
     for name in ("benchmarks/scraping/README.md", "docs/comparison.mdx"):
