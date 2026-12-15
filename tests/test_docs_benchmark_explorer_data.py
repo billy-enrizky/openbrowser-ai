@@ -101,9 +101,12 @@ def test_public_latency_tables_match_the_five_scored_samples():
     ):
         start = readme.index(heading)
         table_start = readme.index("| Task |", start)
-        header = [cell.strip() for cell in readme[table_start].strip().strip("|").split("|")]
+        header_end = readme.find("\n", table_start)
+        header = [cell.strip() for cell in readme[table_start:header_end].strip().strip("|").split("|")]
+        assert len(header) == 8, (heading, header)
         rows = []
-        cursor = table_start
+        cursor = header_end + 1
+        cursor = readme.find("\n", cursor) + 1
         while cursor < len(readme):
             line_end = readme.find("\n", cursor)
             line = readme[cursor:line_end]
@@ -112,6 +115,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
             rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
             cursor = line_end + 1
         raw = [json.loads(line) for line in result_path.read_text().splitlines() if line.strip()]
+        assert len(rows) == len({row["task"] for row in raw}), (heading, len(rows))
         for row in rows:
             task = row[0].strip("`")
             for label, cell in zip(header[1:], row[1:], strict=True):
