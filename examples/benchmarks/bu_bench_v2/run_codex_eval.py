@@ -384,12 +384,20 @@ Evidence discipline, this decides the score:
   the same ids, the same counts, the same values in the workbook, conflict sheet, comparison, and
   shortlist. A role id that exists in one file and not another is a violation.
 - Do not copy a snippet from a search result as if you had opened the page.
+- Counts are observations with a moment. When you report how many items were visible before an action,
+  use one number for that moment in every artifact and name the moment (first paint, after scroll, final).
+  Never put different first-paint counts in two files, and never compare counts taken at different moments
+  as if they were the same observation.
 
 Audit before finishing:
 - For every checklist item, name the exact file and field that satisfies it. Fix every gap.
 - Reconcile every artifact against the workbook and the coverage log. Remove any claim whose source is
   not in the coverage log.
 - Confirm every requested count and every requested order.
+- The final answer must contain the requested result itself, not only file paths. Paste the complete list,
+  table, or records the task asks you to return, in the requested shape and order. If the result is too
+  large for one message, include every complete record that fits and state the exact file path for the
+  remainder.
 - Take screenshots at the states that prove the key evidence.
 - Keep {workspace}/progress.json current and print a compact evidence report with counts and paths.
 """

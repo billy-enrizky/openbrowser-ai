@@ -320,3 +320,18 @@ def test_judge_reason_normalization_preserves_status():
     assert payload["findings"][0]["not_assessable_reason"] is None
     assert payload["findings"][1]["not_assessable_reason"] == "missing_evidence"
     assert payload["findings"][2]["not_assessable_reason"] is None
+
+
+def test_requirements_prompt_requires_inline_result():
+    runner = _load_runner()
+    prompt = runner.REQUIREMENTS_RULES
+    assert "final answer must contain the requested result itself" in prompt
+    assert "Paste the complete list" in prompt
+    assert "state the exact file path for the" in prompt
+
+
+def test_requirements_prompt_requires_one_count_per_moment():
+    runner = _load_runner()
+    prompt = runner.REQUIREMENTS_RULES
+    assert "Counts are observations with a moment" in prompt
+    assert "Never put different first-paint counts in two files" in prompt
