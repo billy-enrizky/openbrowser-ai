@@ -2683,14 +2683,24 @@ impl Browser {
                 })?;
             match value.get("status").and_then(|item| item.as_str()) {
                 Some("editable") => {
-                    let x = value.get("x").and_then(|item| item.as_f64()).ok_or_else(|| PyException {
-                        class: "RuntimeError",
-                        message: "click_selector() received invalid contenteditable coordinates".to_string(),
-                    })?;
-                    let y = value.get("y").and_then(|item| item.as_f64()).ok_or_else(|| PyException {
-                        class: "RuntimeError",
-                        message: "click_selector() received invalid contenteditable coordinates".to_string(),
-                    })?;
+                    let x = value
+                        .get("x")
+                        .and_then(|item| item.as_f64())
+                        .ok_or_else(|| PyException {
+                            class: "RuntimeError",
+                            message:
+                                "click_selector() received invalid contenteditable coordinates"
+                                    .to_string(),
+                        })?;
+                    let y = value
+                        .get("y")
+                        .and_then(|item| item.as_f64())
+                        .ok_or_else(|| PyException {
+                            class: "RuntimeError",
+                            message:
+                                "click_selector() received invalid contenteditable coordinates"
+                                    .to_string(),
+                        })?;
                     for event in ["mouseMoved", "mousePressed", "mouseReleased"] {
                         let mut params = json!({"type": event, "x": x, "y": y});
                         if event != "mouseMoved" {
