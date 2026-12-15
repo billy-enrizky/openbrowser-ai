@@ -13,6 +13,7 @@ mode: "wide"
 - [3. The MCP compatibility fix](#3-the-mcp-compatibility-fix)
 - [4. Keeping the agent workspace clean](#4-keeping-the-agent-workspace-clean)
 - [5. What the 60-second lane measured](#5-what-the-60-second-lane-measured)
+  - [5.1. Full 200-task result](#5-1-full-200-task-result)
 - [6. The video](#6-the-video)
 - [7. Run it](#7-run-it)
 - [8. Limits](#8-limits)
@@ -105,7 +106,7 @@ The navigation fix is smaller and exact: the code-mode `navigate` helper dropped
 
 On the CLI entry, the same three tasks at 90 seconds all reached the harness timeout, but the absolute deadline fired at 70 seconds on each and returned a typed error. One task saved an 11,847-character state file and three screenshots. The CLI path spends more turns than MCP on the same tasks.
 
-### Full 200-task result
+### 5.1. Full 200-task result
 
 The full suite then ran on the MCP entry at 60 seconds per task with the same configuration. All 200 traces were judged by the separate Luna subagent.
 
