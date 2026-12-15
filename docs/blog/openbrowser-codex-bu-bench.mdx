@@ -149,7 +149,7 @@ The CLI entry ran the same 200 tasks with the same budget and the same judge.
 | Output characters | 1,812,126 | 2,708,684 |
 | Median peak RSS | 1,185 MB | 817 MB |
 
-Three tasks reach a verified 1.00 with every finding met and no reward-hacking flag: `bu2-092` at 53.1 seconds with the one-shot prompt, `bu2-106` at 564 seconds with the requirements prompt, and `bu2-068` at 137 seconds with the requirements prompt. The suite mean stays 0.1648 because most tasks still miss the strict evidence bar.
+Four tasks reach a verified 1.00 with every finding met and no reward-hacking flag: `bu2-092` at 53.1 seconds with the one-shot prompt, `bu2-106` at 564 seconds with the requirements prompt, `bu2-068` at 137 seconds with the requirements prompt, and `bu2-075` at 137 seconds with the requirements prompt. The suite mean stays 0.1648 because most tasks still miss the strict evidence bar.
 
 The means are within 0.0015. The shapes differ. MCP returns more tasks before the kill and has the stronger tail. CLI writes more evidence, takes more screenshots, and uses less memory, with a higher mean on the tasks it returns.
 

@@ -111,6 +111,15 @@
       "duration_seconds": 137.171,
       "score": 1.0,
       "artifact": "local_docs/verification/bu-bench/20261216T110000Z-requirements9-bu2-068-900s/bu2-068"
+    },
+    {
+      "task_id": "bu2-075",
+      "entry": "mcp",
+      "prompt_style": "requirements",
+      "task_timeout_seconds": 900,
+      "duration_seconds": 137.281,
+      "score": 1.0,
+      "artifact": "local_docs/verification/bu-bench/20261216T130000Z-requirements-batch5-900s/bu2-075"
     }
   ]
 }
