@@ -169,9 +169,9 @@ def test_old_win_claims_are_gone() -> None:
 
 
 def test_headline_claims_name_the_current_measurements() -> None:
-    headline = "Both OpenBrowser surfaces win 50 of 50 cold median and p95 groups."
-    pairs = "CLI wins 249 of 250 sample pairs against the five other interfaces; MCP wins 250 of 250."
-    head_to_head = "MCP wins the 50-pair OpenBrowser head-to-head 43 to 7."
+    headline = "Both OpenBrowser surfaces win 25 of 25 cold median groups and 25 of 25 cold p95 groups."
+    pairs = "CLI wins 249 of 250 sample pairs against the five other interfaces; MCP wins 247 of 250."
+    head_to_head = "CLI wins the 50-pair OpenBrowser head-to-head 28 to 22."
     readme = (ROOT / "README.md").read_text()
     assert "All 385 rows passed." in readme
     assert headline in readme
@@ -182,3 +182,7 @@ def test_headline_claims_name_the_current_measurements() -> None:
     assert headline in comparison
     assert pairs in comparison
     assert head_to_head in comparison
+    plugin = (ROOT / "plugin/README.md").read_text()
+    assert headline in plugin
+    assert pairs in plugin
+    assert "CLI wins the 50-pair head-to-head 28 to 22." in plugin
