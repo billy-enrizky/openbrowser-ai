@@ -22,6 +22,7 @@
   - [2.15. Full cohort, published 0.1.182](#215-full-cohort-published-01182)
   - [2.16. Latest-version smoke, published 0.1.184, agent-browser 0.45.1, load-exposed](#216-latest-version-smoke-published-01184-agent-browser-0451-load-exposed)
   - [2.17. Full cold and warm cohort, published 0.1.185, agent-browser 0.45.1](#217-full-cold-and-warm-cohort-published-01185-agent-browser-0451)
+  - [2.18. Warm resource cohort, published 0.1.185](#218-warm-resource-cohort-published-01185)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
     - [3.1.1. Cold resource cohort, 0.1.176](#311-cold-resource-cohort-01176)
@@ -675,6 +676,58 @@ Raw data:
 
 - [cold JSONL](results/results-cold-seven-arm-ob185-native-2026-12-15.jsonl), [summary](results/results-cold-seven-arm-ob185-native-2026-12-15.summary.json), and [meta](results/results-cold-seven-arm-ob185-native-2026-12-15.meta.json)
 - [warm JSONL](results/results-warm-seven-arm-ob185-native-2026-12-15.jsonl) and [summary](results/results-warm-seven-arm-ob185-native-2026-12-15.summary.json)
+
+### 2.18. Warm resource cohort, published 0.1.185
+
+Seven arms, four warm tasks, published OpenBrowser `0.1.185`, five samples per
+cell, one warmup outside every capture window. The lane recorded 140 of 140
+valid observations with zero failures, verified cleanup, unchanged source, and
+an unchanged package binding. It makes no latency claim. The worker is inside
+the warm tree.
+
+Warm process-tree RSS (MiB), median. This is the memory score.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 895.5 | 1054.2 | 729.4 | **500.7** | 501.4 | 820.0 | 719.8 |
+| `modal` | 906.9 | 1017.1 | 733.3 | 503.3 | **502.5** | 841.9 | 734.6 |
+| `download` | 899.6 | 1000.5 | 741.9 | **504.5** | 505.8 | 809.0 | 719.9 |
+| `tabs` | 888.1 | 1004.6 | 710.8 | 513.2 | **506.4** | 817.9 | 723.2 |
+
+Warm child footprint (MiB), median. Lower is better.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 491.8 | 510.1 | 500.9 | **334.5** | 335.4 | 546.8 | 478.7 |
+| `modal` | 481.2 | 494.2 | 499.0 | 327.4 | **327.2** | 548.6 | 469.4 |
+| `download` | 476.0 | 491.5 | 493.2 | **320.4** | 323.7 | 466.3 | 468.1 |
+| `tabs` | 487.3 | 496.5 | 509.0 | **327.0** | 330.0 | 538.2 | 481.1 |
+
+Warm task CPU delta (seconds), median. Lower is better.
+
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 0.296 | 0.359 | 0.411 | 0.135 | **0.113** | 0.486 | 0.290 |
+| `modal` | 0.137 | 0.272 | 0.188 | 0.066 | **0.066** | 0.302 | 0.127 |
+| `download` | 0.092 | 0.245 | 0.094 | 0.062 | **0.059** | 0.223 | 0.087 |
+| `tabs` | 0.198 | 0.302 | 0.239 | 0.126 | **0.119** | 0.365 | 0.171 |
+
+Both OpenBrowser surfaces win 40 of 40 median groups, 40 of 40 maximum
+groups, and 200 of 200 pairs for each metric, 600 of 600 across the three
+metrics. RSS task medians fall to `500.7` to `513.2 MiB` from `581.3` to
+`590.2 MiB` in the `0.1.182` cohort, while footprint stays in the same band
+at `320.4` to `335.4 MiB` against `317.2` to `328.9 MiB`. OpenBrowser sample
+maxima are `529.2 MiB` RSS, `337.9 MiB` footprint, and `0.185 s` CPU.
+Playwright MCP uses `719.8` to `734.6 MiB` RSS and `468.1` to `481.1 MiB`
+footprint task medians.
+
+Host load was `6.20`, `5.97`, and `5.99` at lane start and `14.86`, `9.45`,
+and `7.40` measured just after it. The lane makes no latency claim, so the
+load exposure does not weaken the RSS, footprint, or sampled CPU lower bound.
+
+Raw data:
+
+- [warm resources JSONL](results/results-warm-resources-seven-arm-ob185-native-2026-12-15.jsonl)
 
 ## 3. Interactive resource lane
 
