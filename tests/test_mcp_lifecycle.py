@@ -985,7 +985,7 @@ async def test_execute_code_reset_before_resets_then_runs_in_order():
 	server._executor = MagicMock()
 	server._executor.initialized = True
 	server._executor.execute = AsyncMock(
-		side_effect=lambda code: calls.append('execute')
+		side_effect=lambda code, **kwargs: calls.append('execute')
 		or SimpleNamespace(success=True, output='ran', error=None)
 	)
 	server.browser_session = None
@@ -1017,7 +1017,7 @@ async def test_execute_code_without_reset_before_skips_reset():
 	server._executor = MagicMock()
 	server._executor.initialized = True
 	server._executor.execute = AsyncMock(
-		side_effect=lambda code: calls.append('execute')
+		side_effect=lambda code, **kwargs: calls.append('execute')
 		or SimpleNamespace(success=True, output='ran', error=None)
 	)
 	server.browser_session = None

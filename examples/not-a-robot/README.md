@@ -7,6 +7,7 @@
 - [2. How it works](#2-how-it-works)
 - [3. Expected output](#3-expected-output)
 - [4. Record a video](#4-record-a-video)
+  - [4.1. Combined clip with a real scroll](#41-combined-clip-with-a-real-scroll)
 - [5. Notes](#5-notes)
 - [6. Files](#6-files)
 
@@ -56,7 +57,7 @@ uv run --locked python examples/not-a-robot/record.py --out /tmp/not-a-robot-spe
 
 `record.py` runs `preload.js` to mount every level and cache its media before capture. It then uses a serialized CDP screencast so no frames are dropped by concurrent writers, captures at 1280x720, and encodes the JPEG sequence with ffmpeg at the measured capture rate so playback runs at real time. The default demo holds each solved level for 220 ms, steps actions at 30 ms, and settles each new level for 60 ms. The checked-in demo is a 54.87-second real-time capture with 2,715 frames at 49.48 fps. The recorded demo adds a cursor, click ripple, focus box, typing HUD, and level/action HUD, and ends on the game's "You Are Human" screen. The music bed is "hardcore chiptune theme" by obscure music, released under CC0. Pass `--pace-ms 0 --step-ms 0 --settle-ms 0` to record the raw solve.
 
-### Combined clip with a real scroll
+### 4.1. Combined clip with a real scroll
 
 The game page has no scroll range at 1280 by 720, so scrolling is recorded on a long documentation page and joined to the challenge run:
 

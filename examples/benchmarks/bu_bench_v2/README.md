@@ -1,5 +1,19 @@
 # BU Bench V2.1 with OpenBrowser
 
+<!-- toc:start -->
+## Contents
+
+- [1. Requirements](#1-requirements)
+- [2. API-key-free Codex entries](#2-api-key-free-codex-entries)
+- [3. Official run](#3-official-run)
+- [4. 60-second stress lane](#4-60-second-stress-lane)
+- [5. Rescore existing traces](#5-rescore-existing-traces)
+- [6. Unjudged and nonofficial modes](#6-unjudged-and-nonofficial-modes)
+- [7. Privacy](#7-privacy)
+- [8. Output](#8-output)
+
+<!-- toc:end -->
+
 This runner executes the 200-task BU Bench V2.1 suite with the OpenBrowser
 `Agent` while reusing the benchmark's encrypted dataset, findings judge,
 screenshot preparation, and task selection.
@@ -7,7 +21,7 @@ screenshot preparation, and task selection.
 It is a benchmark adapter. It does not ship the benchmark dataset and it does
 not decrypt tasks into the OpenBrowser repository.
 
-## Requirements
+## 1. Requirements
 
 - A pinned checkout of `browser-use/benchmark` at `v2.1.1` or a reviewed later tag.
 - OpenBrowser source from this repository on `PYTHONPATH`.
@@ -26,7 +40,7 @@ uv pip install --python .venv/bin/python \
 ```
 
 
-## API-key-free Codex entries
+## 2. API-key-free Codex entries
 
 The Codex runner adds two entries that use Codex CLI as the agent and
 DeepSeek V4.1 Flash 1017 as the model. OpenBrowser MCP and OpenBrowser CLI
@@ -81,7 +95,7 @@ Rejudge an existing trace without rerunning the agent:
 
 Do not publish unjudged, fixture, or Codex-judge results as official scores.
 
-## Official run
+## 3. Official run
 
 ```bash
 cd /path/to/browser-use-benchmark
@@ -99,19 +113,19 @@ browser starts. Results are written under `run_data/` in the benchmark checkout
 and include the dataset hash, runner hash, model, judge configuration, timeout,
 and per-task metrics.
 
-## 60-second stress lane
+## 4. 60-second stress lane
 
 ```bash
 ... --task-timeout 60 --max-steps 10 --model gemini-3.1-flash-lite \
     --extraction-model gemini-3.1-flash-lite --flash-mode --no-thinking
 ```
 
-The 60-second lane is a latency experiment. It is not the benchmark's default
-timeout and it is not evidence that the full task is complete. Complex tasks in
-the suite request large source inventories or multi-page verification that a
+The 60-second lane is a latency experiment. The benchmark's default timeout is
+longer, and a 60-second completion is partial progress evidence. Complex tasks
+in the suite request large source inventories or multi-page verification that a
 single minute may not cover.
 
-## Rescore existing traces
+## 5. Rescore existing traces
 
 When a judged key becomes available after an unjudged run, rejudge the saved
 traces without rerunning the agent:
@@ -123,7 +137,7 @@ traces without rerunning the agent:
 Use `--force-rescore` to replace an existing score. The original `config.json`
 is preserved and the new judge configuration is written to `rescore.json`.
 
-## Unjudged and nonofficial modes
+## 6. Unjudged and nonofficial modes
 
 - `--unjudged` runs the agent and saves the trace without a rubric score. It is
   useful for latency, cleanup, and evidence checks. Do not publish these runs as
@@ -132,14 +146,14 @@ is preserved and the new judge configuration is written to `rescore.json`.
   approximation. The output records `official: false` and must not be published
   as an official BU Bench result.
 
-## Privacy
+## 7. Privacy
 
 - `run_data/` contains decrypted task text and must stay private.
 - Do not commit `run_data/`, task JSON, rubrics, canary values, or judge inputs.
 - The public example and docs must reference aggregate metrics and the pinned
-  runner, not task contents.
+  runner.
 
-## Output
+## 8. Output
 
 Each task directory contains:
 
