@@ -6,6 +6,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 import queue
 import re
 import threading
@@ -386,6 +387,12 @@ def _fast_backends() -> tuple[str, ...]:
     return tuple(name for name in _FAST_BACKEND_PREFERENCE if name in supported)
 
 
+def _browser_fallback_enabled() -> bool:
+    """Return False when the operator disables the headless Bing fallback."""
+    value = os.environ.get("OPENBROWSER_WEB_SEARCH_BROWSER_FALLBACK", "").strip().lower()
+    return value not in {"0", "false", "no", "off"}
+
+
 def _web_search_sync(request: _WebSearchRequest) -> list[WebSearchResult]:
     if request.backend == "auto":
         deadline = time.monotonic() + _TOTAL_SEARCH_BUDGET_SECONDS
@@ -397,6 +404,8 @@ def _web_search_sync(request: _WebSearchRequest) -> list[WebSearchResult]:
         if fast:
             return fast
         if request.timelimit is not None:
+            return []
+        if not _browser_fallback_enabled():
             return []
         remaining = deadline - time.monotonic()
         if remaining <= 0.5:

@@ -153,6 +153,30 @@ def test_auto_uses_the_browser_fallback_after_a_fast_miss(monkeypatch):
     assert calls and calls[0] > 0
 
 
+def test_auto_skips_the_browser_when_disabled(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_WEB_SEARCH_BROWSER_FALLBACK", "0")
+    monkeypatch.setattr(search_module, "_run_with_deadline", lambda fn, timeout: [])
+
+    def fail_browser(request, timeout):
+        raise AssertionError("browser ran while disabled")
+
+    monkeypatch.setattr(search_module, "_browser_search_once", fail_browser)
+
+    assert web_search("query") == []
+
+
+def test_auto_browser_fallback_is_enabled_by_default(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_WEB_SEARCH_BROWSER_FALLBACK", raising=False)
+    monkeypatch.setattr(search_module, "_run_with_deadline", lambda fn, timeout: [])
+    monkeypatch.setattr(
+        search_module,
+        "_browser_search_once",
+        lambda request, timeout: [WebSearchResult("Query browser", "https://example.com/browser", "")],
+    )
+
+    assert web_search("query") == [WebSearchResult("Query browser", "https://example.com/browser", "")]
+
+
 def test_auto_skips_the_browser_when_a_timelimit_is_set(monkeypatch):
     monkeypatch.setattr(search_module, "_run_with_deadline", lambda fn, timeout: [])
 
