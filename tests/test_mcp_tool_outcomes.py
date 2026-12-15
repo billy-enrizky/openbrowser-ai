@@ -6,6 +6,8 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import time
+
 import pytest
 
 from openbrowser.mcp import server as mcp_mod
@@ -113,6 +115,22 @@ async def test_execute_code_timeout_reports_output_written_before_the_deadline(m
     assert "Output before the timeout" in text
     assert "progress-1" in text
     assert "Execution timed out" in text
+
+
+@pytest.mark.asyncio
+async def test_execute_code_stops_at_the_absolute_task_deadline(mcp_server, monkeypatch):
+    namespace = {"__builtins__": __builtins__}
+    mcp_server._namespace = namespace
+    mcp_server._executor.set_namespace(namespace)
+    mcp_server.browser_session = None
+    monkeypatch.setenv("OPENBROWSER_MCP_DEADLINE_EPOCH", str(time.time() - 5))
+
+    outcome = await mcp_server.dispatch_tool("execute_code", {"code": "print('should-not-run')"}, None)
+
+    assert outcome.is_error is True
+    text = outcome.content[0]["text"]
+    assert "No execution time remains in the task budget" in text
+    assert "should-not-run" not in text
 
 
 @pytest.mark.asyncio

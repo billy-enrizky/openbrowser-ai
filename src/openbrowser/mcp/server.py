@@ -524,6 +524,23 @@ def _exec_timeout_seconds() -> float:
 		return 110.0
 
 
+def _task_deadline_monotonic() -> float | None:
+	"""Return the absolute task deadline in monotonic time, when the owner sets one.
+
+	The owner passes ``OPENBROWSER_MCP_DEADLINE_EPOCH`` so every call is bounded by
+	the task budget, not only by its own timeout. That keeps a late call from
+	running past the budget and being killed with no typed result.
+	"""
+	raw = os.environ.get('OPENBROWSER_MCP_DEADLINE_EPOCH', '')
+	if not raw:
+		return None
+	try:
+		remaining = float(raw) - time.time()
+	except ValueError:
+		return None
+	return time.monotonic() + remaining
+
+
 def _shutdown_timeout_seconds() -> float:
 	raw = os.environ.get('OPENBROWSER_SHUTDOWN_TIMEOUT', '')
 	try:
@@ -1742,6 +1759,15 @@ class _BrowserOwner:
 			server._output_lock_loop = loop
 		timeout = _exec_timeout_seconds()
 		deadline = time.monotonic() + timeout
+		task_deadline = _task_deadline_monotonic()
+		if task_deadline is not None:
+			deadline = min(deadline, task_deadline)
+		if time.monotonic() >= deadline:
+			return ToolCallOutcome.text(
+				'Error: No execution time remains in the task budget. Write the deliverables from '
+				'the output you already have, then finish.',
+				is_error=True,
+			)
 
 		async def acquire(lock: asyncio.Lock) -> bool:
 			remaining = deadline - time.monotonic()

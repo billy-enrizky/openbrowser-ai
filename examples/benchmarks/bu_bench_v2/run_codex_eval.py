@@ -38,7 +38,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger("openbrowser.bu_bench_codex")
 
 DEFAULT_BENCHMARK = "BU_Bench_V2"
-DEFAULT_MODEL = "DeepSeek-V4.1-Flash-1017"
+DEFAULT_MODEL = os.environ.get("OPENBROWSER_CODEX_MODEL", "")
 DEFAULT_TIMEOUT = 60
 MAX_TEXT_CHARS = 200_000
 TEXT_SUFFIXES = {".csv", ".json", ".jsonl", ".md", ".txt"}
@@ -165,16 +165,29 @@ def _toml_string(value: str) -> str:
     return json.dumps(value)
 
 
+def _model_label(model: str) -> str:
+    """Bare model name, without any provider prefix."""
+    return model.rsplit("/", 1)[-1]
+
+
+def _model_hash(model: str) -> str:
+    """Stable short hash so artifacts can identify a model without storing its id."""
+    return hashlib.sha256(model.encode("utf-8")).hexdigest()[:16]
+
+
+def _model_provenance(model: str) -> dict[str, str]:
+    return {"model": _model_label(model), "model_sha256": _model_hash(model)}
+
+
 def _tool_exec_timeout(args: argparse.Namespace) -> float:
     """Tool-side deadline that expires before the harness task timeout."""
     return max(5.0, float(args.task_timeout) - float(args.exec_timeout_reserve))
 
 
-def _codex_home(task_dir: Path, args: argparse.Namespace) -> Path:
+def _codex_home(task_dir: Path, args: argparse.Namespace, *, deadline_epoch: float | None = None) -> Path:
     home = task_dir / "codex-home"
     home.mkdir(parents=True, exist_ok=True)
     config = [
-        f"model = {_toml_string(args.model)}",
         'model_provider = "ica"',
         f"model_reasoning_effort = {_toml_string(args.reasoning_effort)}",
         "model_context_window = 1000000",
@@ -208,6 +221,9 @@ def _codex_home(task_dir: Path, args: argparse.Namespace) -> Path:
             "OPENBROWSER_MCP_EXEC_TIMEOUT": f"{_tool_exec_timeout(args):g}",
             "OPENBROWSER_EXEC_TIMEOUT": f"{_tool_exec_timeout(args):g}",
         }
+        if deadline_epoch is not None:
+            env["OPENBROWSER_MCP_DEADLINE_EPOCH"] = f"{deadline_epoch:.3f}"
+            env["OPENBROWSER_DEADLINE_EPOCH"] = f"{deadline_epoch:.3f}"
         config += [
             "",
             "[mcp_servers.openbrowser]",
@@ -660,7 +676,7 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
         "judge": {
             "type": "codex_deepseek_findings",
             "official": False,
-            "model": args.model,
+            **_model_provenance(args.model),
             "thread_id": parsed.get("thread_id"),
             "usage": parsed.get("usage"),
             "run_metrics": judge_metrics,
@@ -744,7 +760,7 @@ async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, 
             "steps": 0,
             "duration": 0.0,
             "cost": 0.0,
-            "model": args.model,
+            **_model_provenance(args.model),
             "reasoning_effort": args.reasoning_effort,
             "prompt_style": args.prompt_style,
             "task_timeout": args.task_timeout,
@@ -752,7 +768,8 @@ async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, 
             "concurrency": args.concurrency,
         }
         env = os.environ.copy()
-        env["CODEX_HOME"] = str(_codex_home(task_dir, args))
+        deadline_epoch = time.time() + float(args.task_timeout) - float(args.exec_timeout_reserve)
+        env["CODEX_HOME"] = str(_codex_home(task_dir, args, deadline_epoch=deadline_epoch))
         socket_tag = hashlib.sha256(str(task_dir).encode("utf-8")).hexdigest()[:8]
         socket_path = Path("/tmp") / f"ob-{task_id}-{socket_tag}.sock"
         env["OPENBROWSER_SOCKET"] = str(socket_path)
@@ -760,6 +777,8 @@ async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, 
         env["OPENBROWSER_PROFILES_DIR"] = str(task_dir / "openbrowser-profiles")
         env["OPENBROWSER_EXEC_TIMEOUT"] = f"{_tool_exec_timeout(args):g}"
         env["OPENBROWSER_MCP_EXEC_TIMEOUT"] = f"{_tool_exec_timeout(args):g}"
+        env["OPENBROWSER_MCP_DEADLINE_EPOCH"] = f"{deadline_epoch:.3f}"
+        env["OPENBROWSER_DEADLINE_EPOCH"] = f"{deadline_epoch:.3f}"
         env["TMPDIR"] = str(task_dir / "tmp")
         (task_dir / "tmp").mkdir(parents=True, exist_ok=True)
         final_file = task_dir / "codex-final.txt"
@@ -903,6 +922,11 @@ def _summary(results: list[dict]) -> dict:
 
 async def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if not args.model:
+        raise SystemExit(
+            "Set --model or OPENBROWSER_CODEX_MODEL to the provider-qualified model id. "
+            "The repository stores no model id."
+        )
     if not os.environ.get("CODEX_ICA_API_KEY"):
         raise SystemExit("CODEX_ICA_API_KEY is required by the configured Codex ICA provider")
     if args.fixture_task is not None:
@@ -926,7 +950,7 @@ async def main(argv: list[str] | None = None) -> int:
         judge_config = {
             "type": "codex_deepseek_findings",
             "official": False,
-            "model": args.model,
+            **_model_provenance(args.model),
             "warning": "Internal approximation only. Do not publish as an official BU Bench score.",
         }
     else:
@@ -954,7 +978,7 @@ async def main(argv: list[str] | None = None) -> int:
                 text=True,
             )
         ).stdout.strip(),
-        "model": args.model,
+        **_model_provenance(args.model),
         "reasoning_effort": args.reasoning_effort,
         "openbrowser_bin": str(args.openbrowser_bin),
         "judge": judge_config,
