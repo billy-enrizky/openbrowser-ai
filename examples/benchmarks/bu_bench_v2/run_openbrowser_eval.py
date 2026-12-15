@@ -55,6 +55,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--output-dir", type=Path, default=None, help="Private run directory.")
     parser.add_argument("--tasks", type=int, default=None, help="Number of tasks to run.")
+    parser.add_argument(
+        "--rescore-dir",
+        type=Path,
+        default=None,
+        help="Rejudge existing traces in a previous run directory without rerunning the agent.",
+    )
+    parser.add_argument("--force-rescore", action="store_true", help="Rejudge tasks that already have a score.")
     parser.add_argument("--task-ids", nargs="+", default=None, help="Exact task IDs, in execution order.")
     parser.add_argument("--shard-index", type=int, default=None)
     parser.add_argument("--shard-count", type=int, default=None)
@@ -139,6 +146,58 @@ def _select_tasks(tasks: list[dict], args: argparse.Namespace) -> list[dict]:
         end = len(tasks) * (args.shard_index + 1) // args.shard_count
         tasks = tasks[start:end]
     return tasks[: args.tasks] if args.tasks is not None else tasks
+
+
+def _trace_task_dirs(run_dir: Path) -> list[Path]:
+    return sorted(
+        path
+        for path in run_dir.iterdir()
+        if path.is_dir() and (path / "trace.json").is_file()
+    )
+
+
+async def _rescore_existing(evaluation, args: argparse.Namespace, judge_llm, judge_config: dict) -> int:
+    run_dir = args.rescore_dir.expanduser().resolve()
+    if not run_dir.is_dir():
+        raise SystemExit(f"Rescore directory does not exist: {run_dir}")
+    task_map = {task["task_id"]: task for task in evaluation.load_tasks(DEFAULT_BENCHMARK)}
+    results: list[dict] = []
+    for task_dir in _trace_task_dirs(run_dir):
+        task_id = task_dir.name
+        if task_id not in task_map:
+            raise SystemExit(f"Trace directory is not a V2.1 task id: {task_id}")
+        result_path = task_dir / "result.json"
+        result = json.loads(result_path.read_text(encoding="utf-8")) if result_path.exists() else {"task_id": task_id}
+        if result.get("score") is not None and not args.force_rescore:
+            results.append(result)
+            continue
+        trace = json.loads((task_dir / "trace.json").read_text(encoding="utf-8"))
+        logger.info("Rescoring %s", task_id)
+        judged = await evaluation.judge_trace(
+            task_map[task_id],
+            trace,
+            judge_llm,
+            DEFAULT_BENCHMARK,
+            artifact_dir=task_dir,
+        )
+        result.update(judged)
+        result["status"] = "judged"
+        result["unjudged"] = False
+        _write_json(result_path, result)
+        results.append(result)
+    if not results:
+        raise SystemExit("No trace directories were found to rescore")
+    summary = _summary(results)
+    rescore_config = {
+        "source_run_dir": str(run_dir),
+        "judge": judge_config,
+        "force": args.force_rescore,
+        "rescored_at": datetime.now(UTC).isoformat(),
+    }
+    _write_json(run_dir / "rescore.json", rescore_config)
+    _write_json(run_dir / "results.rescored.json", {"config": rescore_config, "summary": summary, "tasks": results})
+    print(json.dumps(summary, indent=2))
+    return 0
 
 
 def _screenshot_b64(history) -> list[str]:
@@ -238,6 +297,20 @@ class _GoogleJudgeAdapter:
         return response
 
 
+async def _run_agent_with_deadline(agent, browser, max_steps: int, timeout_seconds: int):
+    run_task = asyncio.create_task(agent.run(max_steps=max_steps))
+    done, _ = await asyncio.wait({run_task}, timeout=timeout_seconds)
+    if not done:
+        agent.stop()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(browser.kill(), timeout=10)
+        run_task.cancel()
+        with contextlib.suppress(BaseException):
+            await asyncio.wait_for(run_task, timeout=5)
+        raise TimeoutError(f"Task timed out after {timeout_seconds}s")
+    return run_task.result()
+
+
 async def _run_one(task: dict, args: argparse.Namespace, judge_llm, sem: asyncio.Semaphore) -> dict:
     from openbrowser import Agent, BrowserProfile
     from openbrowser.browser.session import BrowserSession
@@ -289,6 +362,7 @@ async def _run_one(task: dict, args: argparse.Namespace, judge_llm, sem: asyncio
                     model=args.extraction_model,
                     api_key=os.environ.get("ANTHROPIC_API_KEY"),
                     max_tokens=args.max_tokens,
+                    max_retries=2,
                 )
             else:
                 from openbrowser import ChatGoogle
@@ -297,11 +371,15 @@ async def _run_one(task: dict, args: argparse.Namespace, judge_llm, sem: asyncio
                     model=args.model,
                     api_key=os.environ.get("GOOGLE_API_KEY"),
                     max_output_tokens=args.max_tokens,
+                    max_retries=1,
+                    retry_delay=0.01,
                 )
                 page_extraction_llm = ChatGoogle(
                     model=args.extraction_model,
                     api_key=os.environ.get("GOOGLE_API_KEY"),
                     max_output_tokens=args.max_tokens,
+                    max_retries=1,
+                    retry_delay=0.01,
                 )
             agent = Agent(
                 task=task["confirmed_task"],
@@ -319,7 +397,7 @@ async def _run_one(task: dict, args: argparse.Namespace, judge_llm, sem: asyncio
             )
             result["status"] = "running"
             try:
-                history = await asyncio.wait_for(agent.run(max_steps=args.max_steps), timeout=args.task_timeout)
+                history = await _run_agent_with_deadline(agent, browser, args.max_steps, args.task_timeout)
             except TimeoutError:
                 history = agent.history
                 result["execution_error"] = f"Task timed out after {args.task_timeout}s"
@@ -442,10 +520,29 @@ async def main(argv: list[str] | None = None) -> int:
         from dotenv import load_dotenv
 
         load_dotenv(args.env_file, override=False)
+    evaluation = _import_benchmark(args.benchmark_root)
+    if args.rescore_dir is not None:
+        if args.unjudged:
+            raise SystemExit("--rescore-dir cannot be combined with --unjudged")
+        if args.nonofficial_google_judge:
+            judge_llm = _GoogleJudgeAdapter(args.nonofficial_judge_model)
+            judge_config = {
+                "type": "nonofficial_google_findings",
+                "model": args.nonofficial_judge_model,
+                "official": False,
+                "warning": "Internal approximation only. Do not publish as a BU Bench score.",
+            }
+        else:
+            judge_llm = evaluation.create_judge(
+                DEFAULT_BENCHMARK,
+                model=args.judge_model,
+                reasoning_effort=args.judge_reasoning,
+            )
+            judge_config = evaluation.judge_config(DEFAULT_BENCHMARK, judge_llm)
+        return await _rescore_existing(evaluation, args, judge_llm, judge_config)
     key_name = "GOOGLE_API_KEY" if args.provider == "google" else "ANTHROPIC_API_KEY"
     if not os.environ.get(key_name):
         raise SystemExit(f"{key_name} is required for the {args.provider} provider")
-    evaluation = _import_benchmark(args.benchmark_root)
     tasks = _select_tasks(evaluation.load_tasks(DEFAULT_BENCHMARK), args)
     if not tasks:
         raise SystemExit("No tasks selected")
