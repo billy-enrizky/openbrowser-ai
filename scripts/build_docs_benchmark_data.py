@@ -20,12 +20,12 @@ SCRAPING_RESULTS = ROOT / "benchmarks" / "scraping" / "results"
 OUTPUT = ROOT / "docs" / "snippets" / "benchmark-data.jsx"
 MIB = 1024 * 1024
 
-COLD_LATENCY = RESULTS / "results-cold-seven-arm-ob185-native-2026-12-15.jsonl"
-WARM_LATENCY = RESULTS / "results-warm-seven-arm-ob185-native-2026-12-15.jsonl"
-WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-ob185-native-2026-12-15.jsonl"
-SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob185-quiet-2026-12-15.json"
-SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob185-2026-12-15.json"
-PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.185.json"
+COLD_LATENCY = RESULTS / "results-cold-seven-arm-ob189-native-2026-12-15.jsonl"
+WARM_LATENCY = RESULTS / "results-warm-seven-arm-ob189-native-2026-12-15.jsonl"
+WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-ob189-native-2026-12-15.jsonl"
+SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob189-quiet-2026-12-15.json"
+SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob189-2026-12-15.json"
+PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.189.json"
 
 INTERACTIVE_TASKS = (
     ("wizard", "Form flow"),
