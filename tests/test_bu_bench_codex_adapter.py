@@ -238,6 +238,21 @@ def test_codex_home_sets_an_absolute_task_deadline(tmp_path):
     assert 'OPENBROWSER_DEADLINE_EPOCH = "1800000000.000"' in config
 
 
+def test_judge_defaults_to_a_separate_model():
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "mcp"])
+    assert args.judge_model == runner.DEFAULT_JUDGE_MODEL
+    assert args.judge_model != args.model
+
+
+def test_judge_model_unavailable_detection():
+    runner = _load_runner()
+    assert runner._judge_model_unavailable("403 Forbidden: The requested model 'x' is not available for this API key")
+    assert runner._judge_model_unavailable("the model name is invalid")
+    assert not runner._judge_model_unavailable("Execution timed out after 60s")
+    assert not runner._judge_model_unavailable("")
+
+
 def test_summary_marks_unjudged_runs_unscored():
     runner = _load_runner()
     summary = runner._summary(
