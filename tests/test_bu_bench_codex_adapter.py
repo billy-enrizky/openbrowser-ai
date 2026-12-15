@@ -149,3 +149,18 @@ def test_summary_tolerates_missing_raw_score():
     )
     assert summary["mean_score"] == 1.0
     assert summary["mean_raw_score"] == 1.0
+
+
+def test_judge_reason_normalization_preserves_status():
+    runner = _load_runner()
+    payload = {
+        "findings": [
+            {"item": "A", "status": "met", "not_assessable_reason": "missing_evidence"},
+            {"item": "B", "status": "not_assessable", "not_assessable_reason": None},
+            {"item": "C", "status": "violated", "not_assessable_reason": None},
+        ]
+    }
+    assert runner._normalize_judgement_reasons(payload) == 2
+    assert payload["findings"][0]["not_assessable_reason"] is None
+    assert payload["findings"][1]["not_assessable_reason"] == "missing_evidence"
+    assert payload["findings"][2]["not_assessable_reason"] is None
