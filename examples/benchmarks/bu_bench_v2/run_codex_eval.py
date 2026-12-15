@@ -27,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from datetime import UTC, datetime
@@ -250,8 +251,16 @@ Execution rules:
 
 
 def _run_process(
-    command: list[str], *, env: dict[str, str], cwd: Path, prompt: str, timeout: int
-) -> tuple[int, str, str, bool]:
+    command: list[str],
+    *,
+    env: dict[str, str],
+    cwd: Path,
+    prompt: str,
+    timeout: int,
+    metrics_out: dict[str, Any] | None = None,
+) -> tuple[int, str, str, bool, dict[str, Any]]:
+    import psutil
+
     proc = subprocess.Popen(
         command,
         cwd=cwd,
@@ -262,15 +271,95 @@ def _run_process(
         text=True,
         start_new_session=True,
     )
+    started = time.perf_counter()
+    stdout_lines: list[tuple[float, str]] = []
+    stderr_lines: list[str] = []
+    stop = threading.Event()
+    lock = threading.Lock()
+
+    def read_stdout() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            with lock:
+                stdout_lines.append((time.perf_counter() - started, line))
+
+    def read_stderr() -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            with lock:
+                stderr_lines.append(line)
+
+    def sample_resources() -> None:
+        peak_rss = 0
+        peak_count = 0
+        peak_cpu = 0.0
+        while not stop.wait(0.25):
+            try:
+                root = psutil.Process(proc.pid)
+                processes = [root, *root.children(recursive=True)]
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+            rss = 0
+            cpu = 0.0
+            live = 0
+            for child in processes:
+                try:
+                    rss += child.memory_info().rss
+                    cpu += child.cpu_times().user + child.cpu_times().system
+                    live += 1
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+            peak_rss = max(peak_rss, rss)
+            peak_count = max(peak_count, live)
+            peak_cpu = max(peak_cpu, cpu)
+        if metrics_out is not None:
+            metrics_out.update(
+                peak_rss_bytes=peak_rss,
+                peak_process_count=peak_count,
+                cpu_seconds=round(peak_cpu, 3),
+            )
+
+    readers = [threading.Thread(target=read_stdout, daemon=True), threading.Thread(target=read_stderr, daemon=True)]
+    for reader in readers:
+        reader.start()
+    sampler = threading.Thread(target=sample_resources, daemon=True)
+    sampler.start()
     timed_out = False
+    assert proc.stdin is not None
+    proc.stdin.write(prompt)
+    proc.stdin.close()
     try:
-        stdout, stderr = proc.communicate(input=prompt, timeout=timeout)
+        proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
-        stdout, stderr = proc.communicate()
-    return proc.returncode, stdout, stderr, timed_out
+        proc.wait()
+    for reader in readers:
+        reader.join(timeout=5)
+    stop.set()
+    sampler.join(timeout=5)
+    with lock:
+        stdout = "".join(line for _, line in stdout_lines)
+        stderr = "".join(stderr_lines)
+    metrics: dict[str, Any] = {
+        **(metrics_out or {}),
+        "wall_seconds": round(time.perf_counter() - started, 3),
+    }
+    with lock:
+        for offset, line in stdout_lines:
+            if "thread.started" in line:
+                metrics["thread_started_seconds"] = round(offset, 3)
+                break
+        for offset, line in stdout_lines:
+            if "mcp_tool_call" in line or "command_execution" in line:
+                metrics["first_action_seconds"] = round(offset, 3)
+                break
+        for offset, line in stdout_lines:
+            if line.strip():
+                metrics["first_event_seconds"] = round(offset, 3)
+                break
+    return proc.returncode, stdout, stderr, timed_out, metrics
 
 
 def _parse_events(stdout: str) -> dict[str, Any]:
@@ -439,13 +528,15 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
     ]
     for image_file in image_files[:20]:
         command.extend(["-i", image_file])
-    code, stdout, stderr, timed_out = await asyncio.to_thread(
+    judge_metrics: dict[str, Any] = {}
+    code, stdout, stderr, timed_out, judge_metrics = await asyncio.to_thread(
         _run_process,
         command,
         env=env,
         cwd=judge_dir,
         prompt=prompt,
         timeout=args.judge_timeout,
+        metrics_out=judge_metrics,
     )
     (judge_dir / "codex-events.jsonl").write_text(stdout, encoding="utf-8")
     (judge_dir / "codex-stderr.txt").write_text(stderr, encoding="utf-8")
@@ -476,6 +567,7 @@ async def _judge_with_codex(evaluation, task: dict, trace: dict, task_dir: Path,
             "model": args.model,
             "thread_id": parsed.get("thread_id"),
             "usage": parsed.get("usage"),
+            "run_metrics": judge_metrics,
         },
     }
 
@@ -585,13 +677,16 @@ async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, 
         timed_out = False
         stdout = stderr = ""
         try:
-            code, stdout, stderr, timed_out = _run_process(
+            run_metrics: dict[str, Any] = {}
+            code, stdout, stderr, timed_out, run_metrics = _run_process(
                 command,
                 env=env,
                 cwd=task_dir,
                 prompt=prompt,
                 timeout=args.task_timeout,
+                metrics_out=run_metrics,
             )
+            result["run_metrics"] = run_metrics
             result["duration"] = round(time.perf_counter() - started, 3)
             result["codex_exit_code"] = code
             (task_dir / "codex-events.jsonl").write_text(stdout, encoding="utf-8")
