@@ -14,6 +14,7 @@ Buster source is copied.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import time
@@ -37,6 +38,14 @@ FRAME_MARKERS: dict[str, tuple[str, ...]] = {
     "recaptcha": ("/recaptcha/api2/anchor", "/recaptcha/enterprise/anchor"),
     "hcaptcha": ("hcaptcha.com",),
     "turnstile": ("challenges.cloudflare.com",),
+}
+
+# Same-process iframes can expose the document URL without the fragment, so a
+# fragment marker is only a fallback after probing each candidate frame.
+PREFERRED_FRAME_MARKERS: dict[str, tuple[str, ...]] = {
+    "recaptcha": ("/anchor",),
+    "hcaptcha": ("frame=checkbox",),
+    "turnstile": ("turnstile",),
 }
 
 # A visual challenge opened after the checkbox click. Turnstile is excluded
@@ -78,7 +87,13 @@ def _select_interactive_detail(details: list[dict[str, Any]]) -> dict[str, Any] 
     )
 
 
-async def _resolve_frame_id(browser_session: Any, detail: dict[str, Any]) -> str | None:
+async def _resolve_frame_id(
+    browser_session: Any,
+    detail: dict[str, Any],
+    *,
+    selectors: tuple[str, ...] = (),
+    driver: Any = None,
+) -> str | None:
     frame_id = detail.get("frame_id")
     depth = int(detail.get("frame_depth") or 0)
     if isinstance(frame_id, str) and frame_id and depth > 0:
@@ -92,16 +107,36 @@ async def _resolve_frame_id(browser_session: Any, detail: dict[str, Any]) -> str
     except Exception:
         LOGGER.debug("captcha interactive frame discovery failed provider=%s", provider, exc_info=True)
         return None
+    candidates: list[tuple[str, dict[str, Any]]] = []
     for key, frame in frames.items():
         url = str(frame.get("url") or "")
         if not any(marker in url for marker in markers):
             continue
         resolved = frame.get("id") or key
         if isinstance(resolved, str) and resolved:
+            candidates.append((resolved, frame))
+    if not candidates:
+        return frame_id if isinstance(frame_id, str) and frame_id else None
+    if len(candidates) == 1:
+        return candidates[0][0]
+    probe = getattr(driver, "frame_contains", None)
+    if callable(probe):
+        for selector in selectors:
+            for resolved, _frame in candidates:
+                try:
+                    outcome = probe(resolved, selector)
+                    if inspect.isawaitable(outcome):
+                        outcome = await outcome
+                    if outcome:
+                        return resolved
+                except Exception:
+                    continue
+    preferred = PREFERRED_FRAME_MARKERS.get(provider, ())
+    for resolved, frame in candidates:
+        url = str(frame.get("url") or "")
+        if any(marker in url for marker in preferred):
             return resolved
-    if isinstance(frame_id, str) and frame_id:
-        return frame_id
-    return None
+    return candidates[0][0]
 
 
 def _challenge_opened(detected: dict[str, Any]) -> bool:
@@ -172,7 +207,14 @@ async def solve_captcha_interactive(
         driver = CdpChallengeDriver(browser_session, sitekey=selected.get("sitekey"))
 
     session = browser_session or getattr(driver, "browser_session", None)
-    frame_id = await _resolve_frame_id(session, selected)
+    provider = str(selected.get("provider"))
+    kind = str(selected.get("kind"))
+    frame_id = await _resolve_frame_id(
+        session,
+        selected,
+        selectors=INTERACTIVE_SELECTORS[(provider, kind)],
+        driver=driver,
+    )
     if frame_id is None:
         return _error_result(
             detected,
@@ -180,8 +222,6 @@ async def solve_captcha_interactive(
             "the widget frame is not reachable for a trusted click",
         )
 
-    provider = str(selected.get("provider"))
-    kind = str(selected.get("kind"))
     clicked: str | None = None
     for selector in INTERACTIVE_SELECTORS[(provider, kind)]:
         if await driver.click_frame_element(frame_id, selector):

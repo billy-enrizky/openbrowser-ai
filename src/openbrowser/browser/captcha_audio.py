@@ -37,7 +37,14 @@ LOGGER = logging.getLogger(__name__)
 AUDIO_PROVIDER = "audio"
 CHALLENGE_URL_MARKERS = ("/recaptcha/api2/bframe", "/recaptcha/enterprise/bframe")
 ANCHOR_URL_MARKERS = ("/recaptcha/api2/anchor", "/recaptcha/enterprise/anchor")
-FRAME_CLICK_MARKERS = (*CHALLENGE_URL_MARKERS, *ANCHOR_URL_MARKERS, "hcaptcha.com", "challenges.cloudflare.com")
+FRAME_CLICK_MARKERS = (
+    "frame=checkbox",
+    "kind=checkbox",
+    *CHALLENGE_URL_MARKERS,
+    *ANCHOR_URL_MARKERS,
+    "hcaptcha.com",
+    "challenges.cloudflare.com",
+)
 CHALLENGE_OPEN_TIMEOUT = 5.0
 CHALLENGE_OPEN_POLL = 0.2
 RECAPTCHA_FRAME_HOSTS = frozenset({"www.google.com", "recaptcha.google.com", "www.recaptcha.net", "recaptcha.net"})
@@ -461,7 +468,9 @@ _IFRAME_OFFSET_JS = """(() => {
     if (target.sitekey) {
       try {
         const url = new URL(src, location.href);
-        const key = url.searchParams.get('k') || url.searchParams.get('sitekey');
+        const hash = new URLSearchParams(url.hash.startsWith('#') ? url.hash.slice(1) : url.hash);
+        const key = url.searchParams.get('k') || url.searchParams.get('sitekey')
+          || hash.get('k') || hash.get('sitekey');
         return key === target.sitekey;
       } catch (error) {
         return false;
@@ -473,6 +482,8 @@ _IFRAME_OFFSET_JS = """(() => {
   const rect = frame.getBoundingClientRect();
   return {x: rect.left + frame.clientLeft, y: rect.top + frame.clientTop};
 })()"""
+
+_SELECTOR_PRESENT_JS = """(() => Boolean(document.querySelector(%s)))()"""
 
 _BUTTON_CENTER_JS = """(() => {
   const element = document.querySelector(%s);
@@ -796,6 +807,33 @@ class CdpChallengeDriver:
     async def click_frame_element(self, frame_id: str, selector: str) -> bool:
         """Click a selector inside a frame with trusted CDP input."""
         return await self._trusted_click_frame(frame_id, selector)
+
+    async def frame_contains(self, frame_id: str, selector: str) -> bool:
+        """Return whether a frame's document contains a selector."""
+        try:
+            chain = await self._frame_chain(frame_id)
+            if not chain:
+                return False
+            target = chain[-1]
+            target_id = target.get("frameTargetId")
+            if not isinstance(target_id, str) or not target_id:
+                return False
+            target_session = await self.browser_session.get_or_create_cdp_session(target_id, focus=False)
+            target_context = await self._frame_context(target_session, target, "openbrowser-captcha-probe")
+            value = await self._evaluate_in_session(
+                target_session,
+                target_context,
+                _SELECTOR_PRESENT_JS % json.dumps(selector),
+            )
+            return value is True
+        except Exception:
+            LOGGER.debug(
+                "captcha frame selector probe failed frame=%s selector=%s",
+                frame_id,
+                selector,
+                exc_info=True,
+            )
+            return False
 
     async def _evaluate_in_session(
         self,
