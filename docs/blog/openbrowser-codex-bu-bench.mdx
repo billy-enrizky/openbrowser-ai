@@ -149,9 +149,9 @@ The CLI entry ran the same 200 tasks with the same budget and the same judge.
 | Output characters | 1,812,126 | 2,708,684 |
 | Median peak RSS | 1,185 MB | 817 MB |
 
-Six tasks reach a verified 1.00 with every finding met and no reward-hacking flag: `bu2-092` at 53.1 seconds with the one-shot prompt, and `bu2-106` at 564 seconds, `bu2-068` at 137 seconds, `bu2-075` at 137 seconds, `bu2-127` at 271 seconds, and `bu2-159` at 448 seconds with the requirements prompt. The suite mean stays 0.1648 because most tasks still miss the strict evidence bar.
+Seven tasks reach a verified 1.00 with every finding met and no reward-hacking flag: `bu2-092` at 53.1 seconds with the one-shot prompt, and `bu2-106` at 564 seconds, `bu2-068` at 137 seconds, `bu2-075` at 137 seconds, `bu2-127` at 271 seconds, `bu2-159` at 448 seconds, and `bu2-072` at 432 seconds with the requirements prompt. The suite mean stays 0.1648 because most tasks still miss the strict evidence bar.
 
-Three prompt rules came directly from near misses. Requiring the final answer to contain the requested result itself, with file paths as supplementary references, moved `bu2-127` from 0.92 to 1.00. Requiring one count per observation moment moved `bu2-159` from 0.86 to 0.92. Treating a robot check as blocked content moved it from 0.92 to 1.00. Each rule is generic, tested, and preserves every rubric and oracle.
+Four prompt rules came directly from near misses. Requiring the final answer to contain the requested result itself, with file paths as supplementary references, moved `bu2-127` from 0.92 to 1.00. Requiring one count per observation moment moved `bu2-159` from 0.86 to 0.92. Treating a robot check as blocked content moved it from 0.92 to 1.00. Respecting the exact task boundary, with synthetic test values allowed for contact or shipping fields, moved `bu2-072` from 0.82 to 1.00. Each rule is generic, tested, and preserves every rubric and oracle.
 
 The means are within 0.0015. The shapes differ. MCP returns more tasks before the kill and has the stronger tail. CLI writes more evidence, takes more screenshots, and uses less memory, with a higher mean on the tasks it returns.
 
