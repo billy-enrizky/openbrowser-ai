@@ -89,15 +89,17 @@ The official judge is still separate. The internal Codex judge uses the official
 
 ## 6. The video
 
-The under-one-minute video is the separate 48-level Not a Robot run. It is a deterministic full challenge, not a BU Bench task. The recording shows the OpenBrowser cursor, typing, click feedback, drag paths, and page movement, with a music bed.
+The under-one-minute video is the separate 48-level Not a Robot run at 54.87 seconds, followed by a 4.97 second real scroll scene on a long documentation page. The combined clip is 59.83 seconds with one continuous music bed.
+
+The game page has no scroll range at 1280 by 720: `document.documentElement.scrollHeight` equals the viewport and `window.scrollY` stays 0. The scroll is therefore recorded as a separate scene, not staged inside the challenge. The clip shows the OpenBrowser cursor, typing, click feedback, drag paths, navigation between levels, and a real smooth page scroll.
 
 <div className="not-prose my-8 overflow-hidden rounded-xl border border-b-default bg-black">
   <video controls playsInline poster="/images/not-a-robot-poster.jpg" width="100%">
-    <source src="/images/not-a-robot-speedrun.mp4" type="video/mp4" />
+    <source src="/images/openbrowser-bu-bench-speedrun.mp4" type="video/mp4" />
   </video>
 </div>
 
-The code is in [`examples/not-a-robot`](https://github.com/billy-enrizky/openbrowser-ai/tree/main/examples/not-a-robot). The existing [Not a Robot speedrun post](/blog/not-a-robot-speedrun) records the 48-level run at 54.87 seconds.
+The code is in [`examples/not-a-robot`](https://github.com/billy-enrizky/openbrowser-ai/tree/main/examples/not-a-robot). The existing [Not a Robot speedrun post](/blog/not-a-robot-speedrun) records the unedited 48-level run at 54.87 seconds.
 
 ## 7. Run it
 
