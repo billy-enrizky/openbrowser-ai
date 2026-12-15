@@ -325,6 +325,50 @@ def test_execute_code_fast_path_starts_a_cold_daemon_without_loading_the_cli(mon
     assert cli_entry._execute_code_fast_path(["openbrowser-ai", "-c", "print(1)", "--reset-before"]) is True
 
 
+def test_execute_code_fast_path_declines_prefix_options(monkeypatch):
+    from openbrowser import cli_entry
+    from openbrowser.daemon import thin_client
+
+    calls = []
+    monkeypatch.setattr(thin_client, "execute_code_sync", lambda *_args, **_kwargs: calls.append(True))
+
+    for options in (
+        ["--cdp-url", "http://localhost:9222"],
+        ["--headless"],
+        ["--user-data-dir", "/tmp/profile"],
+        ["--debug"],
+    ):
+        assert cli_entry._execute_code_fast_path(["openbrowser-ai", *options, "-c", "print(1)"]) is False
+    assert calls == []
+
+
+def test_cli_entry_rejects_browser_options_before_code():
+    result = _run_cli(
+        ["--cdp-url", "http://localhost:9222", "-c", "print(1)"],
+        env={"OPENBROWSER_SETUP_LOGGING": "false"},
+    )
+
+    assert result.returncode == 2
+    assert "does not accept options before the code" in result.stderr
+    assert "--cdp-url" in result.stderr
+
+
+def test_direct_cli_module_rejects_browser_options_before_code():
+    result = subprocess.run(
+        [sys.executable, "-m", "openbrowser.cli", "--cdp-url", "http://localhost:9222", "-c", "print(1)"],
+        check=False,
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "OPENBROWSER_SETUP_LOGGING": "false"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 2
+    assert "does not accept options before the code" in result.stderr
+    assert "--cdp-url" in result.stderr
+
+
 def test_execute_code_fast_path_declines_help_flags():
     from openbrowser import cli_entry
 
