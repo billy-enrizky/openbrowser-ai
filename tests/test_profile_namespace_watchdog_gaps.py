@@ -1611,3 +1611,26 @@ async def test_code_mode_navigate_forwards_wait_policy_and_timeout():
     session.navigate_to.assert_awaited_once_with(
         "https://example.com", new_tab=False, wait_until="domcontentloaded", timeout_ms=6000
     )
+
+
+@pytest.mark.asyncio
+async def test_code_mode_navigate_forwards_wait_policy_with_explicit_tools():
+    """The built-in navigate action must forward the wait policy to the session.
+
+    CodeAgent, the MCP server, and the CLI all create the namespace with a
+    Tools instance, so the action params carry the wait policy for real paths.
+    """
+    import openbrowser.code_use.namespace as ns_mod
+    from openbrowser.tools.service import CodeAgentTools
+
+    session = _make_mock_browser_session()
+    session.navigate_to = AsyncMock(return_value=None)
+    ns = ns_mod.create_namespace(session, tools=CodeAgentTools())
+
+    await ns["navigate"](
+        "https://example.com", wait_until="domcontentloaded", timeout_ms=6000
+    )
+
+    session.navigate_to.assert_awaited_once_with(
+        "https://example.com", new_tab=False, wait_until="domcontentloaded", timeout_ms=6000
+    )

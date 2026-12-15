@@ -74,6 +74,15 @@ SearchAction = BrowserWebSearchAction
 class NavigateAction(BaseModel):
 	url: str
 	new_tab: bool = Field(default=False)
+	wait_until: str | None = Field(
+		default=None,
+		description="Navigation readiness: load or domcontentloaded.",
+	)
+	timeout_ms: int | None = Field(
+		default=None,
+		ge=1,
+		description="Optional navigation deadline in milliseconds.",
+	)
 
 
 # Backward compatibility alias
