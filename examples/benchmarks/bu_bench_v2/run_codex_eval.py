@@ -104,6 +104,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "timeout before the harness kills the agent."
         ),
     )
+    parser.add_argument(
+        "--verifier-pass",
+        action="store_true",
+        help="Run a conservative second Codex pass that only repairs inconsistencies and omissions.",
+    )
+    parser.add_argument("--verifier-min-seconds", type=int, default=60)
     parser.add_argument("--judge", choices=["none", "official", "codex"], default="none")
     parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
     parser.add_argument("--judge-reasoning", default="xhigh")
@@ -430,6 +436,26 @@ OpenBrowser code API contract (do not spend turns inspecting signatures):
 
 Output rules:
 {common}
+"""
+
+
+def _verifier_prompt(task: dict, args: argparse.Namespace, task_dir: Path) -> str:
+    workspace = task_dir / "workspace"
+    return f"""You are the final verifier for one BU Bench task. The workspace already holds the agent's deliverables.
+
+Task:
+{task['confirmed_task']}
+
+Rules:
+- Re-read the task and list each explicit requirement.
+- For each requirement, find the exact artifact field or sentence that satisfies it.
+- Fix only: a missing required artifact, an unresolved reference, a claim that contradicts the artifact's
+  own numbers, a cited source that is missing from coverage_log.json, a pending or empty artifact, and a
+  count or order mismatch.
+- Do not add a claim unless you load its source in this pass.
+- Do not rewrite content that already satisfies its requirement.
+- Keep every existing deliverable under {workspace}.
+- Finish with a short report of what you fixed and the absolute paths.
 """
 
 
@@ -982,9 +1008,59 @@ async def _run_one(task: dict, args: argparse.Namespace, evaluation, judge_llm, 
                 result["execution_error"] = f"Task timed out after {args.task_timeout}s"
             elif code != 0:
                 result["execution_error"] = f"Codex exited {code}: {stderr[-500:]}"
+            verifier_message = ""
+            if (
+                args.verifier_pass
+                and not timed_out
+                and code == 0
+                and args.task_timeout - (time.perf_counter() - started) - args.exec_timeout_reserve
+                >= args.verifier_min_seconds
+            ):
+                remaining = int(
+                    args.task_timeout - (time.perf_counter() - started) - args.exec_timeout_reserve
+                )
+                verify_final = task_dir / "codex-final-verify.txt"
+                verify_command = [
+                    args.codex_bin,
+                    "exec",
+                    "--json",
+                    "--skip-git-repo-check",
+                    "-C",
+                    str(task_dir),
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    "-m",
+                    args.model,
+                    "-o",
+                    str(verify_final),
+                ]
+                verify_metrics: dict[str, Any] = {}
+                v_code, v_stdout, v_stderr, v_timed_out, verify_metrics = await asyncio.to_thread(
+                    _run_process,
+                    verify_command,
+                    env=env,
+                    cwd=task_dir,
+                    prompt=_verifier_prompt(task, args, task_dir),
+                    timeout=remaining,
+                    metrics_out=verify_metrics,
+                )
+                (task_dir / "codex-events-verify.jsonl").write_text(v_stdout, encoding="utf-8")
+                (task_dir / "codex-stderr-verify.txt").write_text(v_stderr, encoding="utf-8")
+                verify_parsed = _parse_events(v_stdout)
+                verifier_message = verify_parsed["final_message"] or ""
+                if not verifier_message and verify_final.exists():
+                    verifier_message = verify_final.read_text(encoding="utf-8", errors="replace").strip()
+                result["verifier"] = {
+                    "exit_code": v_code,
+                    "timed_out": v_timed_out,
+                    "steps": len(verify_parsed["steps"]),
+                    "seconds": verify_metrics.get("wall_seconds"),
+                }
+                result["steps"] += len(verify_parsed["steps"])
             final_message = parsed["final_message"]
             if not final_message and final_file.exists():
                 final_message = final_file.read_text(encoding="utf-8", errors="replace").strip()
+            if verifier_message:
+                final_message = f"{final_message}\n\nVerifier pass:\n{verifier_message}".strip()
             notes: list[str] = []
             trace = {
                 "agent_task": task["confirmed_task"],

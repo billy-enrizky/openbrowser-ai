@@ -248,6 +248,21 @@ def test_judge_model_unavailable_detection():
     assert not runner._judge_model_unavailable("")
 
 
+def test_verifier_pass_is_off_by_default():
+    runner = _load_runner()
+    assert runner.parse_args(["--transport", "mcp"]).verifier_pass is False
+
+
+def test_verifier_prompt_is_repair_only(tmp_path):
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "mcp"])
+    prompt = runner._verifier_prompt({"confirmed_task": "Do the task."}, args, tmp_path)
+    assert "Fix only" in prompt
+    assert "Do not add a claim unless you load its source" in prompt
+    assert "Do not rewrite content that already satisfies its requirement" in prompt
+    assert "coverage_log.json" in prompt
+
+
 def test_summary_marks_unjudged_runs_unscored():
     runner = _load_runner()
     summary = runner._summary(
