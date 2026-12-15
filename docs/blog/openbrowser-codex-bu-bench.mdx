@@ -87,6 +87,18 @@ A stride-10 sample of 20 tasks ran at 60 seconds per task on the MCP entry with 
 | Output characters | 250,936 | 470,688 |
 | p50 duration | 60.01 s | 60.01 s |
 
+```mermaid
+flowchart LR
+  A[Task start] --> B[Agent turns]
+  B --> C[Tool deadline at 42 s]
+  C --> D[Typed error plus partial output]
+  D --> E[Agent writes deliverables]
+  E --> F[Harness kill at 60 s]
+  F --> G[Fresh Luna judge]
+```
+
+The tool deadline is absolute for the task, not per call. A call that starts late cannot run past it, and it returns the output written before the bound. That leaves time for the agent to write what it has.
+
 Two product changes came out of that measurement. `execute_code` now returns the output written before a timeout, and every call is bounded by an absolute task deadline, so a late call cannot outlive the budget. Before those changes, a call that started late was killed with no typed result.
 
 The navigation fix is smaller and exact: the code-mode `navigate` helper dropped `wait_until` and `timeout_ms`, so a caller that asked for `domcontentloaded` still waited for full load. Both now reach the session.
