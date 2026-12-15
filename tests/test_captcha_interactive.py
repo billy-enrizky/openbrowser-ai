@@ -50,17 +50,17 @@ def sequence(*items: dict):
 
 
 class FakeDriver:
-    def __init__(self, results: list[bool], contains: set[str] | None = None) -> None:
+    def __init__(self, results: list[bool], contains: dict[str, set[str]] | None = None) -> None:
         self.results = list(results)
         self.calls: list[tuple[str, str]] = []
-        self.contains = set(contains or ())
+        self.contains = {frame: set(selectors) for frame, selectors in (contains or {}).items()}
 
     async def click_frame_element(self, frame_id: str, selector: str) -> bool:
         self.calls.append((frame_id, selector))
         return self.results.pop(0) if self.results else False
 
     async def frame_contains(self, frame_id: str, selector: str) -> bool:
-        return frame_id in self.contains
+        return selector in self.contains.get(frame_id, set())
 
 
 class FakeFrames:
@@ -220,7 +220,7 @@ def test_module_has_no_provider_transport():
 
 
 def test_hcaptcha_prefers_the_checkbox_frame_over_the_challenge_frame():
-    driver = FakeDriver([False, True], contains={"checkbox-frame"})
+    driver = FakeDriver([False, True], contains={"checkbox-frame": {"[role=checkbox]"}})
     frames = FakeFrames(
         {
             "challenge-frame": {
@@ -253,3 +253,43 @@ def test_hcaptcha_prefers_the_checkbox_frame_over_the_challenge_frame():
         ("checkbox-frame", "#checkbox"),
         ("checkbox-frame", "[role=checkbox]"),
     ]
+
+
+def test_hcaptcha_challenge_frame_returns_typed_challenge():
+    driver = FakeDriver(
+        [False, True],
+        contains={
+            "checkbox-frame": {"[role=checkbox]"},
+            "challenge-frame": {"#menu-info"},
+        },
+    )
+    frames = FakeFrames(
+        {
+            "checkbox-frame": {
+                "id": "checkbox-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html?kind=checkbox&sitekey=site-key",
+            },
+            "challenge-frame": {
+                "id": "challenge-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html?kind=challenge&sitekey=site-key",
+            },
+        }
+    )
+    detail = {"provider": "hcaptcha", "kind": "checkbox", "sitekey": "site-key"}
+    detected = {
+        "state": "needs_human",
+        "present": True,
+        "solved": False,
+        "providers": ["hcaptcha"],
+        "details": [detail],
+    }
+    result = run(
+        constant(detected),
+        browser_session=frames,
+        driver=driver,
+        timeout=0.5,
+        poll=0.02,
+    )
+    assert result["error"]["code"] == "captcha_interactive_challenge"
+    assert result["state"] == "needs_human"
+    assert driver.calls[-1] == ("checkbox-frame", "[role=checkbox]")
