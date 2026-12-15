@@ -384,6 +384,9 @@ Evidence discipline, this decides the score:
   the same ids, the same counts, the same values in the workbook, conflict sheet, comparison, and
   shortlist. A role id that exists in one file and not another is a violation.
 - Do not copy a snippet from a search result as if you had opened the page.
+- A robot check, CAPTCHA, or human-verification interstitial is blocked content. If any loaded page shows
+  one, record the page and the challenge in the blocked section, and never claim that every page loaded
+  or that blocked content is none. A screenshot that shows the challenge is proof of the block.
 - Counts are observations with a moment. When you report how many items were visible before an action,
   use one number for that moment in every artifact and name the moment (first paint, after scroll, final).
   Never put different first-paint counts in two files, and never compare counts taken at different moments
