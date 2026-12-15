@@ -30,6 +30,7 @@ os.environ['OPENBROWSER_SETUP_LOGGING'] = 'false'
 import asyncio
 import contextlib
 import inspect
+import io
 import json
 import logging
 import shutil
@@ -1894,16 +1895,26 @@ class _BrowserOwner:
 					'Error: Execution timed out before user code could run. Run get_status before retrying.',
 					is_error=True,
 				)
+			partial_stdout = io.StringIO()
 			result = await asyncio.wait_for(
-				self._executor.execute(code),
+				self._executor.execute(code, stdout=partial_stdout),
 				timeout=remaining,
 			)
 		except TimeoutError:
-			return ToolCallOutcome.text(
+			partial_text = partial_stdout.getvalue().strip()
+			timeout_message = (
 				f'Error: Execution timed out after {_exec_timeout_seconds():g}s. '
-				'The code may still be running. Run get_status before retrying.',
-				is_error=True,
+				'The code may still be running. Run get_status before retrying.'
 			)
+			if partial_text:
+				limit = output_limit_for_executor(self._executor)
+				if len(partial_text) > limit:
+					partial_text = partial_text[:limit] + f'\n... (truncated, {len(partial_text)} chars total)'
+				return ToolCallOutcome.text(
+					f'Output before the timeout:\n{partial_text}\n\n{timeout_message}',
+					is_error=True,
+				)
+			return ToolCallOutcome.text(timeout_message, is_error=True)
 
 		# If the error looks like a CDP connection issue, recover the browser
 		# but do not run the code again. The first attempt may have changed

@@ -11,6 +11,7 @@ Usage:
 import asyncio
 import contextlib
 import hashlib
+import io
 import inspect
 import json
 import logging
@@ -1366,7 +1367,11 @@ class DaemonServer:
                             hint='Run `openbrowser-ai daemon reset` and retry.',
                         )
                     failed_session = self._session
-                    result = await asyncio.wait_for(executor.execute(code), timeout=self._exec_timeout)
+                    partial_stdout = io.StringIO()
+                    result = await asyncio.wait_for(
+                        executor.execute(code, stdout=partial_stdout),
+                        timeout=self._exec_timeout,
+                    )
 
                     # Recover while still holding the execution lock so the next
                     # request cannot run user code against the dead browser.
@@ -1458,9 +1463,19 @@ class DaemonServer:
                             ),
                         )
             except asyncio.TimeoutError:
+                partial_text = partial_stdout.getvalue().strip()
+                timeout_message = f'Execution timed out after {self._exec_timeout}s'
+                if partial_text:
+                    output_limit = output_limit_for_executor(executor)
+                    if len(partial_text) > output_limit:
+                        partial_text = (
+                            partial_text[:output_limit]
+                            + f'\n... (truncated, {len(partial_text)} chars total)'
+                        )
+                    timeout_message = f'Output before the timeout:\n{partial_text}\n\n{timeout_message}'
                 return self._error_response(
                     req_id,
-                    f'Execution timed out after {self._exec_timeout}s',
+                    timeout_message,
                     code='execution_timeout',
                     hint='Run `openbrowser-ai daemon status` before retrying. The code may still be running.',
                 )

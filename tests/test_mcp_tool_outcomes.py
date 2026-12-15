@@ -95,6 +95,27 @@ async def test_execute_code_execution_timeout_is_a_tool_error(mcp_server, monkey
 
 
 @pytest.mark.asyncio
+async def test_execute_code_timeout_reports_output_written_before_the_deadline(mcp_server, monkeypatch):
+    namespace = {"__builtins__": __builtins__}
+    mcp_server._namespace = namespace
+    mcp_server._executor.set_namespace(namespace)
+    mcp_server.browser_session = None
+    monkeypatch.setattr(mcp_mod, "_exec_timeout_seconds", lambda: 0.05)
+
+    outcome = await mcp_server.dispatch_tool(
+        "execute_code",
+        {"code": "print('progress-1')\nimport asyncio\nawait asyncio.sleep(60)"},
+        None,
+    )
+
+    assert outcome.is_error is True
+    text = outcome.content[0]["text"]
+    assert "Output before the timeout" in text
+    assert "progress-1" in text
+    assert "Execution timed out" in text
+
+
+@pytest.mark.asyncio
 async def test_execute_code_recovery_failure_is_a_tool_error_with_partial_output(mcp_server):
     namespace = {"__builtins__": __builtins__}
     mcp_server._namespace = namespace

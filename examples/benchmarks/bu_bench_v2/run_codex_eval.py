@@ -284,6 +284,9 @@ ONESHOT_RULES = """Turn budget (the whole task has one wall-clock budget):
   message. Files you already wrote are kept. Checkpoint partial deliverables as you go, print
   progress after each major step, and after a cut-off continue from the checkpoint instead of
   restarting the task.
+- If a call returns a timeout, it also returns the output written before the timeout. Use that
+  output immediately to write the deliverables from what already completed. Do not rerun the whole
+  script to recover it.
 - If the script raises, read the traceback, fix the code, and run at most one more `execute_code`
   call. Do not restart the task and do not redo steps that already succeeded.
 - Do not call `get_status` or `reset_browser`, and do not re-list the tools. The browser is warm."""
