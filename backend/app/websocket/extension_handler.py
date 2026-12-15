@@ -15,13 +15,18 @@ class ExtensionConnectionManager:
 
     def __init__(self):
         self.active_extensions: dict[str, WebSocket] = {}
+        self._owners: dict[str, str] = {}
         self._message_callbacks: dict[str, Callable] = {}  # extension_id -> callback for CDP bridge
         self._lock = asyncio.Lock()
 
-    async def connect(self, websocket: WebSocket, extension_id: str):
-        """Accept a new extension WebSocket connection."""
-        await websocket.accept()
+    async def connect(self, websocket: WebSocket, extension_id: str, owner: str | None = None):
+        """Accept a new extension WebSocket connection for one owner."""
+        owner = owner or "anonymous-local-user"
         async with self._lock:
+            existing_owner = self._owners.get(extension_id)
+            if existing_owner is not None and existing_owner != owner:
+                raise PermissionError("extension id belongs to another principal")
+            await websocket.accept()
             # Close existing connection if any
             if extension_id in self.active_extensions:
                 try:
@@ -29,13 +34,22 @@ class ExtensionConnectionManager:
                 except Exception:
                     pass
             self.active_extensions[extension_id] = websocket
-        logger.info(f"Extension {extension_id} connected")
+            self._owners[extension_id] = owner
+        logger.info(f"Extension {extension_id} connected for owner {owner}")
 
-    async def disconnect(self, extension_id: str):
-        """Remove an extension WebSocket connection."""
+    async def disconnect(self, extension_id: str, websocket: WebSocket | None = None):
+        """Remove an extension WebSocket connection.
+
+        When a websocket is given, remove the registration only if that socket
+        is still the registered one. A replaced socket's cleanup must not
+        remove its replacement.
+        """
         async with self._lock:
+            if websocket is not None and self.active_extensions.get(extension_id) is not websocket:
+                return
             if extension_id in self.active_extensions:
                 del self.active_extensions[extension_id]
+            self._owners.pop(extension_id, None)
             if extension_id in self._message_callbacks:
                 del self._message_callbacks[extension_id]
         logger.info(f"Extension {extension_id} disconnected")
@@ -46,10 +60,11 @@ class ExtensionConnectionManager:
             return extension_id in self.active_extensions
         return len(self.active_extensions) > 0
 
-    def get_any_extension_id(self) -> str | None:
-        """Get any connected extension ID."""
-        if self.active_extensions:
-            return next(iter(self.active_extensions))
+    def get_any_extension_id(self, owner: str | None = None) -> str | None:
+        """Get a connected extension ID, optionally scoped to one owner."""
+        for extension_id, extension_owner in self._owners.items():
+            if owner is None or extension_owner == owner:
+                return extension_id
         return None
 
     async def send_command(self, extension_id: str, command: dict[str, Any]) -> None:
@@ -60,7 +75,7 @@ class ExtensionConnectionManager:
                 await websocket.send_json(command)
             except Exception as e:
                 logger.error(f"Failed to send command to extension {extension_id}: {e}")
-                await self.disconnect(extension_id)
+                await self.disconnect(extension_id, websocket)
 
     def register_message_callback(self, extension_id: str, callback: Callable):
         """Register a callback for messages from a specific extension."""
@@ -84,9 +99,14 @@ class ExtensionConnectionManager:
 extension_manager = ExtensionConnectionManager()
 
 
-async def handle_extension_websocket(websocket: WebSocket, extension_id: str):
+async def handle_extension_websocket(websocket: WebSocket, extension_id: str, owner: str | None = None):
     """Handle WebSocket connection from a Chrome extension."""
-    await extension_manager.connect(websocket, extension_id)
+    owner = owner or "anonymous-local-user"
+    try:
+        await extension_manager.connect(websocket, extension_id, owner)
+    except PermissionError:
+        await websocket.close(code=4003, reason="Extension id belongs to another principal")
+        return
 
     # Import here to avoid circular imports
     from app.websocket.handler import connection_manager as frontend_manager
@@ -119,7 +139,7 @@ async def handle_extension_websocket(websocket: WebSocket, extension_id: str):
     except Exception as e:
         logger.exception(f"Extension WebSocket error for {extension_id}: {e}")
     finally:
-        await extension_manager.disconnect(extension_id)
+        await extension_manager.disconnect(extension_id, websocket)
         # Notify frontend clients
         await frontend_manager.broadcast(
             WSMessage(

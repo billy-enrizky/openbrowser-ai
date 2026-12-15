@@ -195,7 +195,7 @@ class AgentSession:
         from app.websocket.extension_handler import extension_manager
 
         # Find a connected extension
-        extension_id = extension_manager.get_any_extension_id()
+        extension_id = extension_manager.get_any_extension_id(self.owner)
         if not extension_id:
             raise RuntimeError(
                 "Chrome extension not connected. Install the OpenBrowser extension "
@@ -925,7 +925,7 @@ class AgentSession:
             if self.use_current_browser and self._debugger_attached:
                 try:
                     from app.websocket.extension_handler import extension_manager
-                    extension_id = extension_manager.get_any_extension_id()
+                    extension_id = extension_manager.get_any_extension_id(self.owner)
                     if extension_id:
                         await extension_manager.send_command(extension_id, {
                             "type": "detach_debugger",

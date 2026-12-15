@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import chats, projects, stream, tasks, vnc
-from app.core.auth import _ensure_auth_configured, get_current_user
+from app.core.auth import _ensure_auth_configured, authenticate_websocket, get_current_user
 from app.core.config import settings, validate_security_posture
 from app.db.init_db import init_database
 from app.models.schemas import AvailableModelsResponse, LLMModel
@@ -115,6 +115,26 @@ async def get_available_models():
     )
 
 
+async def _extension_ws_owner(websocket: WebSocket) -> str | None:
+    """Return the principal subject for the extension bridge, or None.
+
+    The Chrome extension is a local CDP bridge. When auth is enabled it must
+    present a valid Cognito JWT. Local auth-off stacks keep the anonymous
+    loopback bridge.
+    """
+    if not settings.AUTH_ENABLED:
+        return "anonymous-local-user"
+    try:
+        principal = await authenticate_websocket(websocket)
+    except Exception:
+        await websocket.close(code=4001, reason="Authentication required")
+        return None
+    if principal is None:
+        await websocket.close(code=4001, reason="Authentication required")
+        return None
+    return principal.subject
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     """WebSocket endpoint for real-time agent communication."""
@@ -127,14 +147,20 @@ async def websocket_endpoint(websocket: WebSocket):
 @app.websocket("/ws/extension")
 async def extension_websocket_endpoint(websocket: WebSocket):
     """WebSocket endpoint for Chrome extension connections."""
+    owner = await _extension_ws_owner(websocket)
+    if owner is None:
+        return
     extension_id = str(uuid4())
-    await handle_extension_websocket(websocket, extension_id)
+    await handle_extension_websocket(websocket, extension_id, owner=owner)
 
 
 @app.websocket("/ws/extension/{extension_id}")
 async def extension_websocket_endpoint_with_id(websocket: WebSocket, extension_id: str):
     """WebSocket endpoint for Chrome extension with specific ID."""
-    await handle_extension_websocket(websocket, extension_id)
+    owner = await _extension_ws_owner(websocket)
+    if owner is None:
+        return
+    await handle_extension_websocket(websocket, extension_id, owner=owner)
 
 
 @app.websocket("/ws/{client_id}")
