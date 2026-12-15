@@ -1,4 +1,4 @@
-"""agent-browser 0.45.0 CLI adapter."""
+"""agent-browser 0.45.1 CLI adapter."""
 
 from __future__ import annotations
 
