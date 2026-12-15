@@ -350,3 +350,10 @@ def test_requirements_prompt_respects_named_boundary():
     assert "Respect the exact boundary the task names" in prompt
     assert "clearly synthetic test values" in prompt
     assert "Stop at" in prompt
+
+
+def test_requirements_prompt_requires_named_fields():
+    runner = _load_runner()
+    prompt = runner.REQUIREMENTS_RULES
+    assert "Every requested field carries its own answer" in prompt
+    assert "Never mark a field `undisclosed`" in prompt
