@@ -147,6 +147,15 @@
       "duration_seconds": 432.176,
       "score": 1.0,
       "artifact": "local_docs/verification/bu-bench/20261216T223000Z-requirements-bu2-072-scope-900s/bu2-072"
+    },
+    {
+      "task_id": "bu2-154",
+      "entry": "cli",
+      "prompt_style": "requirements",
+      "task_timeout_seconds": 900,
+      "duration_seconds": 435.656,
+      "score": 1.0,
+      "artifact": "local_docs/verification/bu-bench/20261217T001000Z-requirements-cli-batch11-bu2-154-900s/bu2-154"
     }
   ]
 }
