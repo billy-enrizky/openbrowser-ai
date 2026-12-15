@@ -747,7 +747,7 @@ def create_namespace(
             if status == "unsupported":
                 message = str(result.get("message") or "the selected element is not supported")
                 raise TypeError(f"{helper_name}() cannot use {selector!r}: {message}")
-            if status not in ("missing", "matched", "special"):
+            if status not in ("missing", "matched", "special", "editable"):
                 raise RuntimeError(f"{helper_name}() received an unexpected selector status: {status!r}")
             if status != "missing":
                 if helper_name != "wait_for_selector" or time.monotonic() <= deadline:
@@ -832,7 +832,9 @@ def create_namespace(
         By default hidden, disabled, zero-size, and hidden-ancestor matches are
         skipped. Set visible_only=False to preserve the legacy first-DOM-match
         behavior. Anchors that open a new tab or download a file use
-        click_element() when the anchor has an id.
+        click_element() when the anchor has an id. Contenteditable matches are
+        focused with a trusted mouse click so a following send_keys() types
+        into rich editors such as Draft.js.
         """
         validate_selector_input(selector, "click_selector")
         timeout_seconds = validate_selector_timeout(timeout, "click_selector", allow_zero=True)
@@ -858,6 +860,17 @@ def create_namespace(
 						return rect.width > 0 && rect.height > 0;
 					});
 					if (!element) return {status: 'missing'};
+				}
+				if (element.isContentEditable) {
+					const rect = element.getBoundingClientRect();
+					const x = rect.left + rect.width / 2;
+					const y = rect.top + rect.height / 2;
+					if (rect.width > 0 && rect.height > 0 &&
+						x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight) {
+						return {status: 'editable', x, y};
+					}
+					element.focus();
+					return {status: 'matched', focused: true};
 				}
 				if (element instanceof HTMLAnchorElement &&
 					(element.target.trim().toLowerCase() === '_blank' || element.hasAttribute('download'))) {
@@ -903,6 +916,17 @@ def create_namespace(
             "click_selector",
             variables={"selector": selector, "visibleOnly": visible_only},
         )
+        if result.get("status") == "editable":
+            x = result.get("x")
+            y = result.get("y")
+            if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                raise RuntimeError("click_selector() received invalid contenteditable coordinates")
+            click_xy_action = namespace.get("click_xy")
+            if not callable(click_xy_action):
+                raise RuntimeError("click_selector() needs click_xy() for a contenteditable target")
+            trusted_click = cast(Callable[..., Awaitable[Any]], click_xy_action)
+            await trusted_click(x=float(x), y=float(y))
+            return True
         if result.get("status") == "special":
             element_id = result.get("element_id")
             if not isinstance(element_id, str) or not element_id:

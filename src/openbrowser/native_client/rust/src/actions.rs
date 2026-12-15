@@ -2682,6 +2682,41 @@ impl Browser {
                     message: error,
                 })?;
             match value.get("status").and_then(|item| item.as_str()) {
+                Some("editable") => {
+                    let x = value
+                        .get("x")
+                        .and_then(|item| item.as_f64())
+                        .ok_or_else(|| PyException {
+                            class: "RuntimeError",
+                            message:
+                                "click_selector() received invalid contenteditable coordinates"
+                                    .to_string(),
+                        })?;
+                    let y = value
+                        .get("y")
+                        .and_then(|item| item.as_f64())
+                        .ok_or_else(|| PyException {
+                            class: "RuntimeError",
+                            message:
+                                "click_selector() received invalid contenteditable coordinates"
+                                    .to_string(),
+                        })?;
+                    for event in ["mouseMoved", "mousePressed", "mouseReleased"] {
+                        let mut params = json!({"type": event, "x": x, "y": y});
+                        if event != "mouseMoved" {
+                            params["button"] = json!("left");
+                            params["clickCount"] = json!(1);
+                        }
+                        self.cdp
+                            .send("Input.dispatchMouseEvent", params, Some(&self.session))
+                            .await
+                            .map_err(|error| PyException {
+                                class: "RuntimeError",
+                                message: error,
+                            })?;
+                    }
+                    return Ok(PyValue::Bool(true));
+                }
                 Some("matched") => {
                     if value.get("mayNavigate").and_then(|item| item.as_bool()) == Some(true) {
                         let token = value.get("navToken").cloned().unwrap_or(Value::Null);
@@ -4092,6 +4127,16 @@ let element = params.visibleOnly ? candidates.find(candidate => {
   return rect.width > 0 && rect.height > 0;
 }) : candidates[0];
 if (!element) return {status:'missing'};
+if (element.isContentEditable) {
+  const rect = element.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  if (rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight) {
+    return {status:'editable', x, y};
+  }
+  element.focus();
+  return {status:'matched'};
+}
 const anchor = element.closest('a');
 if (anchor && (anchor.target.trim().toLowerCase() === '_blank' || anchor.hasAttribute('download'))) {
   return {status:'special', element_id: element.id || anchor.id || null};
@@ -4846,6 +4891,12 @@ mod tests {
         stealth.device_scale_factor = 0.0;
         spec.stealth = Some(stealth);
         assert!(spec.validate().unwrap_err().contains("device_scale_factor"));
+    }
+
+    #[test]
+    fn click_selector_script_focuses_contenteditable() {
+        assert!(CLICK_SYNTHETIC_SCRIPT.contains("isContentEditable"));
+        assert!(CLICK_SYNTHETIC_SCRIPT.contains("status:'editable'"));
     }
 
     #[test]

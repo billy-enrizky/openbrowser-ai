@@ -1,5 +1,12 @@
 # Deterministic browser-tool perf suite
 
+<!-- toc:start -->
+## Contents
+
+- [1. Measured result, 2026-12-15](#1-measured-result-2026-12-15)
+
+<!-- toc:end -->
+
 Seven deterministic tasks with local fixtures and exact oracles. Each task
 drives Chromium over CDP through OpenBrowser's `BrowserSession` and measures
 every action, whole-task wall time, process-tree CPU, and peak RSS.
@@ -19,7 +26,7 @@ uv run --frozen python examples/benchmarks/openbrowser_perf/run_perf.py --drag-s
 | modal | exact result `confirmed` |
 | screenshot | non-empty PNG capture |
 
-## Measured result, 2026-12-15
+## 1. Measured result, 2026-12-15
 
 Source `0b26daa3`, headless Chromium over CDP, one warm session.
 
