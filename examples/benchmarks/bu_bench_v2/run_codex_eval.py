@@ -374,6 +374,9 @@ Evidence discipline, this decides the score:
 - `req_id` means the employer's own requisition id from its career or ATS page, never a job-board
   listing id. If the employer id is not visible, write `undisclosed`.
 - Every field must name its source domain. Never label a 104 reading as LinkedIn or the reverse.
+- Every requested field carries its own answer. Write a value in the field that asks for it, not only in
+  a notes or extras section. Never mark a field `undisclosed` while another part of the same answer
+  quotes the value that field asks for.
 - Log every loaded URL in {workspace}/coverage_log.json with the time and the fields it supports.
   A workbook row may only cite a URL that appears in that log.
 - When the task asks for an official employer or ATS link and you did not reach one, write
