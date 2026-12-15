@@ -339,6 +339,10 @@ Requirements:
 - List every source the task names and every source it asks you to widen to.
 
 Gather:
+- Respect the exact boundary the task names. A ban on real payment information, sign-in, or completing a
+  purchase does not forbid reaching the payment-selection step. When a required step needs contact or
+  shipping fields, use clearly synthetic test values, record them as test inputs, and continue. Stop at
+  the named boundary.
 - Fetch independent URLs in parallel with `await scrape_pages(urls, concurrency=6, engine="auto")`.
 - Use the browser for interaction, sign-in walls, infinite scroll, or JavaScript rendering. Bound each
   navigation with wait_until="domcontentloaded" and a timeout_ms near 8000.

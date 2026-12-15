@@ -342,3 +342,11 @@ def test_requirements_prompt_treats_robot_check_as_blocked_content():
     prompt = runner.REQUIREMENTS_RULES
     assert "robot check, CAPTCHA, or human-verification interstitial is blocked content" in prompt
     assert "never claim that every page loaded" in prompt
+
+
+def test_requirements_prompt_respects_named_boundary():
+    runner = _load_runner()
+    prompt = runner.REQUIREMENTS_RULES
+    assert "Respect the exact boundary the task names" in prompt
+    assert "clearly synthetic test values" in prompt
+    assert "Stop at" in prompt
