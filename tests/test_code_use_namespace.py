@@ -967,6 +967,28 @@ class TestInteractiveHelpers:
         session.get_browser_state_summary.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_click_selector_focuses_contenteditable_with_trusted_click(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'editable', 'x': 12.5, 'y': 34.5})
+        ns['click_xy'] = AsyncMock(return_value='Clicked at (12.5, 34.5)')
+
+        result = await ns['click_selector']('#editor')
+
+        assert result is True
+        ns['click_xy'].assert_awaited_once_with(x=12.5, y=34.5)
+        session.get_browser_state_summary.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_click_selector_rejects_invalid_editable_coordinates(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(return_value={'status': 'editable', 'x': 'bad', 'y': 1})
+
+        with pytest.raises(RuntimeError, match='invalid contenteditable coordinates'):
+            await ns['click_selector']('#editor')
+
+    @pytest.mark.asyncio
     async def test_click_selector_can_restore_first_dom_match(self):
         session = self._make_session([])
         ns = self._namespace(session)
