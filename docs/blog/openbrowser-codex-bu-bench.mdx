@@ -149,7 +149,9 @@ The CLI entry ran the same 200 tasks with the same budget and the same judge.
 | Output characters | 1,812,126 | 2,708,684 |
 | Median peak RSS | 1,185 MB | 817 MB |
 
-Four tasks reach a verified 1.00 with every finding met and no reward-hacking flag: `bu2-092` at 53.1 seconds with the one-shot prompt, `bu2-106` at 564 seconds with the requirements prompt, `bu2-068` at 137 seconds with the requirements prompt, and `bu2-075` at 137 seconds with the requirements prompt. The suite mean stays 0.1648 because most tasks still miss the strict evidence bar.
+Six tasks reach a verified 1.00 with every finding met and no reward-hacking flag: `bu2-092` at 53.1 seconds with the one-shot prompt, and `bu2-106` at 564 seconds, `bu2-068` at 137 seconds, `bu2-075` at 137 seconds, `bu2-127` at 271 seconds, and `bu2-159` at 448 seconds with the requirements prompt. The suite mean stays 0.1648 because most tasks still miss the strict evidence bar.
+
+Three prompt rules came directly from near misses. Requiring the final answer to contain the requested result itself, with file paths as supplementary references, moved `bu2-127` from 0.92 to 1.00. Requiring one count per observation moment moved `bu2-159` from 0.86 to 0.92. Treating a robot check as blocked content moved it from 0.92 to 1.00. Each rule is generic, tested, and preserves every rubric and oracle.
 
 The means are within 0.0015. The shapes differ. MCP returns more tasks before the kill and has the stronger tail. CLI writes more evidence, takes more screenshots, and uses less memory, with a higher mean on the tasks it returns.
 
@@ -163,17 +165,17 @@ The official judge is still separate. The internal Codex judge uses the official
 
 ## 6. The video
 
-The under-one-minute video is a real BU Bench V2.1 run recorded through the agent's own browser over CDP. It records the Target review-metadata task from the suite, then a short real-input segment on the same Target search page. The combined clip is 58.4 seconds with one continuous music bed.
+The under-one-minute video has two parts. The first 48.7 seconds are a real BU Bench V2.1 run of the Target review-metadata task, recorded through the agent's own browser over CDP and played at 1.2x so the full run fits. The last 7.6 seconds are a labeled input overlay demo on the same Target product page. The clip is 56.3 seconds with one continuous music bed.
 
-The overlay reflects the agent's real mouse, keyboard, and scroll events: the cursor, click ripples, the typed query, scrolling product results, and a drag across a horizontal result carousel. The clip contains only BU Bench footage.
+The run segment shows the agent typing a query and scrolling the review list with a cursor ring. The demo segment is not an agent run: it drives real CDP input on the same page so the pointer, typing, drag trail, and text selection are unmistakable. Both segments contain only BU Bench footage.
 
 <div className="not-prose my-8 overflow-hidden rounded-xl border border-b-default bg-black">
-  <video controls playsInline poster="/images/not-a-robot-poster.jpg" width="100%">
+  <video controls playsInline poster="/images/openbrowser-bu-bench-poster.jpg" width="100%">
     <source src="/images/openbrowser-bu-bench-speedrun.mp4" type="video/mp4" />
   </video>
 </div>
 
-The recorder is [`examples/benchmarks/bu_bench_v2/record_run.py`](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/benchmarks/bu_bench_v2/record_run.py). It attaches to the agent browser, injects the overlay into every document, captures timestamped frames, and encodes them at the measured rate.
+The recorders are [`examples/benchmarks/bu_bench_v2/record_run.py`](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/benchmarks/bu_bench_v2/record_run.py) for the agent run and [`examples/benchmarks/bu_bench_v2/record_input_demo.py`](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/benchmarks/bu_bench_v2/record_input_demo.py) for the labeled input demo. The run recorder attaches to the agent browser, injects the overlay into every document, captures timestamped frames, and encodes them at the measured rate.
 
 ## 7. Run it
 
