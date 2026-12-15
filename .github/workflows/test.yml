@@ -241,11 +241,11 @@ jobs:
             fi
             if [ "$workers" = "0" ]; then
               uv run --locked python scripts/ci/budget.py --name "$name" $budget_flag -- \
-                uv run --locked pytest "${group[@]}" -q -m "not integration" \
+                uv run --locked pytest "${group[@]}" -v -o faulthandler_timeout=170 -m "not integration" \
                 -n 0 --tb=short --junitxml="$junit"
             else
               uv run --locked python scripts/ci/budget.py --name "$name" $budget_flag -- \
-                uv run --locked pytest "${group[@]}" -q -m "not integration" \
+                uv run --locked pytest "${group[@]}" -v -o faulthandler_timeout=170 -m "not integration" \
                 -n "$workers" --dist load --tb=short --junitxml="$junit"
             fi
           }
