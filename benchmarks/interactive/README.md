@@ -21,6 +21,7 @@
   - [2.14. Functional smoke, published 0.1.181, load-exposed](#214-functional-smoke-published-01181-load-exposed)
   - [2.15. Full cohort, published 0.1.182](#215-full-cohort-published-01182)
   - [2.16. Latest-version smoke, published 0.1.184, agent-browser 0.45.1, load-exposed](#216-latest-version-smoke-published-01184-agent-browser-0451-load-exposed)
+  - [2.17. Full cold and warm cohort, published 0.1.185, agent-browser 0.45.1](#217-full-cold-and-warm-cohort-published-01185-agent-browser-0451)
 - [3. Interactive resource lane](#3-interactive-resource-lane)
   - [3.1. Cold resource results](#31-cold-resource-results)
     - [3.1.1. Cold resource cohort, 0.1.176](#311-cold-resource-cohort-01176)
@@ -625,6 +626,55 @@ Raw data:
 
 - [smoke JSONL](results/results-latest-smoke-ob184-ab0451-2026-12-15.jsonl), [summary](results/results-latest-smoke-ob184-ab0451-2026-12-15.summary.json), and [meta](results/results-latest-smoke-ob184-ab0451-2026-12-15.meta.json)
 - [focused A/B JSONL](results/results-latest-ab-ob184-ab0451-load-exposed-2026-12-15.jsonl), [summary](results/results-latest-ab-ob184-ab0451-load-exposed-2026-12-15.summary.json), and [meta](results/results-latest-ab-ob184-ab0451-load-exposed-2026-12-15.meta.json)
+
+### 2.17. Full cold and warm cohort, published 0.1.185, agent-browser 0.45.1
+
+Seven arms, five cold tasks and four warm tasks, published OpenBrowser
+`0.1.185`. The comparator refresh moves agent-browser to the latest `0.45.1`;
+browser-use `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`,
+Playwright MCP `0.0.87`, and Chrome for Testing `159.0.8154.59` are current.
+
+All 385 cold rows and 168 warm rows passed the exact oracle and keychain
+checks. The public scoring convention drops sample 0, so the cold lane scores
+ten of eleven collected samples and the warm lane five of six.
+
+Cold: both OpenBrowser surfaces win 25 of 25 median groups, 25 of 25 p95
+groups, and 250 of 250 comparator pairs. Cold latency, scored p50 / p95 in
+milliseconds:
+
+| Task | OpenBrowser CLI | OpenBrowser MCP | Best other framework | Other p50 / p95 |
+| --- | ---: | ---: | --- | ---: |
+| `wizard` | **555 / 592** | 559 / **582** | `playwright-mcp` | 874 / 898 |
+| `modal` | **690 / 724** | 695 / 759 | `playwright-mcp` | 800 / 821 |
+| `download` | **823 / 871** | 838 / 900 | `playwright-mcp` | 866 / 997 |
+| `tabs` | **579 / 614** | **579** / 647 | `playwright-mcp` | 645 / 695 |
+| `auth` | 917 / **1033** | **909** / 1066 | `playwright-mcp` | 999 / 1101 |
+
+Warm: both surfaces win 20 of 20 median groups, 20 of 20 p95 groups, and 100
+of 100 comparator pairs. Warm-session readiness, scored p50 / p95 in
+milliseconds:
+
+| Task | OpenBrowser CLI | OpenBrowser MCP | Best other framework | Other p50 / p95 |
+| --- | ---: | ---: | --- | ---: |
+| `wizard` | 61 / 121 | **46 / 60** | `playwright-mcp` | 355 / 366 |
+| `modal` | 212 / **225** | **198** / 276 | `playwright-mcp` | 287 / 310 |
+| `download` | 351 / 367 | **329 / 335** | `agent-browser` | 377 / 404 |
+| `tabs` | 97 / 100 | **69 / 77** | `playwright-mcp` | 121 / 143 |
+
+Cold load was `4.715`, `5.129`, and `5.914` before the lane and `8.574`,
+`7.161`, and `6.555` after it. Warm load was `3.580`, `5.410`, and `5.940`
+before the lane. The cold 5-minute value is at the quiet-host boundary; the
+scored result has no pair losses, so the lane stands as latest-version
+evidence.
+
+The public benchmark cohort remains `0.1.182` until the warm resource and
+scraping lanes are refreshed on `0.1.185`. This section is the complete
+interactive cold and warm latest-version evidence.
+
+Raw data:
+
+- [cold JSONL](results/results-cold-seven-arm-ob185-native-2026-12-15.jsonl), [summary](results/results-cold-seven-arm-ob185-native-2026-12-15.summary.json), and [meta](results/results-cold-seven-arm-ob185-native-2026-12-15.meta.json)
+- [warm JSONL](results/results-warm-seven-arm-ob185-native-2026-12-15.jsonl) and [summary](results/results-warm-seven-arm-ob185-native-2026-12-15.summary.json)
 
 ## 3. Interactive resource lane
 
