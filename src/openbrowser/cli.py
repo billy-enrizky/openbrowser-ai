@@ -185,8 +185,16 @@ if _mode is CliMode.EXECUTE_CODE:
 		# `-c --help` asks for the execute-code reference, not a Python expression.
 		code = None
 	trailing = sys.argv[c_idx + 2 :]
-	if '--reset-before' in sys.argv[1:c_idx]:
+	prefix = sys.argv[1:c_idx]
+	if '--reset-before' in prefix:
 		sys.stderr.write('Error: --reset-before must follow -c CODE\n')
+		sys.exit(2)
+	if prefix:
+		sys.stderr.write(
+			'Error: -c runs the program in the daemon and does not accept options before the code: '
+			+ ' '.join(prefix)
+			+ '. Use -p with browser options, or pass BrowserProfile(cdp_url=...) to the Python API.\n'
+		)
 		sys.exit(2)
 	if trailing not in ([], ['--reset-before']):
 		sys.stderr.write(

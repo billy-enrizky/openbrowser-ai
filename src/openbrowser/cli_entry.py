@@ -257,9 +257,14 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
     if code is None or wants_execute_code_reference(code):
         # No code, or a help flag asking for the execute-code reference.
         return False
-    if "--reset-before" in argv[1:code_index]:
+    prefix = argv[1:code_index]
+    if "--reset-before" in prefix:
         sys.stderr.write("Error: --reset-before must follow -c CODE\n")
         raise SystemExit(2)
+    if prefix:
+        # Browser, model, and config options change the execution target. The
+        # daemon path cannot apply them, so let the full CLI validate and reject.
+        return False
     trailing = argv[code_index + 2 :]
     if trailing not in ([], ["--reset-before"]):
         return False
