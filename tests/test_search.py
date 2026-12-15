@@ -122,43 +122,63 @@ def test_empty_provider_result_returns_empty_list(monkeypatch):
 
 
 def test_auto_returns_the_fast_chain_result(monkeypatch):
-    calls: list[float] = []
+    monkeypatch.setattr(
+        search_module,
+        "_run_with_deadline",
+        lambda fn, timeout: [WebSearchResult("Query fast", "https://example.com/fast", "")],
+    )
 
-    def fake_run(fn, timeout):
-        calls.append(timeout)
-        return [WebSearchResult("Query fast", "https://example.com/fast", "")]
+    def fail_browser(request, timeout):
+        raise AssertionError("browser ran after a fast result")
 
-    monkeypatch.setattr(search_module, "_run_with_deadline", fake_run)
-
-    def fail_recover(request, timeout):
-        raise AssertionError("recovery ran after a fast result")
-
-    monkeypatch.setattr(search_module, "_recover_after_fast_miss", fail_recover)
+    monkeypatch.setattr(search_module, "_browser_search_once", fail_browser)
 
     assert web_search("query") == [WebSearchResult("Query fast", "https://example.com/fast", "")]
-    assert len(calls) == 1
-    assert 0 < calls[0] <= search_module._TOTAL_SEARCH_BUDGET_SECONDS
 
 
-def test_auto_recovers_after_fast_chain_miss(monkeypatch):
+def test_auto_uses_the_browser_fallback_after_a_fast_miss(monkeypatch):
+    calls: list[float] = []
     monkeypatch.setattr(search_module, "_run_with_deadline", lambda fn, timeout: [])
     monkeypatch.setattr(
         search_module,
-        "_recover_after_fast_miss",
-        lambda request, timeout: [WebSearchResult("Query recovered", "https://example.com/result", "")],
+        "_browser_search_once",
+        lambda request, timeout: (
+            calls.append(timeout) or [WebSearchResult("Query browser", "https://example.com/browser", "")]
+        ),
     )
 
-    assert web_search("query") == [WebSearchResult("Query recovered", "https://example.com/result", "")]
+    rows = web_search("query")
+
+    assert [row.title for row in rows] == ["Query browser"]
+    assert calls and calls[0] > 0
 
 
-def test_auto_returns_empty_when_both_routes_miss(monkeypatch):
+def test_auto_skips_the_browser_when_a_timelimit_is_set(monkeypatch):
     monkeypatch.setattr(search_module, "_run_with_deadline", lambda fn, timeout: [])
-    monkeypatch.setattr(search_module, "_recover_after_fast_miss", lambda request, timeout: [])
+
+    def fail_browser(request, timeout):
+        raise AssertionError("browser ran with a time limit")
+
+    monkeypatch.setattr(search_module, "_browser_search_once", fail_browser)
+
+    assert web_search("query", timelimit="w") == []
+
+
+def test_auto_reserves_a_short_fast_chain_budget(monkeypatch):
+    seen: list[float] = []
+
+    def fake_run(fn, timeout):
+        seen.append(timeout)
+        return []
+
+    monkeypatch.setattr(search_module, "_run_with_deadline", fake_run)
+    monkeypatch.setattr(search_module, "_browser_search_once", lambda request, timeout: [])
 
     assert web_search("query") == []
+    assert seen == [search_module._FAST_CHAIN_BUDGET_SECONDS]
 
 
-def test_auto_fast_chain_receives_the_deadline(monkeypatch):
+def test_auto_fast_chain_receives_its_own_deadline(monkeypatch):
     seen = []
 
     def fake_run(fn, timeout):
@@ -171,7 +191,7 @@ def test_auto_fast_chain_receives_the_deadline(monkeypatch):
 
     monkeypatch.setattr(search_module, "_run_with_deadline", fake_run)
     monkeypatch.setattr(search_module, "_fast_backend_chain", fake_chain)
-    monkeypatch.setattr(search_module, "_recover_after_fast_miss", lambda request, timeout: [])
+    monkeypatch.setattr(search_module, "_browser_search_once", lambda request, timeout: [])
 
     assert web_search("query") == []
     assert len(seen) == 1
@@ -190,31 +210,31 @@ def test_run_with_deadline_gives_up_at_the_bound():
     assert elapsed < 0.4
 
 
-def test_recovery_race_returns_the_first_relevant_result(monkeypatch):
+def test_browser_search_once_returns_empty_on_error(monkeypatch):
+    def fail(coro):
+        raise RuntimeError("browser unavailable")
+
+    monkeypatch.setattr(search_module.asyncio, "run", fail)
     request = search_module._make_request("query", 3, "auto", "us-en", "moderate", None)
-    monkeypatch.setattr(
-        search_module,
-        "_fast_backend_chain",
-        lambda request, deadline=None: [WebSearchResult("Query fast", "https://example.com/fast", "")],
-    )
-    monkeypatch.setattr(search_module, "_auto_search_once", lambda request, timeout=0: [])
 
-    assert search_module._recover_after_fast_miss(request, 1.0) == [
-        WebSearchResult("Query fast", "https://example.com/fast", "")
-    ]
+    assert search_module._browser_search_once(request, 2.0) == []
 
 
-def test_recovery_race_returns_empty_when_both_routes_miss(monkeypatch):
-    request = search_module._make_request("query", 3, "auto", "us-en", "moderate", None)
-    monkeypatch.setattr(search_module, "_fast_backend_chain", lambda request, deadline=None: [])
-    monkeypatch.setattr(search_module, "_auto_search_once", lambda request, timeout=0: [])
+def test_bing_target_decodes_a_source_url():
+    import base64
 
-    assert search_module._recover_after_fast_miss(request, 0.5) == []
+    target = "https://github.com/billy-enrizky/openbrowser-ai"
+    encoded = base64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
+
+    assert search_module._bing_target(f"https://www.bing.com/ck/a?u=a1{encoded}&ntb=1") == target
+    assert search_module._bing_target("https://example.com/plain") == "https://example.com/plain"
 
 
 def test_auto_provider_failure_returns_empty(monkeypatch):
     _install_provider(monkeypatch, lambda *_: (_ for _ in ()).throw(TimeoutError("provider timeout")))
     monkeypatch.setattr(search_module, "_TOTAL_SEARCH_BUDGET_SECONDS", 0.3)
+    monkeypatch.setattr(search_module, "_FAST_CHAIN_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(search_module, "_browser_search_once", lambda request, timeout: [])
 
     assert web_search("query") == []
 

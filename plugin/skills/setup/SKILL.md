@@ -57,7 +57,7 @@ Use this skill once per machine or project. It installs the CLI and browser, con
 - Prefer `uv`, then `pipx`, then `pip`.
 - Python 3.12 or newer is required.
 - Use `openbrowser-ai -c` for CLI verification and `openbrowser-ai --mcp` for the installed MCP server.
-- For stateful MCP calls, create a context and pass its `context_id`. Call `close_context` when finished. The stateless `web_search` tool needs no context and does not start a browser.
+- For stateful MCP calls, create a context and pass its `context_id`. Call `close_context` when finished. The stateless `web_search` tool needs no context. Its fast path is browserless; a keyless provider miss uses one headless Bing fallback.
 - Verify with a temporary socket and profile. Never stop a user daemon that this setup did not start.
 - Do not install optional provider packages unless the user wants that provider.
 
@@ -147,7 +147,7 @@ openbrowser-ai install
 
 ### 3.1. Native web search
 
-The base OpenBrowser package includes the DDGS client at `openbrowser.web_search` plus a relevance-checked, deadline-bounded provider fallback. Do not install DDGS separately and do not shell out to a `ddgs` CLI. The `web-search` command does not start a browser.
+The base OpenBrowser package includes the DDGS client at `openbrowser.web_search` plus a relevance-checked, deadline-bounded provider fallback. Do not install DDGS separately and do not shell out to a `ddgs` CLI. The `web-search` command is browserless on the fast path; a keyless provider miss starts one headless Bing fallback.
 
 OpenBrowser `0.1.182` provides the canonical `web-search` command. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 

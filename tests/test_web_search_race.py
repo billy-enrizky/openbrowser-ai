@@ -45,11 +45,11 @@ def test_chain_skips_provider_errors(monkeypatch):
     assert [row.title for row in rows] == ["OpenBrowser G"]
 
 
-def test_auto_uses_recovery_when_every_fast_backend_is_empty(monkeypatch):
+def test_auto_uses_the_browser_when_every_fast_backend_is_empty(monkeypatch):
     monkeypatch.setattr(module, "_run_with_deadline", lambda fn, timeout: [])
     monkeypatch.setattr(
         module,
-        "_recover_after_fast_miss",
+        "_browser_search_once",
         lambda request, timeout: [WebSearchResult("OpenBrowser A", "https://example.com/a", "s")],
     )
     rows = module._web_search_sync(_request("auto"))

@@ -114,7 +114,7 @@ OpenBrowser is a framework for intelligent browser automation. The framework com
 
 - **CodeAgent Architecture** - LLM writes Python code in a persistent Jupyter-like namespace for browser automation
 - **Raw CDP Communication** - Direct Chrome DevTools Protocol for maximum control and speed
-- **Native Web Search** - The package-native DDGS client with a relevance-checked, deadline-bounded provider fallback in Python, the CLI, CodeAgent, and MCP. Search snippets are discovery previews.
+- **Native Web Search** - The package-native DDGS client with a relevance-checked, deadline-bounded provider fallback and a headless Bing fallback when keyless providers miss, in Python, the CLI, CodeAgent, and MCP. Search snippets are discovery previews.
 - **Vision Support** - Screenshot analysis for visual understanding of pages
 - **15 LLM Providers** - OpenAI, Anthropic, Google, Groq, AWS Bedrock, Azure, Ollama, DeepSeek, Cerebras, OpenRouter, OCI, and more
 - **MCP Server** - Model Context Protocol for Claude Desktop, Claude Code, Codex, OpenCode, and other AI assistants.
@@ -231,7 +231,7 @@ In CodeAgent and MCP execution, call `await scrape_pages(urls, concurrency=4)`. 
 
 `openbrowser-ai web-search` prints a compact table by default. Use `--json` for a JSON array or `--urls-only` to write one URL per line. Search snippets are discovery previews. Scrape and read each source page before you cite it. The package caps `max_results` at 20.
 
-The Python API exports synchronous `web_search` and asynchronous `aweb_search` from `openbrowser.web_search`. The `openbrowser-ai web-search` command calls this client directly in process. The auto path tries the preferred DDGS backends in order under a five-second budget, rejects rows that share no significant query token, then races one fast retry against one bounded auto attempt. Both functions return typed `WebSearchResult` values with `title`, `url`, and `snippet` fields. Explicit backend failures raise `WebSearchError`; the auto path returns an empty list when every route misses. The error recommends browser web search as a fallback. The legacy `openbrowser.search` module and its `search` and `asearch` names remain as compatibility aliases.
+The Python API exports synchronous `web_search` and asynchronous `aweb_search` from `openbrowser.web_search`. The `openbrowser-ai web-search` command calls this client directly in process. The auto path tries the preferred DDGS backends in order under a short fast-chain budget, rejects rows that share no significant query token, then uses one headless Bing browser search when the keyless providers miss and no time limit is set. The whole search is bounded at five seconds. Both functions return typed `WebSearchResult` values with `title`, `url`, and `snippet` fields. Explicit backend failures raise `WebSearchError`; the auto path returns an empty list when every route misses. The error recommends browser web search as a fallback. The legacy `openbrowser.search` module and its `search` and `asearch` names remain as compatibility aliases.
 
 ```python
 from openbrowser.web_search import web_search
@@ -651,7 +651,7 @@ Both catalogs include stateless `web_search`. The modern catalog adds stateless 
 - `get_status` returns server, context, browser, profile, tab, tools, downloads, storage-state, namespace-transfer, and config state as JSON. It includes `tools` availability and `downloads` (`count`, `pending`, `recent`, `pdf_detection`). It reads state and returns it without starting a browser.
 - `reset_browser` closes a stuck browser and preserves scalar and scalar-only container variables unless `clear_variables` is true. Inspect `namespace_transfer.dropped` for names that could not be carried. Cookies and localStorage survive because the profile is reused.
 - `close_context` closes one context and releases its browser and profile. The handle cannot be used after a successful close.
-- `web_search` searches the web with the package-native DDGS client and a relevance-checked, deadline-bounded provider fallback, and returns a JSON array. It needs no `context_id` and does not start a browser. Treat snippets as previews. Scrape and read source pages before citing them.
+- `web_search` searches the web with the package-native DDGS client and a relevance-checked, deadline-bounded provider fallback, and returns a JSON array. It needs no `context_id`. The fast path is browserless; a keyless provider miss starts one headless Bing fallback for that search and closes it. Treat snippets as previews. Scrape and read source pages before citing them.
 - `scrape_web` requests one static HTTP(S) page without a browser or `context_id`. This is OpenBrowser no-browser mode: it starts no Chrome, Blink, or V8 process and stays on the HTTP path. JavaScript, screenshots, and browser cookies are unavailable on this path. Use `execute_code` for JavaScript pages.
 
 A context is process-local. It lives until `close_context` or server exit. A new MCP server process cannot resume it.

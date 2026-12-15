@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
+import json
 import queue
 import re
 import threading
 import time
 from collections.abc import Mapping
+from contextlib import redirect_stdout
 from dataclasses import dataclass
 from typing import Literal, cast
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote_plus, urlsplit, urlunsplit
 
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException
@@ -23,8 +27,8 @@ MAX_QUERY_LENGTH = 2048
 _MAX_OPTION_LENGTH = 256
 _RETRY_BACKOFF_SECONDS = (0.2, 0.4)
 _PROVIDER_TIMEOUT_SECONDS = 3
-_AUTO_TIMEOUT_SECONDS = 3
 _TOTAL_SEARCH_BUDGET_SECONDS = 5.0
+_FAST_CHAIN_BUDGET_SECONDS = 1.5
 # Preferred text backends for the fast chain, in order. The provider's
 # installed engine set decides which names are usable; a name it does not know
 # silently falls back to the slow auto route.
@@ -117,6 +121,87 @@ def _significant_tokens(text: str) -> frozenset[str]:
 
 
 _STRONG_TOKEN_LENGTH = 8
+
+# The browser fallback runs one headless Bing search when the keyless HTTP
+# providers miss. A DOM-content-loaded wait avoids analytics requests that can
+# keep the load event pending for the whole navigation deadline.
+_BING_SEARCH_URL = "https://www.bing.com/search?"
+_BING_ADLT = {"on": "strict", "moderate": "moderate", "off": "off"}
+
+
+def _bing_target(href: str) -> str:
+    """Decode a Bing result redirect into the source URL when possible."""
+    try:
+        value = parse_qs(urlsplit(href).query).get("u", [""])[0]
+        if value.startswith("a1"):
+            raw = value[2:]
+            raw += "=" * (-len(raw) % 4)
+            return base64.urlsafe_b64decode(raw).decode("utf-8", "replace")
+    except Exception:
+        pass
+    return href
+
+
+async def _browser_search_async(request: _WebSearchRequest, budget_seconds: float) -> list[WebSearchResult]:
+    """Run one headless Bing search and return relevant source URLs."""
+    from openbrowser import BrowserProfile, BrowserSession
+
+    profile = BrowserProfile(headless=True, block_private_networks=True)
+    session = BrowserSession(browser_profile=profile)
+    await session.start()
+    try:
+        language = request.region.partition("-")[2] or "en"
+        url = _BING_SEARCH_URL + "&".join(
+            (
+                "q=" + quote_plus(request.query),
+                "setlang=" + quote_plus(language),
+                "adlt=" + _BING_ADLT[request.safe_search],
+            )
+        )
+        navigate_timeout_ms = max(1000, int((budget_seconds - 0.5) * 1000))
+        await session.navigate_to(url, wait_until="domcontentloaded", timeout_ms=navigate_timeout_ms)
+        page = await session.get_current_page()
+        if page is None:
+            return []
+        limit = max(1, min(request.max_results, 20))
+        with redirect_stdout(io.StringIO()):
+            raw = await page.evaluate(
+                "() => [...document.querySelectorAll('li.b_algo')]"
+                f".slice(0, {limit})"
+                ".map(li => { const a = li.querySelector('h2 a');"
+                " const p = li.querySelector('.b_caption p, p');"
+                " return {href: a ? a.href : '',"
+                " title: a ? (a.textContent || '').trim() : '',"
+                " snippet: p ? (p.textContent || '').trim() : ''}; })"
+            )
+        rows = json.loads(raw) if isinstance(raw, str) else raw
+        results: list[WebSearchResult] = []
+        seen: set[str] = set()
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            target = _normalize_url(_bing_target(str(row.get("href", ""))))
+            if target is None or target in seen:
+                continue
+            seen.add(target)
+            results.append(
+                WebSearchResult(
+                    title=_clean_result_text(row.get("title")),
+                    url=target,
+                    snippet=_clean_result_text(row.get("snippet")),
+                )
+            )
+        return _relevant_results(request.query, results)[:limit]
+    finally:
+        await session.kill()
+
+
+def _browser_search_once(request: _WebSearchRequest, timeout: float) -> list[WebSearchResult]:
+    """Run the async browser search on the calling daemon thread."""
+    try:
+        return asyncio.run(_browser_search_async(request, timeout))
+    except Exception:
+        return []
 
 
 def _result_is_relevant(query_tokens: frozenset[str], result: WebSearchResult) -> bool:
@@ -304,21 +389,28 @@ def _fast_backends() -> tuple[str, ...]:
 def _web_search_sync(request: _WebSearchRequest) -> list[WebSearchResult]:
     if request.backend == "auto":
         deadline = time.monotonic() + _TOTAL_SEARCH_BUDGET_SECONDS
+        fast_deadline = time.monotonic() + _FAST_CHAIN_BUDGET_SECONDS
         fast = _run_with_deadline(
-            lambda: _fast_backend_chain(request, deadline),
-            deadline - time.monotonic(),
+            lambda: _fast_backend_chain(request, fast_deadline),
+            _FAST_CHAIN_BUDGET_SECONDS,
         )
         if fast:
             return fast
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.2:
+        if request.timelimit is not None:
             return []
-        return _recover_after_fast_miss(request, remaining)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.5:
+            return []
+        return _browser_search_once(request, remaining)
     return _web_search_attempts(request)
 
 
 def _run_with_deadline(fn, timeout: float) -> list[WebSearchResult]:
-    """Run one provider route on a daemon thread and wait at most timeout."""
+    """Run the fast chain on a daemon thread and wait at most timeout.
+
+    Only HTTP routes run here. The browser fallback runs on the main thread so
+    its session cleanup always completes.
+    """
     outcomes: queue.Queue = queue.Queue()
     if timeout <= 0:
         return []
@@ -329,65 +421,12 @@ def _run_with_deadline(fn, timeout: float) -> list[WebSearchResult]:
         except Exception:
             outcomes.put([])
 
-    threading.Thread(target=run, daemon=True, name="web-search-route").start()
+    threading.Thread(target=run, daemon=True, name="web-search-fast").start()
     try:
         rows = outcomes.get(timeout=timeout)
     except queue.Empty:
         return []
     return rows if isinstance(rows, list) else []
-
-
-def _recover_after_fast_miss(request: _WebSearchRequest, timeout: float) -> list[WebSearchResult]:
-    """Race one fast retry against one bounded auto attempt.
-
-    The fast retry often recovers a transient Yahoo miss in about a second.
-    The auto route covers a broader engine set but needs several seconds. Both
-    are bounded, and the first relevant answer wins, so a provider outage does
-    not add the full retry plus auto cost to the tail.
-    """
-    outcomes: queue.Queue = queue.Queue()
-    routes = (
-        lambda: _fast_backend_chain(request),
-        lambda: _auto_search_once(request, timeout),
-    )
-
-    def run(route) -> None:
-        try:
-            outcomes.put(route())
-        except Exception:
-            outcomes.put([])
-
-    for route in routes:
-        threading.Thread(target=run, args=(route,), daemon=True, name="web-search-recover").start()
-    deadline = time.monotonic() + timeout
-    for _ in routes:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        try:
-            rows = outcomes.get(timeout=remaining)
-        except queue.Empty:
-            break
-        if rows:
-            return rows
-    return []
-
-
-def _auto_search_once(request: _WebSearchRequest, timeout: float = _AUTO_TIMEOUT_SECONDS) -> list[WebSearchResult]:
-    """Run one bounded auto attempt as the last provider route."""
-    try:
-        with DDGS(timeout=max(1, min(_AUTO_TIMEOUT_SECONDS, int(timeout)))) as provider:
-            rows = provider.text(
-                request.query,
-                max_results=request.max_results,
-                backend="auto",
-                region=request.region,
-                safesearch=request.safe_search,
-                timelimit=request.timelimit,
-            )
-        return _relevant_results(request.query, _normalize_results(rows, request.max_results))
-    except Exception:
-        return []
 
 
 def _fast_backend_chain(request: _WebSearchRequest, deadline: float | None = None) -> list[WebSearchResult]:

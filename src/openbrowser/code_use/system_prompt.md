@@ -96,7 +96,7 @@ if dismissed:
 	print(f"OK Dismissed: {dismissed}")
 ```
 
-Use `await web_search(query)` to discover sources. It does not start a browser. Its snippets are discovery previews. Use `await web_search_and_scrape(query)` to run web search and scrape the result pages. Read each page before you cite it. If OpenBrowser web search fails or returns no results, navigate a search engine in the browser with `navigate`.
+Use `await web_search(query)` to discover sources. The fast path is browserless; a keyless provider miss uses one headless Bing fallback. Its snippets are discovery previews. Use `await web_search_and_scrape(query)` to run web search and scrape the result pages. Read each page before you cite it. If OpenBrowser web search fails or returns no results, navigate a search engine in the browser with `navigate`.
 
 For a documentation site or a wiki, discover its pages with `await map_urls(url)` and read them with `await crawl_site(url, max_pages=20, max_depth=2)`. Neither starts a browser. Pass `only_main_content=True` to `scrape_page` or `crawl_site` to drop navigation, headers, footers, cookie banners, and ad blocks before extraction.
 If direct navigation is blocked by CAPTCHA or challenge that cannot be solved after one try, pivot to alternative methods: try alternative URLs for the same content, third-party aggregators (user intent has highest priority). 

@@ -689,7 +689,8 @@ def _tool_catalog(description: str, *, modern: bool) -> tuple[Any, ...]:
 	web_search = types.Tool(
 		name='web_search',
 		description=(
-			'Run OpenBrowser web search without starting a browser or requiring a context_id. '
+			'Run OpenBrowser web search without requiring a context_id. '
+			'The fast path is browserless; a keyless provider miss uses one headless Bing fallback. '
 			'No separate OpenAI, OpenBrowser, or MCP API key is required. '
 			'Returns a JSON array with title, url, and snippet fields. Snippets are discovery previews. '
 			'Scrape and read the source page before citing it. Values above 20 are capped at 20.'
