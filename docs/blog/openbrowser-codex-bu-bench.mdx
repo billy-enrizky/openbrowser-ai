@@ -1,0 +1,126 @@
+---
+title: "Two Keyless BU Bench Entries with OpenBrowser and Codex CLI"
+description: "How OpenBrowser MCP and CLI work with Codex CLI and DeepSeek V4.1 Flash 1017. What the 60-second lane measured, and why the official judge is still separate."
+icon: "flask"
+mode: "wide"
+---
+
+{/* toc:start */}
+## Contents
+
+- [1. The problem](#1-the-problem)
+- [2. The two entries](#2-the-two-entries)
+- [3. The MCP compatibility fix](#3-the-mcp-compatibility-fix)
+- [4. Keeping the agent workspace clean](#4-keeping-the-agent-workspace-clean)
+- [5. What the 60-second lane measured](#5-what-the-60-second-lane-measured)
+- [6. The video](#6-the-video)
+- [7. Run it](#7-run-it)
+- [8. Limits](#8-limits)
+
+{/* toc:end */}
+
+BU Bench V2.1 normally couples three things: a browser agent, a model, and a findings judge. This post describes two entries that remove the separate model API key. Codex CLI supplies the model, and OpenBrowser supplies the browser.
+
+The official findings judge still needs its own OpenAI key. The development runner also has a Codex judge for internal scoring, but that judge is not an official BU Bench result.
+
+## 1. The problem
+
+A direct OpenBrowser adapter needs a model client. A separate key adds setup work and makes local reproduction harder. Codex CLI already has a configured model and a shell and MCP client. The browser should be the only missing part.
+
+The benchmark also has a long task tail. A fast run on one task does not prove a 60-second budget for the suite. The runner records every task so the slow cases stay visible.
+
+## 2. The two entries
+
+The runner lives in [`examples/benchmarks/bu_bench_v2/run_codex_eval.py`](https://github.com/billy-enrizky/openbrowser-ai/blob/main/examples/benchmarks/bu_bench_v2/run_codex_eval.py).
+
+```mermaid
+flowchart LR
+  T[BU Bench task] --> C[Codex CLI]
+  C --> M[OpenBrowser MCP]
+  C --> S[OpenBrowser CLI]
+  M --> B[Chromium over CDP]
+  S --> B
+  B --> E[Trace, screenshots, output files]
+  E --> J[Judge]
+```
+
+The MCP entry gives Codex four tools: `execute_code`, `get_status`, `reset_browser`, and `web_search`. The CLI entry gives Codex a shell and a stable command:
+
+```bash
+openbrowser-ai -c - <<'PY'
+await navigate("https://example.com")
+print(await evaluate("document.title"))
+PY
+```
+
+Each task gets a fresh `CODEX_HOME`, a fresh OpenBrowser config directory, a fresh profile, and a short daemon socket under `/tmp`. The runner writes the private task record only after the agent stops.
+
+## 3. The MCP compatibility fix
+
+Codex CLI starts a legacy MCP session and sends `tools/list` with `params._meta.progressToken`. The OpenBrowser lean transport treated any `_meta` object as a modern request. It returned `Modern request arrived on a legacy connection`, and Codex dropped the server.
+
+The transport now switches to the modern era only when `_meta` contains the protocol-version key. A progress token stays a legacy request. The regression test is in `tests/test_mcp_lean_protocol_versions.py`.
+
+The runner also sets `OPENBROWSER_MCP_CODEX_COMPAT=true`. This keeps every input schema and replaces the long catalog prose with short operational descriptions. Codex sees the tools without a large tool catalog.
+
+## 4. Keeping the agent workspace clean
+
+The benchmark task record contains the rubric and a canary. The agent must never read them. The runner does four things:
+
+- It passes only the task instruction to the agent.
+- It writes `task.json` after the run, not before.
+- It tells the agent not to read benchmark metadata.
+- It keeps the judge prompt in a separate directory after the agent stops.
+
+A timeout kills the Codex process group. Cleanup force-stops the task daemon and removes the task profile and socket. The runtime and formal checks for these rules are project-local and untracked.
+
+## 5. What the 60-second lane measured
+
+The 60-second lane is a stress test, not a promise. The measured V2.1 tasks did not all complete under 60 seconds with Codex and DeepSeek V4.1 Flash 1017.
+
+- The shortest sampled task completed under 60 seconds once, then timed out at 60 seconds on a repeat.
+- A 90-second MCP run of the same task completed and produced the requested files and screenshots.
+- The CLI entry was slower than the MCP entry on the same task.
+- Three other short tasks timed out at 120 seconds on the MCP medium-reasoning lane. Their partial traces still received partial internal scores.
+
+This is the honest result. The runner can complete a real V2.1 task and save evidence. A single fast sample is not a suite-wide 60-second budget. This post does not claim that all 200 tasks fit under one minute.
+
+The official judge is still separate. The internal Codex judge uses the official findings schema and scoring code. The runner labels that judge `official: false`. Its scores vary on partial evidence, so it is for triage only.
+
+## 6. The video
+
+The under-one-minute video is the separate 48-level Not a Robot run. It is a deterministic full challenge, not a BU Bench task. The recording shows the OpenBrowser cursor, typing, click feedback, drag paths, and page movement, with a music bed.
+
+<div className="not-prose my-8 overflow-hidden rounded-xl border border-b-default bg-black">
+  <video controls playsInline poster="/images/not-a-robot-poster.jpg" width="100%">
+    <source src="/images/not-a-robot-speedrun.mp4" type="video/mp4" />
+  </video>
+</div>
+
+The code is in [`examples/not-a-robot`](https://github.com/billy-enrizky/openbrowser-ai/tree/main/examples/not-a-robot). The existing [Not a Robot speedrun post](/blog/not-a-robot-speedrun) records the 48-level run at 54.87 seconds.
+
+## 7. Run it
+
+Install the benchmark dependencies, then run one entry from the pinned benchmark checkout.
+
+```bash
+cd /path/to/browser-use-benchmark
+PYTHONPATH=/path/to/openbrowser-production/src \
+  uv run --frozen python \
+  /path/to/openbrowser-production/examples/benchmarks/bu_bench_v2/run_codex_eval.py \
+  --benchmark-root /path/to/browser-use-benchmark \
+  --transport mcp \
+  --task-timeout 90 \
+  --reasoning-effort medium \
+  --judge none
+```
+
+Use `--transport cli` for the CLI entry. Use `--judge codex` for an internal judge, or `--judge official` when `OPENAI_API_KEY` is available. Use `--rescore-dir` to judge saved traces without rerunning the agent.
+
+## 8. Limits
+
+- The full 200-task suite is not complete.
+- The internal Codex judge is not an official BU Bench score.
+- The 60-second cap is not stable for the sampled tasks. Use a larger budget for completion runs and report timeouts separately.
+- The existing official cohort still supplies the public comparison page and the landing page.
+- The runner keeps task text, rubrics, canaries, and raw runs private.
