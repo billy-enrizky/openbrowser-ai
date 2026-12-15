@@ -157,18 +157,13 @@ def test_agent_processes_overlap_when_concurrency_is_two(tmp_path, monkeypatch):
         "_parse_events",
         lambda stdout: {"steps": ["step"], "thread_id": "t", "usage": {}, "final_message": "done"},
     )
-    args = runner.parse_args(
-        ["--transport", "mcp", "--concurrency", "2", "--output-dir", str(tmp_path / "out")]
-    )
+    args = runner.parse_args(["--transport", "mcp", "--concurrency", "2", "--output-dir", str(tmp_path / "out")])
 
     async def run_two() -> float:
         sem = asyncio.Semaphore(2)
         started = time.perf_counter()
         await asyncio.gather(
-            *[
-                runner._run_one({"task_id": f"task-{i}", "confirmed_task": "x"}, args, None, None, sem)
-                for i in range(2)
-            ]
+            *[runner._run_one({"task_id": f"task-{i}", "confirmed_task": "x"}, args, None, None, sem) for i in range(2)]
         )
         return time.perf_counter() - started
 
@@ -275,9 +270,7 @@ def test_rescore_requires_a_judge():
 
 def test_rescore_accepts_codex_judge():
     runner = _load_runner()
-    args = runner.parse_args(
-        ["--transport", "mcp", "--rescore-dir", "/tmp/run", "--judge", "codex"]
-    )
+    args = runner.parse_args(["--transport", "mcp", "--rescore-dir", "/tmp/run", "--judge", "codex"])
     assert args.judge == "codex"
 
 

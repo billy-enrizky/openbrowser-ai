@@ -11,8 +11,8 @@ Usage:
 import asyncio
 import contextlib
 import hashlib
-import io
 import inspect
+import io
 import json
 import logging
 import os

@@ -109,7 +109,10 @@ def load_tool_definitions(*, modern: bool, compact: bool | None = None) -> tuple
     copied = deepcopy(definitions)
     if codex_compat_descriptions_enabled():
         for tool in copied:
-            description = CODEX_DESCRIPTIONS.get(tool.get("name"))
+            name = tool.get("name")
+            if not isinstance(name, str):
+                continue
+            description = CODEX_DESCRIPTIONS.get(name)
             if description:
                 tool["description"] = description
     if not execute_code_enabled():
