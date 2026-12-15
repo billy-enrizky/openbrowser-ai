@@ -37,49 +37,91 @@ OPENBROWSER_BIN = Path(os.environ.get("OPENBROWSER_BIN", REPO / ".venv" / "bin" 
 
 OVERLAY = r"""
 (() => {
-  if (window.__obBenchOverlay) return;
+  if (window.__obBenchOverlay && document.getElementById('ob-hud')) return;
   window.__obBenchOverlay = true;
   const css = `
-  #ob-cur{position:fixed;left:0;top:0;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;
-  border:3px solid #fff;background:rgba(255,255,255,.18);
-  box-shadow:0 0 0 2px rgba(0,0,0,.55),0 3px 10px rgba(0,0,0,.4);
-  transition:transform .22s cubic-bezier(.2,.7,.2,1);z-index:2147483647;pointer-events:none}
-  #ob-cur:after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;
-  border-radius:50%;background:#fff}
-  .ob-rip{position:fixed;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;
+  #ob-cur{position:fixed;left:0;top:0;width:32px;height:32px;margin:-3px 0 0 -3px;
+  z-index:2147483647;pointer-events:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.6));
+  transition:transform .08s linear}
+  #ob-cur svg{width:32px;height:32px;display:block}
+  #ob-halo{position:fixed;left:0;top:0;width:46px;height:46px;margin:-23px 0 0 -23px;border-radius:50%;
+  border:3px solid rgba(255,209,102,.95);box-shadow:0 0 16px rgba(255,209,102,.75);
+  z-index:2147483646;pointer-events:none;transition:transform .08s linear}
+  #ob-hud{position:fixed;left:24px;bottom:24px;padding:10px 14px;border-radius:9px;
+  background:rgba(17,17,17,.92);color:#fff;font:600 16px/1.3 -apple-system,system-ui,sans-serif;
+  z-index:2147483647;pointer-events:none;max-width:76vw;white-space:nowrap;overflow:hidden}
+  #ob-key{position:fixed;left:0;top:0;padding:5px 9px;border-radius:7px;background:#ffd166;color:#111;
+  font:700 14px/1.2 -apple-system,system-ui,sans-serif;z-index:2147483647;pointer-events:none;
+  box-shadow:0 2px 6px rgba(0,0,0,.35);opacity:0;transition:opacity .12s}
+  #ob-scroll{position:fixed;right:22px;top:50%;padding:6px 10px;border-radius:8px;
+  background:rgba(17,17,17,.9);color:#ffd166;font:700 14px/1.2 -apple-system,system-ui,sans-serif;
+  z-index:2147483647;pointer-events:none;opacity:0;transition:opacity .2s}
+  .ob-rip{position:fixed;width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;
   border:3px solid #ffd166;z-index:2147483646;pointer-events:none;
-  animation:ob-rip .55s ease-out forwards}
-  @keyframes ob-rip{from{transform:scale(.4);opacity:1}to{transform:scale(3.2);opacity:0}}
-  #ob-hud{position:fixed;left:24px;bottom:24px;padding:8px 12px;border-radius:8px;
-  background:rgba(17,17,17,.86);color:#fff;font:600 14px/1.25 -apple-system,system-ui,sans-serif;
-  z-index:2147483647;pointer-events:none;max-width:70vw;white-space:nowrap;overflow:hidden}
+  animation:ob-rip .6s ease-out forwards}
+  @keyframes ob-rip{from{transform:scale(.4);opacity:1}to{transform:scale(3.4);opacity:0}}
+  .ob-dot{position:fixed;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;
+  background:#ffd166;box-shadow:0 0 8px rgba(255,209,102,.9);z-index:2147483646;pointer-events:none;
+  animation:ob-fade 1.6s ease-out forwards}
+  @keyframes ob-fade{from{opacity:.95}to{opacity:0}}
   `;
   const style = document.createElement('style'); style.textContent = css;
   (document.head || document.documentElement).appendChild(style);
+  const halo = document.createElement('div'); halo.id = 'ob-halo';
   const cur = document.createElement('div'); cur.id = 'ob-cur';
+  cur.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 2 L4 20 L9 15.5 L12.5 22 L15.5 20.5 L12 14 L19 14 Z" fill="#111" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg>';
   const hud = document.createElement('div'); hud.id = 'ob-hud';
   hud.textContent = 'BU Bench V2.1';
-  const mount = () => { (document.body || document.documentElement).appendChild(cur);
-                        (document.body || document.documentElement).appendChild(hud); };
+  const key = document.createElement('div'); key.id = 'ob-key';
+  const scrollPill = document.createElement('div'); scrollPill.id = 'ob-scroll';
+  const mount = () => { const root = document.body || document.documentElement;
+    root.appendChild(halo); root.appendChild(cur); root.appendChild(hud); root.appendChild(key); root.appendChild(scrollPill); };
   mount();
-  let typed = '';
-  const place = (x, y) => { cur.style.transform = `translate(${x}px, ${y}px)`; };
+  const place = (x, y) => {
+    const t = `translate(${x}px, ${y}px)`;
+    cur.style.transform = t; halo.style.transform = t;
+    key.style.transform = `translate(${x + 18}px, ${y - 46}px)`;
+  };
   place(innerWidth / 2, innerHeight / 2);
+  let typed = '';
+  let keyTimer = 0;
+  let scrollTimer = 0;
+  const showKey = (text) => { key.textContent = text; key.style.opacity = 1;
+    clearTimeout(keyTimer); keyTimer = setTimeout(() => { key.style.opacity = 0; }, 900); };
+  const dot = (x, y) => { const d = document.createElement('div'); d.className = 'ob-dot';
+    d.style.left = x + 'px'; d.style.top = y + 'px';
+    (document.body || document.documentElement).appendChild(d);
+    setTimeout(() => d.remove(), 1600); };
   addEventListener('mousemove', (e) => place(e.clientX, e.clientY), true);
+  addEventListener('pointermove', (e) => {
+    place(e.clientX, e.clientY);
+    if (e.buttons) { dot(e.clientX, e.clientY); hud.textContent = 'drag'; }
+  }, true);
   addEventListener('mousedown', (e) => {
     place(e.clientX, e.clientY);
     const r = document.createElement('div'); r.className = 'ob-rip';
     r.style.left = e.clientX + 'px'; r.style.top = e.clientY + 'px';
     (document.body || document.documentElement).appendChild(r);
-    setTimeout(() => r.remove(), 600);
-    hud.textContent = 'click';
+    setTimeout(() => r.remove(), 650);
+    hud.textContent = 'click'; showKey('CLICK');
+  }, true);
+  addEventListener('pointerup', () => { hud.textContent = 'drag released'; }, true);
+  addEventListener('focusin', (e) => {
+    const r = e.target && e.target.getBoundingClientRect ? e.target.getBoundingClientRect() : null;
+    if (r && r.width) place(r.left + Math.min(r.width - 18, Math.max(18, r.width / 2)), r.top + r.height / 2);
   }, true);
   addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') typed = '';
-    else if (e.key.length === 1) typed = (typed + e.key).slice(-24);
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Enter') { typed = ''; showKey('ENTER'); hud.textContent = 'type: '; return; }
+    if (e.key.length === 1) { typed = (typed + e.key).slice(-32); showKey(e.key === ' ' ? 'SPACE' : e.key); }
     hud.textContent = 'type: ' + typed;
   }, true);
-  addEventListener('scroll', () => { hud.textContent = 'scroll ' + Math.round(scrollY) + 'px'; }, true);
+  addEventListener('scroll', () => {
+    hud.textContent = 'scroll ' + Math.round(scrollY) + 'px';
+    scrollPill.textContent = 'SCROLL ' + Math.round(scrollY);
+    scrollPill.style.opacity = 1;
+    clearTimeout(scrollTimer); scrollTimer = setTimeout(() => { scrollPill.style.opacity = 0; }, 900);
+  }, true);
 })();
 """
 
@@ -113,16 +155,25 @@ async def wait_for_port(task_dir: Path, timeout: float = 90.0) -> int:
 def page_target(port: int, timeout: float = 20.0) -> str:
     deadline = time.monotonic() + timeout
     last: Exception | None = None
+    fallback: str | None = None
     while time.monotonic() < deadline:
         try:
             with urlopen(f"http://127.0.0.1:{port}/json", timeout=5) as response:
                 targets = json.load(response)
-            for target in targets:
-                if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+            pages = [
+                target for target in targets
+                if target.get("type") == "page" and target.get("webSocketDebuggerUrl")
+            ]
+            for target in pages:
+                if target.get("url") not in ("", "about:blank"):
                     return target["webSocketDebuggerUrl"]
+            if pages and fallback is None:
+                fallback = pages[0]["webSocketDebuggerUrl"]
         except Exception as exc:  # noqa: BLE001
             last = exc
         time.sleep(0.25)
+    if fallback is not None:
+        return fallback
     raise RuntimeError(f"no page target: {last}")
 
 
@@ -166,6 +217,11 @@ async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seco
             await send("Page.enable", msg_id=1)
             await send("Page.addScriptToEvaluateOnNewDocument", {"source": OVERLAY}, msg_id=2)
             await send("Runtime.evaluate", {"expression": OVERLAY}, msg_id=3)
+
+            async def reinject() -> None:
+                await asyncio.sleep(0.35)
+                with contextlib.suppress(Exception):
+                    await send("Runtime.evaluate", {"expression": OVERLAY})
             await send(
                 "Page.startScreencast",
                 {"format": "jpeg", "quality": 82, "maxWidth": 1280, "maxHeight": 720, "everyNthFrame": 1},
@@ -195,6 +251,10 @@ async def record(task_id: str, out_dir: Path, budget: int, video: Path, max_seco
                         await send("Page.screencastFrameAck", {"sessionId": params["sessionId"]}, msg_id=1000 + count)
                     except Exception:  # noqa: BLE001
                         break
+                elif method == "Page.frameNavigated":
+                    frame = (message.get("params") or {}).get("frame") or {}
+                    if not frame.get("parentId"):
+                        asyncio.create_task(reinject())
                 elif method == "Page.screencastFrameStop":
                     break
             with contextlib.suppress(Exception):
