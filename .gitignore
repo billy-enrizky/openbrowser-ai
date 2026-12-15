@@ -97,3 +97,6 @@ feature-store-ui/
 hk.local.pkl
 
 backend/rust_api/target/
+
+# Local git worktrees
+.worktrees/
