@@ -1213,6 +1213,30 @@ def create_namespace(
             raise RuntimeError("fill_selector() received an unexpected selector result")
         return True
 
+    _reset_browser_lock = asyncio.Lock()
+
+    async def reset_browser() -> str:
+        """Restart the local browser with the same profile and keep this program running.
+
+        The session object stays the same, so every other namespace function and
+        any bound tools reference the restarted browser. Variables defined
+        earlier in this program persist.
+        """
+        profile = getattr(browser_session, "browser_profile", None)
+        if profile is not None and not getattr(profile, "is_local", True):
+            raise RuntimeError("reset_browser is only available for local browser sessions")
+        if _reset_browser_lock.locked():
+            raise RuntimeError("reset_browser is already running")
+        async with _reset_browser_lock:
+            try:
+                await browser_session.kill()
+                await browser_session.start()
+            except Exception as error:
+                raise RuntimeError(
+                    f"reset_browser failed: {type(error).__name__}: {error}"
+                ) from error
+        return "Browser restarted with the same profile"
+
     async def detect_captcha() -> dict[str, Any]:
         """Detect a CAPTCHA widget and return a typed challenge state.
 
@@ -3106,6 +3130,7 @@ def create_namespace(
     namespace["human_click_text"] = human_click_text
     namespace["human_click_selector"] = human_click_selector
     namespace["human_type"] = human_type
+    namespace["reset_browser"] = reset_browser
     namespace["detect_captcha"] = detect_captcha
     namespace["wait_for_captcha"] = wait_for_captcha
     namespace["solve_captcha"] = solve_captcha
