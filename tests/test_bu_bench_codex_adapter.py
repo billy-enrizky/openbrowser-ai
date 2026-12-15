@@ -148,7 +148,7 @@ def test_agent_processes_overlap_when_concurrency_is_two(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "_run_process", fake_run_process)
     monkeypatch.setattr(runner, "_prompt", lambda task, args, task_dir: "prompt")
-    monkeypatch.setattr(runner, "_codex_home", lambda task_dir, args: tmp_path)
+    monkeypatch.setattr(runner, "_codex_home", lambda task_dir, args, **kwargs: tmp_path)
     monkeypatch.setattr(runner, "_cleanup", lambda task_dir, args, env: [])
     monkeypatch.setattr(runner, "_collect_images", lambda task_dir, notes: [])
     monkeypatch.setattr(runner, "_collect_outputs", lambda workspace, notes: "")
@@ -200,6 +200,42 @@ def test_oneshot_prompt_states_the_tool_deadline(tmp_path):
     prompt = runner._prompt({"confirmed_task": "Do the task."}, args, tmp_path)
     assert "cut off near 42 seconds" in prompt
     assert "Checkpoint partial deliverables" in prompt
+
+
+def test_model_provenance_keeps_the_id_out_of_artifacts():
+    runner = _load_runner()
+    prov = runner._model_provenance("provider/vendor/Model-X")
+    assert prov["model"] == "Model-X"
+    assert len(prov["model_sha256"]) == 16
+    assert "provider" not in prov["model"]
+    assert "vendor" not in json.dumps(prov)
+
+
+def test_main_requires_a_model_id(monkeypatch):
+    runner = _load_runner()
+    monkeypatch.delenv("OPENBROWSER_CODEX_MODEL", raising=False)
+    monkeypatch.setenv("CODEX_ICA_API_KEY", "x")
+    with pytest.raises(SystemExit) as excinfo:
+        asyncio.run(runner.main(["--transport", "mcp", "--task-timeout", "1"]))
+    assert "OPENBROWSER_CODEX_MODEL" in str(excinfo.value)
+
+
+def test_generated_config_does_not_embed_the_model_id(tmp_path):
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "mcp", "--model", "provider/vendor/Model-X"])
+    home = runner._codex_home(tmp_path, args)
+    config = (home / "config.toml").read_text()
+    assert "provider/vendor" not in config
+    assert "Model-X" not in config
+
+
+def test_codex_home_sets_an_absolute_task_deadline(tmp_path):
+    runner = _load_runner()
+    args = runner.parse_args(["--transport", "mcp", "--task-timeout", "60"])
+    home = runner._codex_home(tmp_path, args, deadline_epoch=1_800_000_000.0)
+    config = (home / "config.toml").read_text()
+    assert 'OPENBROWSER_MCP_DEADLINE_EPOCH = "1800000000.000"' in config
+    assert 'OPENBROWSER_DEADLINE_EPOCH = "1800000000.000"' in config
 
 
 def test_summary_marks_unjudged_runs_unscored():

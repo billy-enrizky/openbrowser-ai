@@ -86,6 +86,17 @@ def downloads_summary(session: object):
     return implementation(session)  # type: ignore[arg-type]
 
 
+def task_deadline_remaining_seconds() -> float | None:
+    """Seconds left before the owner-set task deadline, or None when unset."""
+    raw = os.environ.get('OPENBROWSER_DEADLINE_EPOCH', '')
+    if not raw:
+        return None
+    try:
+        return float(raw) - time.time()
+    except ValueError:
+        return None
+
+
 def output_limit_for_executor(executor: object) -> int:
     """Resolve output_limit_for_executor lazily."""
     from openbrowser.code_use.executor import output_limit_for_executor as implementation
@@ -1367,10 +1378,22 @@ class DaemonServer:
                             hint='Run `openbrowser-ai daemon reset` and retry.',
                         )
                     failed_session = self._session
+                    exec_timeout = self._exec_timeout
+                    remaining = task_deadline_remaining_seconds()
+                    if remaining is not None:
+                        exec_timeout = min(exec_timeout, remaining)
+                    if exec_timeout <= 0:
+                        return self._error_response(
+                            req_id,
+                            'No execution time remains in the task budget. Write the deliverables '
+                            'from the output you already have, then finish.',
+                            code='execution_timeout',
+                            hint='The task deadline passed. Do not start new browser work.',
+                        )
                     partial_stdout = io.StringIO()
                     result = await asyncio.wait_for(
                         executor.execute(code, stdout=partial_stdout),
-                        timeout=self._exec_timeout,
+                        timeout=exec_timeout,
                     )
 
                     # Recover while still holding the execution lock so the next
