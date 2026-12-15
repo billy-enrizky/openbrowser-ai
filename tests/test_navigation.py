@@ -1399,6 +1399,7 @@ async def test_public_deadline_includes_event_bus_queue_time():
         assert 'https://expired.example/' in str(exc_info.value)
         assert 'waiting for load' in str(exc_info.value)
         assert 'The page may still be loading' in str(exc_info.value)
+        assert 'wait_until="domcontentloaded"' in str(exc_info.value)
         assert session.lifecycle_snapshot()['navigation']['phase'] == 'timed_out'
         client.send.Page.navigate.assert_not_awaited()
         release.set()
