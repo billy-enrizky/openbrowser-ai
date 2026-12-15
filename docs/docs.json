@@ -158,6 +158,13 @@
             ]
           },
           {
+            "group": "Blog",
+            "pages": [
+              "blog/not-a-robot-speedrun",
+              "blog/openbrowser-codex-bu-bench"
+            ]
+          },
+          {
             "group": "Customize",
             "pages": [
               {
@@ -289,19 +296,6 @@
                 ]
               },
               "development/get-help"
-            ]
-          }
-        ]
-      },
-      {
-        "tab": "Benchmarks",
-        "icon": "flask",
-        "groups": [
-          {
-            "group": "Runs",
-            "pages": [
-              "blog/not-a-robot-speedrun",
-              "blog/openbrowser-codex-bu-bench"
             ]
           }
         ]
