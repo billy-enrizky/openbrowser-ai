@@ -312,7 +312,7 @@ def test_scrape_url_option_combines_with_positional_and_urls_file(tmp_path):
 def test_scrape_rejects_when_no_url_source_is_given():
     outcome, _, _, _ = _invoke([])
     assert outcome.exit_code == 2
-    assert "Provide at least one URL, --url, or --urls-file." in outcome.output
+    assert "Provide at least one URL, --url, --urls, or --urls-file." in outcome.output
 
 
 def test_scrape_batch_jsonl_stdout():
@@ -499,3 +499,25 @@ def test_scrape_passes_granular_render_flags_to_the_browser_profile():
     assert kwargs["block_css"] is True
     assert kwargs["block_images"] is False
     assert "block_fonts" not in kwargs
+
+
+def test_scrape_urls_alias_supplies_the_single_url():
+    outcome, _, _, namespace = _invoke(["--urls", "https://example.com"])
+    assert outcome.exit_code == 0
+    namespace["scrape_page"].assert_awaited_once()
+    assert namespace["scrape_page"].await_args.args[0] == "https://example.com"
+
+
+def test_scrape_output_format_markdown_guides_to_format():
+    outcome, _, _, _ = _invoke(["https://example.com", "--output-format", "markdown"])
+    assert outcome.exit_code == 2
+    assert "not a batch serialization" in outcome.output
+    assert "--format markdown" in outcome.output
+
+
+def test_scrape_help_distinguishes_content_and_batch_formats():
+    outcome = CliRunner().invoke(main, ["scrape", "--help"])
+    assert outcome.exit_code == 0
+    assert "Batch serialization" in outcome.output
+    assert "page content" in outcome.output
+    assert "alias" in outcome.output

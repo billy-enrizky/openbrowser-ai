@@ -63,6 +63,7 @@ _SCRAPE_VALUE_OPTIONS = {
     "--output-format",
     "--urls-file",
     "--url",
+    "--urls",
     "--render-mode",
     "--include-tag",
     "--exclude-tag",
@@ -341,7 +342,7 @@ def _parse_http_scrape_args(args: list[str]) -> dict | None:
             if separator:
                 if name not in _SCRAPE_VALUE_OPTIONS:
                     return None
-                if name == "--url":
+                if name in ("--url", "--urls"):
                     url_values.append(inline_value)
                 elif name in tag_values:
                     tag_values[name].append(inline_value)
@@ -356,7 +357,7 @@ def _parse_http_scrape_args(args: list[str]) -> dict | None:
             if name in _SCRAPE_VALUE_OPTIONS:
                 if index + 1 >= len(args):
                     return None
-                if name == "--url":
+                if name in ("--url", "--urls"):
                     url_values.append(args[index + 1])
                 elif name in tag_values:
                     tag_values[name].append(args[index + 1])

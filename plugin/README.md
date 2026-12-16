@@ -287,6 +287,8 @@ openbrowser-ai web-search "OpenBrowser MCP docs" --urls-only --output web-search
 openbrowser-ai scrape --urls-file web-search-urls.txt --no-browser --output scraped-pages.jsonl --output-format jsonl
 ```
 
+`--format markdown` (the default) or `--format json` selects page content, and `--output-format json|jsonl` selects batch serialization. `--urls` is an alias for `--url`.
+
 `--no-browser` uses OpenBrowser no-browser mode. It starts no Chrome, Blink, or V8 process and cannot run JavaScript, take screenshots, or use browser cookies. Use the default `auto` engine when a page needs JavaScript.
 
 ## 6. CLI Execute Mode

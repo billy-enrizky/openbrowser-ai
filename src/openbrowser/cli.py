@@ -1378,13 +1378,28 @@ def search_compat_command(
 	_run_web_search(query, max_results, backend, region, safe_search, timelimit, as_json, urls_only, output)
 
 
+class ScrapeBatchOutputFormat(click.Choice):
+	"""Validate --output-format as batch serialization only."""
+
+	def convert(self, value, param, ctx):
+		try:
+			return super().convert(value, param, ctx)
+		except click.BadParameter as error:
+			message = (
+				f"{value!r} is not a batch serialization. --output-format accepts json or jsonl for batches. "
+				"Use --format markdown (the default) or --format json to choose page content."
+			)
+			raise click.BadParameter(message) from error
+
+
 @main.command()
 @click.argument('urls', nargs=-1, required=False, metavar='URL...')
 @click.option(
 	'--url',
+	'--urls',
 	'url_options',
 	multiple=True,
-	help='URL to scrape. Repeatable; combines with positional URLs and --urls-file.',
+	help='URL to scrape. --urls is an alias. Repeatable; combines with positional URLs and --urls-file.',
 )
 @click.option(
 	'--urls-file',
@@ -1456,8 +1471,12 @@ def search_compat_command(
 @click.option(
 	'--output-format',
 	'batch_output_format',
-	type=click.Choice(['json', 'jsonl']),
-	help='Batch serialization: a JSON array or one JSON object per line. A .jsonl output path selects JSONL.',
+	type=ScrapeBatchOutputFormat(['json', 'jsonl']),
+	help=(
+		'Batch serialization only: a JSON array or one JSON object per line. '
+		'For page content, use --format markdown (the default) or --format json. '
+		'A .jsonl output path selects JSONL.'
+	),
 )
 @click.option('--jsonl', is_flag=True, help='Print one JSON object per line for a batch.')
 @click.option('--json', 'as_json', is_flag=True, help='Print the full result object as JSON.')
@@ -1523,7 +1542,7 @@ def scrape(
 		except ValueError as error:
 			raise click.ClickException(str(error)) from error
 	if not url_list:
-		raise click.UsageError('Provide at least one URL, --url, or --urls-file.')
+		raise click.UsageError('Provide at least one URL, --url, --urls, or --urls-file.')
 	if no_browser:
 		if engine == 'browser':
 			raise click.UsageError('--no-browser cannot be combined with --engine browser.')
