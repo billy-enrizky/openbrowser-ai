@@ -315,6 +315,17 @@ class TestMatchUrlExceptionHandling:
 class TestGetOpenbrowserVersionEdgeCases:
     """Test get_openbrowser_version edge cases."""
 
+    @pytest.fixture(autouse=True)
+    def _clear_version_cache(self):
+        # get_openbrowser_version is @cache'd. A test that forces every
+        # lookup to fail would otherwise cache "unknown" for the rest of the
+        # xdist worker and break later files that compare against it.
+        from openbrowser.utils import get_openbrowser_version
+
+        get_openbrowser_version.cache_clear()
+        yield
+        get_openbrowser_version.cache_clear()
+
     def test_version_from_pyproject(self):
         """Lines 581-587: read version from pyproject.toml."""
         from openbrowser.utils import get_openbrowser_version
