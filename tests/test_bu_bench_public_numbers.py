@@ -27,7 +27,7 @@ def test_manifest_is_retracted_and_has_no_interim_scores():
 
 def test_retracted_post_has_no_video_or_interim_claims():
     post = POST.read_text(encoding="utf-8")
-    assert post.startswith("---\ntitle: \"Retracted:")
+    assert post.startswith('---\ntitle: "Retracted:')
     assert "<video" not in post
     assert "0.1648" not in post
     assert "0.1633" not in post
