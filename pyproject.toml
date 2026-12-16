@@ -50,6 +50,8 @@ telemetry = ["posthog>=3.7.0"]
 pdf = ["pypdf", "reportlab"]
 # av<19 keeps faster-whisper 1.2.x decode_audio working until its PyAV 19 fix ships.
 captcha-audio = ["faster-whisper>=1.1.0", "av<19"]
+# Opt-in sherpa-onnx backend. The default audio backend remains faster-whisper.
+captcha-audio-onnx = ["sherpa-onnx>=2.0.4,<3.0.0", "av<19", "numpy"]
 dev = [
     "pytest>=9.0.2",
     "pytest-asyncio>=1.0.0",

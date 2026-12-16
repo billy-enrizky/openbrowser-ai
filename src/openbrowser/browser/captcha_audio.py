@@ -1491,6 +1491,10 @@ def create_audio_transcriber(provider: str | None = None) -> AudioTranscriber:
     selected = raw.strip().lower()
     if not selected or selected in {"local", "whisper", "faster-whisper", "faster_whisper"}:
         return FasterWhisperTranscriber()
+    if selected in {"sherpa", "sherpa-onnx", "sherpa_onnx", "onnx"}:
+        from openbrowser.browser.captcha_audio_sherpa import SherpaOnnxTranscriber
+
+        return SherpaOnnxTranscriber()
     if selected in {"groq", "remote"}:
         return GroqWhisperTranscriber()
     raise CaptchaAudioError(
