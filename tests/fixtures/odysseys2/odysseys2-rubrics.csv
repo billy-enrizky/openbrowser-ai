@@ -1,0 +1,5 @@
+task_id,title,category,item_id,item_name,requirement,weight
+cmub-001,Fixture task 1,Fixture,R1,Source,Open the source page.,1
+cmub-001,Fixture task 1,Fixture,R2,Result,Write the result.,1
+cmub-002,Fixture task 2,Fixture,R1,Source,Open the source page.,1
+cmub-002,Fixture task 2,Fixture,R2,Result,Write the result.,1
