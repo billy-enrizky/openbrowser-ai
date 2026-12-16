@@ -46,6 +46,9 @@ jobs:
           target: base
           load: true
           tags: openbrowser-backend:scan
+          build-args: |
+            PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim-bookworm
+            RUST_IMAGE=public.ecr.aws/docker/library/rust:1.100-alpine
 
       - name: Trivy gate (fixable HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
@@ -126,6 +129,8 @@ jobs:
           target: runtime
           load: true
           tags: openbrowser-api:scan
+          build-args: |
+            RUST_IMAGE=public.ecr.aws/docker/library/rust:1.100-alpine
 
       - name: Trivy API gate (fixable HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
@@ -234,6 +239,9 @@ jobs:
           target: runtime-supervised
           load: true
           tags: openbrowser-backend:supervised
+          build-args: |
+            PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim-bookworm
+            RUST_IMAGE=public.ecr.aws/docker/library/rust:1.100-alpine
 
       - name: Verify supervisor is present
         run: |
