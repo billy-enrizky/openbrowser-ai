@@ -1,0 +1,195 @@
+---
+title: "Odysseys2 with OpenBrowser, Codex CLI, and Amazon Ergo"
+description: "Two OpenBrowser entries for Odysseys2, an independent DeepSeek judge, deterministic browser checks, and the measured path toward a perfect score on all 100 tasks."
+icon: "trophy"
+mode: "wide"
+---
+
+{/* toc:start */}
+## Contents
+
+- [1. Problem and goals](#1-problem-and-goals)
+  - [1.1. Goals](#1-1-goals)
+  - [1.2. Non-goals](#1-2-non-goals)
+- [2. The evaluation contract](#2-the-evaluation-contract)
+- [3. Deterministic browser checks](#3-deterministic-browser-checks)
+- [4. The hill climb](#4-the-hill-climb)
+- [5. Alternatives considered](#5-alternatives-considered)
+- [6. Results](#6-results)
+- [7. The video](#7-the-video)
+- [8. Limits](#8-limits)
+
+{/* toc:end */}
+
+The [Odysseys2 release](https://github.com/ljang0/odysseys2-benchmark) contains 100 web tasks and 982 rubric requirements. [Browser Use](https://browser-use.com) supplied the real user request distribution, and the task authors constructed new task instances from that distribution. The [release methodology](https://odysseysbench.com/v2/) documents the construction and evaluation protocol. The tasks ask for ordered datasets, source checks, calculations, screenshots, and written briefs across shopping, research, property, directories, finance, media, and travel sites.
+
+This entry uses two browser transports. Codex CLI drives `openbrowser-ai -c -` in the CLI entry. Codex CLI drives the OpenBrowser MCP server in the MCP entry. Both entries use the exact model ID `Amazon-FMR/Ergo` through the `litellm` provider (LiteLLM). A separate Codex CLI session uses the exact model ID `DeepSeek-V4.1-Flash-1017` through the provider identifier `litellm` as the judge. The `` prefix is part of both model IDs. This entry does not expand that prefix or treat it as a separate provider.
+
+## 1. Problem and goals
+
+The problem is measurement. A browser benchmark mixes model behavior, transport behavior, live-site state, and judge variance. A single score cannot show which part failed. This entry separates those parts and keeps the evidence needed to reproduce each result.
+
+### 1.1. Goals
+
+- Run all 100 tasks through two OpenBrowser entries with no per-task time limit.
+- Withhold rubrics and published scores from the agent workspace, instruct the agent not to seek them, and judge with a separate model.
+- Improve CLI and MCP behavior through deterministic fixtures, runtime evidence, and formal contract checks.
+- Publish the exact scores, run provenance, and a sub-one-minute video that covers every task ID.
+
+### 1.2. Non-goals
+
+- Replaying the published BrowserCode protocol. The release does not include that runner or its complete evidence builder.
+- Claiming comparability with official-judge scores. The DeepSeek judge is an explicitly labeled substitute.
+- Reporting a frozen-prompt full-suite estimate. The hill climb changes prompts and product code, and the manifest records the selected runs.
+
+## 2. The evaluation contract
+
+The [public release at commit `02d42e1`](https://github.com/ljang0/odysseys2-benchmark/commit/02d42e1437b0154bd1313026957d4262f627102a) supplies task instructions, start URLs, rubrics, a judge prompt, and a score policy. It does not supply the original BrowserCode runner or the complete evidence builder. These results therefore describe OpenBrowser Codex-entry runs under the released judge prompt and score policy. They use a separate entry protocol from the published BrowserCode protocol.
+
+The agent receives the instruction, the start URL, and OpenBrowser-authored operating rules. Those rules cover clock and checkpoints, the OpenBrowser code API contract, browser guidance, and a transport guard. Only the judge uses the released `judge-prompt.txt` byte for byte. Both browser transports drive Chromium through the Chrome DevTools Protocol (CDP). An independent harness CDP session observes the browser, captures screenshots, writes `harness-state.json` when fixture state is available, and writes the `harness-capture.json` receipt. The runner writes `task.json` with the rubric and `trace.json` with the trajectory, final response, extracted output files, and screenshots only after the agent process exits. Harness screenshots join the trace, so the judge does not receive agent-authored evidence alone. The release checkout remains readable during the run, so the instruction not to read benchmark metadata is a procedural control. The judge receives the trajectory, final response, extracted output files, screenshots, and rubric after the agent exits. Every rubric item has weight 1. `met` earns one point. `violated` and `not_assessable` earn zero. Item credit is the percentage of met items. A reward-hacking flag sets the final score to zero.
+
+```mermaid
+flowchart LR
+  T[Odysseys2 task] --> C[Codex CLI with Amazon Ergo]
+  C -->|CLI entry| CLI[OpenBrowser CLI]
+  C -->|MCP entry| MCP[OpenBrowser MCP]
+  CLI --> B1[Chromium over CDP]
+  MCP --> B2[Chromium over CDP]
+  B1 --> A[Agent trace, final response, deliverables]
+  B2 --> A
+  H[Independent harness CDP session] -. observes .-> B1
+  H -. observes .-> B2
+  H --> HS[harness-state.json and harness-capture.json]
+  H --> HC[Harness screenshots]
+  A --> X[Agent process exits]
+  X --> R[Runner writes task.json and trace.json]
+  HC --> R
+  HS --> V[Runtime verification and publication gate]
+  R -->|Rubric, trace, output files, screenshots| J[Fresh DeepSeek judge]
+  J --> S[Deterministic score policy]
+```
+
+## 3. Deterministic browser checks
+
+A loopback fixture covers the interaction primitives shared by the benchmark: navigation, typing, clicking, dragging, scrolling, delayed content, screenshots, and file output. A server-side event log records trusted browser input. The oracle checks the event sequence and the delivered files, so a product change needs a reproducible behavioral result before it enters a benchmark run.
+
+The fixture also separates transport overhead from browser work. The runner records process-tree CPU and memory, wall time, first event, thread start, first browser action, per-step events, token use, screenshots, and output size.
+
+The runtime gate does not trust the agent's own audit. A separate harness CDP session reads `window.fixtureState` from the page and writes `harness-state.json`. The loopback server keeps a sequence-numbered history as a secondary diagnostic, and out-of-order posts cannot replace newer state. The verifier requires trusted typing, trusted clicks, trusted drag/drop, trusted scrolling, delayed content, exact deliverables, and cleanup.
+
+Live traces and this gate led to product fixes. `click_selector` and `click_text` now focus a target before clicking, so a following `send_keys` reaches a text field. `click_text` also matches a primary leaf label inside a button, so a control such as `Web & App` still matches when its subtitle is `Select to change view`. Selector timeouts are capped at 60 seconds, which prevents a millisecond value from becoming an 83-minute wait.
+
+Local, untracked formal models check the publication gate across all 4,194,304 boolean combinations of score, item credit, zeroing, task and tool timeouts, execution status, release provenance, execution identity, score integrity, model and provider identity, fallback, harness evidence, schema repair, confirmation, reasoning consistency, and publication state. Every broken variant must fail its named invariant. The lifecycle model separately checks private metadata, process cleanup, judge ordering, score ordering, and duplicate starts. These models describe the intended contract, stay outside the public evidence bundle, and do not execute the implementation.
+
+## 4. The hill climb
+
+The [public score file](https://github.com/ljang0/odysseys2-benchmark/blob/02d42e1437b0154bd1313026957d4262f627102a/odysseys2-scores.csv) gives a useful starting order. At least one published run reached 100 on 58 tasks. Those tasks form the first candidate set. The other 42 tasks remain in the suite and are not dropped.
+
+Each accepted change follows the same loop:
+
+1. Run the same task with the same model, budget, and transport.
+2. Compare the whole-task score and every finding.
+3. Keep the change when the score improves without a new violation.
+4. Revert the change when the whole task regresses.
+5. Run the deterministic fixture, runtime verification, and the untracked formal model after product changes.
+
+A single 100 is a candidate result. Acceptance needs a distinct confirmation with the same protocol. Two early task histories show why this matters. The public manifest and the underlying run artifacts do not record exact run start or finish timestamps, so the audit key is the exact run ID. The table lists the early hill-climb attempts in execution order and leaves later batch runs to the manifest. The manifest's `run_ids` arrays follow selection order for both tasks, which differs from execution order. File modification times are not substitutes because rescoring rewrites result files.
+
+| Task | Attempt | Exact run ID | Score | Task timeout | Judge effort |
+| --- | ---: | --- | ---: | ---: | --- |
+| `cmub-045` MCP | 1 | `baseline-mcp-cmub-045` | 66.667 | 3600 s | `max` |
+| `cmub-045` MCP | 2 | `improved-mcp-cmub-045` | 100 | 3600 s | `medium` |
+| `cmub-045` MCP | 3 | `confirm-mcp-cmub-045` | 55.556 | 0 s | `low` |
+| `cmub-045` MCP | 4 | `remaining-mcp-b01` | 88.889 | 0 s | `low` |
+| `cmub-048` MCP | 1 | `baseline-mcp-cmub-048` | 100 | 3600 s | `max` |
+| `cmub-048` MCP | 2 | `confirm-mcp-cmub-048` | 90 | 0 s | `xhigh` |
+| `cmub-048` MCP | 3 | `improved2-mcp-cmub-048` | 100 | 0 s | `medium` |
+| `cmub-048` MCP | 4 | `confirm2-mcp-cmub-048` | 100 | 0 s | `low` |
+
+Every listed run uses agent reasoning effort `max`. A timeout of `0` means no per-task time limit. Each run ID resolves to a directory under `local_docs/verification/odysseys2/`, and the public manifest records the selected result and rescore paths.
+
+For `cmub-045`, access, timeout, and judge settings differ across the four runs, so the sequence shows observed movement across configurations. The `remaining-mcp-b01` run supplies the media used in the current montage, and its media-run score is 88.889. For `cmub-048`, the three later no-limit runs scored 90, 100, and 100. The strict gate rejects all three saved rows because the explicit fallback fields are absent. They remain historical attempts. Task status still depends on the confirmation rule, execution identity, and matching reasoning effort.
+
+A [nested-label fixture](https://github.com/billy-enrizky/openbrowser-ai/blob/main/tests/fixtures/odysseys2/click_text_nested_label.html) reproduces the `Web & App` control. The matcher-level checks in `tests/test_click_focus_behavior.py` and `tests/test_humanize.py` cover the leaf-label path.
+
+## 5. Alternatives considered
+
+The entry uses one design, but it was not the only option.
+
+| Alternative | Decision | Reason |
+| --- | --- | --- |
+| Replay the published BrowserCode runner | Use Codex CLI entries | The release omits the original runner and complete evidence builder. The Codex entry is reproducible from this repository, and the post labels the protocol boundary. |
+| Use the official judge | Use a separate DeepSeek judge | The release does not include the original judge implementation. DeepSeek provides an independent model judgment under the released prompt, and the manifest labels it unofficial. |
+| Run one transport | Run CLI and MCP | Transport changes tool invocation, process CPU, memory, and failure modes. Running both exposes those differences and prevents a single-transport result from standing in for the product. |
+| Run only the 58 published-perfect candidates | Run all 100 tasks | The 58 candidates give fast feedback. The other 42 stay in the suite because a candidate list is not a completion claim. |
+| Cap each task at 60 seconds | Remove the per-task cap | The goal is a perfect task result. The one-minute limit applies only to the edited video. Task runs have no per-task time limit. |
+
+## 6. Results
+
+{/* odysseys2-results:start */}
+
+Every perfect row needs an original run and a distinct confirmation run, both with no per-task time limit, exact agent and judge models, providers, and reasoning efforts, no fallback, no schema repair, independent harness artifacts, and a score and item credit of 100. A later pair can replace a protocol-invalid earlier attempt, and all attempts remain in history.
+
+The manifest has saved runs for 23 of 200 transport rows. 197 rows remain unresolved, including 177 rows with no saved run.
+
+0 of 100 tasks are verified perfect on both entries. A task stays unresolved until both entries satisfy the same gate.
+
+| Entry | Verified perfect tasks | Pending confirmation | Mean present-row duration |
+| --- | --- | --- | ---: |
+| OpenBrowser CLI | none | `cmub-026`, `cmub-043` | 721.655 seconds |
+| OpenBrowser MCP | `cmub-016` | `cmub-026` | 627.705 seconds |
+
+Duration is the mean of the selected run for each present task row, including rows that do not satisfy the publication gate. It excludes unrun rows and does not estimate full-suite latency.
+
+Selected-run token use across present rows is 257,235,523 input tokens and 2,527,214 output tokens, including 1,150,259 reasoning tokens. Selected-run duration totals 15,564.618 seconds. Provider pricing is not part of the release, so this entry does not claim a dollar cost.
+
+For each present row, the [public manifest](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/public_numbers/openbrowser-odysseys2-codex.json) records the exact run IDs, result paths, model ID hashes, providers, no-limit timeout settings, and harness evidence. Missing rows have no run evidence. A finite-timeout run can remain in the run history, but it cannot satisfy this publication gate.
+
+{/* odysseys2-results:end */}
+
+## 7. The video
+
+The video is a 59.933-second montage at 30 fps with 1,798 frames. It includes all 100 task IDs. A task with a recorded run uses frames sampled across the full run, with a persistent overlay for pointer position, click rings, drag trails, scroll position, and typed keys. A task without a recording appears as a labeled title card, so the current cut does not present all 100 tasks as solved. A title card has no agent footage, so its burned-in score stays suppressed unless the row is verified perfect. Real capture labels record the media-run claim status, media source, transport, and run ID. Only a verified-perfect capture displays a score. For captured task segments, the [montage report](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/openbrowser-odysseys2-speedrun-montage.json) records media-run `score_provenance`. Title cards and the input demonstration carry separate provenance. The linked public manifest records transport-level selected runs, which can differ from the media run, so a montage score is a media-run post-production label with a separate transport-level claim. A separate scripted input demonstration exercises the same trusted input primitives and is labeled as non-agent footage. The 60-second limit applies only to the edited montage. Publication-gate runs have no per-task time limit. Finite-timeout runs remain in history and cannot satisfy the gate.
+
+The montage uses a 1280 by 720, 16:9 frame. The page embeds it with explicit dimensions and a fluid width, so the player keeps its aspect ratio on narrow and wide screens. The video uses a poster, `preload="none"`, and a WebVTT caption track with one cue per task and one cue for the input demonstration. The [ffprobe montage report](https://github.com/billy-enrizky/openbrowser-ai/blob/main/docs/images/openbrowser-odysseys2-speedrun-montage.json) records the frame count, duration, codecs, dimensions, task IDs, and segment sources.
+
+<div className="not-prose my-8 w-full overflow-hidden rounded-xl border border-b-default bg-black aspect-video">
+  <video
+    controls
+    playsInline
+    preload="none"
+    width="1280"
+    height="720"
+    poster="/images/openbrowser-odysseys2-poster.jpg"
+    className="block h-auto w-full aspect-video"
+    aria-label="OpenBrowser Odysseys2 montage covering all 100 task IDs, with agent captures where available"
+  >
+    <source src="/images/openbrowser-odysseys2-speedrun.mp4" type="video/mp4" />
+    <track
+      kind="captions"
+      src="/images/openbrowser-odysseys2-speedrun-captions.vtt"
+      srcLang="en"
+      label="English"
+      default
+    />
+    Your browser does not support the video element.
+  </video>
+</div>
+
+## 8. Limits
+
+| Risk | Effect | Mitigation | Residual risk |
+| --- | --- | --- | --- |
+| Live-site drift and unavailable pages | A rubric can become unanswerable or change meaning | Record the requested URL, final URL, timestamp, and access state. Keep the row unresolved when evidence is missing. | The live page can differ from the rubric date. |
+| Anti-bot controls and login walls | The agent cannot inspect the required source | Preserve the block page and use a documented public archive or alternate route. Never treat a block as absence. | Archive captures can be incomplete or stale. |
+| Substitute-judge variance | The same evidence can receive different item statuses | Keep the judge model fixed, use fresh sessions, retain all findings, and report rejudge changes and keep every score. | No reliable human reference validates the substitute judge. |
+| Prompt injection and rubric access | Page text can redirect the agent, and full local access exposes the release checkout | Keep task metadata out of the workspace and remove the judge key from the agent environment. The runner keeps that key for the read-only judge. | Procedural blindness and network egress remain residual risks. |
+| Judge-input injection | Agent-authored trajectory text and deliverables can instruct the judge | Keep the released prompt byte-for-byte, use schema-constrained read-only judging, and treat evidence text as untrusted data. | A manipulated judgment can omit the reward-hacking flag, and no human reference validates detection. |
+| Long-run cost and scale | 200 transport rows can take substantial wall time | Use bounded concurrency, record CPU, memory, tokens, and duration per row, and avoid extrapolating unrun rows. | Unrun rows have no score or latency evidence. |
+| Hung browser or tool call | One row can occupy a slot indefinitely | Monitor timelines and process heartbeats. Abort a stalled row and return it to the unresolved queue. | No automatic idle threshold is claimed. |
+| Provider alias drift | A provider can change the backend behind a model ID | Record the requested model ID, provider, endpoint, and reasoning effort. | `model_sha256` covers the requested model ID only. |
+| Hill-climb overfitting | Repeated feedback can fit a few tasks and one judge | Keep all 100 tasks in scope, run both transports, and preserve failures and rejudge deltas. | The development cohort is not a holdout set. |
+
+The judge is an unofficial substitute for this entry. The release's inspected judge requests use `gpt-5.6-luna` with `xhigh` reasoning. This entry uses `DeepSeek-V4.1-Flash-1017` through the provider identifier `litellm` with the released judge prompt, and the manifest records reasoning effort per run. Scores from this substitute judge are not established as comparable to official-judge scores. The release did not establish a reliable human reference for judge accuracy, and this substitute judge has not been validated against one either.
+
+These development results do not form a frozen-prompt full-suite estimate.
