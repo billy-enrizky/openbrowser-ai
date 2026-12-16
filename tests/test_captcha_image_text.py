@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import sys
+import types
+from typing import ClassVar
 
 import pytest
 
@@ -255,6 +258,102 @@ def _namespace(monkeypatch, fake):
     tools = MagicMock()
     tools.registry.registry.actions = {}
     return ns_mod.create_namespace(session, tools=tools)
+
+
+class FakeDdddOcr:
+    output = "A1B2C"
+    error: Exception | None = None
+    instances = 0
+    calls: ClassVar[list[bytes]] = []
+
+    def __init__(self, *, show_ad: bool = True) -> None:
+        assert show_ad is False
+        type(self).instances += 1
+
+    def classification(self, data: bytes) -> str:
+        type(self).calls.append(data)
+        if type(self).error is not None:
+            raise type(self).error
+        return type(self).output
+
+
+@pytest.fixture
+def local_backend(monkeypatch):
+    monkeypatch.setitem(sys.modules, "ddddocr", types.SimpleNamespace(DdddOcr=FakeDdddOcr))
+    monkeypatch.setattr(solver, "_LOCAL_OCR_ENGINE", None)
+    FakeDdddOcr.output = "A1B2C"
+    FakeDdddOcr.error = None
+    FakeDdddOcr.instances = 0
+    FakeDdddOcr.calls = []
+    yield FakeDdddOcr
+    monkeypatch.setattr(solver, "_LOCAL_OCR_ENGINE", None)
+
+
+def test_solve_image_text_local_needs_no_key(monkeypatch, local_backend) -> None:
+    configure(monkeypatch, provider="local", key=None)
+    result = asyncio.run(solver.solve_image_text(DATA_URL))
+    assert result["state"] == "solved"
+    assert result["solved"] is True
+    assert result["text"] == "A1B2C"
+    assert result["provider"] == "local"
+    assert result["task_id"] is None
+    assert local_backend.calls == [IMAGE_BYTES]
+
+
+def test_solve_image_text_local_accepts_the_ddddocr_alias(monkeypatch, local_backend) -> None:
+    configure(monkeypatch, provider="local", key=None)
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="ddddocr"))
+    assert result["provider"] == "local"
+    assert result["text"] == "A1B2C"
+
+
+def test_solve_image_text_local_missing_backend_is_typed(monkeypatch) -> None:
+    configure(monkeypatch, provider="local", key=None)
+    monkeypatch.setitem(sys.modules, "ddddocr", None)
+    monkeypatch.setattr(solver, "_LOCAL_OCR_ENGINE", None)
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="local"))
+    assert result["solved"] is False
+    assert result["error"]["code"] == "captcha_local_backend_missing"
+    assert "pip install ddddocr" in result["error"]["message"]
+
+
+def test_solve_image_text_local_empty_text_is_typed(monkeypatch, local_backend) -> None:
+    configure(monkeypatch, provider="local", key=None)
+    local_backend.output = "   "
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="local"))
+    assert result["error"]["code"] == "captcha_text_missing"
+
+
+def test_solve_image_text_local_backend_error_is_typed(monkeypatch, local_backend) -> None:
+    configure(monkeypatch, provider="local", key=None)
+    local_backend.error = RuntimeError("boom")
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="local"))
+    assert result["error"]["code"] == "captcha_local_ocr_error"
+    assert "RuntimeError" in result["error"]["message"]
+    assert IMAGE_BASE64 not in result["error"]["message"]
+
+
+def test_solve_image_text_local_invalid_image_does_not_start_the_backend(monkeypatch, local_backend) -> None:
+    configure(monkeypatch, provider="local", key=None)
+    result = asyncio.run(solver.solve_image_text("data:image/png,notbase64", provider="local"))
+    assert result["error"]["code"] == "captcha_image_invalid"
+    assert local_backend.instances == 0
+
+
+def test_solve_image_text_local_never_logs_the_image_body(monkeypatch, local_backend, caplog) -> None:
+    configure(monkeypatch, provider="local", key=None)
+    with caplog.at_level(logging.DEBUG):
+        result = asyncio.run(solver.solve_image_text(DATA_URL, provider="local"))
+    assert result["text"] == "A1B2C"
+    assert IMAGE_BASE64 not in caplog.text
+
+
+def test_solve_image_text_local_does_not_call_a_provider(monkeypatch, local_backend) -> None:
+    configure(monkeypatch, provider="local", key=None)
+    post = FakePost([])
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="local", post_json=post))
+    assert result["text"] == "A1B2C"
+    assert post.calls == []
 
 
 def test_namespace_solve_image_text_delegates_with_the_default_deadline(monkeypatch) -> None:
