@@ -21,9 +21,12 @@ from scripts.ci.release_gate import (
     WorkflowRun,
     classify_check,
     evaluate,
+    filter_ignored_checks,
+    filter_ignored_runs,
     latest_checks,
     latest_runs,
     parse_workflow_requirements,
+    run_id_from_url,
     scan_workflow,
 )
 
@@ -264,3 +267,37 @@ def test_property_missing_required_workflow_never_passes() -> None:
     for name in ("Tests", "Untitled"):
         result = evaluate([], [], [Requirement(name, True, "push with no filter")])
         assert result["verdict"] != "PASS"
+
+
+def test_run_id_from_url_reads_the_actions_run() -> None:
+    url = "https://github.com/o/r/actions/runs/49828785946/job/153530858458"
+    assert run_id_from_url(url) == 49828785946
+    assert run_id_from_url(None) is None
+    assert run_id_from_url("https://example.com/run/1") is None
+
+
+def test_checks_owned_by_an_ignored_run_are_dropped() -> None:
+    owned = Check(
+        name="Release gate",
+        status="in_progress",
+        conclusion=None,
+        check_id=1,
+        url="https://github.com/o/r/actions/runs/42/job/1",
+    )
+    other = Check(
+        name="Tests",
+        status="completed",
+        conclusion="success",
+        check_id=2,
+        url="https://github.com/o/r/actions/runs/43/job/2",
+    )
+    unowned = Check(name="external", status="completed", conclusion="success", check_id=3, url=None)
+    kept = filter_ignored_checks([owned, other, unowned], [42])
+    assert [check.name for check in kept] == ["Tests", "external"]
+
+
+def test_workflow_runs_with_an_ignored_id_are_dropped() -> None:
+    current = WorkflowRun(name="Publish to PyPI", path="publish.yml", status="in_progress", conclusion=None, run_id=42)
+    prior = WorkflowRun(name="Tests", path="test.yml", status="completed", conclusion="success", run_id=43)
+    kept = filter_ignored_runs([current, prior], [42])
+    assert [run.name for run in kept] == ["Tests"]
