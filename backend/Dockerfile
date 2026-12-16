@@ -102,7 +102,7 @@ RUN mkdir -p /etc/chromium/policies/managed \
         /usr/local/lib/python3.12/site-packages/pip* /usr/local/bin/pip* \
     && useradd --create-home --uid 1000 --shell /bin/false appuser \
     && chown -R appuser:appuser /app /opt/venv /opt/ms-playwright /home/appuser \
-    && apt-get purge -y --allow-remove-essential login passwd
+    && dpkg --purge --force-depends --force-remove-essential login passwd
 
 USER appuser
 ENV HOME=/home/appuser
