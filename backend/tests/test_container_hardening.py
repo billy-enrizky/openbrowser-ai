@@ -95,6 +95,7 @@ def test_headless_worker_drops_vnc_and_unused_packages() -> None:
     assert "browser_headless=true" in dockerfile
     assert "expose 6080" not in dockerfile
     assert "apt-get purge -y --auto-remove --allow-remove-essential wget systemd systemd-sysv" in dockerfile
+    assert "dpkg --purge --force-depends --force-remove-essential login passwd" in dockerfile
 
     ignore = (ROOT / ".trivyignore").read_text()
     assert "CVE-2023-45853" in ignore
