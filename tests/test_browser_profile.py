@@ -788,3 +788,48 @@ class TestContainerLaunchArgs:
             user_data_dir=str(tmp_path / "data"),
         )
         assert "--disable-site-isolation-trials" in profile.get_args()
+
+
+def test_default_downloads_path_uses_tempdir(monkeypatch, tmp_path):
+    monkeypatch.setattr(profile_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    path = profile_module._default_downloads_path()
+    assert path.parent == tmp_path
+    assert path.exists()
+
+
+def test_default_downloads_path_falls_back_to_cache(monkeypatch, tmp_path):
+    denied = tmp_path / "denied"
+    denied.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(profile_module.tempfile, "gettempdir", lambda: str(denied))
+    monkeypatch.setattr(profile_module.Path, "home", classmethod(lambda cls: home))
+    real_mkdir = profile_module.Path.mkdir
+
+    def fake_mkdir(self, *args, **kwargs):
+        if str(self).startswith(str(denied)):
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(profile_module.Path, "mkdir", fake_mkdir)
+    path = profile_module._default_downloads_path()
+    assert path.parent == home / ".cache" / "openbrowser" / "downloads"
+    assert path.exists()
+
+
+def test_default_downloads_path_never_raises_when_unwritable(monkeypatch, tmp_path):
+    monkeypatch.setattr(profile_module.tempfile, "gettempdir", lambda: str(tmp_path / "denied"))
+    monkeypatch.setattr(profile_module.Path, "home", classmethod(lambda cls: tmp_path / "home"))
+
+    def denied_mkdir(self, *args, **kwargs):
+        raise PermissionError(1, "Operation not permitted", str(self))
+
+    monkeypatch.setattr(profile_module.Path, "mkdir", denied_mkdir)
+    path = profile_module._default_downloads_path()
+    assert isinstance(path, Path)
+
+
+def test_browser_launch_args_downloads_path_uses_tempdir(monkeypatch, tmp_path):
+    monkeypatch.setattr(profile_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    args = BrowserLaunchArgs()
+    assert Path(args.downloads_path).parent == tmp_path

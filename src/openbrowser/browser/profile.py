@@ -231,6 +231,27 @@ class BrowserConnectArgs(BaseModel):
 	headers: dict[str, str] | None = Field(default=None, description='Additional HTTP headers to be sent with connect request')
 
 
+def _default_downloads_path() -> Path:
+	"""Return a writable unique downloads directory, falling back to the user cache."""
+	import uuid
+
+	unique_id = uuid.uuid4().hex[:8]
+	candidates = (
+		Path(tempfile.gettempdir()) / f'openbrowser-downloads-{unique_id}',
+		Path.home() / '.cache' / 'openbrowser' / 'downloads' / unique_id,
+	)
+	for candidate in candidates:
+		try:
+			candidate.mkdir(parents=True, exist_ok=True)
+		except OSError as error:
+			logger.warning(f'Could not create downloads directory {candidate}: {error}')
+			continue
+		return candidate
+	preferred = Path(tempfile.gettempdir()) / f'openbrowser-downloads-{uuid.uuid4().hex[:8]}'
+	logger.warning(f'No writable downloads directory; using {preferred} without creating it')
+	return preferred
+
+
 class BrowserLaunchArgs(BaseModel):
 	"""
 	Base model for common browser launch parameters used by
@@ -316,19 +337,7 @@ class BrowserLaunchArgs(BaseModel):
 	def set_default_downloads_path(self) -> Self:
 		"""Set a unique default downloads path if none is provided."""
 		if self.downloads_path is None:
-			import uuid
-
-			# Create unique directory in /tmp for downloads
-			unique_id = str(uuid.uuid4())[:8]  # 8 characters
-			downloads_path = Path(f'/tmp/openbrowser-downloads-{unique_id}')
-
-			# Ensure path doesn't already exist (extremely unlikely but possible)
-			while downloads_path.exists():
-				unique_id = str(uuid.uuid4())[:8]
-				downloads_path = Path(f'/tmp/openbrowser-downloads-{unique_id}')
-
-			self.downloads_path = downloads_path
-			self.downloads_path.mkdir(parents=True, exist_ok=True)
+			self.downloads_path = _default_downloads_path()
 		return self
 
 	@staticmethod
