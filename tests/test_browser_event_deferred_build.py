@@ -260,3 +260,14 @@ def test_schema_generation_keeps_its_existing_fail_closed_behavior() -> None:
         event_class = getattr(events, name)
         with pytest.raises(PydanticInvalidForJsonSchema, match="BaseException"):
             event_class.model_json_schema()
+
+
+def test_prebuild_warm_event_schemas_is_idempotent(monkeypatch):
+    """The second call must return before rebuilding any schema."""
+    from openbrowser.browser import events
+
+    monkeypatch.setattr(events, "_WARM_SCHEMAS_BUILT", False)
+    events.prebuild_warm_event_schemas()
+    assert events._WARM_SCHEMAS_BUILT is True
+    events.prebuild_warm_event_schemas()
+    assert events._WARM_SCHEMAS_BUILT is True
