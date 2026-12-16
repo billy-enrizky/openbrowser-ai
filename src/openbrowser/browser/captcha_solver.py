@@ -24,6 +24,7 @@ import binascii
 import json
 import logging
 import os
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -432,6 +433,10 @@ IMAGE_TASK_TYPES = {
 MAX_IMAGE_BASE64_CHARS = 1_400_000
 _DATA_URL_MARKER = ";base64,"
 
+LOCAL_IMAGE_TEXT_PROVIDERS = ("local", "ddddocr")
+_LOCAL_OCR_LOCK = threading.Lock()
+_LOCAL_OCR_ENGINE: Any | None = None
+
 
 def normalize_image_body(image: str) -> str:
     """Return validated base64 image bytes without a data URL prefix."""
@@ -484,6 +489,51 @@ def extract_image_text(solution: Any) -> str | None:
     return None
 
 
+def _classify_local_image(data: bytes) -> str:
+    """Run one local OCR classification, importing the optional backend lazily."""
+    global _LOCAL_OCR_ENGINE
+    with _LOCAL_OCR_LOCK:
+        engine = _LOCAL_OCR_ENGINE
+        if engine is None:
+            import ddddocr  # pyright: ignore[reportMissingImports]
+
+            engine = ddddocr.DdddOcr(show_ad=False)
+            _LOCAL_OCR_ENGINE = engine
+        return str(engine.classification(data))
+
+
+async def _solve_image_text_local(image: str, started: float) -> dict[str, Any]:
+    """Solve one image locally through the optional ddddocr backend."""
+    body = normalize_image_body(image)
+    try:
+        data = base64.b64decode(body, validate=True)
+    except (binascii.Error, ValueError):
+        raise CaptchaProviderError("captcha_image_invalid", "image body is not valid base64") from None
+    try:
+        text = await asyncio.to_thread(_classify_local_image, data)
+    except ImportError:
+        raise CaptchaProviderError(
+            "captcha_local_backend_missing",
+            "install the optional local OCR backend: pip install ddddocr",
+        ) from None
+    except Exception as error:
+        raise CaptchaProviderError(
+            "captcha_local_ocr_error",
+            f"local OCR failed: {type(error).__name__}",
+        ) from error
+    text = (text or "").strip()
+    if not text:
+        raise CaptchaProviderError("captcha_text_missing", "local OCR returned no text")
+    return {
+        "state": "solved",
+        "solved": True,
+        "provider": "local",
+        "task_id": None,
+        "text": text,
+        "solve_ms": round((time.perf_counter() - started) * 1000, 2),
+    }
+
+
 async def solve_image_text(
     image: str,
     *,
@@ -498,10 +548,32 @@ async def solve_image_text(
 
     The caller supplies the image as base64 or as a base64 data URL. The
     function creates at most one provider task per call, never retries a failed
-    create, and never logs the body. Expected failures return a typed error
-    instead of raising, matching ``solve_captcha_state``.
+    create, and never logs the body. ``provider="local"`` runs the optional
+    ddddocr backend in-process without an API key. Expected failures return a
+    typed error instead of raising, matching ``solve_captcha_state``.
     """
     started = time.perf_counter()
+    requested = (
+        str(provider if provider is not None else os.environ.get("OPENBROWSER_CAPTCHA_PROVIDER", "")).strip().lower()
+    )
+    if requested in LOCAL_IMAGE_TEXT_PROVIDERS:
+        try:
+            result = await _solve_image_text_local(image, started)
+        except CaptchaProviderError as error:
+            LOGGER.info("captcha image solve failed provider=local code=%s", error.code)
+            return {
+                "state": "failed",
+                "solved": False,
+                "provider": "local",
+                "error": {"code": error.code, "message": error.message},
+            }
+        LOGGER.info(
+            "captcha image solved provider=local chars=%d elapsed_ms=%s",
+            len(result["text"]),
+            result["solve_ms"],
+        )
+        return result
+
     provider_name = resolve_provider(provider)
     if provider_name is None:
         return {
@@ -510,7 +582,7 @@ async def solve_image_text(
             "provider": None,
             "error": {
                 "code": "captcha_solver_not_configured",
-                "message": "set OPENBROWSER_CAPTCHA_PROVIDER to 2captcha or capsolver",
+                "message": "set OPENBROWSER_CAPTCHA_PROVIDER to 2captcha, capsolver, or local",
             },
         }
     api_key = resolve_api_key()

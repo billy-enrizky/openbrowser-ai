@@ -1378,9 +1378,10 @@ def create_namespace(
 
         Use this only for an authorized challenge when the caller already holds
         the image, for example from ``evaluate`` on a captcha image element. It
-        requires OPENBROWSER_CAPTCHA_PROVIDER (2captcha or capsolver) and
-        OPENBROWSER_CAPTCHA_API_KEY. It sends at most one provider task per call,
-        returns the recognized ``text`` on success, and returns a typed
+        accepts OPENBROWSER_CAPTCHA_PROVIDER=local for offline OCR (install
+        ddddocr separately; no key), or 2captcha or capsolver with
+        OPENBROWSER_CAPTCHA_API_KEY. It creates at most one provider task per
+        call, returns the recognized ``text`` on success, and returns a typed
         ``captcha_*`` error instead of raising. The image body is never logged.
         Fill the challenge input yourself with the returned text.
         """
