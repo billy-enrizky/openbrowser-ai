@@ -18,11 +18,16 @@ on:
   push:
     branches: [main, develop]
   schedule:
-    - cron: "0 7 * * *"
+    # GitHub can delay a run scheduled on the hour. Minute 17 keeps the daily
+    # suite off the busiest minute and reduces queueing delay.
+    - cron: "17 7 * * *"
   workflow_dispatch:
 
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A schedule run once fired off-cron after this file changed on main, joined
+  # the push run's group, and cancelled it. Scope the group by event so
+  # schedule, push, and dispatch runs on the same ref never cancel each other.
+  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
