@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Nested label click_text fixture</title>
+  </head>
+  <body>
+    <button id="scope" type="button" onclick="document.body.dataset.clicked = 'scope'">
+      <span><p>Smart Contract</p><p>Selected view</p></span>
+    </button>
+    <button id="web" type="button" onclick="document.body.dataset.clicked = 'web'">
+      <span><p>Web &amp; App</p><p>Select to change view</p></span>
+    </button>
+    <output id="result">waiting</output>
+    <script>
+      for (const id of ['scope', 'web']) {
+        document.getElementById(id).addEventListener('click', () => {
+          document.getElementById('result').textContent = document.body.dataset.clicked;
+        });
+      }
+    </script>
+  </body>
+</html>
