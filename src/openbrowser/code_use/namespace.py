@@ -1368,6 +1368,31 @@ def create_namespace(
             return_token=return_token,
         )
 
+    async def solve_image_text(
+        image: str,
+        provider: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - bounded polling owns the deadline
+        poll: float = 2.0,
+    ) -> dict[str, Any]:
+        """Solve an image-to-text CAPTCHA from a base64 image or data URL.
+
+        Use this only for an authorized challenge when the caller already holds
+        the image, for example from ``evaluate`` on a captcha image element. It
+        requires OPENBROWSER_CAPTCHA_PROVIDER (2captcha or capsolver) and
+        OPENBROWSER_CAPTCHA_API_KEY. It sends at most one provider task per call,
+        returns the recognized ``text`` on success, and returns a typed
+        ``captcha_*`` error instead of raising. The image body is never logged.
+        Fill the challenge input yourself with the returned text.
+        """
+        from openbrowser.browser.captcha_solver import solve_image_text as solve
+
+        return await solve(
+            image,
+            provider=provider,
+            timeout=120.0 if timeout is None else timeout,
+            poll=poll,
+        )
+
     async def wait_for_selector(selector: str, timeout: float = 10.0) -> int:  # noqa: ASYNC109 - CSS polling owns the deadline
         """Wait for a CSS match and return the number of matching elements."""
         validate_selector_input(selector, "wait_for_selector")
@@ -3203,6 +3228,7 @@ def create_namespace(
     namespace["detect_captcha"] = detect_captcha
     namespace["wait_for_captcha"] = wait_for_captcha
     namespace["solve_captcha"] = solve_captcha
+    namespace["solve_image_text"] = solve_image_text
 
     return namespace
 
