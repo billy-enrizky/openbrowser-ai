@@ -433,3 +433,84 @@ def test_namespace_solve_image_text_passes_an_explicit_deadline(monkeypatch) -> 
     result = asyncio.run(namespace["solve_image_text"](DATA_URL, timeout=7.5, poll=0.5))
     assert result["error"]["code"] == "captcha_provider_timeout"
     assert calls == {"image": DATA_URL, "provider": None, "timeout": 7.5, "poll": 0.5}
+
+
+def make_tesseract_stub(tmp_path, output: str, exit_code: int = 0):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "tesseract"
+    script.write_text(f"#!/bin/sh\necho '{output}'\nexit {exit_code}\n")
+    script.chmod(0o755)
+    return bin_dir
+
+
+def test_solve_image_text_tesseract_solves_through_the_binary(monkeypatch, tmp_path) -> None:
+    bin_dir = make_tesseract_stub(tmp_path, "Abcd123")
+    monkeypatch.setenv("PATH", str(bin_dir))
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="tesseract"))
+    assert result["state"] == "solved"
+    assert result["solved"] is True
+    assert result["provider"] == "tesseract"
+    assert result["text"] == "Abcd123"
+    assert result["task_id"] is None
+
+
+def test_solve_image_text_tesseract_missing_binary_is_typed(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="tesseract"))
+    assert result["state"] == "failed"
+    assert result["provider"] == "tesseract"
+    assert result["error"]["code"] == "captcha_tesseract_missing"
+
+
+def test_solve_image_text_tesseract_failure_is_typed(monkeypatch, tmp_path) -> None:
+    bin_dir = make_tesseract_stub(tmp_path, "boom", exit_code=1)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="tesseract"))
+    assert result["error"]["code"] == "captcha_tesseract_error"
+    assert IMAGE_BASE64 not in result["error"]["message"]
+
+
+def test_solve_image_text_tesseract_invalid_image_is_typed(monkeypatch, tmp_path) -> None:
+    bin_dir = make_tesseract_stub(tmp_path, "Abcd123")
+    monkeypatch.setenv("PATH", str(bin_dir))
+    result = asyncio.run(solver.solve_image_text("data:image/png,notbase64", provider="tesseract"))
+    assert result["error"]["code"] == "captcha_image_invalid"
+
+
+def test_repair_tesseract_text_repairs_a_mixed_suffix() -> None:
+    assert solver._repair_tesseract_text("GeraldS37") == "Gerald537"
+    assert solver._repair_tesseract_text("excallz00\n") == "excall200"
+
+
+def test_repair_tesseract_text_keeps_a_letter_suffix() -> None:
+    assert solver._repair_tesseract_text("PASSOS") == "PASSOS"
+    assert solver._repair_tesseract_text("AbcdEfg") == "AbcdEfg"
+
+
+def test_repair_tesseract_text_keeps_clean_and_short_values() -> None:
+    assert solver._repair_tesseract_text("Desc240") == "Desc240"
+    assert solver._repair_tesseract_text(" a1 ") == "a1"
+
+
+def test_blueness_mask_png_isolates_blue_text() -> None:
+    image = Image.new("RGB", (160, 60), "white")
+    draw = ImageDraw.Draw(image)
+    draw.text((10, 30), "gray noise", fill=(120, 120, 120))
+    draw.text((20, 10), "Blue123", fill=(20, 40, 200))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    prepared = solver._blueness_mask_png(buffer.getvalue())
+    assert prepared is not None
+    mask = Image.open(io.BytesIO(prepared))
+    assert mask.width == 160 * 6 + 40
+    dark = sum(1 for value in mask.getdata() if value < 128)
+    assert 0 < dark < mask.width * mask.height
+
+
+def test_blueness_mask_png_returns_none_without_blue_text() -> None:
+    image = Image.new("RGB", (80, 40), "white")
+    ImageDraw.Draw(image).text((6, 10), "gray", fill=(90, 90, 90))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    assert solver._blueness_mask_png(buffer.getvalue()) is None
