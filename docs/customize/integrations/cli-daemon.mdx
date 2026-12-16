@@ -160,7 +160,7 @@ For a static batch, add `--engine http`. This path starts no browser and uses th
 openbrowser-ai scrape https://a.example https://b.example --engine http --jsonl --concurrency 8
 ```
 
-`--output-format json|jsonl` selects the batch serialization explicitly. Each batch result has `url`, `ok`, `engine_used`, `content`, `error`, `duration_ms`, and `timing`. A failure for one URL does not abort the batch. A single URL keeps the original content-only output.
+`--format markdown` (the default) or `--format json` selects page content. `--output-format json|jsonl` selects only the batch serialization. Each batch result has `url`, `ok`, `engine_used`, `content`, `error`, `duration_ms`, and `timing`. A failure for one URL does not abort the batch. A single URL keeps the original content-only output.
 
 ## 5. Variable Persistence
 
