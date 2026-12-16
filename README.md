@@ -223,7 +223,7 @@ uvx openbrowser-ai scrape https://a.example https://b.example --jsonl --concurre
 uvx openbrowser-ai scrape --urls-file urls.txt --output results.jsonl
 ```
 
-`scrape` accepts multiple URLs or a file with one URL per line. Use `--output-format json` or `--output-format jsonl` to select batch output. A `.jsonl` output path selects JSONL by default. Each result records its URL, success state, engine, content or error, duration, and timing. One failed URL does not stop the batch.
+`scrape` accepts multiple URLs or a file with one URL per line; `--urls` is an alias for `--url`. `--format markdown` (the default) or `--format json` selects page content. Use `--output-format json` or `--output-format jsonl` to select batch serialization. A `.jsonl` output path selects JSONL by default. Each result records its URL, success state, engine, content or error, duration, and timing. One failed URL does not stop the batch.
 
 `--no-browser` is OpenBrowser no-browser mode. It starts no Chrome, Blink, or V8 process and stays on the HTTP path. JavaScript, screenshots, and browser cookies are unavailable on this path. The asset flags `--no-css`, `--no-images`, `--no-fonts`, `--no-media`, and `--render-mode` control the browser fallback and leave the no-browser HTTP path unchanged. Use the default `auto` engine or `--engine browser` when a page needs JavaScript.
 

@@ -158,6 +158,8 @@ openbrowser-ai web-search "OpenBrowser MCP docs" --urls-only --output web-search
 openbrowser-ai scrape --urls-file web-search-urls.txt --no-browser --output scraped-pages.jsonl --output-format jsonl
 ```
 
+`--format markdown` (the default) or `--format json` selects page content; `--output-format json|jsonl` selects batch serialization. `--urls` is an alias for `--url`.
+
 Search snippets are discovery previews. Scrape and read the source page before citing it. The package caps `max_results` at 20.
 
 `--no-browser` is OpenBrowser no-browser mode. It starts no Chrome, Blink, or V8 process, never falls back to a browser, and cannot run JavaScript, take screenshots, or use browser cookies. Use the default `auto` engine or `--engine browser` when a page needs JavaScript.

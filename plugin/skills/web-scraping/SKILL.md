@@ -103,7 +103,7 @@ openbrowser-ai scrape --urls-file urls.txt --output results.json
 openbrowser-ai scrape --urls-file urls.txt --output results.jsonl
 ```
 
-Use `--output-format json` or `--output-format jsonl` to choose batch serialization. A `.jsonl` output path selects JSONL by default. Each URL produces a record with `url`, `ok`, `engine_used`, `content`, `error`, `duration_ms`, and `timing`. A failed URL does not stop the batch.
+`--format markdown` (the default) or `--format json` selects page content. Use `--output-format json` or `--output-format jsonl` to choose batch serialization. A `.jsonl` output path selects JSONL by default. Each URL produces a record with `url`, `ok`, `engine_used`, `content`, `error`, `duration_ms`, and `timing`. A failed URL does not stop the batch.
 
 For static pages, add `--no-browser`. This is OpenBrowser no-browser mode: a light console entry that does not import the browser or configuration stack, starts no Chrome, Blink, or V8 process, and never falls back to a browser:
 

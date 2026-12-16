@@ -272,3 +272,24 @@ entry.cli()
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "fast-http"
+
+
+def test_fast_entry_accepts_urls_alias(monkeypatch, capsys):
+    import openbrowser.cli_entry as entry
+
+    calls: dict = {}
+
+    def fake_run(urls, **kwargs):
+        calls["urls"] = urls
+        return {"url": urls[0], "content": "fast-http", "format": "text", "engine_used": "http"}
+
+    monkeypatch.setattr(entry, "run_http_scrape_sync", fake_run)
+    monkeypatch.setattr(entry.runpy, "run_module", lambda *a, **k: pytest.fail("fell back to Click"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["openbrowser-ai", "scrape", "--urls", "https://a.example", "--engine", "http", "--format", "text"],
+    )
+    entry.cli()
+    assert capsys.readouterr().out.strip() == "fast-http"
+    assert calls["urls"] == ["https://a.example"]
