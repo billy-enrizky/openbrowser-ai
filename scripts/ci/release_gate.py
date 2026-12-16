@@ -342,7 +342,29 @@ def run_gh(arguments: Sequence[str]) -> Any:
     return json.loads(completed.stdout or "null")
 
 
-def fetch_checks(repo: str, commit: str) -> list[Check]:
+def run_id_from_url(url: str | None) -> int | None:
+    """Return the Actions run id embedded in a check run details URL."""
+    match = re.search(r"/actions/runs/(\d+)/", url or "")
+    return int(match.group(1)) if match else None
+
+
+def filter_ignored_checks(checks: Iterable[Check], ignore_run_ids: Iterable[int] = ()) -> list[Check]:
+    """Drop check runs owned by an ignored Actions run."""
+    ignored = set(ignore_run_ids)
+    if not ignored:
+        return list(checks)
+    return [check for check in checks if run_id_from_url(check.url) not in ignored]
+
+
+def filter_ignored_runs(runs: Iterable[WorkflowRun], ignore_run_ids: Iterable[int] = ()) -> list[WorkflowRun]:
+    """Drop workflow runs whose own id is ignored."""
+    ignored = set(ignore_run_ids)
+    if not ignored:
+        return list(runs)
+    return [run for run in runs if run.run_id not in ignored]
+
+
+def fetch_checks(repo: str, commit: str, ignore_run_ids: Iterable[int] = ()) -> list[Check]:
     pages = run_gh(
         [
             "api",
@@ -352,7 +374,7 @@ def fetch_checks(repo: str, commit: str) -> list[Check]:
         ]
     )
     rows = [row for page in (pages or []) for row in page.get("check_runs", [])]
-    return [
+    checks = [
         Check(
             name=str(row["name"]),
             status=str(row["status"]),
@@ -362,9 +384,10 @@ def fetch_checks(repo: str, commit: str) -> list[Check]:
         )
         for row in rows
     ]
+    return filter_ignored_checks(checks, ignore_run_ids)
 
 
-def fetch_runs(repo: str, commit: str) -> list[WorkflowRun]:
+def fetch_runs(repo: str, commit: str, ignore_run_ids: Iterable[int] = ()) -> list[WorkflowRun]:
     pages = run_gh(
         [
             "api",
@@ -374,7 +397,7 @@ def fetch_runs(repo: str, commit: str) -> list[WorkflowRun]:
         ]
     )
     rows = [row for page in (pages or []) for row in page.get("workflow_runs", [])]
-    return [
+    runs = [
         WorkflowRun(
             name=str(row["name"]),
             path=str(row["path"]),
@@ -385,6 +408,7 @@ def fetch_runs(repo: str, commit: str) -> list[WorkflowRun]:
         )
         for row in rows
     ]
+    return filter_ignored_runs(runs, ignore_run_ids)
 
 
 def fetch_statuses(repo: str, commit: str) -> list[LegacyStatus]:
@@ -424,6 +448,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--commit", default="origin/main", help="git ref or SHA to gate")
     parser.add_argument("--workflows", default=".github/workflows", help="workflow directory")
     parser.add_argument("--branch", default="main", help="branch the commit targets")
+    parser.add_argument(
+        "--ignore-run-id",
+        action="append",
+        type=int,
+        default=[],
+        help="ignore checks and workflow runs owned by this Actions run id",
+    )
     parser.add_argument("--output", default=None, help="receipt path, - for stdout")
     parser.add_argument("--verbose", action="store_true", help="log every command")
     args = parser.parse_args(argv)
@@ -434,8 +465,8 @@ def main(argv: list[str] | None = None) -> int:
         commit = resolve_commit(args.commit)
         workflow_dir = Path(args.workflows)
         requirements = parse_workflow_requirements(sorted(workflow_dir.glob("*.y*ml")), args.branch)
-        checks = fetch_checks(args.repo, commit)
-        runs = fetch_runs(args.repo, commit)
+        checks = fetch_checks(args.repo, commit, args.ignore_run_id)
+        runs = fetch_runs(args.repo, commit, args.ignore_run_id)
         statuses = fetch_statuses(args.repo, commit)
     except (RuntimeError, ValueError, KeyError) as error:
         LOG.error("release gate could not run: %s", error)
@@ -447,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
         "repo": args.repo,
         "commit": commit,
         "workflow_requirements": [asdict(requirement) for requirement in requirements],
+        "ignored_run_ids": args.ignore_run_id,
         **result,
     }
     output = args.output or default_receipt(commit)

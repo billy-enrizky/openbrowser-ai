@@ -48,7 +48,7 @@ jobs:
             commit=$(git rev-parse "refs/tags/v${FALLBACK_VERSION}")
           fi
           echo "gating commit ${commit}"
-          python scripts/ci/release_gate.py --commit "${commit}" --output release-gate-receipt.json
+          python scripts/ci/release_gate.py --commit "${commit}" --ignore-run-id "${GITHUB_RUN_ID}" --output release-gate-receipt.json
 
       - name: Upload release gate receipt
         if: always()
