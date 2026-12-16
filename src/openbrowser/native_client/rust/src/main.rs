@@ -864,7 +864,11 @@ fn send_request_direct(socket: &Path, request: &[u8]) -> Result<String, Failure>
     })?;
     stream
         .set_write_timeout(Some(connect_duration))
-        .map_err(|error| Failure::connection_lost(format!("Daemon connection lost: {error}")))?;
+        .map_err(|error| {
+            Failure::connection_lost(format!(
+                "Daemon connection lost (set write deadline): {error}"
+            ))
+        })?;
     write_request(&mut stream, request, connect_duration, read_timeout)?;
     let raw = read_frame(&mut stream, read_timeout, MAX_RESPONSE_BYTES)?;
     parse_response(&raw)
@@ -1405,12 +1409,14 @@ fn write_request_loop<W: WriteBudget>(
             .filter(|remaining| !remaining.is_zero())
             .ok_or_else(|| Failure::timeout(read_timeout))?;
         writer.budget_timeout(remaining).map_err(|error| {
-            Failure::connection_lost(format!("Daemon connection lost: {error}"))
+            Failure::connection_lost(format!(
+                "Daemon connection lost (set write timeout): {error}"
+            ))
         })?;
         match writer.budget_write(&request[offset..]) {
             Ok(0) => {
                 return Err(Failure::connection_lost(
-                    "Daemon connection lost: write returned zero",
+                    "Daemon connection lost (write): write returned zero",
                 ));
             }
             Ok(written) => offset += written,
@@ -1446,7 +1452,11 @@ fn read_frame(
     };
     stream
         .set_read_timeout(Some(so_timeout(duration)))
-        .map_err(|error| Failure::connection_lost(format!("Daemon connection lost: {error}")))?;
+        .map_err(|error| {
+            Failure::connection_lost(format!(
+                "Daemon connection lost (set read timeout): {error}"
+            ))
+        })?;
     let deadline = Instant::now() + duration;
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 8192];
@@ -1460,7 +1470,7 @@ fn read_frame(
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
             Err(error) => {
                 return Err(Failure::connection_lost(format!(
-                    "Daemon connection lost: {error}"
+                    "Daemon connection lost (reset read timeout): {error}"
                 )));
             }
         }
@@ -1475,7 +1485,7 @@ fn read_frame(
             }
             Err(error) => {
                 return Err(Failure::connection_lost(format!(
-                    "Daemon connection lost: {error}"
+                    "Daemon connection lost (read): {error}"
                 )));
             }
         };
@@ -1556,7 +1566,7 @@ fn write_failure(error: io::Error, read_timeout: f64) -> Failure {
     if error.kind() == io::ErrorKind::TimedOut || error.kind() == io::ErrorKind::WouldBlock {
         Failure::timeout(read_timeout)
     } else {
-        Failure::connection_lost(format!("Daemon connection lost: {error}"))
+        Failure::connection_lost(format!("Daemon connection lost (write): {error}"))
     }
 }
 
@@ -2043,5 +2053,28 @@ mod prewarm_tests {
         let reset = String::from_utf8(encode_request("print(1)", true)).unwrap();
         assert!(!plain.contains("reset_before"));
         assert!(reset.contains("\"reset_before\":true"));
+    }
+}
+
+#[cfg(test)]
+mod connection_diagnostic_tests {
+    use super::*;
+    use std::io;
+
+    #[test]
+    fn write_failure_tags_a_non_timeout_error_as_write() {
+        let failure = write_failure(
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid argument"),
+            1.0,
+        );
+        assert_eq!(failure.code, "daemon_connection_lost");
+        assert!(failure.detail.contains("(write)"), "{}", failure.detail);
+        assert!(failure.detail.contains("Invalid argument"));
+    }
+
+    #[test]
+    fn write_failure_keeps_a_timeout_as_retryable() {
+        let failure = write_failure(io::Error::new(io::ErrorKind::TimedOut, "timed out"), 2.5);
+        assert_eq!(failure.code, "daemon_timeout");
     }
 }
