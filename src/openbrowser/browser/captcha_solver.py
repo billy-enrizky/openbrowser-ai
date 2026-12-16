@@ -19,6 +19,8 @@ Supported provider task types are pinned from the published docs:
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import os
@@ -420,6 +422,178 @@ def _post_json(url: str, payload: dict[str, Any], timeout: float) -> dict[str, A
             "provider returned a non-JSON response",
         )
     return parsed
+
+
+IMAGE_TASK_TYPES = {
+    "2captcha": "ImageToTextTask",
+    "capsolver": "ImageToTextTask",
+}
+
+MAX_IMAGE_BASE64_CHARS = 1_400_000
+_DATA_URL_MARKER = ";base64,"
+
+
+def normalize_image_body(image: str) -> str:
+    """Return validated base64 image bytes without a data URL prefix."""
+    body = image.strip()
+    if body[:5].lower() == "data:":
+        marker = body.find(_DATA_URL_MARKER)
+        if marker == -1:
+            raise CaptchaProviderError(
+                "captcha_image_invalid",
+                "image data URL is not base64 encoded",
+            )
+        body = body[marker + len(_DATA_URL_MARKER) :]
+    body = "".join(body.split())
+    if not body:
+        raise CaptchaProviderError("captcha_image_invalid", "image body is empty")
+    if len(body) > MAX_IMAGE_BASE64_CHARS:
+        raise CaptchaProviderError(
+            "captcha_image_too_large",
+            f"image body exceeds {MAX_IMAGE_BASE64_CHARS} base64 characters",
+        )
+    try:
+        base64.b64decode(body, validate=True)
+    except (binascii.Error, ValueError):
+        raise CaptchaProviderError(
+            "captcha_image_invalid",
+            "image body is not valid base64",
+        ) from None
+    return body
+
+
+def build_image_task(provider: str, image: str) -> dict[str, Any]:
+    """Build one provider image-to-text task from a base64 image or data URL."""
+    task_type = IMAGE_TASK_TYPES.get(provider)
+    if task_type is None:
+        raise CaptchaProviderError(
+            "captcha_provider_unsupported",
+            f"{provider} does not support image-to-text tasks",
+            provider_code=provider,
+        )
+    return {"type": task_type, "body": normalize_image_body(image)}
+
+
+def extract_image_text(solution: Any) -> str | None:
+    """Return the recognized text from an image-to-text solution object."""
+    if not isinstance(solution, dict):
+        return None
+    value = solution.get("text")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+async def solve_image_text(
+    image: str,
+    *,
+    provider: str | None = None,
+    timeout: float = 120.0,  # noqa: ASYNC109 - bounded polling owns the deadline
+    poll: float = 2.0,
+    post_json: Callable[[str, dict[str, Any], float], dict[str, Any]] = _post_json,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Solve one image-to-text challenge through one explicit provider task.
+
+    The caller supplies the image as base64 or as a base64 data URL. The
+    function creates at most one provider task per call, never retries a failed
+    create, and never logs the body. Expected failures return a typed error
+    instead of raising, matching ``solve_captcha_state``.
+    """
+    started = time.perf_counter()
+    provider_name = resolve_provider(provider)
+    if provider_name is None:
+        return {
+            "state": "failed",
+            "solved": False,
+            "provider": None,
+            "error": {
+                "code": "captcha_solver_not_configured",
+                "message": "set OPENBROWSER_CAPTCHA_PROVIDER to 2captcha or capsolver",
+            },
+        }
+    api_key = resolve_api_key()
+    if api_key is None:
+        return {
+            "state": "failed",
+            "solved": False,
+            "provider": provider_name,
+            "error": {
+                "code": "captcha_solver_not_configured",
+                "message": "set OPENBROWSER_CAPTCHA_API_KEY to an authorized provider key",
+            },
+        }
+
+    task_id: str | int | None = None
+    try:
+        task = build_image_task(provider_name, image)
+        api_base = resolve_api_base(provider_name)
+        task_id = await asyncio.to_thread(
+            create_task,
+            provider_name,
+            api_base,
+            api_key,
+            task,
+            timeout=min(20.0, max(1.0, timeout)),
+            post_json=post_json,
+        )
+        response = await _wait_for_solution(
+            provider_name,
+            api_base,
+            api_key,
+            task_id,
+            timeout=timeout,
+            poll=poll,
+            post_json=post_json,
+            sleep=sleep,
+            clock=clock,
+        )
+        text = extract_image_text(response.get("solution"))
+        if text is None:
+            raise CaptchaProviderError(
+                "captcha_text_missing",
+                "provider returned ready without recognized text",
+            )
+    except CaptchaProviderError as error:
+        LOGGER.info(
+            "captcha image solve failed provider=%s code=%s",
+            provider_name,
+            error.code,
+        )
+        result: dict[str, Any] = {
+            "state": "failed",
+            "solved": False,
+            "provider": provider_name,
+            "error": {
+                "code": error.code,
+                "message": redact(error.message, api_key),
+            },
+        }
+        if error.provider_code is not None:
+            result["error"]["provider_code"] = error.provider_code
+        if task_id is not None:
+            result["task_id"] = task_id
+        return result
+
+    result = {
+        "state": "solved",
+        "solved": True,
+        "provider": provider_name,
+        "task_id": task_id,
+        "text": text,
+        "solve_ms": round((time.perf_counter() - started) * 1000, 2),
+    }
+    cost = response.get("cost")
+    if cost is not None:
+        result["cost"] = str(cost)
+    LOGGER.info(
+        "captcha image solved provider=%s chars=%d elapsed_ms=%s",
+        provider_name,
+        len(text),
+        result["solve_ms"],
+    )
+    return result
 
 
 def _parse_json(raw: str) -> dict[str, Any] | None:
