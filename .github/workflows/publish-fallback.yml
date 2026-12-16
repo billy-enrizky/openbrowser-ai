@@ -16,9 +16,41 @@ permissions:
   contents: read
 
 jobs:
+  release-gate:
+    name: Release gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Require every CI check on the tagged commit to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse "refs/tags/v${{ inputs.version }}")
+          echo "gating commit ${commit}"
+          python scripts/ci/release_gate.py --commit "${commit}" --output release-gate-receipt.json
+
+      - name: Upload release gate receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-gate-receipt
+          path: release-gate-receipt.json
+          if-no-files-found: warn
+
   publish-to-mcp-registry:
     name: Publish to MCP Registry
-    needs: []
+    needs: [release-gate]
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -71,7 +103,7 @@ jobs:
 
   update-homebrew-formula:
     name: Update Homebrew Formula
-    needs: []
+    needs: [release-gate]
     runs-on: ubuntu-latest
     steps:
       - name: Wait for PyPI availability

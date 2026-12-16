@@ -81,7 +81,7 @@ def test_native_matrix_is_reused_and_blocks_assembly_on_failure():
 
 def test_testpypi_dispatch_still_builds_and_assembles():
     job = workflow()["jobs"]["publish-to-testpypi"]
-    assert job["needs"] == "assemble"
+    assert job["needs"] == ["assemble", "release-gate"]
     assert job["if"] == "github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id == ''"
 
 
@@ -95,7 +95,7 @@ def test_distribution_and_evidence_artifacts_stay_separate():
 @pytest.mark.parametrize("name", ["publish-to-pypi", "publish-to-testpypi"])
 def test_both_indexes_upload_only_after_verified_assembly(name):
     job = workflow()["jobs"][name]
-    assert job["needs"] == "assemble"
+    assert job["needs"] == ["assemble", "release-gate"]
     downloads = [step for step in job["steps"] if step.get("uses") == "actions/download-artifact@v4"]
     assert len(downloads) == 1
     expected = {"name": "python-verified-distributions", "path": "dist/"}
@@ -108,7 +108,8 @@ def test_both_indexes_upload_only_after_verified_assembly(name):
 def test_normal_release_keeps_attestations_and_fallback_is_dispatch_only():
     job = workflow()["jobs"]["publish-to-pypi"]
     assert job["if"] == (
-        "always() && ((github.event_name == 'release' && needs.assemble.result == 'success') "
+        "always() && needs.release-gate.result == 'success' "
+        "&& ((github.event_name == 'release' && needs.assemble.result == 'success') "
         "|| (github.event_name == 'workflow_dispatch' && github.event.inputs.fallback_run_id != ''))"
     )
     publish = next(step for step in job["steps"] if step.get("name") == "Publish to PyPI")
