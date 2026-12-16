@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import sys
 import types
 from typing import ClassVar
 
 import pytest
+from PIL import Image, ImageDraw
 
 from openbrowser.browser import captcha_solver as solver
 
@@ -354,6 +356,57 @@ def test_solve_image_text_local_does_not_call_a_provider(monkeypatch, local_back
     result = asyncio.run(solver.solve_image_text(DATA_URL, provider="local", post_json=post))
     assert result["text"] == "A1B2C"
     assert post.calls == []
+
+
+def test_preprocess_local_image_returns_doubled_grayscale_png() -> None:
+    image = Image.new("RGB", (40, 20), "white")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    prepared = solver._preprocess_local_image(buffer.getvalue())
+    assert prepared.startswith(b"\x89PNG")
+    with Image.open(io.BytesIO(prepared)) as result:
+        assert result.mode == "L"
+        assert result.size == (80, 40)
+
+
+def test_preprocess_local_image_keeps_both_tones_on_a_bimodal_image() -> None:
+    image = Image.new("L", (40, 20), 0)
+    for x in range(20, 40):
+        for y in range(20):
+            image.putpixel((x, y), 255)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    prepared = solver._preprocess_local_image(buffer.getvalue())
+    with Image.open(io.BytesIO(prepared)) as result:
+        tones = set(result.getdata())
+    assert 0 in tones
+    assert 255 in tones
+
+
+def test_solve_image_text_local_preprocesses_a_real_image(monkeypatch, local_backend) -> None:
+    configure(monkeypatch, provider="local", key=None)
+    image = Image.new("RGB", (40, 20), "white")
+    ImageDraw.Draw(image).rectangle((5, 5, 15, 15), fill="black")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    result = asyncio.run(solver.solve_image_text(data_url, provider="local"))
+    assert result["text"] == "A1B2C"
+    assert len(local_backend.calls) == 1
+    with Image.open(io.BytesIO(local_backend.calls[0])) as prepared:
+        assert prepared.size == (80, 40)
+
+
+def test_solve_image_text_local_falls_back_when_preprocessing_fails(monkeypatch, local_backend) -> None:
+    configure(monkeypatch, provider="local", key=None)
+
+    def fail_preprocessing(data: bytes) -> bytes:
+        raise RuntimeError("preprocess failed")
+
+    monkeypatch.setattr(solver, "_preprocess_local_image", fail_preprocessing)
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="local"))
+    assert result["text"] == "A1B2C"
+    assert local_backend.calls == [IMAGE_BYTES]
 
 
 def test_namespace_solve_image_text_delegates_with_the_default_deadline(monkeypatch) -> None:

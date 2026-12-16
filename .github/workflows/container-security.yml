@@ -33,6 +33,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+        with:
+          # The docker driver uses the daemon's builtin BuildKit and avoids
+          # pulling moby/buildkit, which anonymous pulls can throttle by IP.
+          driver: docker
 
       - name: Build scannable base
         uses: docker/build-push-action@v6
@@ -42,8 +46,9 @@ jobs:
           target: base
           load: true
           tags: openbrowser-backend:scan
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          build-args: |
+            PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim-bookworm
+            RUST_IMAGE=public.ecr.aws/docker/library/rust:1.100-alpine
 
       - name: Trivy gate (fixable HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
@@ -85,7 +90,9 @@ jobs:
 
       - name: Build runtime and verify no OS package surface
         run: |
-          docker build --target runtime -t openbrowser-backend:runtime -f backend/Dockerfile .
+          docker build --target runtime -t openbrowser-backend:runtime -f backend/Dockerfile \
+            --build-arg PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim-bookworm \
+            --build-arg RUST_IMAGE=public.ecr.aws/docker/library/rust:1.100-alpine .
           docker run --rm --entrypoint /opt/venv/bin/python openbrowser-backend:runtime -c '
           import os, sys
           residual = [p for p in ("/var/lib/dpkg/status", "/var/lib/dpkg", "/var/lib/apt", "/lib/apk/db/installed", "/usr/bin/apt-get", "/usr/bin/dpkg") if os.path.exists(p)]
@@ -111,6 +118,10 @@ jobs:
         run: cargo test --manifest-path backend/rust_api/Cargo.toml --locked
 
       - uses: docker/setup-buildx-action@v3
+        with:
+          # The docker driver uses the daemon's builtin BuildKit and avoids
+          # pulling moby/buildkit, which anonymous pulls can throttle by IP.
+          driver: docker
 
       - name: Build static Rust edge
         uses: docker/build-push-action@v6
@@ -120,8 +131,8 @@ jobs:
           target: runtime
           load: true
           tags: openbrowser-api:scan
-          cache-from: type=gha,scope=api
-          cache-to: type=gha,mode=max,scope=api
+          build-args: |
+            RUST_IMAGE=public.ecr.aws/docker/library/rust:1.100-alpine
 
       - name: Trivy API gate (fixable HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
@@ -217,6 +228,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+        with:
+          # The docker driver uses the daemon's builtin BuildKit and avoids
+          # pulling moby/buildkit, which anonymous pulls can throttle by IP.
+          driver: docker
 
       - name: Build supervised worker image
         uses: docker/build-push-action@v6
@@ -226,8 +241,9 @@ jobs:
           target: runtime-supervised
           load: true
           tags: openbrowser-backend:supervised
-          cache-from: type=gha,scope=supervisor
-          cache-to: type=gha,mode=max,scope=supervisor
+          build-args: |
+            PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim-bookworm
+            RUST_IMAGE=public.ecr.aws/docker/library/rust:1.100-alpine
 
       - name: Verify supervisor is present
         run: |

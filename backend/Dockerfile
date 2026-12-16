@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1.7
-
 # Targets:
 #   base               - installable, scannable image with OS package metadata intact. CI scans this.
 #   runtime            - stripped production image with no package database, package
@@ -7,8 +5,9 @@
 #   runtime-supervised - runtime plus the Rust worker supervisor POC.
 #   runtime-default    - default `docker build` target; identical to runtime.
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm
+ARG RUST_IMAGE=rust:1.100-alpine
 
-FROM rust:1.100-alpine AS supervisor-builder
+FROM ${RUST_IMAGE} AS supervisor-builder
 RUN apk add --no-cache build-base musl-dev
 WORKDIR /build
 COPY backend/rust_api/Cargo.toml backend/rust_api/Cargo.lock ./
