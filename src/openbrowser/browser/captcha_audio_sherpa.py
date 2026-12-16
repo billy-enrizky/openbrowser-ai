@@ -28,7 +28,7 @@ DEFAULT_MODEL_DIR = Path.home() / ".cache" / "openbrowser" / "models" / "sherpa-
 SAMPLE_RATE = 16000
 DEFAULT_LANGUAGE = "en"
 
-_RECOGNIZERS: dict[tuple[str, str, int], Any] = {}
+_RECOGNIZERS: dict[tuple[str, int], Any] = {}
 _RECOGNIZER_LOCK = threading.Lock()
 _MODEL_VARIANTS = (
     ("-encoder.int8.onnx", "-decoder.int8.onnx"),
@@ -117,9 +117,13 @@ def decode_audio(audio: bytes) -> Any:
     return np.concatenate(chunks).astype(np.float32, copy=False)
 
 
-def recognizer_for(model_dir: Path, language: str, num_threads: int) -> Any:
-    """Return a cached sherpa-onnx recognizer for one model directory and language."""
-    key = (str(model_dir), language, num_threads)
+def recognizer_for(model_dir: Path, num_threads: int) -> Any:
+    """Return a cached recognizer per model directory and thread count.
+
+    Whisper language is selected per stream, so one recognizer serves every
+    language the model supports instead of retaining one model copy per language.
+    """
+    key = (str(model_dir), num_threads)
     with _RECOGNIZER_LOCK:
         cached = _RECOGNIZERS.get(key)
         if cached is not None:
@@ -130,7 +134,7 @@ def recognizer_for(model_dir: Path, language: str, num_threads: int) -> Any:
             encoder=str(encoder),
             decoder=str(decoder),
             tokens=str(tokens),
-            language=language,
+            language=DEFAULT_LANGUAGE,
             task="transcribe",
             num_threads=num_threads,
             decoding_method="greedy_search",
@@ -165,8 +169,10 @@ class SherpaOnnxTranscriber:
         directory = self.model_dir if self.model_dir is not None else model_dir_from_env()
         encoder, _, _ = resolve_model_files(directory)
         selected_language = normalize_language(language)
+        english_only = False
         for encoder_suffix, _decoder_suffix in _MODEL_VARIANTS:
             if encoder.name.endswith(encoder_suffix) and is_english_only_model(encoder, encoder_suffix):
+                english_only = True
                 if selected_language != DEFAULT_LANGUAGE:
                     raise CaptchaAudioError(
                         "captcha_audio_asr_language_unsupported",
@@ -177,8 +183,10 @@ class SherpaOnnxTranscriber:
                     )
                 break
         samples = decode_audio(audio)
-        recognizer = recognizer_for(directory, selected_language, self.num_threads)
+        recognizer = recognizer_for(directory, self.num_threads)
         stream = recognizer.create_stream()
+        if not english_only and selected_language != DEFAULT_LANGUAGE:
+            stream.set_option("language", selected_language)
         stream.accept_waveform(SAMPLE_RATE, samples)
         recognizer.decode_stream(stream)
         return str(stream.result.text or "").strip()
