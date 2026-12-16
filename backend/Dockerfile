@@ -100,8 +100,9 @@ RUN mkdir -p /etc/chromium/policies/managed \
     && chmod 644 /etc/chromium/policies/managed/kiosk.json \
     && rm -rf /opt/venv/lib/python3.12/site-packages/pip* /opt/venv/bin/pip* \
         /usr/local/lib/python3.12/site-packages/pip* /usr/local/bin/pip* \
-    && useradd --create-home --uid 1000 --shell /usr/sbin/nologin appuser \
-    && chown -R appuser:appuser /app /opt/venv /opt/ms-playwright /home/appuser
+    && useradd --create-home --uid 1000 --shell /bin/false appuser \
+    && chown -R appuser:appuser /app /opt/venv /opt/ms-playwright /home/appuser \
+    && apt-get purge -y --allow-remove-essential login passwd
 
 USER appuser
 ENV HOME=/home/appuser
