@@ -90,7 +90,9 @@ jobs:
 
       - name: Build runtime and verify no OS package surface
         run: |
-          docker build --target runtime -t openbrowser-backend:runtime -f backend/Dockerfile .
+          docker build --target runtime -t openbrowser-backend:runtime -f backend/Dockerfile \
+            --build-arg PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim-bookworm \
+            --build-arg RUST_IMAGE=public.ecr.aws/docker/library/rust:1.100-alpine .
           docker run --rm --entrypoint /opt/venv/bin/python openbrowser-backend:runtime -c '
           import os, sys
           residual = [p for p in ("/var/lib/dpkg/status", "/var/lib/dpkg", "/var/lib/apt", "/lib/apk/db/installed", "/usr/bin/apt-get", "/usr/bin/dpkg") if os.path.exists(p)]
