@@ -1,161 +1,16 @@
 {
   "kind": "bu_bench_codex",
+  "status": "retracted",
+  "retracted_at": "2026-12-16",
+  "reason": "The primary 3600-second cohort has not reached the required perfect score. Interim 60-second numbers are not publishable.",
   "benchmark": {
     "name": "BU_Bench_V2",
     "version": "2.1",
-    "clone_tag": "v2.1.1",
     "tasks": 200
   },
-  "harness": {
-    "task_timeout_seconds": 60,
-    "tool_deadline_seconds": 42,
-    "concurrency": 2,
-    "prompt_style": "oneshot",
-    "reasoning_effort": "medium"
-  },
-  "agent": {
-    "cli": "codex exec",
-    "model_label": "DeepSeek-V4.1-Flash-1017",
-    "model_sha256": "bb42488698871e67"
-  },
-  "judge": {
-    "type": "codex_findings_subagent",
-    "model_label": "gpt-6-luna",
-    "model_sha256": "9a7e60cd1c7bb9d5",
-    "official": false,
-    "fresh_subagent": true,
-    "fallbacks": 0,
-    "errors": 0
-  },
-  "entries": {
-    "mcp": {
-      "scored": 200,
-      "score_mean": 0.1648,
-      "score_median": 0.12,
-      "score_min": 0.0,
-      "score_max": 1.0,
-      "score_ge_0_25": 44,
-      "score_ge_0_5": 10,
-      "score_ge_0_8": 3,
-      "timeouts": 123,
-      "returned": 77,
-      "timeout_mean": 0.1363,
-      "returned_mean": 0.2104,
-      "with_output": 53,
-      "with_screenshot": 26,
-      "output_chars": 1812126,
-      "duration_p50": 60.01,
-      "duration_p95": 60.021,
-      "duration_max": 60.833,
-      "steps_p50": 8,
-      "steps_total": 1523,
-      "peak_rss_median_mb": 1184.5,
-      "peak_rss_max_mb": 6616.9,
-      "cpu_seconds": 1304.2
-    },
-    "cli": {
-      "scored": 200,
-      "score_mean": 0.1633,
-      "score_median": 0.12,
-      "score_min": 0.0,
-      "score_max": 0.88,
-      "score_ge_0_25": 41,
-      "score_ge_0_5": 8,
-      "score_ge_0_8": 1,
-      "timeouts": 168,
-      "returned": 32,
-      "timeout_mean": 0.1449,
-      "returned_mean": 0.26,
-      "with_output": 96,
-      "with_screenshot": 70,
-      "output_chars": 2708684,
-      "duration_p50": 60.015,
-      "duration_p95": 61.851,
-      "duration_max": 65.805,
-      "steps_p50": 6,
-      "steps_total": 1221,
-      "peak_rss_median_mb": 816.6,
-      "peak_rss_max_mb": 2573.1,
-      "cpu_seconds": 575.1
-    }
-  },
-  "artifacts": {
-    "mcp_lane": "local_docs/verification/bu-bench/20261215T260000Z-codex-mcp-full200-60s",
-    "cli_lane": "local_docs/verification/bu-bench/20261215T270000Z-codex-cli-full200-60s",
-    "post": "docs/blog/openbrowser-codex-bu-bench.mdx"
-  },
-  "verified_one_scores": [
-    {
-      "task_id": "bu2-092",
-      "entry": "mcp",
-      "prompt_style": "oneshot",
-      "task_timeout_seconds": 60,
-      "duration_seconds": 53.05,
-      "score": 1.0,
-      "artifact": "local_docs/verification/bu-bench/20261215T260000Z-codex-mcp-full200-60s/bu2-092"
-    },
-    {
-      "task_id": "bu2-106",
-      "entry": "mcp",
-      "prompt_style": "requirements",
-      "task_timeout_seconds": 900,
-      "duration_seconds": 564.435,
-      "score": 1.0,
-      "artifact": "local_docs/verification/bu-bench/20261216T070000Z-requirements6-bu2-106-900s/bu2-106"
-    },
-    {
-      "task_id": "bu2-068",
-      "entry": "mcp",
-      "prompt_style": "requirements",
-      "task_timeout_seconds": 900,
-      "duration_seconds": 137.171,
-      "score": 1.0,
-      "artifact": "local_docs/verification/bu-bench/20261216T110000Z-requirements9-bu2-068-900s/bu2-068"
-    },
-    {
-      "task_id": "bu2-075",
-      "entry": "mcp",
-      "prompt_style": "requirements",
-      "task_timeout_seconds": 900,
-      "duration_seconds": 137.281,
-      "score": 1.0,
-      "artifact": "local_docs/verification/bu-bench/20261216T130000Z-requirements-batch5-900s/bu2-075"
-    },
-    {
-      "task_id": "bu2-127",
-      "entry": "mcp",
-      "prompt_style": "requirements",
-      "task_timeout_seconds": 900,
-      "duration_seconds": 271.142,
-      "score": 1.0,
-      "artifact": "local_docs/verification/bu-bench/20261216T200500Z-requirements-batch7-900s/bu2-127"
-    },
-    {
-      "task_id": "bu2-159",
-      "entry": "mcp",
-      "prompt_style": "requirements",
-      "task_timeout_seconds": 900,
-      "duration_seconds": 448.265,
-      "score": 1.0,
-      "artifact": "local_docs/verification/bu-bench/20261216T210000Z-requirements-batch8-900s/bu2-159"
-    },
-    {
-      "task_id": "bu2-072",
-      "entry": "mcp",
-      "prompt_style": "requirements",
-      "task_timeout_seconds": 900,
-      "duration_seconds": 432.176,
-      "score": 1.0,
-      "artifact": "local_docs/verification/bu-bench/20261216T223000Z-requirements-bu2-072-scope-900s/bu2-072"
-    },
-    {
-      "task_id": "bu2-154",
-      "entry": "cli",
-      "prompt_style": "requirements",
-      "task_timeout_seconds": 900,
-      "duration_seconds": 435.656,
-      "score": 1.0,
-      "artifact": "local_docs/verification/bu-bench/20261217T001000Z-requirements-cli-batch11-bu2-154-900s/bu2-154"
-    }
-  ]
+  "publication_gate": {
+    "required_score": 1.0,
+    "primary_timeout_seconds": 3600,
+    "passed": false
+  }
 }
