@@ -1,0 +1,48 @@
+{
+  "name": "Odysseys2 fixture",
+  "task_count": 2,
+  "tasks": [
+    {
+      "id": "cmub-001",
+      "title": "Fixture task 1",
+      "category": "Fixture",
+      "start_url": "https://example.com/start",
+      "instruction": "Collect fixture records for task 1.",
+      "rubric": [
+        {
+          "id": "R1",
+          "name": "Source",
+          "requirement": "Open the source page.",
+          "weight": 1
+        },
+        {
+          "id": "R2",
+          "name": "Result",
+          "requirement": "Write the result.",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "cmub-002",
+      "title": "Fixture task 2",
+      "category": "Fixture",
+      "start_url": "https://example.com/start",
+      "instruction": "Collect fixture records for task 2.",
+      "rubric": [
+        {
+          "id": "R1",
+          "name": "Source",
+          "requirement": "Open the source page.",
+          "weight": 1
+        },
+        {
+          "id": "R2",
+          "name": "Result",
+          "requirement": "Write the result.",
+          "weight": 1
+        }
+      ]
+    }
+  ]
+}
