@@ -80,3 +80,11 @@ def test_release_gate_receipt_is_uploaded_even_on_failure() -> None:
         upload = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact")]
         assert upload, f"{path.name} must upload the gate receipt"
         assert upload[0].get("if") == "always()", f"{path.name} receipt must upload on failure"
+
+
+def test_gate_ignores_its_own_publish_run() -> None:
+    for path in (PUBLISH, FALLBACK):
+        table = jobs(path)
+        script = "\n".join(step.get("run", "") for step in table["release-gate"]["steps"])
+        assert "--ignore-run-id" in script, f"{path.name} gate must ignore its own run"
+        assert "GITHUB_RUN_ID" in script, f"{path.name} gate must pass the current run id"
