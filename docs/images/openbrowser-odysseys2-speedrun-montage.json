@@ -1,7 +1,7 @@
 {
   "title": "OpenBrowser Odysseys2 - all 100 tasks",
-  "video": "/Users/billy/Documents/openbrowser-production/docs/images/openbrowser-odysseys2-speedrun.mp4",
-  "poster": "/Users/billy/Documents/openbrowser-production/docs/images/openbrowser-odysseys2-poster.jpg",
+  "video": "docs/images/openbrowser-odysseys2-speedrun.mp4",
+  "poster": "docs/images/openbrowser-odysseys2-poster.jpg",
   "codec": "h264",
   "width": 1280,
   "height": 720,
@@ -3024,5 +3024,6 @@
       }
     }
   },
-  "captions": "/Users/billy/Documents/openbrowser-production/docs/images/openbrowser-odysseys2-speedrun-captions.vtt"
+  "captions": "docs/images/openbrowser-odysseys2-speedrun-captions.vtt",
+  "static_captions": "docs/images/openbrowser-odysseys2-speedrun-captions.txt"
 }
