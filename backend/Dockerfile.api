@@ -1,8 +1,8 @@
-# syntax=docker/dockerfile:1.7
-
 # Static Rust edge. The runtime stage is scratch: no shell, no package manager,
 # no Python, and no OS package database for a scanner to read.
-FROM rust:1.100-alpine AS builder
+ARG RUST_IMAGE=rust:1.100-alpine
+
+FROM ${RUST_IMAGE} AS builder
 RUN apk add --no-cache build-base musl-dev ca-certificates
 WORKDIR /build
 COPY backend/rust_api/Cargo.toml backend/rust_api/Cargo.lock ./
