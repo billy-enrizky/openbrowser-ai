@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
-import time
+import threading
 from pathlib import Path
 
 import pytest
@@ -140,10 +140,15 @@ def test_codex_home_writes_mcp_environment(tmp_path):
 def test_agent_processes_overlap_when_concurrency_is_two(tmp_path, monkeypatch):
     runner = _load_runner()
     seen: list[Path] = []
+    both_started = threading.Event()
 
     def fake_run_process(command, *, env, cwd, prompt, timeout, metrics_out=None):
         seen.append(cwd)
-        time.sleep(0.4)
+        if len(seen) == 2:
+            both_started.set()
+        assert both_started.wait(timeout=5.0), (
+            "concurrency two serialized: the second task never started while the first was in flight"
+        )
         return 0, "", "", False, {"first_event_seconds": 0.0}
 
     monkeypatch.setattr(runner, "_run_process", fake_run_process)
@@ -159,17 +164,14 @@ def test_agent_processes_overlap_when_concurrency_is_two(tmp_path, monkeypatch):
     )
     args = runner.parse_args(["--transport", "mcp", "--concurrency", "2", "--output-dir", str(tmp_path / "out")])
 
-    async def run_two() -> float:
+    async def run_two() -> None:
         sem = asyncio.Semaphore(2)
-        started = time.perf_counter()
         await asyncio.gather(
             *[runner._run_one({"task_id": f"task-{i}", "confirmed_task": "x"}, args, None, None, sem) for i in range(2)]
         )
-        return time.perf_counter() - started
 
-    elapsed = asyncio.run(run_two())
+    asyncio.run(run_two())
     assert len(seen) == 2
-    assert elapsed < 0.72, f"concurrency two serialized: {elapsed:.2f}s for two 0.4s tasks"
 
 
 def test_tool_exec_timeout_stays_inside_the_task_budget():
