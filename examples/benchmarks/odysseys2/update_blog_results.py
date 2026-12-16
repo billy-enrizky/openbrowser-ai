@@ -9,7 +9,9 @@ the manifest, so the prose cannot drift from the published evidence.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -86,7 +88,7 @@ def render_results(manifest: dict[str, Any]) -> str:
         "of the release, so this entry does not claim a dollar cost.",
         "",
         "For each present row, the [public manifest](https://github.com/billy-enrizky/"
-        "openbrowser-production/blob/main/benchmarks/public_numbers/openbrowser-odysseys2-codex.json) "
+        "openbrowser-ai/blob/main/benchmarks/public_numbers/openbrowser-odysseys2-codex.json) "
         "records the exact run IDs, result paths, model ID hashes, providers, no-limit timeout "
         "settings, and harness evidence. Missing rows have no run evidence. A finite-timeout run can "
         "remain in the run history, but it cannot satisfy this publication gate.",
@@ -96,7 +98,22 @@ def render_results(manifest: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def update_blog(manifest_path: Path, blog_path: Path) -> str:
+def caption_data_uri(captions_path: Path) -> str:
+    encoded = base64.b64encode(captions_path.read_bytes()).decode("ascii")
+    return f"data:text/vtt;base64,{encoded}"
+
+
+def update_caption_source(blog_path: Path, captions_path: Path) -> str:
+    text = blog_path.read_text(encoding="utf-8")
+    uri = caption_data_uri(captions_path)
+    updated, count = re.subn(r'(<track\b[^>]*?\bsrc=")[^"]*(")', rf"\g<1>{uri}\g<2>", text, count=1)
+    if count != 1:
+        raise ValueError(f"{blog_path} is missing a caption track source")
+    blog_path.write_text(updated, encoding="utf-8")
+    return uri
+
+
+def update_blog(manifest_path: Path, blog_path: Path, captions_path: Path | None = None) -> str:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     block = render_results(manifest)
     text = blog_path.read_text(encoding="utf-8")
@@ -106,6 +123,8 @@ def update_blog(manifest_path: Path, blog_path: Path) -> str:
     _old, after = remainder.split(END, 1)
     updated = f"{before}{block}{after}"
     blog_path.write_text(updated, encoding="utf-8")
+    if captions_path is not None:
+        update_caption_source(blog_path, captions_path)
     return block
 
 
@@ -113,8 +132,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--blog", type=Path, required=True)
+    parser.add_argument("--captions", type=Path, default=None)
     args = parser.parse_args()
-    print(update_blog(args.manifest, args.blog))
+    print(update_blog(args.manifest, args.blog, args.captions))
     return 0
 
 
