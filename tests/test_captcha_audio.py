@@ -2705,6 +2705,13 @@ def test_create_audio_transcriber_selects_groq(monkeypatch):
     assert transcriber.backend_name == "groq"
 
 
+def test_create_audio_transcriber_selects_sherpa(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_CAPTCHA_ASR_PROVIDER", "sherpa")
+    transcriber = create_audio_transcriber()
+    assert transcriber.__class__.__name__ == "SherpaOnnxTranscriber"
+    assert transcriber.backend_name == "sherpa-onnx"
+
+
 def test_create_audio_transcriber_rejects_unknown_provider(monkeypatch):
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_ASR_PROVIDER", "unknown")
 
