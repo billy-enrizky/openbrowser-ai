@@ -940,8 +940,12 @@ def build_montage(
     if verify:
         report["verification"] = verify_montage(out, total_frames, fps=fps)
     captions_path = out.with_name(out.stem + "-captions.vtt")
-    captions_path.write_text(build_webvtt(segments, fps=fps), encoding="utf-8")
+    captions_text = build_webvtt(segments, fps=fps)
+    captions_path.write_text(captions_text, encoding="utf-8")
+    static_captions_path = out.with_name(out.stem + "-captions.txt")
+    static_captions_path.write_text(captions_text, encoding="utf-8")
     report["captions"] = str(captions_path)
+    report["static_captions"] = str(static_captions_path)
     report_path = out.with_name(out.stem + "-montage.json")
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     report["report"] = str(report_path)
