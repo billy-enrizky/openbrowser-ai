@@ -29,6 +29,11 @@ _AUDIO_FALLBACK_CONFIG_CODES = frozenset(
     {"captcha_audio_not_configured", "captcha_audio_asr_not_configured", "captcha_audio_unavailable"}
 )
 INTERACTIVE_PROVIDER_ALIASES = frozenset({"interactive", "local"})
+# The provider iframes can appear before the checkbox document is ready. Probe
+# the candidate frames for a short, bounded window before falling back to the
+# first URL match, which may be the challenge frame.
+FRAME_READY_TIMEOUT = 2.0
+FRAME_READY_POLL = 0.1
 
 # Selectors are tried in order inside the widget frame. The first selector that
 # yields a trusted click wins. Invisible widgets have no checkbox entry.
@@ -138,17 +143,23 @@ async def _resolve_frame_id(
     if len(candidates) == 1:
         return candidates[0][0]
     probe = getattr(driver, "frame_contains", None)
-    if callable(probe):
-        for selector in selectors:
-            for resolved, _frame in candidates:
-                try:
-                    outcome = probe(resolved, selector)
-                    if inspect.isawaitable(outcome):
-                        outcome = await outcome
-                    if outcome:
-                        return resolved
-                except Exception:
-                    continue
+    if callable(probe) and selectors:
+        deadline = time.monotonic() + FRAME_READY_TIMEOUT
+        while True:
+            for selector in selectors:
+                for resolved, _frame in candidates:
+                    try:
+                        outcome = probe(resolved, selector)
+                        if inspect.isawaitable(outcome):
+                            outcome = await outcome
+                        if outcome:
+                            return resolved
+                    except Exception:
+                        continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(FRAME_READY_POLL, remaining))
     preferred = PREFERRED_FRAME_MARKERS.get(provider, ())
     for resolved, frame in candidates:
         url = str(frame.get("url") or "")
