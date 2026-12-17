@@ -1016,7 +1016,12 @@ class ProcessTreeSampler:
                     continue
                 except psutil.NoSuchProcess as gone:
                     return finish(
-                        "gone", gone, "memory_task_fence", "no_such_process", operation="memory_info", current_ctime=ctime
+                        "gone",
+                        gone,
+                        "memory_task_fence",
+                        "no_such_process",
+                        operation="memory_info",
+                        current_ctime=ctime,
                     )
                 except psutil.ZombieProcess as zombie:
                     return finish(
@@ -1031,7 +1036,9 @@ class ProcessTreeSampler:
                     return finish(
                         "alive", other, "memory_task_fence", "oserror", operation="memory_info", current_ctime=ctime
                     )
-                return finish("alive", None, "memory_task_fence", "success", operation="memory_info", current_ctime=ctime)
+                return finish(
+                    "alive", None, "memory_task_fence", "success", operation="memory_info", current_ctime=ctime
+                )
             return finish(
                 "alive",
                 last_error,
@@ -1731,7 +1738,10 @@ class ProcessTreeSampler:
                     if "helper" in lowered or "crashpad" in lowered:
                         role = False
                         self._browser_roles[identity] = role
-                    elif any(token in lowered for token in ("chrome", "chromium", "headless_shell", "brave", "msedge")):
+                    elif any(
+                        token in lowered
+                        for token in ("chrome", "chromium", "headless_shell", "brave", "msedge", "ego lite")
+                    ):
                         if len(name) >= 15:
                             operation = "exe"
                             executable_name = Path(process.exe()).name.lower()
@@ -2303,8 +2313,8 @@ def apply_native_gate(
         NativeProvenanceError,
         attach_receipt,
         SCHEMA_V2,
-    SCHEMA_V3,
-    canonical_program_template_sha256,
+        SCHEMA_V3,
+        canonical_program_template_sha256,
         is_hex64,
         validate_invocation_receipts,
     )
@@ -2362,11 +2372,7 @@ def apply_native_gate(
             roles = record.get("native_invocation_roles") or []
             if len(roles) > 1 and not invocation_pins:
                 raise NativeProvenanceError(f"cell {cell} has {len(roles)} invocations but no per-role pins")
-            if (
-                invocation_pins
-                and not allow_missing_argv_pins
-                and not (expected_invocation_argv or {}).get(cell)
-            ):
+            if invocation_pins and not allow_missing_argv_pins and not (expected_invocation_argv or {}).get(cell):
                 raise NativeProvenanceError(f"cell {cell} has per-role pins but no per-role launch argv pins")
             if expected_cell_program_templates is not None and not invocation_pins:
                 pinned = expected_cell_program_templates.get(cell)

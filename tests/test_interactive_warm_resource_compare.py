@@ -537,7 +537,7 @@ def test_ready_arrives_before_any_task(tmp_path):
 
 
 def canonical_ready(arm: str) -> dict:
-    index = list(warm.DEFAULT_ARMS).index(arm)
+    index = list(warm.DEFAULT_RESOURCE_ARMS).index(arm)
     if arm in warm._MCP_ARMS or arm == "playwright-cli":
         native = {"kind": "popen", "pid": 7000 + index, "created_at": 10.0 + index}
     else:
@@ -555,7 +555,7 @@ def test_all_seven_native_roots_follow_ready_protocol(tmp_path):
 
     output, records, sessions = run_lane(
         tmp_path,
-        arms=warm.DEFAULT_ARMS,
+        arms=warm.DEFAULT_RESOURCE_ARMS,
         tasks=("wizard",),
         samples=1,
         native_root_factory=native_factory,
@@ -565,7 +565,7 @@ def test_all_seven_native_roots_follow_ready_protocol(tmp_path):
     terminal = lines[-1]
 
     assert len(records) == 7
-    assert {root.arm for root in roots} == set(warm.DEFAULT_ARMS)
+    assert {root.arm for root in roots} == set(warm.DEFAULT_RESOURCE_ARMS)
     assert all(root.controller == ServiceIdentity(999, 999.0) for root in roots)
     assert all(root.worker.pid > 0 and root.worker.created_at == float(root.worker.pid) for root in roots)
     assert all(record["resource_ok"] is True for record in records)
@@ -574,13 +574,13 @@ def test_all_seven_native_roots_follow_ready_protocol(tmp_path):
     assert all(record["warm_native_controller_excluded"] is True for record in records)
     assert all(record["native_service_before"]["eligible"] is True for record in records)
     assert all(record["native_service_after"]["eligible"] is True for record in records)
-    assert all(terminal["warmups"][arm]["native_service"]["eligible"] is True for arm in warm.DEFAULT_ARMS)
+    assert all(terminal["warmups"][arm]["native_service"]["eligible"] is True for arm in warm.DEFAULT_RESOURCE_ARMS)
     assert terminal["native_service_method_version"] == 1
     assert terminal["valid"] is True
     assert warm.lane_valid(
         records,
         terminal,
-        arms=warm.DEFAULT_ARMS,
+        arms=warm.DEFAULT_RESOURCE_ARMS,
         tasks=("wizard",),
         samples=1,
     )
@@ -1368,7 +1368,7 @@ def test_native_request_maps_all_seven_native_sources(monkeypatch):
     monkeypatch.setattr(warm, "_expected_service_executable", lambda arm, binary, service="python": "/expected/native")
     monkeypatch.setattr(warm, "_playwright_cli_daemon_entry", lambda binary: "/expected/cliDaemon.js")
     scope = warm._native_run_scope("/tmp/owned", "session-1")
-    for arm in warm.DEFAULT_ARMS:
+    for arm in warm.DEFAULT_RESOURCE_ARMS:
         kind = "popen" if arm in warm._MCP_ARMS else "native_status" if arm == "playwright-cli" else "pid_file"
         native: dict[str, object] = {"kind": kind, "binary": "/declared/launcher"}
         if arm not in warm._FILE_SERVICE_ARMS:
@@ -1383,7 +1383,7 @@ def test_native_request_maps_all_seven_native_sources(monkeypatch):
         assert request.daemon_entry == ("/expected/cliDaemon.js" if arm == "playwright-cli" else None)
 
 
-@pytest.mark.parametrize("arm", sorted(set(warm.DEFAULT_ARMS) - warm._FILE_SERVICE_ARMS))
+@pytest.mark.parametrize("arm", sorted(set(warm.DEFAULT_RESOURCE_ARMS) - warm._FILE_SERVICE_ARMS))
 def test_native_request_requires_direct_pid_and_create_time(arm, monkeypatch):
     monkeypatch.setattr(warm, "_expected_service_executable", lambda arm, binary, service="python": "/expected/native")
     monkeypatch.setattr(warm, "_playwright_cli_daemon_entry", lambda binary: "/expected/cliDaemon.js")
@@ -2708,7 +2708,7 @@ def _roundtrip_paths(tmp_path: Path, arm: str, node: Path):
     return str(binary.resolve()), str(node.resolve()), None
 
 
-@pytest.mark.parametrize("arm", warm.DEFAULT_ARMS)
+@pytest.mark.parametrize("arm", warm.DEFAULT_RESOURCE_ARMS)
 def test_run_worker_ready_roundtrips_through_native_request(tmp_path, monkeypatch, capsys, arm):
     node = tmp_path / "node"
     node.write_bytes(b"")

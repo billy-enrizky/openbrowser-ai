@@ -129,7 +129,7 @@ def test_interactive_styles_include_every_canonical_path():
     assert names == plot.CANONICAL_INTERACTIVE_ARMS
     labels = {style.label for style in styles}
     assert {"OpenBrowser MCP", "OpenBrowser CLI", "Playwright MCP", "Playwright CLI"} <= labels
-    assert len(styles) == 7
+    assert len(styles) == 8
 
 
 def test_scraping_styles_include_services_and_playwright():
@@ -309,7 +309,7 @@ def test_provenance_denominator_covers_required_missing_arms():
     rows = [{"task": "wizard", "arm": arm, "provenance_verified": True} for arm in plot.CANONICAL_INTERACTIVE_ARMS[:5]]
     styles = plot.interactive_styles()
     text = plot.provenance_text(rows, ("wizard", "modal"), styles)
-    assert text == "Provenance: 5/14 required cells verified."
+    assert text == "Provenance: 5/16 required cells verified."
     assert "5/5" not in text
 
 

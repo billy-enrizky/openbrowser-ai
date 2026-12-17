@@ -81,12 +81,22 @@ def _scored_resource_median(path: Path, getter, *, min_sample: int = 1) -> dict[
     return {key: statistics.median(values) for key, values in grouped.items()}
 
 
-def _interactive_arms() -> list[dict]:
-    return [{"id": name, "label": ARM_SPECS[name].label, "color": ARM_SPECS[name].color} for name in CANONICAL_ARMS]
+def _interactive_arms(present: set[str]) -> list[dict]:
+    """Keep the canonical order but include only arms that have cohort data."""
+    return [
+        {"id": name, "label": ARM_SPECS[name].label, "color": ARM_SPECS[name].color}
+        for name in CANONICAL_ARMS
+        if name in present
+    ]
 
 
-def _scraping_arms() -> list[dict]:
-    return [{"id": name, "label": label, "color": color} for name, (label, color) in SCRAPING_ARM_STYLES.items()]
+def _scraping_arms(present: set[str]) -> list[dict]:
+    """Keep the declared order but include only arms that have cohort data."""
+    return [
+        {"id": name, "label": label, "color": color}
+        for name, (label, color) in SCRAPING_ARM_STYLES.items()
+        if name in present
+    ]
 
 
 def _metric(rows: dict[tuple[str, str], float | None], tasks, arms, *, kind: str) -> dict:
@@ -116,7 +126,8 @@ def build_dataset() -> dict:
         WARM_RESOURCES, lambda row: row.get("warm_task_tree_cpu_delta_seconds"), min_sample=0
     )
 
-    interactive_arms = _interactive_arms()
+    cold_arms = _interactive_arms({arm for _, arm in cold_latency})
+    warm_arms = _interactive_arms({arm for _, arm in warm_latency} | {arm for _, arm in warm_memory})
     warm_tasks = WARM_TASKS
 
     scraping = json.loads(SCRAPING_LATENCY.read_text(encoding="utf-8"))
@@ -143,7 +154,7 @@ def build_dataset() -> dict:
         )
         for group in scraping_resources["groups"]
     }
-    scraping_arms = _scraping_arms()
+    scraping_arms = _scraping_arms({arm for _, arm in scraping_latency} | {arm for _, arm in scraping_rss})
 
     lanes = [
         {
@@ -151,19 +162,19 @@ def build_dataset() -> dict:
             "label": "Cold interactive",
             "subject": "Interfaces",
             "tasks": [{"id": task, "label": label, "badge": "Browser / Fixture"} for task, label in INTERACTIVE_TASKS],
-            "arms": interactive_arms,
+            "arms": cold_arms,
             "metrics": [
                 {
                     "id": "latency",
                     "label": "Task time",
                     "unit": "ms",
-                    **_metric(cold_latency, INTERACTIVE_TASKS, interactive_arms, kind="ms"),
+                    **_metric(cold_latency, INTERACTIVE_TASKS, cold_arms, kind="ms"),
                 },
                 {
                     "id": "p95",
                     "label": "Task time p95",
                     "unit": "ms",
-                    **_metric(cold_p95, INTERACTIVE_TASKS, interactive_arms, kind="ms"),
+                    **_metric(cold_p95, INTERACTIVE_TASKS, cold_arms, kind="ms"),
                 },
             ],
         },
@@ -172,19 +183,19 @@ def build_dataset() -> dict:
             "label": "Warm interactive",
             "subject": "Interfaces",
             "tasks": [{"id": task, "label": label, "badge": "Browser / Fixture"} for task, label in warm_tasks],
-            "arms": interactive_arms,
+            "arms": warm_arms,
             "metrics": [
                 {
                     "id": "latency",
                     "label": "Task time",
                     "unit": "ms",
-                    **_metric(warm_latency, warm_tasks, interactive_arms, kind="ms"),
+                    **_metric(warm_latency, warm_tasks, warm_arms, kind="ms"),
                 },
                 {
                     "id": "p95",
                     "label": "Task time p95",
                     "unit": "ms",
-                    **_metric(warm_p95, warm_tasks, interactive_arms, kind="ms"),
+                    **_metric(warm_p95, warm_tasks, warm_arms, kind="ms"),
                 },
                 {
                     "id": "memory",
@@ -193,7 +204,7 @@ def build_dataset() -> dict:
                     **_metric(
                         {key: value / MIB for key, value in warm_memory.items() if value is not None},
                         warm_tasks,
-                        interactive_arms,
+                        warm_arms,
                         kind="mib",
                     ),
                 },
@@ -204,7 +215,7 @@ def build_dataset() -> dict:
                     **_metric(
                         {key: value / MIB for key, value in warm_footprint.items() if value is not None},
                         warm_tasks,
-                        interactive_arms,
+                        warm_arms,
                         kind="mib",
                     ),
                 },
@@ -212,7 +223,7 @@ def build_dataset() -> dict:
                     "id": "cpu",
                     "label": "CPU",
                     "unit": "s",
-                    **_metric(warm_cpu, warm_tasks, interactive_arms, kind="seconds"),
+                    **_metric(warm_cpu, warm_tasks, warm_arms, kind="seconds"),
                 },
             ],
         },

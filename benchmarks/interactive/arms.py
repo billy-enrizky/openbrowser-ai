@@ -26,6 +26,7 @@ _SPECS = (
     ArmSpec("openbrowser-mcp-fast", "OpenBrowser MCP", "openbrowser", "#0f6270"),
     ArmSpec("playwright-cli", "Playwright CLI", "playwright", "#6c7787"),
     ArmSpec("playwright-mcp", "Playwright MCP", "playwright", "#b25f48"),
+    ArmSpec("ego-lite", "ego lite", "ego-lite", "#d97706"),
     ArmSpec("openbrowser", "OpenBrowser CLI (indexed)", "openbrowser", "#58a69f", canonical=False),
     ArmSpec("openbrowser-mcp", "OpenBrowser MCP (indexed)", "openbrowser", "#0f6270", canonical=False),
 )

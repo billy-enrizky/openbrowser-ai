@@ -34,6 +34,7 @@ from .scrape_compare import (
     FirecrawlArm,
     FirecrawlServer,
     FixtureServer,
+    EgoLiteArm,
     LightpandaArm,
     _measure,
     _prepare,
@@ -53,6 +54,7 @@ DEFAULT_ARMS = (
     "openbrowser-lightweight",
     "openbrowser-no-render",
     "firecrawl-local",
+    "ego-lite",
 )
 METHOD_IN_PROCESS = "scraping-resource-native-tree-v3"
 METHOD_EXTERNAL = "scraping-resource-external-tree-v4"
@@ -487,9 +489,7 @@ def _command_version(path: str | None, *args: str) -> str:
     if not path:
         return ""
     try:
-        completed = subprocess.run(
-            [path, *args], capture_output=True, text=True, timeout=20, check=False
-        )
+        completed = subprocess.run([path, *args], capture_output=True, text=True, timeout=20, check=False)
     except (OSError, subprocess.SubprocessError):
         return ""
     text = (completed.stdout or completed.stderr or "").strip()
@@ -563,6 +563,8 @@ def _build_arm(name: str, args: argparse.Namespace, firecrawl_server: FirecrawlS
         if not binary:
             raise SystemExit("lightpanda needs --lightpanda-bin or LIGHTPANDA_BIN")
         return LightpandaArm(binary)
+    if name == "ego-lite":
+        return EgoLiteArm()
     raise SystemExit(f"unknown arm: {name}")
 
 
@@ -699,9 +701,7 @@ async def _run(args: argparse.Namespace) -> int:
                     provenance = _playwright_provenance()
                     environments[arm_name].update(
                         {
-                            "version": provenance.get(
-                                "mcp" if arm_name == "playwright-mcp" else "cli", ""
-                            ),
+                            "version": provenance.get("mcp" if arm_name == "playwright-mcp" else "cli", ""),
                             "playwright": provenance.get("playwright", ""),
                             "binary": str(binary),
                             "binary_sha256": _file_sha256(str(binary)) if binary else "",

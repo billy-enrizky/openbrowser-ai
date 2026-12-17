@@ -98,6 +98,10 @@ def make_arm(name: str, *, openbrowser_extensions: bool = False):
         from .adapters.playwright_cli import PlaywrightCliArm
 
         return PlaywrightCliArm()
+    if name == "ego-lite":
+        from .adapters.ego_lite import EgoLiteArm
+
+        return EgoLiteArm()
     raise ValueError(f"unknown arm {name}")
 
 
