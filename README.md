@@ -899,7 +899,7 @@ Run the current native harnesses. See the benchmark guides for tasks, exact orac
 
 ```bash
 uv run --locked python -m benchmarks.interactive.run_benchmark --help
-uv run --locked python benchmarks/scraping/scrape_compare.py --help
+uv run --locked python -m benchmarks.scraping.scrape_compare --help
 ```
 
 - [Scraping benchmark guide](benchmarks/scraping/README.md)
