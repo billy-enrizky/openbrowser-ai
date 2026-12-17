@@ -159,7 +159,14 @@ def test_audio_fallback_disabled_keeps_the_typed_challenge():
 def test_audio_fallback_never_runs_for_hcaptcha():
     solver = FakeAudioSolver()
     result = run(
-        sequence(detection(provider="hcaptcha", kind="checkbox"), detection(provider="hcaptcha", kind="checkbox", frame_document_url="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge")),
+        sequence(
+            detection(provider="hcaptcha", kind="checkbox"),
+            detection(
+                provider="hcaptcha",
+                kind="checkbox",
+                frame_document_url="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge",
+            ),
+        ),
         driver=FakeDriver(),
         timeout=0.2,
         poll=0.01,
@@ -182,3 +189,52 @@ def test_audio_fallback_exception_is_typed():
     )
     assert result["error"]["code"] == "captcha_interactive_audio_fallback_error"
     assert result["audio_fallback_attempted"] is True
+
+
+class FakeFrames:
+    def __init__(self, frames: dict) -> None:
+        self.frames = frames
+
+    async def get_all_frames(self):
+        return self.frames, None
+
+
+class ProbeDriver(FakeDriver):
+    def __init__(self, contains: set[str]) -> None:
+        super().__init__()
+        self.contains = contains
+
+    async def frame_contains(self, frame_id: str, selector: str) -> bool:
+        return selector in self.contains
+
+
+def constant(item: dict):
+    async def detect() -> dict:
+        return json.loads(json.dumps(item))
+
+    return detect
+
+
+def test_recaptcha_bframe_presence_triggers_fallback_without_a_detail_marker():
+    frames = FakeFrames(
+        {
+            "bframe-1": {
+                "id": "bframe-1",
+                "url": "http://127.0.0.1:9/recaptcha/api2/bframe?k=site-key",
+                "frameTargetId": "target-1",
+            }
+        }
+    )
+    solver = FakeAudioSolver()
+    result = run(
+        constant(detection()),
+        browser_session=frames,
+        driver=ProbeDriver({"#recaptcha-audio-button"}),
+        timeout=0.5,
+        poll=0.01,
+        audio_fallback=True,
+        audio_solver=solver,
+    )
+    assert result["state"] == "solved"
+    assert result["fallback_from"] == "interactive"
+    assert len(solver.calls) == 1

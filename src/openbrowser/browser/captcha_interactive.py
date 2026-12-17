@@ -53,8 +53,10 @@ PREFERRED_FRAME_MARKERS: dict[str, tuple[str, ...]] = {
 }
 
 # A visual challenge opened after the checkbox click. The hCaptcha challenge
-# frame exposes the accessibility menu and an image-challenge canvas.
+# frame exposes the accessibility menu and an image-challenge canvas. The
+# reCAPTCHA bframe exposes the audio button, response input, and verify button.
 CHALLENGE_SELECTORS: dict[str, tuple[str, ...]] = {
+    "recaptcha": ("#recaptcha-audio-button", "#audio-response", "#recaptcha-verify-button"),
     "hcaptcha": ("#menu-info", "canvas[aria-label*='CAPTCHA challenge']"),
 }
 
@@ -63,6 +65,12 @@ CHALLENGE_SELECTORS: dict[str, tuple[str, ...]] = {
 CHALLENGE_MARKERS: dict[str, tuple[str, ...]] = {
     "recaptcha": ("/bframe",),
     "hcaptcha": ("frame=challenge",),
+}
+
+# Frame URL markers used to locate the visual challenge frame when detection
+# does not surface it as a widget detail.
+CHALLENGE_FRAME_MARKERS: dict[str, tuple[str, ...]] = {
+    "recaptcha": ("/recaptcha/api2/bframe", "/recaptcha/enterprise/bframe"),
 }
 
 
@@ -163,7 +171,7 @@ def _challenge_opened(detected: dict[str, Any]) -> bool:
 async def _challenge_frame_present(browser_session: Any, provider: str, driver: Any) -> bool:
     """Return whether a provider challenge frame is present after the click."""
     selectors = CHALLENGE_SELECTORS.get(provider, ())
-    markers = FRAME_MARKERS.get(provider, ())
+    markers = CHALLENGE_FRAME_MARKERS.get(provider, FRAME_MARKERS.get(provider, ()))
     probe = getattr(driver, "frame_contains", None)
     if not selectors or not markers or browser_session is None or not callable(probe):
         return False
@@ -203,7 +211,7 @@ async def _run_audio_fallback(
     solver: AudioFallbackSolver,
     browser_session: Any,
     driver: Any,
-    timeout: float,
+    timeout: float,  # noqa: ASYNC109 - the audio solver owns its deadline
     poll: float,
 ) -> dict[str, Any]:
     """Run one audio attempt after a visual challenge opened.
@@ -260,7 +268,7 @@ async def solve_captcha_interactive(
     timeout: float = 30.0,  # noqa: ASYNC109 - bounded polling owns the deadline
     poll: float = 0.25,
     audio_fallback: bool = False,
-    audio_timeout: float = 90.0,  # noqa: ASYNC109 - the audio solver owns its deadline
+    audio_timeout: float = 90.0,
     audio_poll: float = 0.5,
     audio_solver: AudioFallbackSolver | None = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
