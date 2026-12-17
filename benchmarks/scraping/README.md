@@ -37,11 +37,13 @@ The benchmark measures OpenBrowser render modes on deterministic local pages. Th
 
 Cohort last updated: December 17, 2026.
 
-Sections 2.1 and 2.2 are the retained 0.1.154 cohort. Sections 2.10 through 2.12 are the 0.1.185 cohort. Sections 2.13 and 2.14 are the current OpenBrowser `0.1.189` cohort, and they supply the homepage proof. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7.
+The current cohort is OpenBrowser `0.1.209`. Sections 2.1 and 2.2 are the retained 0.1.154 cohort. Sections 2.10 through 2.12 are the retained 0.1.185 cohort. Sections 2.13 and 2.14 are the retained 0.1.189 cohort. The current 0.1.209 eight-arm latency and resource results are the `results-scraping-latency-eight-arm-ob209-2026-12-17` and `results-scraping-resources-eight-arm-ob209-2026-12-17` files, and the comparison page renders them. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and ego lite `0.6.5.36`. The render path uses QuickJS `0.15.0`.
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
-The benchmark runs the published `0.1.189` native wheel for resources and the byte-identical source package for latency. Both share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `36f9e81e`.
+The benchmark runs the published `0.1.209` native wheel for resources and the byte-identical source package for latency. Both share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `7b256677`.
+
+Verified on 2026-12-17 against ego lite `0.6.5.36`: `ego-browser --help` exposes no headless flag, and the public `citrolabs/ego-lite` repository at HEAD contains no `headless` option. ego lite is a visible desktop browser, so it ran visible in every scraping lane.
 
 The OpenBrowser resource rows use native HTTP for the three static tasks. The two JavaScript tasks use the embedded QuickJS DOM. Unsupported pages use the pinned Playwright headless shell `159.0.8154.59` as the fallback.
 

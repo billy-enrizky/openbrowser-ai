@@ -46,11 +46,13 @@
 
 Deterministic local benchmark for scripted interactive browser tasks. No LLM, no cloud browser, no AWS, and no external network. Every task is scored by a server-side oracle.
 
-Cohort last updated: December 15, 2026.
+Cohort last updated: December 17, 2026.
 
-Versions compared: OpenBrowser `0.1.185`, agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins. Section 2.12 is the six-sample cohort on the same build. Section 2.13 is the 0.1.177 full cohort. Section 2.15 is the 0.1.182 full cohort. Section 2.17 is the current 0.1.185 cold and warm cohort, section 2.18 covers its warm resources, and scraping README sections 2.10 through 2.12 cover its resource and quiet latency lanes. Sections 2.1 through 2.4 carry the current 0.1.185 public tables and methodology.
+Versions compared: OpenBrowser `0.1.209`, agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and ego lite `0.6.5.36` with ego-browser guide `v2.3.1`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.20 are retained historical sweeps on older builds. Sections 2.1 through 2.4 carry the current 0.1.209 public tables and methodology.
 
-The benchmark runs the published `0.1.185` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `2243c683`.
+The benchmark runs the published `0.1.209` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `7b256677`.
+
+Verified on 2026-12-17 against ego lite `0.6.5.36`: `ego-browser --help` exposes no headless flag, and the public `citrolabs/ego-lite` repository at HEAD contains no `headless` option. ego lite is a visible desktop browser, so it ran visible in every lane.
 
 The official `@playwright/cli` `0.1.26` and `@playwright/mcp` `0.0.87` packages declare `playwright-core` `1.66.0-alpha-2026-12-10`. A paired stable `1.66.0` override passed every task but added a median `19.6 ms` on `wizard`, `44.9 ms` on `modal`, and `23.9 ms` on `tabs` for the CLI arm, with MCP neutral. The cohort keeps the official alpha dependency. The crossed N=6 evidence is in the `results-playwright-stable-ab-*-2026-12-12` result files.
 
@@ -61,12 +63,12 @@ The official `@playwright/cli` `0.1.26` and `@playwright/mcp` `0.0.87` packages 
 - Cold means a fresh process tree, daemon or server, and browser for every task. It includes startup cost.
 - Warm means each arm starts once and the browser stays open. Each task still runs against a fresh fixture server. The `auth` task is cold only because it restarts the browser.
 - Lower latency is better. Lower memory is better. A higher speedup is better.
-- The current cold lane collects eleven samples per arm and task and scores samples 1 through 10. The warm lane collects six samples and scores samples 1 through 5. Arm order rotates.
+- The current cold and warm lanes collect six samples per arm and task and score samples 1 through 5. Arm order rotates.
 - `OpenBrowser MCP` means the package MCP stdio arm. `OpenBrowser CLI` means the one-cell CLI arm.
 - Each sample uses an isolated HOME. The host Playwright cache is exposed to every arm. Lean MCP transport is the default.
 - No AWS or cloud browser is used.
 
-Cold-lane load was 2.631, 3.277, and 3.630 at 1, 5, and 15 minutes before the lane. It was 3.234, 3.720, and 3.877 after. Warm-lane load was 4.975, 4.022, and 3.975 before. It was 4.033, 3.941, and 3.938 after. The host has 18 logical CPUs.
+Each cohort records its own host load in the section that reports it. For example, the retained 0.1.185 cohort recorded cold-lane load 2.631, 3.277, and 3.630 before the lane and 3.234, 3.720, and 3.877 after. The host has 18 logical CPUs.
 
 The linked cold and warm latency summary files report every collected sample. The latency tables and latency explorer views use the scored samples. The resource tables score every collected sample. The raw JSONL keeps every sample.
 

@@ -251,7 +251,7 @@ Cold p50 / p95 in milliseconds:
 
 Host load was `15.417`, `15.174`, and `17.167` at lane start and `19.813`, `18.816`, and `18.514` at the end on the 18-logical-CPU host. Interleaving rotates arm order so load changes affect all arms.
 
-ego lite has no headless mode. It ran as a visible desktop app, launched and owned by the harness, and its app startup stays inside the cold task interval.
+ego lite has no headless mode. Verified on 2026-12-17 against `0.6.5.36`: `ego-browser --help` exposes no headless flag, and the public `citrolabs/ego-lite` repository at HEAD contains no `headless` option. It ran as a visible desktop app, launched and owned by the harness, and its app startup stays inside the cold task interval.
 
 Cold raw data: [JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-eight-arm-ob209-native-2026-12-17.jsonl), [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-eight-arm-ob209-native-2026-12-17.summary.json), and [meta](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-cold-eight-arm-ob209-native-2026-12-17.meta.json).
 
