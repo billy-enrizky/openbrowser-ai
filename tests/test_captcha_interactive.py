@@ -149,6 +149,7 @@ def test_solve_reports_a_visual_challenge():
     result = run(sequence(detection(), challenge), driver=driver, timeout=1.0, poll=0.01)
     assert result["error"]["code"] == "captcha_interactive_challenge"
     assert result["state"] == "needs_human"
+    assert "manual_required" not in result
 
 
 def test_solve_timeout_is_typed_and_not_solved():
@@ -442,6 +443,7 @@ def test_hcaptcha_challenge_frame_returns_typed_challenge():
     )
     assert result["error"]["code"] == "captcha_interactive_challenge"
     assert result["state"] == "needs_human"
+    assert result["manual_required"] is True
     message = result["error"]["message"]
     assert "Accessibility Cookie" in message
     assert "audio" not in message
