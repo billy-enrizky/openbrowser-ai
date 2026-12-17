@@ -1077,6 +1077,8 @@ class TestInteractiveHelpers:
         assert error.value.helper == 'click_text'
         assert error.value.timeout_seconds == 0.0
         assert 'get_browser_state_summary' in str(error.value)
+        assert 'exact=False' in str(error.value)
+        assert 'timeout=5.0' in str(error.value)
 
     @pytest.mark.asyncio
     async def test_fill_by_label_missing_label_raises_typed_error(self):

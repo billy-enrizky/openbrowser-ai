@@ -277,6 +277,7 @@ class ElementLookupError(LookupError):
         self.timeout_seconds = timeout_seconds
         hint = (
             f"Retry with {helper}(..., timeout=5.0) to poll for dynamic elements, "
+            "pass exact=False when the visible label is part of a longer row, "
             "or call get_browser_state_summary(include_screenshot=False) to inspect the page."
         )
         super().__init__(f"{target} within {timeout_seconds:g} seconds. {hint}")

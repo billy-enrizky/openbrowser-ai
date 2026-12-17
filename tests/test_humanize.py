@@ -208,6 +208,17 @@ async def test_humanized_click_text_avoids_exact_center(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_humanized_click_text_missing_includes_retry_hints(monkeypatch):
+    browser_session, _ = _session()
+    monkeypatch.setattr(humanize, "_evaluate", AsyncMock(return_value={"status": "missing"}))
+    with pytest.raises(LookupError) as error:
+        await humanize.humanized_click_text(browser_session, "Row title")
+    message = str(error.value)
+    assert "exact=False" in message
+    assert "timeout=5.0" in message
+
+
+@pytest.mark.asyncio
 async def test_humanized_click_selector_avoids_exact_center(monkeypatch):
     browser_session, _ = _session()
     monkeypatch.setattr(

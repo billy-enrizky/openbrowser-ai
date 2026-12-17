@@ -394,8 +394,9 @@ async def humanized_click_text(
     if not isinstance(result, dict) or result.get("status") != "matched":
         raise LookupError(
             f"No visible element with text {text!r}. Pass a distinct label, "
-            "call get_browser_state_summary(), "
-            "or use click_text() for the fast path."
+            "pass exact=False when the visible label is part of a longer row, "
+            "retry with timeout=5.0 for late content, "
+            "or call get_browser_state_summary(); use click_text() for the fast path."
         )
     x = result.get("x")
     y = result.get("y")

@@ -1837,7 +1837,7 @@ impl Browser {
         Err(PyException {
             class: "LookupError",
             message: format!(
-                "No visible element with text {text:?} within {} seconds",
+                "No visible element with text {text:?} within {} seconds. {CLICK_TEXT_RETRY_HINT}",
                 timeout_ms as f64 / 1000.0
             ),
         })
@@ -3947,6 +3947,8 @@ const navToken = params.arm === false || !mayNavigate
 return {status:'ok', x, y, width: rect.width, height: rect.height, mayNavigate, navToken};
 })"#;
 
+const CLICK_TEXT_RETRY_HINT: &str = "Retry with exact=False when the visible label is part of a longer row, timeout=5.0 for late content, or get_browser_state_summary(include_screenshot=False) to inspect the page.";
+
 const CLICK_TEXT_SCRIPT: &str = r#"(function(params){
 const norm = value => String(value || '').replace(/\s+/g, ' ').trim();
 const visible = element => {
@@ -4901,6 +4903,8 @@ mod tests {
 
     #[test]
     fn click_text_script_matches_accessible_action_segments() {
+        assert!(CLICK_TEXT_RETRY_HINT.contains("exact=False"));
+        assert!(CLICK_TEXT_RETRY_HINT.contains("timeout=5.0"));
         assert!(CLICK_TEXT_SCRIPT.contains("element.getAttribute('aria-label')"));
         assert!(CLICK_TEXT_SCRIPT.contains("element.getAttribute('title')"));
         assert!(CLICK_TEXT_SCRIPT.contains("element.getAttribute('alt')"));
