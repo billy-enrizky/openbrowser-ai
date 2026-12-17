@@ -375,7 +375,10 @@ async def solve_captcha_interactive(
         return _error_result(
             detected,
             "captcha_interactive_frame_missing",
-            "the widget frame is not reachable for a trusted click",
+            (
+                "the widget iframe did not appear before the frame-ready deadline; "
+                "the click never happened, so wait for the widget and retry safely"
+            ),
         )
 
     clicked: str | None = None
@@ -387,7 +390,10 @@ async def solve_captcha_interactive(
         return _error_result(
             detected,
             "captcha_interactive_click_failed",
-            "no visible checkbox matched the widget frame",
+            (
+                "the widget frame had no visible checkbox; the click never happened, "
+                "so wait for the widget to render and retry safely"
+            ),
         )
 
     async def challenge_result(state: dict[str, Any]) -> dict[str, Any]:
