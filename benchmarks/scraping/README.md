@@ -572,7 +572,7 @@ The fixture server records every request and response body size. The harness che
 Run every command from the repository root. Install Firecrawl Local 0.1.1 as shown in section 7.1. Install Lightpanda 1.0.8, Playwright CLI 0.1.26, Playwright MCP 0.0.87, and Chrome for Testing revision 1739869 before the resource run.
 
 ```sh
-uv run --locked python benchmarks/scraping/scrape_compare.py \
+uv run --locked python -m benchmarks.scraping.scrape_compare \
   --samples 3 --warmups 1 \
   --output benchmarks/scraping/results-openbrowser-n3.json
 ```
@@ -637,7 +637,7 @@ uv run --locked python scripts/build_scraping_resource_scoreboard.py \
 This separate harness compares OpenBrowser HTTP batch scraping with Firecrawl Local batch scraping at concurrency 5. Its result is separate from the seven-arm table above. It writes JSON to the path passed with `--output`.
 
 ```sh
-uv run --locked python benchmarks/scraping/batch_firecrawl_compare.py \
+uv run --locked python -m benchmarks.scraping.batch_firecrawl_compare \
   --samples 10 --warmups 1 --concurrency 5 \
   --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
   --output /tmp/openbrowser-batch-firecrawl-results.json
@@ -648,7 +648,7 @@ uv run --locked python benchmarks/scraping/batch_firecrawl_compare.py \
 This lane compares OpenBrowser HTTP batch scraping with Playwright CLI on 100 deterministic pagination pages and 2,000 ordered rows. Both arms must return the exact ordered row IDs on every sample. OpenBrowser uses `scrape_pages` at concurrency 5. Playwright CLI follows the fixture next links on one warmed session. Ten samples per arm are interleaved.
 
 ```sh
-uv run --locked python benchmarks/scraping/batch_100_page_compare.py --samples 10
+uv run --locked python -m benchmarks.scraping.batch_100_page_compare --samples 10
 ```
 
 On 2026-12-11 with OpenBrowser 0.1.128 and Playwright CLI 0.1.26:
