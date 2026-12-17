@@ -24,6 +24,10 @@ from typing import Any
 LOGGER = logging.getLogger(__name__)
 
 INTERACTIVE_PROVIDER = "interactive"
+AudioFallbackSolver = Callable[..., Awaitable[dict[str, Any]]]
+_AUDIO_FALLBACK_CONFIG_CODES = frozenset(
+    {"captcha_audio_not_configured", "captcha_audio_asr_not_configured", "captcha_audio_unavailable"}
+)
 INTERACTIVE_PROVIDER_ALIASES = frozenset({"interactive", "local"})
 
 # Selectors are tried in order inside the widget frame. The first selector that
@@ -186,6 +190,61 @@ async def _challenge_frame_present(browser_session: Any, provider: str, driver: 
     return False
 
 
+def _default_audio_solver() -> AudioFallbackSolver:
+    from openbrowser.browser.captcha_audio import solve_recaptcha_audio
+
+    return solve_recaptcha_audio
+
+
+async def _run_audio_fallback(
+    detect: Callable[[], Awaitable[dict[str, Any]]],
+    last: dict[str, Any],
+    *,
+    solver: AudioFallbackSolver,
+    browser_session: Any,
+    driver: Any,
+    timeout: float,
+    poll: float,
+) -> dict[str, Any]:
+    """Run one audio attempt after a visual challenge opened.
+
+    A configuration error keeps the original interactive challenge code and
+    reports the audio code in ``audio_fallback_error``. Any other audio result
+    is returned with ``fallback_from="interactive"`` so the caller can see the
+    full recovery path.
+    """
+    try:
+        result = await solver(
+            detect,
+            browser_session=browser_session,
+            driver=driver,
+            timeout=max(1.0, timeout),
+            poll=min(max(poll, 0.05), 1.0),
+        )
+    except Exception as error:
+        failed = _error_result(
+            last,
+            "captcha_interactive_audio_fallback_error",
+            f"the audio fallback raised {type(error).__name__}",
+        )
+        failed["audio_fallback_attempted"] = True
+        return failed
+    result = dict(result)
+    code = str((result.get("error") or {}).get("code") or "")
+    if code in _AUDIO_FALLBACK_CONFIG_CODES:
+        unchanged = _error_result(
+            last,
+            "captcha_interactive_challenge",
+            "the checkbox opened a visual challenge; the audio fallback is not configured",
+        )
+        unchanged["audio_fallback_error"] = code
+        return unchanged
+    result["fallback_from"] = "interactive"
+    result["interactive_clicked"] = True
+    result["audio_fallback_attempted"] = True
+    return result
+
+
 def _error_result(detected: dict[str, Any], code: str, message: str) -> dict[str, Any]:
     result = dict(detected)
     result["provider"] = INTERACTIVE_PROVIDER
@@ -200,6 +259,10 @@ async def solve_captcha_interactive(
     driver: Any = None,
     timeout: float = 30.0,  # noqa: ASYNC109 - bounded polling owns the deadline
     poll: float = 0.25,
+    audio_fallback: bool = False,
+    audio_timeout: float = 90.0,  # noqa: ASYNC109 - the audio solver owns its deadline
+    audio_poll: float = 0.5,
+    audio_solver: AudioFallbackSolver | None = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
@@ -210,6 +273,13 @@ async def solve_captcha_interactive(
     challenge, missing frame, or missing checkbox returns a typed
     ``captcha_interactive_*`` error. It never reports solved without the
     detection callable observing a response token.
+
+    With ``audio_fallback=True``, an opened visual challenge runs one bounded
+    audio attempt through the reCAPTCHA audio solver (the local Whisper backend
+    by default) and returns its result with ``fallback_from="interactive"``.
+    When the audio backend is not configured, the original
+    ``captcha_interactive_challenge`` error is preserved and the audio code is
+    reported in ``audio_fallback_error``.
     """
     started = time.perf_counter()
     detected = await detect()
@@ -270,6 +340,24 @@ async def solve_captcha_interactive(
             "no visible checkbox matched the widget frame",
         )
 
+    async def challenge_result(state: dict[str, Any]) -> dict[str, Any]:
+        if not audio_fallback or provider != "recaptcha":
+            return _error_result(
+                state,
+                "captcha_interactive_challenge",
+                "the checkbox opened a visual challenge; use the audio or provider route",
+            )
+        solver = audio_solver or _default_audio_solver()
+        return await _run_audio_fallback(
+            detect,
+            state,
+            solver=solver,
+            browser_session=session,
+            driver=driver,
+            timeout=audio_timeout,
+            poll=audio_poll,
+        )
+
     deadline = clock() + max(1.0, timeout)
     settle_deadline = clock() + min(1.0, max(0.2, timeout / 4.0))
     last = detected
@@ -299,17 +387,9 @@ async def solve_captcha_interactive(
             )
             return result
         if _challenge_opened(last):
-            return _error_result(
-                last,
-                "captcha_interactive_challenge",
-                "the checkbox opened a visual challenge; use the audio or provider route",
-            )
+            return await challenge_result(last)
         if clock() >= settle_deadline and await _challenge_frame_present(session, provider, driver):
-            return _error_result(
-                last,
-                "captcha_interactive_challenge",
-                "the checkbox opened a visual challenge; use the audio or provider route",
-            )
+            return await challenge_result(last)
     return _error_result(
         last,
         "captcha_interactive_timeout",

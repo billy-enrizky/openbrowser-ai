@@ -1302,13 +1302,18 @@ def create_namespace(
         poll: float = 2.0,
         action: str | None = None,
         return_token: bool = False,
+        audio_fallback: bool | None = None,
     ) -> dict[str, Any]:
         """Solve a detected CAPTCHA through a local solver or a provider.
 
         Uses OPENBROWSER_CAPTCHA_PROVIDER (interactive, 2captcha, capsolver, or
         audio). The interactive path clicks reCAPTCHA v2, hCaptcha, and managed
         Turnstile checkboxes with trusted CDP input, waits for the response
-        token, and needs no key. The 2captcha and capsolver paths require
+        token, and needs no key. When the checkbox opens a visual reCAPTCHA
+        challenge, it falls back to the audio challenge by default when the
+        captcha-audio extra is installed and returns the audio result with
+        fallback_from="interactive"; pass audio_fallback=False to keep the
+        typed captcha_interactive_challenge error instead. The 2captcha and capsolver paths require
         OPENBROWSER_CAPTCHA_API_KEY and
         inject the returned token into the page response field. The audio path
         solves reCAPTCHA v2 audio challenges and requires the captcha-audio extra.
@@ -1331,6 +1336,8 @@ def create_namespace(
                 browser_session=browser_session,
                 timeout=30.0 if timeout is None else timeout,
                 poll=min(max(poll, 0.05), 1.0),
+                audio_fallback=True if audio_fallback is None else audio_fallback,
+                audio_timeout=min(90.0, max(1.0, 120.0 if timeout is None else timeout)),
             )
 
         if is_audio_provider(provider):
