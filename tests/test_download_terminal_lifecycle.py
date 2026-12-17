@@ -270,8 +270,7 @@ async def test_poll_returns_immediately_for_a_terminal_attempt(tmp_path):
 		)
 
 
-@pytest.mark.asyncio
-async def test_poll_completes_small_file_without_five_second_delay(tmp_path):
+async def _poll_small_file(tmp_path) -> float:
 	watchdog, _ = _make_watchdog(str(tmp_path))
 	download_id = 'fast-poll'
 	watchdog._download_registry.start(download_id, url='https://example.com/report.bin', source='cdp')
@@ -296,6 +295,18 @@ async def test_poll_completes_small_file_without_five_second_delay(tmp_path):
 	assert outcome is not None
 	assert outcome.phase == DownloadPhase.COMPLETED
 	assert outcome.file_size == 128
+	return elapsed
+
+
+@pytest.mark.asyncio
+async def test_poll_completes_small_file(tmp_path):
+	await _poll_small_file(tmp_path)
+
+
+@pytest.mark.wallclock
+@pytest.mark.asyncio
+async def test_poll_completes_small_file_under_half_second(tmp_path):
+	elapsed = await _poll_small_file(tmp_path)
 	assert elapsed < 0.5
 
 

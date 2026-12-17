@@ -118,6 +118,7 @@ asyncio_default_test_loop_scope = "function"
 markers = [
     "asyncio: mark tests as async tests",
     "integration: integration tests requiring a real browser",
+    "wallclock: wall-clock timing assertions; deselected under coverage instrumentation",
 ]
 
 [tool.ruff]

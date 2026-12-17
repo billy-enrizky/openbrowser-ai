@@ -387,7 +387,7 @@ jobs:
       - name: Run the full suite with coverage
         run: |
           uv run --locked python scripts/ci/budget.py --name coverage -- \
-            uv run --locked pytest tests/ -q -m "not integration" -n 4 --dist loadfile \
+            uv run --locked pytest tests/ -q -m "not integration and not wallclock" -n 4 --dist loadfile \
             --cov=src/openbrowser --cov-branch --cov-report=xml --cov-report=term-missing
       - uses: codecov/codecov-action@v5
         with:
