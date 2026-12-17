@@ -793,8 +793,8 @@ def _make_prompt_patches(
         patch("openbrowser.cli.update_config_with_click_args", side_effect=lambda c, ctx: c),
         patch("openbrowser.cli.get_llm", return_value=mock_llm),
         patch("openbrowser.cli.AgentSettings", mock_settings_cls),
-        patch("openbrowser.cli.BrowserProfile"),
-        patch("openbrowser.cli.BrowserSession", return_value=mock_session),
+        patch("openbrowser.browser.BrowserProfile"),
+        patch("openbrowser.browser.BrowserSession", return_value=mock_session),
         patch("openbrowser.cli.Agent", return_value=mock_agent_instance),
         patch("openbrowser.cli._load_agent_dependencies", side_effect=loader) if loader is not None
         else patch("openbrowser.cli._load_agent_dependencies"),
@@ -985,7 +985,7 @@ class TestRunPromptMode:
         )
         # Override the BrowserProfile patch with our capturing version
         patches = [p for p in patches if not (hasattr(p, 'attribute') and p.attribute == 'BrowserProfile')]
-        patches.append(patch("openbrowser.cli.BrowserProfile", side_effect=capture_profile))
+        patches.append(patch("openbrowser.browser.BrowserProfile", side_effect=capture_profile))
 
         with contextlib_exitstack(patches):
             await run_prompt_mode("test prompt", ctx)

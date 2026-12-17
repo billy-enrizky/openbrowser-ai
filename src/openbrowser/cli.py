@@ -686,7 +686,6 @@ def _load_agent_dependencies() -> None:
 		from openbrowser.agent._optional import agent_import_error
 
 		raise agent_import_error('CLI prompt mode', error) from error
-from openbrowser.browser import BrowserProfile, BrowserSession
 from openbrowser.telemetry import CLITelemetryEvent, ProductTelemetry
 from openbrowser.utils import get_openbrowser_version
 
@@ -898,6 +897,10 @@ def get_llm(config: dict[str, Any]):
 
 async def run_prompt_mode(prompt: str, ctx: click.Context, debug: bool = False):
 	"""Run openbrowser in non-interactive mode with a single prompt."""
+	# Resolve the browser stack only for prompt mode so help, version, daemon,
+	# and scrape fast paths do not pay for it at CLI import time.
+	from openbrowser.browser import BrowserProfile, BrowserSession
+
 	# Import and call setup_logging to ensure proper initialization
 	from openbrowser.logging_config import setup_logging
 
