@@ -399,7 +399,7 @@ Run the current native harnesses from the package repository:
 
 ```bash
 uv run --locked python -m benchmarks.interactive.run_benchmark --help
-uv run --locked python benchmarks/scraping/scrape_compare.py --help
+uv run --locked python -m benchmarks.scraping.scrape_compare --help
 ```
 
 See the [interactive](../benchmarks/interactive/README.md) and [scraping](../benchmarks/scraping/README.md) benchmark guides.
