@@ -361,10 +361,16 @@ async def solve_captcha_interactive(
 
     async def challenge_result(state: dict[str, Any]) -> dict[str, Any]:
         if not audio_fallback or provider != "recaptcha":
+            message = (
+                "the checkbox opened an hCaptcha visual challenge; its menu exposes the Accessibility Cookie, "
+                "which requires a user, so hand off to the user or use a configured provider"
+                if provider == "hcaptcha"
+                else "the checkbox opened a visual challenge; use the audio or provider route"
+            )
             return _error_result(
                 state,
                 "captcha_interactive_challenge",
-                "the checkbox opened a visual challenge; use the audio or provider route",
+                message,
             )
         solver = audio_solver or _default_audio_solver()
         return await _run_audio_fallback(
