@@ -226,6 +226,16 @@ _AGENT_LAZY_NAMES = frozenset(
 _REQUIRE_AGENT_EXTRA = frozenset({'Agent', 'BrowserAgent', 'CodeAgent'})
 
 
+def _package_version() -> str:
+	"""Return the installed distribution version, or unknown outside an install."""
+	try:
+		from importlib.metadata import version as _metadata_version
+
+		return _metadata_version('openbrowser-ai')
+	except Exception:
+		return 'unknown'
+
+
 def __getattr__(name: str):
 	"""Lazy import mechanism - only import modules when they're actually accessed.
 	
@@ -234,7 +244,13 @@ def __getattr__(name: str):
 	# Check cache first (fast path)
 	if name in _import_cache:
 		return _import_cache[name]
-	
+
+	if name == '__version__':
+		resolved = _package_version()
+		_import_cache[name] = resolved
+		globals()[name] = resolved
+		return resolved
+
 	# Check if it's a lazy import
 	if name in _LAZY_IMPORTS:
 		module_path, attr_name = _LAZY_IMPORTS[name]
