@@ -295,9 +295,17 @@ async def _run_audio_fallback(
     return result
 
 
-def _error_result(detected: dict[str, Any], code: str, message: str) -> dict[str, Any]:
+def _error_result(
+    detected: dict[str, Any],
+    code: str,
+    message: str,
+    *,
+    manual_required: bool = False,
+) -> dict[str, Any]:
     result = dict(detected)
     result["provider"] = INTERACTIVE_PROVIDER
+    if manual_required:
+        result["manual_required"] = True
     result["error"] = {"code": code, "message": message}
     return result
 
@@ -408,6 +416,7 @@ async def solve_captcha_interactive(
                 state,
                 "captcha_interactive_challenge",
                 message,
+                manual_required=provider == "hcaptcha",
             )
         solver = audio_solver or _default_audio_solver()
         return await _run_audio_fallback(
