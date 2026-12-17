@@ -132,6 +132,9 @@ def test_solve_click_failure_is_typed_and_never_retries():
     driver = FakeDriver([False, False, False])
     result = run(constant(detection(provider="hcaptcha", kind="checkbox")), driver=driver, timeout=0.2, poll=0.01)
     assert result["error"]["code"] == "captcha_interactive_click_failed"
+    message = result["error"]["message"]
+    assert "click never happened" in message
+    assert "retry safely" in message
     assert len(driver.calls) == 3
     assert {selector for _, selector in driver.calls} == {
         "#checkbox",
@@ -268,6 +271,9 @@ def test_hcaptcha_never_clicks_the_top_frame_when_no_provider_frame_appears(monk
     driver = FakeDriver([True])
     result = run(constant(detected), browser_session=frames, driver=driver, timeout=0.5, poll=0.01)
     assert result["error"]["code"] == "captcha_interactive_frame_missing"
+    message = result["error"]["message"]
+    assert "frame-ready deadline" in message
+    assert "retry safely" in message
     assert driver.calls == []
 
 
