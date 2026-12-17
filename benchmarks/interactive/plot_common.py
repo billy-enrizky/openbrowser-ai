@@ -361,8 +361,12 @@ def group_counts(
 
 
 def _warm_row_eligible(row: Mapping[str, Any]) -> bool:
-    gates = ("ok", "adapter_ok", "oracle_ok", "keychain_verified")
+    from .arms import keychain_gate_passes
+
+    gates = ("ok", "adapter_ok", "oracle_ok")
     if not all(row.get(gate) is True for gate in gates):
+        return False
+    if not keychain_gate_passes(str(row.get("arm") or ""), row.get("keychain_verified"), row.get("keychain_status")):
         return False
     if row.get("resource_ok") is not True:
         return False

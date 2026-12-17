@@ -49,6 +49,7 @@ class NativeArm(StrEnum):
     CHROME_DEVTOOLS = "chrome-devtools-mcp"
     AGENT_BROWSER = "agent-browser"
     BROWSER_USE = "browser-use"
+    EGO_LITE = "ego-lite"
 
 
 class ReadFailure(StrEnum):
@@ -516,6 +517,8 @@ def _scope_reader(target: NativeServiceRequest):
     elif arm is NativeArm.BROWSER_USE:
         expected_scope = s.root / "bu-runtime"
         expected_env = {"BH_RUNTIME_DIR": expected_scope, "BH_TMP_DIR": s.root / "bu-tmp"}
+    elif arm is NativeArm.EGO_LITE:
+        expected_scope = Path.home() / "Library" / "Application Support" / "Citro Labs" / "ego lite"
     else:
         expected_scope = s.profile
 
@@ -565,6 +568,11 @@ def _scope_reader(target: NativeServiceRequest):
                 profile=str(s.profile),
                 config=str(s.config / "playwright-config.json"),
             )
+        if arm is NativeArm.EGO_LITE:
+            if not expected_scope.is_dir():
+                raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
+            if not argv or Path(argv[0]).name != "ego lite":
+                raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
         return str(expected_scope)
 
     return str(expected_scope), read

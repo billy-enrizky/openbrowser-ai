@@ -17,6 +17,7 @@ from pathlib import Path
 
 from benchmarks import ego_lite_app
 
+from ..arms import KEYCHAIN_NOT_APPLICABLE
 from . import ego_lite_tasks
 from .base import ArmResult, RunContext
 
@@ -84,6 +85,7 @@ class EgoLiteArm:
                 process_starts=1,
                 error="" if code == 0 else "; ".join(receipt.get("failures") or []),
                 browser_version=self.browser_version,
+                keychain_status=KEYCHAIN_NOT_APPLICABLE,
             )
         except Exception as error:
             self._result = ArmResult(

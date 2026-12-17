@@ -33,3 +33,15 @@ _SPECS = (
 ARM_SPECS = MappingProxyType({spec.name: spec for spec in _SPECS})
 CANONICAL_ARMS = tuple(spec.name for spec in _SPECS if spec.canonical)
 SUPPORTED_ARMS = tuple(ARM_SPECS)
+
+# The visible ego lite app has no mock-keychain flag. Its keychain check is
+# explicitly not applicable; every headless Chrome arm still requires the
+# positive mock-keychain proof.
+KEYCHAIN_NOT_APPLICABLE = "ego-lite:visible-app"
+
+
+def keychain_gate_passes(arm: str, verified: object, status: object) -> bool:
+    """Return true only for a verified mock keychain or the declared ego lite exception."""
+    if verified is True:
+        return True
+    return arm == "ego-lite" and status == KEYCHAIN_NOT_APPLICABLE

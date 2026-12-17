@@ -545,7 +545,7 @@ def canonical_ready(arm: str) -> dict:
     return {"session": f"s{index}", "native": native, "binary": f"/fake/{arm}"}
 
 
-def test_all_seven_native_roots_follow_ready_protocol(tmp_path):
+def test_all_eight_native_roots_follow_ready_protocol(tmp_path):
     roots = []
 
     def native_factory(*args):
@@ -564,7 +564,7 @@ def test_all_seven_native_roots_follow_ready_protocol(tmp_path):
     lines = [json.loads(line) for line in output.read_text().splitlines()]
     terminal = lines[-1]
 
-    assert len(records) == 7
+    assert len(records) == 8
     assert {root.arm for root in roots} == set(warm.DEFAULT_RESOURCE_ARMS)
     assert all(root.controller == ServiceIdentity(999, 999.0) for root in roots)
     assert all(root.worker.pid > 0 and root.worker.created_at == float(root.worker.pid) for root in roots)
@@ -1364,12 +1364,12 @@ def test_expected_executable_rejects_unknown_arm(tmp_path):
         warm._expected_service_executable("unknown", str(tmp_path / "binary"))
 
 
-def test_native_request_maps_all_seven_native_sources(monkeypatch):
+def test_native_request_maps_all_eight_native_sources(monkeypatch):
     monkeypatch.setattr(warm, "_expected_service_executable", lambda arm, binary, service="python": "/expected/native")
     monkeypatch.setattr(warm, "_playwright_cli_daemon_entry", lambda binary: "/expected/cliDaemon.js")
     scope = warm._native_run_scope("/tmp/owned", "session-1")
     for arm in warm.DEFAULT_RESOURCE_ARMS:
-        kind = "popen" if arm in warm._MCP_ARMS else "native_status" if arm == "playwright-cli" else "pid_file"
+        kind = "popen" if arm in warm._POPEN_ARMS else "native_status" if arm == "playwright-cli" else "pid_file"
         native: dict[str, object] = {"kind": kind, "binary": "/declared/launcher"}
         if arm not in warm._FILE_SERVICE_ARMS:
             native.update(pid=123, created_at=10.5)
@@ -2673,6 +2673,9 @@ if __name__ == "__main__":
 
 
 def _roundtrip_paths(tmp_path: Path, arm: str, node: Path):
+    if arm == "ego-lite":
+        app = "/Applications/ego lite.app/Contents/MacOS/ego lite"
+        return app, app, None
     if arm in warm._OPENBROWSER_ARMS:
         interpreter = tmp_path / "python3"
         interpreter.write_bytes(b"")
@@ -2720,6 +2723,8 @@ def test_run_worker_ready_roundtrips_through_native_request(tmp_path, monkeypatc
             self.binary = binary
             if arm in warm._MCP_ARMS:
                 self._client = SimpleNamespace(process=SimpleNamespace(pid=1234))
+            if arm == "ego-lite":
+                self.app_pid = 1234
             if arm == "playwright-cli":
                 self.session_pid = 1234
 
