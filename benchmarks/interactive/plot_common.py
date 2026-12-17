@@ -36,6 +36,7 @@ CANONICAL_INTERACTIVE_ARMS = (
     "openbrowser-mcp-fast",
     "playwright-cli",
     "playwright-mcp",
+    "ego-lite",
 )
 
 SCRAPING_ARM_STYLES = {
@@ -44,6 +45,7 @@ SCRAPING_ARM_STYLES = {
     "openbrowser-full": ("OpenBrowser full", "#0f6270"),
     "openbrowser-lightweight": ("OpenBrowser lightweight", "#6db3ab"),
     "openbrowser-no-render": ("OpenBrowser no-render", "#2f7f8a"),
+    "ego-lite": ("ego lite", "#d97706"),
     "playwright-cli": ("Playwright CLI", "#6c7787"),
     "playwright-mcp": ("Playwright MCP", "#b25f48"),
 }

@@ -67,6 +67,10 @@ from .warm_benchmark import (
 
 LOGGER = logging.getLogger(__name__)
 METHOD = "warm-session-resources-v3"
+# ego lite is a visible desktop app with no mock-keychain flag, so it cannot
+# satisfy the warm resource gate. Its memory is measured in the cold resource
+# lane and in the dedicated head-to-head lane.
+DEFAULT_RESOURCE_ARMS = tuple(arm for arm in DEFAULT_ARMS if arm != "ego-lite")
 FINISH_GRACE_SECONDS = 5.0
 FINISH_WAIT_SECONDS = 5.0
 WORKER_GATE_TIMEOUT_SECONDS = 120.0
@@ -2031,7 +2035,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--arm", help=argparse.SUPPRESS)
     parser.add_argument("--workdir", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--arms", nargs="+", default=list(DEFAULT_ARMS))
+    parser.add_argument("--arms", nargs="+", default=list(DEFAULT_RESOURCE_ARMS))
     parser.add_argument("--tasks", nargs="+", default=list(WARM_TASKS))
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--output", type=Path, required=False)

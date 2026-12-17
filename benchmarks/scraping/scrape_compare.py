@@ -898,6 +898,60 @@ def _environment(
     return environment
 
 
+class EgoLiteArm:
+    """Run each scraping task through the ego-browser CLI and the visible app."""
+
+    name = "ego-lite"
+
+    def __init__(self, binary: str | None = None) -> None:
+        self.binary = binary or os.environ.get("EGO_BROWSER_BIN") or str(Path.home() / ".local" / "bin" / "ego-browser")
+        self.last_engine = "ego lite"
+        self.app = None
+        self._version = ""
+
+    async def start(self) -> None:
+        from benchmarks import ego_lite_app
+        from benchmarks.scraping import ego_lite_tasks
+
+        self.app = ego_lite_app.launch()
+        await asyncio.to_thread(ego_lite_tasks.wait_ready, self.binary)
+        self._version = ego_lite_app.app_version()
+
+    async def stop(self) -> None:
+        from benchmarks import ego_lite_app
+
+        ego_lite_app.stop(self.app)
+        self.app = None
+
+    def resource_root_pids(self) -> list[int]:
+        if self.app is not None and self.app.poll() is None:
+            return [self.app.pid]
+        return []
+
+    def _run(self, task: str, base: str):
+        from benchmarks.scraping import ego_lite_tasks
+
+        out = Path(tempfile.mkdtemp(prefix="ego-scrape-")) / f"{task}.json"
+        code = ego_lite_tasks.main(["--task", task, "--base-url", base, "--out", str(out)])
+        receipt = json.loads(out.read_text(encoding="utf-8"))
+        return code == 0, json.dumps(receipt), "; ".join(receipt.get("failures") or [])
+
+    async def run_static(self, base: str):
+        return await asyncio.to_thread(self._run, "static_article", base)
+
+    async def run_js_list(self, base: str):
+        return await asyncio.to_thread(self._run, "js_list", base)
+
+    async def run_pagination(self, base: str):
+        return await asyncio.to_thread(self._run, "pagination", base)
+
+    async def run_table(self, base: str):
+        return await asyncio.to_thread(self._run, "table", base)
+
+    async def run_assets(self, base: str):
+        return await asyncio.to_thread(self._run, "asset_heavy", base)
+
+
 def make_scrape_arm(
     name: str,
     *,
@@ -926,6 +980,8 @@ def make_scrape_arm(
         if not binary:
             raise SystemExit("Lightpanda arm needs a binary. Pass --lightpanda-bin or set LIGHTPANDA_BIN.")
         return LightpandaArm(binary)
+    if name == "ego-lite":
+        return EgoLiteArm()
     raise SystemExit(f"unknown arm: {name}")
 
 

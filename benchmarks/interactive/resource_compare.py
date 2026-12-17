@@ -1731,7 +1731,10 @@ class ProcessTreeSampler:
                     if "helper" in lowered or "crashpad" in lowered:
                         role = False
                         self._browser_roles[identity] = role
-                    elif any(token in lowered for token in ("chrome", "chromium", "headless_shell", "brave", "msedge")):
+                    elif any(
+                        token in lowered
+                        for token in ("chrome", "chromium", "headless_shell", "brave", "msedge", "ego lite")
+                    ):
                         if len(name) >= 15:
                             operation = "exe"
                             executable_name = Path(process.exe()).name.lower()
