@@ -155,7 +155,9 @@ def test_solve_timeout_is_typed_and_not_solved():
     assert result["state"] == "needs_human"
 
 
-def test_solve_resolves_a_frame_from_the_provider_marker():
+def test_solve_resolves_a_frame_from_the_provider_marker(monkeypatch):
+    monkeypatch.setattr(interactive, "FRAME_READY_TIMEOUT", 0.05)
+    monkeypatch.setattr(interactive, "FRAME_READY_POLL", 0.01)
     driver = FakeDriver([True])
     frames = FakeFrames(
         {
@@ -182,6 +184,91 @@ def test_solve_resolves_a_frame_from_the_provider_marker():
     )
     assert result["state"] == "solved"
     assert driver.calls[0][0] == "frame-key"
+
+
+def test_hcaptcha_waits_for_provider_frames_after_a_top_frame_only_tree(monkeypatch):
+    monkeypatch.setattr(interactive, "FRAME_READY_TIMEOUT", 0.3)
+    monkeypatch.setattr(interactive, "FRAME_READY_POLL", 0.01)
+    top_only = {
+        "top-frame": {"id": "top-frame", "url": "https://accounts.hcaptcha.com/demo"},
+    }
+    full_tree = {
+        "top-frame": {"id": "top-frame", "url": "https://accounts.hcaptcha.com/demo"},
+        "challenge-frame": {
+            "id": "challenge-frame",
+            "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge&sitekey=s",
+        },
+        "checkbox-frame": {
+            "id": "checkbox-frame",
+            "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox&sitekey=s",
+        },
+    }
+
+    class GrowingFrames:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def get_all_frames(self):
+            self.calls += 1
+            if self.calls < 3:
+                return top_only, None
+            return full_tree, None
+
+    detail = {
+        "provider": "hcaptcha",
+        "kind": "checkbox",
+        "sitekey": "site-key",
+        "frame_id": "top-frame",
+        "frame_depth": 0,
+    }
+    detected = {
+        "state": "needs_human",
+        "present": True,
+        "solved": False,
+        "providers": ["hcaptcha"],
+        "details": [detail],
+    }
+    driver = FakeDriver([True], contains={"checkbox-frame": {"#checkbox"}})
+    result = run(
+        sequence(detected, detection(state="solved", provider="hcaptcha", kind="checkbox", token_present=True)),
+        browser_session=GrowingFrames(),
+        driver=driver,
+        timeout=1.0,
+        poll=0.01,
+    )
+    assert result["state"] == "solved"
+    assert driver.calls[0][0] == "checkbox-frame"
+
+
+def test_hcaptcha_never_clicks_the_top_frame_when_no_provider_frame_appears(monkeypatch):
+    monkeypatch.setattr(interactive, "FRAME_READY_TIMEOUT", 0.1)
+    monkeypatch.setattr(interactive, "FRAME_READY_POLL", 0.01)
+    frames = FakeFrames(
+        {
+            "top-frame": {
+                "id": "top-frame",
+                "url": "https://accounts.hcaptcha.com/demo",
+            }
+        }
+    )
+    detail = {
+        "provider": "hcaptcha",
+        "kind": "checkbox",
+        "sitekey": "site-key",
+        "frame_id": "top-frame",
+        "frame_depth": 0,
+    }
+    detected = {
+        "state": "needs_human",
+        "present": True,
+        "solved": False,
+        "providers": ["hcaptcha"],
+        "details": [detail],
+    }
+    driver = FakeDriver([True])
+    result = run(constant(detected), browser_session=frames, driver=driver, timeout=0.5, poll=0.01)
+    assert result["error"]["code"] == "captcha_interactive_frame_missing"
+    assert driver.calls == []
 
 
 def test_solve_requires_a_session_without_a_frame_id():
