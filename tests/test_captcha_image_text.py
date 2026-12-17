@@ -282,13 +282,13 @@ class FakeDdddOcr:
 @pytest.fixture
 def local_backend(monkeypatch):
     monkeypatch.setitem(sys.modules, "ddddocr", types.SimpleNamespace(DdddOcr=FakeDdddOcr))
-    monkeypatch.setattr(solver, "_LOCAL_OCR_ENGINE", None)
+    solver._LOCAL_OCR_ENGINE = None
     FakeDdddOcr.output = "A1B2C"
     FakeDdddOcr.error = None
     FakeDdddOcr.instances = 0
     FakeDdddOcr.calls = []
     yield FakeDdddOcr
-    monkeypatch.setattr(solver, "_LOCAL_OCR_ENGINE", None)
+    solver._LOCAL_OCR_ENGINE = None
 
 
 def test_solve_image_text_local_needs_no_key(monkeypatch, local_backend) -> None:
@@ -514,3 +514,95 @@ def test_blueness_mask_png_returns_none_without_blue_text() -> None:
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     assert solver._blueness_mask_png(buffer.getvalue()) is None
+
+
+def make_blue_image() -> str:
+    image = Image.new("RGB", (200, 60), "white")
+    ImageDraw.Draw(image).text((12, 12), "Abcd123", fill=(20, 40, 200))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def test_choose_auto_text_prefers_stable_long_tesseract() -> None:
+    assert solver._choose_auto_text("A1B2C", ["Abcd123", "Abcd123", "Abcd123"]) == (
+        "Abcd123",
+        "tesseract",
+    )
+
+
+def test_choose_auto_text_rejects_unstable_tesseract() -> None:
+    assert solver._choose_auto_text("A1B2C", ["Abcd123", "ab1", ""]) == ("A1B2C", "local")
+    assert solver._choose_auto_text("A1B2C", ["abcdef", "abcde", "abcdefg"]) == (
+        "A1B2C",
+        "local",
+    )
+
+
+def test_choose_auto_text_uses_tesseract_when_local_is_empty() -> None:
+    assert solver._choose_auto_text("", ["Abcd123", "", ""]) == ("Abcd123", "tesseract")
+    assert solver._choose_auto_text("", []) == ("", "local")
+
+
+def test_solve_image_text_auto_picks_tesseract_when_stable(monkeypatch, tmp_path, local_backend) -> None:
+    bin_dir = make_tesseract_stub(tmp_path, "Abcd123")
+    monkeypatch.setenv("PATH", str(bin_dir))
+    result = asyncio.run(solver.solve_image_text(make_blue_image(), provider="auto"))
+    assert result["state"] == "solved"
+    assert result["provider"] == "auto"
+    assert result["engine"] == "tesseract"
+    assert result["text"] == "Abcd123"
+    assert result["task_id"] is None
+
+
+def test_solve_image_text_auto_picks_local_without_tesseract(monkeypatch, tmp_path, local_backend) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="auto"))
+    assert result["state"] == "solved"
+    assert result["provider"] == "auto"
+    assert result["engine"] == "local"
+    assert result["text"] == "A1B2C"
+
+
+def test_solve_image_text_auto_picks_tesseract_without_local(monkeypatch, tmp_path) -> None:
+    bin_dir = make_tesseract_stub(tmp_path, "Abcd123")
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setitem(sys.modules, "ddddocr", None)
+    result = asyncio.run(solver.solve_image_text(make_blue_image(), provider="auto"))
+    assert result["state"] == "solved"
+    assert result["provider"] == "auto"
+    assert result["engine"] == "tesseract"
+    assert result["text"] == "Abcd123"
+
+
+def test_solve_image_text_auto_reports_both_backends_unavailable(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "ddddocr", None)
+    monkeypatch.setattr(solver, "_LOCAL_OCR_ENGINE", None)
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="auto"))
+    assert result["state"] == "failed"
+    assert result["provider"] == "auto"
+    assert result["error"]["code"] == "captcha_auto_backends_unavailable"
+
+
+def test_solve_image_text_auto_empty_text_is_typed(monkeypatch, tmp_path, local_backend) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    local_backend.output = "   "
+    result = asyncio.run(solver.solve_image_text(DATA_URL, provider="auto"))
+    assert result["error"]["code"] == "captcha_text_missing"
+
+
+def test_solve_image_text_auto_invalid_image_is_typed(monkeypatch, tmp_path, local_backend) -> None:
+    bin_dir = make_tesseract_stub(tmp_path, "Abcd123")
+    monkeypatch.setenv("PATH", str(bin_dir))
+    result = asyncio.run(solver.solve_image_text("data:image/png,notbase64", provider="auto"))
+    assert result["error"]["code"] == "captcha_image_invalid"
+
+
+def test_solve_image_text_auto_never_logs_the_image_body(monkeypatch, tmp_path, local_backend, caplog) -> None:
+    bin_dir = make_tesseract_stub(tmp_path, "Abcd123")
+    monkeypatch.setenv("PATH", str(bin_dir))
+    with caplog.at_level(logging.DEBUG):
+        result = asyncio.run(solver.solve_image_text(DATA_URL, provider="auto"))
+    assert result["state"] == "solved"
+    assert IMAGE_BASE64 not in caplog.text
