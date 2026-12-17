@@ -53,6 +53,7 @@ def request(arm):
         readers.NativeArm.PLAYWRIGHT_MCP,
         readers.NativeArm.PLAYWRIGHT_CLI,
         readers.NativeArm.CHROME_DEVTOOLS,
+        readers.NativeArm.EGO_LITE,
     }
     return readers.NativeServiceRequest(
         arm=arm,
@@ -78,7 +79,7 @@ class FakeProcess:
             "BH_RUNTIME_DIR": str(s.root / "bu-runtime"),
             "BH_TMP_DIR": str(s.root / "bu-tmp"),
         }
-        self.argv = ["service"]
+        self.argv = ["ego lite"] if target.arm is readers.NativeArm.EGO_LITE else ["service"]
         match target.arm:
             case readers.NativeArm.OPENBROWSER_CLI:
                 self.argv += ["-m", "openbrowser.daemon.server"]

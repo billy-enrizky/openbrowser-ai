@@ -35,7 +35,7 @@
 
 The benchmark measures OpenBrowser render modes on deterministic local pages. The harness uses no external network, cloud browser, or LLM.
 
-Cohort last updated: December 15, 2026.
+Cohort last updated: December 17, 2026.
 
 Sections 2.1 and 2.2 are the retained 0.1.154 cohort. Sections 2.10 through 2.12 are the 0.1.185 cohort. Sections 2.13 and 2.14 are the current OpenBrowser `0.1.189` cohort, and they supply the homepage proof. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, and Playwright MCP `0.0.87`. The render path uses QuickJS `0.15.0`. The 2026-12-14 comparator refresh against Lightpanda `1.0.9` is in section 2.6. The full seven-arm latency and resource cohorts on `0.1.176` are in section 2.7.
 
@@ -566,6 +566,8 @@ The worker uses the browser fallback for an unsupported script or API. It also u
 | `asset_heavy` | 20 images, 2 stylesheets, a web font, and 20 JavaScript-rendered headlines |
 
 The fixture server records every request and response body size. The harness checks correctness before it counts latency. A failed run counts as a failure.
+
+This cohort uses OpenBrowser `0.1.209`, Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and ego lite `0.6.5.36`.
 
 ## 5. Run
 

@@ -139,7 +139,7 @@ def test_benchmark_readmes_have_current_sections_only():
     scraping = (ROOT / "benchmarks" / "scraping" / "README.md").read_text()
     assert _sections(interactive) == [
         "1. How to read these numbers",
-        "2. Current results, rotated, eleven cold and six warm collected samples",
+        "2. Current results, rotated, six cold and six warm collected samples",
         "3. Interactive resource lane",
         "4. Arms",
         "5. Tasks",

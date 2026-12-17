@@ -25,9 +25,9 @@ def test_generated_docs_data_matches_its_sources():
     assert generated["render"](data) == OUTPUT.read_text(encoding="utf-8")
     lanes = {lane["id"]: lane for lane in data["lanes"]}
     expected_arms = {
-        "cold": 7,
-        "warm": 7,
-        "scraping": 7,
+        "cold": 8,
+        "warm": 8,
+        "scraping": 8,
     }
     assert set(lanes) == set(expected_arms)
     for lane in lanes.values():
@@ -94,6 +94,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
         "OpenBrowser MCP": "openbrowser-mcp-fast",
         "Playwright CLI": "playwright-cli",
         "Playwright MCP": "playwright-mcp",
+        "ego lite": "ego-lite",
     }
     for heading, result_path in (
         ("### 2.1. Cold interactive", generated["COLD_LATENCY"]),
@@ -103,7 +104,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
         table_start = readme.index("| Task |", start)
         header_end = readme.find("\n", table_start)
         header = [cell.strip() for cell in readme[table_start:header_end].strip().strip("|").split("|")]
-        assert len(header) == 8, (heading, header)
+        assert len(header) == 9, (heading, header)
         rows = []
         cursor = header_end + 1
         cursor = readme.find("\n", cursor) + 1

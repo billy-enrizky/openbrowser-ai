@@ -25,7 +25,7 @@ OPENBROWSER_ARMS = (
     "openbrowser-lightweight",
     "openbrowser-no-render",
 )
-OTHER_ARMS = ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp")
+OTHER_ARMS = ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp", "ego-lite")
 TASKS = ("asset_heavy", "js_list", "pagination", "static_article", "table")
 METRICS = (
     ("rss_median", ("primary_rss_mb_p50", "child_maxrss_mb_max"), False),
@@ -49,6 +49,8 @@ def build_scoreboard(
     strict_lightpanda: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     groups = {(group["task"], group["arm"]): group for group in payload["groups"]}
+    present = set(payload.get("arms", []))
+    others = tuple(arm for arm in OTHER_ARMS if arm in present)
     validation_errors: list[str] = []
     strict_groups: dict[str, dict[str, Any]] = {}
     if strict_lightpanda is not None:
@@ -60,7 +62,7 @@ def build_scoreboard(
             if task not in strict_groups:
                 validation_errors.append(f"missing strict Lightpanda group: {task}")
     for task in TASKS:
-        for arm in (*OPENBROWSER_ARMS, *OTHER_ARMS):
+        for arm in (*OPENBROWSER_ARMS, *others):
             group = groups.get((task, arm))
             if group is None:
                 validation_errors.append(f"missing group: {task}:{arm}")
@@ -71,7 +73,7 @@ def build_scoreboard(
     unknowns: list[str] = []
     for task in TASKS:
         for openbrowser in OPENBROWSER_ARMS:
-            for other in OTHER_ARMS:
+            for other in others:
                 for metric, fields, strict in METRICS:
                     openbrowser_group = groups.get((task, openbrowser))
                     other_group = groups.get((task, other))
@@ -101,7 +103,7 @@ def build_scoreboard(
                         cell["strict_substituted"] = other == "lightpanda"
                     cells[key] = cell
     losses = [key for key, cell in cells.items() if not cell["ok"]]
-    expected = len(OPENBROWSER_ARMS) * len(TASKS) * len(OTHER_ARMS) * len(METRICS)
+    expected = len(OPENBROWSER_ARMS) * len(TASKS) * len(others) * len(METRICS)
     return {
         "schema": "openbrowser-scraping-resources-scoreboard-v1",
         "cell_count": len(cells),

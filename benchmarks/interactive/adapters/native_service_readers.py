@@ -569,7 +569,7 @@ def _scope_reader(target: NativeServiceRequest):
                 config=str(s.config / "playwright-config.json"),
             )
         if arm is NativeArm.EGO_LITE:
-            if not expected_scope.is_dir():
+            if sys.platform == "darwin" and not expected_scope.is_dir():
                 raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
             if not argv or Path(argv[0]).name != "ego lite":
                 raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
