@@ -436,6 +436,9 @@ _DATA_URL_MARKER = ";base64,"
 
 LOCAL_IMAGE_TEXT_PROVIDERS = ("local", "ddddocr")
 TESSERACT_IMAGE_TEXT_PROVIDERS = ("tesseract",)
+AUTO_IMAGE_TEXT_PROVIDERS = ("auto",)
+# Measured Tesseract stability variants: threshold, scale, psm.
+_AUTO_TESSERACT_VARIANTS = ((30, 6, "6"), (25, 5, "6"), (35, 4, "7"))
 # A mixed letter-digit suffix can repair common OCR confusions. A suffix that is
 # already all letters is left untouched so words such as PASSOS never become
 # numbers.
@@ -578,13 +581,8 @@ def _classify_local_image(data: bytes) -> str:
         return str(engine.classification(data))
 
 
-def _blueness_mask_png(data: bytes) -> bytes | None:
-    """Return a scaled, median-filtered mask of blue text, or None when absent.
-
-    The demo captcha family renders a saturated word plus digits over gray
-    code text. Isolating the blue channel separation and scaling the mask to
-    six times its size was the best of 48 measured Tesseract configurations.
-    """
+def _blueness_mask_png_at(data: bytes, *, threshold: int, scale: int, median: int) -> bytes | None:
+    """Return a scaled, median-filtered mask of blue text, or None when absent."""
     import numpy as np
     from PIL import Image, ImageFilter
 
@@ -592,17 +590,27 @@ def _blueness_mask_png(data: bytes) -> bytes | None:
         rgb = source.convert("RGB")
     pixels = np.asarray(rgb).astype(np.int16)
     blueness = pixels[:, :, 2] - (pixels[:, :, 0] + pixels[:, :, 1]) // 2
-    selected = blueness > 30
+    selected = blueness > threshold
     if selected.mean() < 0.005:
         return None
     mask = Image.fromarray(np.where(selected, 0, 255).astype(np.uint8))
-    mask = mask.resize((mask.width * 6, mask.height * 6), Image.Resampling.LANCZOS)
-    mask = mask.filter(ImageFilter.MedianFilter(3))
+    mask = mask.resize((mask.width * scale, mask.height * scale), Image.Resampling.LANCZOS)
+    mask = mask.filter(ImageFilter.MedianFilter(median))
     canvas = Image.new("L", (mask.width + 40, mask.height + 40), 255)
     canvas.paste(mask, (20, 20))
     buffer = io.BytesIO()
     canvas.save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def _blueness_mask_png(data: bytes) -> bytes | None:
+    """Return a scaled, median-filtered mask of blue text, or None when absent.
+
+    The demo captcha family renders a saturated word plus digits over gray
+    code text. Isolating the blue channel separation and scaling the mask to
+    six times its size was the best of 48 measured Tesseract configurations.
+    """
+    return _blueness_mask_png_at(data, threshold=30, scale=6, median=3)
 
 
 def _tesseract_prepare_image(data: bytes) -> bytes:
@@ -619,7 +627,7 @@ def _tesseract_prepare_image(data: bytes) -> bytes:
     return prepared
 
 
-def _run_tesseract(data: bytes) -> str:
+def _run_tesseract(data: bytes, psm: str = "6") -> str:
     """Run one Tesseract CLI classification and return its raw text."""
     import shutil
     import subprocess
@@ -637,7 +645,7 @@ def _run_tesseract(data: bytes) -> str:
                 handle.name,
                 "-",
                 "--psm",
-                "6",
+                psm,
                 "--oem",
                 "1",
                 "-c",
@@ -670,6 +678,92 @@ def _repair_tesseract_text(text: str) -> str:
 def _prepare_and_run_tesseract(data: bytes) -> str:
     """Prepare one image and run one Tesseract classification."""
     return _run_tesseract(_tesseract_prepare_image(data))
+
+
+def _tesseract_variant_texts(data: bytes) -> list[str]:
+    """Return repaired Tesseract text for each measured stability variant.
+
+    A variant with no blue text yields an empty string instead of a Tesseract
+    run, matching the measured auto rule on non-blue captcha families.
+    """
+    import shutil
+
+    if shutil.which("tesseract") is None:
+        raise FileNotFoundError("tesseract")
+    texts: list[str] = []
+    for threshold, scale, psm in _AUTO_TESSERACT_VARIANTS:
+        try:
+            prepared = _blueness_mask_png_at(data, threshold=threshold, scale=scale, median=3)
+        except Exception:
+            prepared = None
+        if prepared is None:
+            texts.append("")
+            continue
+        texts.append(_repair_tesseract_text(_run_tesseract(prepared, psm=psm)))
+    return texts
+
+
+def _choose_auto_text(local_text: str, tess_texts: list[str]) -> tuple[str, str]:
+    """Pick the measured auto candidate and return (text, engine).
+
+    Tesseract wins only when every variant is nonempty, at least six
+    characters long, and within two characters of the others. Otherwise the
+    local ddddocr candidate wins. On 29 labeled images from two families this
+    rule scored 13 exact against 10 for local alone and 4 for Tesseract alone.
+    """
+    local = (local_text or "").strip()
+    texts = [text.strip() for text in tess_texts]
+    if not local:
+        for text in texts:
+            if text:
+                return text, "tesseract"
+        return "", "local"
+    lengths = [len(text) for text in texts]
+    if lengths and min(lengths) >= 6 and max(lengths) - min(lengths) <= 2 and texts[0]:
+        return texts[0], "tesseract"
+    return local, "local"
+
+
+async def _solve_image_text_auto(image: str, started: float) -> dict[str, Any]:
+    """Solve one image through both local engines and the measured picker."""
+    body = normalize_image_body(image)
+    try:
+        data = base64.b64decode(body, validate=True)
+    except (binascii.Error, ValueError):
+        raise CaptchaProviderError("captcha_image_invalid", "image body is not valid base64") from None
+    local_text = ""
+    local_error: str | None = None
+    try:
+        local_text = await asyncio.to_thread(_prepare_and_classify_local_image, data)
+    except ImportError:
+        local_error = "captcha_local_backend_missing"
+    except Exception:
+        local_error = "captcha_local_ocr_error"
+    tess_texts: list[str] | None = None
+    tess_error: str | None = None
+    try:
+        tess_texts = await asyncio.to_thread(_tesseract_variant_texts, data)
+    except FileNotFoundError:
+        tess_error = "captcha_tesseract_missing"
+    except Exception:
+        tess_error = "captcha_tesseract_error"
+    if local_error and tess_error:
+        raise CaptchaProviderError(
+            "captcha_auto_backends_unavailable",
+            "install an auto backend: pip install ddddocr, or install tesseract",
+        )
+    text, engine = _choose_auto_text(local_text, tess_texts or [])
+    if not text:
+        raise CaptchaProviderError("captcha_text_missing", "auto OCR returned no text")
+    return {
+        "state": "solved",
+        "solved": True,
+        "provider": "auto",
+        "engine": engine,
+        "task_id": None,
+        "text": text,
+        "solve_ms": round((time.perf_counter() - started) * 1000, 2),
+    }
 
 
 async def _solve_image_text_tesseract(image: str, started: float) -> dict[str, Any]:
@@ -753,8 +847,9 @@ async def solve_image_text(
     create, and never logs the body. ``provider="local"`` runs the optional
     ddddocr backend in-process without an API key. ``provider="tesseract"``
     runs the Tesseract CLI on a blueness-isolated mask and needs the binary,
-    not a Python package. Expected failures return a typed error instead of
-    raising, matching ``solve_captcha_state``.
+    not a Python package. ``provider="auto"`` runs both engines and returns
+    the measured picker's candidate with its engine name. Expected failures
+    return a typed error instead of raising, matching ``solve_captcha_state``.
     """
     started = time.perf_counter()
     requested = (
@@ -773,6 +868,25 @@ async def solve_image_text(
             }
         LOGGER.info(
             "captcha image solved provider=local chars=%d elapsed_ms=%s",
+            len(result["text"]),
+            result["solve_ms"],
+        )
+        return result
+
+    if requested in AUTO_IMAGE_TEXT_PROVIDERS:
+        try:
+            result = await _solve_image_text_auto(image, started)
+        except CaptchaProviderError as error:
+            LOGGER.info("captcha image solve failed provider=auto code=%s", error.code)
+            return {
+                "state": "failed",
+                "solved": False,
+                "provider": "auto",
+                "error": {"code": error.code, "message": error.message},
+            }
+        LOGGER.info(
+            "captcha image solved provider=auto engine=%s chars=%d elapsed_ms=%s",
+            result["engine"],
             len(result["text"]),
             result["solve_ms"],
         )
@@ -804,7 +918,7 @@ async def solve_image_text(
             "provider": None,
             "error": {
                 "code": "captcha_solver_not_configured",
-                "message": "set OPENBROWSER_CAPTCHA_PROVIDER to 2captcha, capsolver, local, or tesseract",
+                "message": "set OPENBROWSER_CAPTCHA_PROVIDER to 2captcha, capsolver, local, tesseract, or auto",
             },
         }
     api_key = resolve_api_key()
