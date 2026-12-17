@@ -626,7 +626,10 @@ async def _run_signal_reap(tmp_path: Path, signame: str, url: str) -> None:
                 "arguments": {"code": f"await navigate({url!r})"},
             },
             modern=False,
-            timeout=30,
+            # Chrome launch under 4-way xdist can exceed 30 seconds on a
+            # loaded runner. The reaping assertions below keep their own
+            # 30 second process-wait budget.
+            timeout=60,
         )
         assert result["isError"] is False, result
         browser_pids = _chrome_pids(connection.process.pid)
