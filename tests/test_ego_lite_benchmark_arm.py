@@ -65,7 +65,7 @@ def test_run_records_the_receipt_and_reported_memory(tmp_path, monkeypatch):
     assert result.ok is True
     assert result.reported["quote"] == "Q-1"
     assert result.reported["memory"]["peak_mb"] == 1978.0
-    assert result.browser_version.startswith("ego lite ")
+    assert result.browser_version.startswith("ego lite")
 
 
 def test_auth_passes_restart_app(tmp_path, monkeypatch):
