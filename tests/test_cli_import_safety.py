@@ -31,6 +31,17 @@ def _run_python(source: str, *, timeout: int = 30) -> subprocess.CompletedProces
     )
 
 
+def test_cli_import_does_not_load_the_browser_stack():
+    result = _run_python(
+        "import sys\n"
+        "import openbrowser.cli\n"
+        "print('openbrowser.browser' in sys.modules)\n"
+        "print('bubus' in sys.modules)\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["False", "False"], result.stdout
+
+
 @pytest.mark.parametrize(
     ('args', 'expected'),
     [
