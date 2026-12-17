@@ -588,8 +588,10 @@ class TestProfileGetDisplaySize:
         try:
             result = profile_mod.get_display_size()
             # On macOS the AppKit path runs first and succeeds, so screeninfo may not be reached.
-            # Either way, the function should return a valid result or None.
-            assert result is None or (isinstance(result, dict) and "width" in result)
+            # Either way, the function should return a ViewportSize or None.
+            assert result is None or (
+                isinstance(result, profile_mod.ViewportSize) and result.width > 0 and result.height > 0
+            )
         finally:
             if saved is not None:
                 sys.modules["screeninfo"] = saved
