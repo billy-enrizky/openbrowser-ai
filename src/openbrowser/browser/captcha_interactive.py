@@ -110,6 +110,14 @@ def _select_interactive_detail(details: list[dict[str, Any]]) -> dict[str, Any] 
     )
 
 
+def _first_preferred_frame(candidates: list[tuple[str, dict[str, Any]]], preferred: tuple[str, ...]) -> str | None:
+    for resolved, frame in candidates:
+        url = str(frame.get("url") or "")
+        if any(marker in url for marker in preferred):
+            return resolved
+    return None
+
+
 async def _resolve_frame_id(
     browser_session: Any,
     detail: dict[str, Any],
@@ -125,29 +133,41 @@ async def _resolve_frame_id(
     markers = FRAME_MARKERS.get(provider, ())
     if not markers or browser_session is None:
         return None
-    try:
-        frames, _ = await browser_session.get_all_frames()
-    except Exception:
-        LOGGER.debug("captcha interactive frame discovery failed provider=%s", provider, exc_info=True)
-        return None
-    candidates: list[tuple[str, dict[str, Any]]] = []
-    for key, frame in frames.items():
-        url = str(frame.get("url") or "")
-        if not any(marker in url for marker in markers):
-            continue
-        resolved = frame.get("id") or key
-        if isinstance(resolved, str) and resolved:
-            candidates.append((resolved, frame))
-    if not candidates:
-        return frame_id if isinstance(frame_id, str) and frame_id else None
-    if len(candidates) == 1:
-        return candidates[0][0]
+    # A depth-0 detail frame is the top document. The widget checkbox always
+    # lives inside a provider iframe, so the top document is never a click
+    # target and never a fallback.
+    top_frame_id = frame_id if isinstance(frame_id, str) and frame_id and depth == 0 else None
     probe = getattr(driver, "frame_contains", None)
-    if callable(probe) and selectors:
-        deadline = time.monotonic() + FRAME_READY_TIMEOUT
-        while True:
+    can_probe = callable(probe) and bool(selectors)
+    preferred = PREFERRED_FRAME_MARKERS.get(provider, ())
+    deadline = time.monotonic() + FRAME_READY_TIMEOUT
+    candidates: list[tuple[str, dict[str, Any]]] = []
+    while True:
+        try:
+            frames, _ = await browser_session.get_all_frames()
+        except Exception:
+            LOGGER.debug("captcha interactive frame discovery failed provider=%s", provider, exc_info=True)
+            return None
+        candidates = []
+        for key, frame in frames.items():
+            url = str(frame.get("url") or "")
+            if not any(marker in url for marker in markers):
+                continue
+            resolved = frame.get("id") or key
+            if isinstance(resolved, str) and resolved:
+                candidates.append((resolved, frame))
+        if can_probe:
+            assert callable(probe)
+            # The provider iframes can appear before the checkbox document is
+            # ready, and the top document can match a provider marker. Probe
+            # every candidate, preferred URL first, until the document that
+            # hosts the widget appears.
+            ordered = sorted(
+                candidates,
+                key=lambda item: 0 if any(marker in str(item[1].get("url") or "") for marker in preferred) else 1,
+            )
             for selector in selectors:
-                for resolved, _frame in candidates:
+                for resolved, _frame in ordered:
                     try:
                         outcome = probe(resolved, selector)
                         if inspect.isawaitable(outcome):
@@ -156,16 +176,27 @@ async def _resolve_frame_id(
                             return resolved
                     except Exception:
                         continue
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            await asyncio.sleep(min(FRAME_READY_POLL, remaining))
-    preferred = PREFERRED_FRAME_MARKERS.get(provider, ())
-    for resolved, frame in candidates:
-        url = str(frame.get("url") or "")
-        if any(marker in url for marker in preferred):
-            return resolved
-    return candidates[0][0]
+        elif candidates:
+            if len(candidates) == 1:
+                return candidates[0][0]
+            ready = _first_preferred_frame(candidates, preferred)
+            return ready if ready is not None else candidates[0][0]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(FRAME_READY_POLL, remaining))
+    ready = _first_preferred_frame(candidates, preferred)
+    if ready is not None:
+        # A precise widget URL marker is authoritative even when the document
+        # was still loading during the probe window.
+        return ready
+    if can_probe:
+        # Probing was available and no candidate ever contained the widget
+        # control: report the missing widget frame instead of clicking a frame
+        # that is known to lack it.
+        return None
+    fallback = [resolved for resolved, _frame in candidates if resolved != top_frame_id]
+    return fallback[0] if fallback else None
 
 
 def _challenge_opened(detected: dict[str, Any]) -> bool:
