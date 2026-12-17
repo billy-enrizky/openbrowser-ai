@@ -60,7 +60,7 @@ def test_run_records_the_receipt_and_reported_memory(tmp_path, monkeypatch):
         return 0
 
     monkeypatch.setattr(module.ego_lite_tasks, "main", fake_main)
-    arm = module.EgoLiteArm()
+    arm = module.EgoLiteArm(auto_start=False)
     result = arm.run(_context(tmp_path), cleanup=False)
     assert result.ok is True
     assert result.reported["quote"] == "Q-1"
@@ -81,7 +81,7 @@ def test_auth_passes_restart_app(tmp_path, monkeypatch):
         return 0
 
     monkeypatch.setattr(module.ego_lite_tasks, "main", fake_main)
-    arm = module.EgoLiteArm()
+    arm = module.EgoLiteArm(auto_start=False)
     result = arm.run(_context(tmp_path, "auth"), cleanup=False)
     assert result.ok is True
     assert "--restart-app" in seen[0]

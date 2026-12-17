@@ -26,8 +26,9 @@ DEFAULT_BINARY = str(Path.home() / ".local" / "bin" / "ego-browser")
 class EgoLiteArm:
     name = "ego-lite"
 
-    def __init__(self, binary: str | None = None) -> None:
+    def __init__(self, binary: str | None = None, *, auto_start: bool = True) -> None:
         self.binary = binary or os.environ.get("EGO_BROWSER_BIN") or DEFAULT_BINARY
+        self._auto_start = auto_start
         self.browser_version = f"ego lite {ego_lite_app.app_version()}".strip()
         self.app: subprocess.Popen[bytes] | None = None
         self._result = ArmResult(ok=False)
@@ -70,7 +71,7 @@ class EgoLiteArm:
         if ctx.task == "auth":
             arguments.append("--restart-app")
         try:
-            if self.app is None or self.app.poll() is not None:
+            if self._auto_start and (self.app is None or self.app.poll() is not None):
                 self.app = ego_lite_app.launch()
                 ego_lite_tasks.wait_ready(self.binary)
             code = ego_lite_tasks.main(arguments)

@@ -48,6 +48,7 @@ def wait_ready(binary: str, timeout: float = 120.0) -> float:
         time.sleep(0.5)
     raise RuntimeError(f"ego lite did not become ready within {timeout:.0f}s: {last[:200]}")
 
+
 PRELUDE = """const NAME = {name};
 const BASE = {base};
 const RESULT = {{}};
@@ -205,7 +206,7 @@ def build_script(task: str, base_url: str, space: str, download_path: str) -> st
 
 
 def cleanup_script(space: str) -> str:
-    return f'const task = await useTaskSpace({json.dumps(space)});\nawait task.finish({{ keep: [] }});\n'
+    return f"const task = await useTaskSpace({json.dumps(space)});\nawait task.finish({{ keep: [] }});\n"
 
 
 def run_ego(binary: str, script: str, timeout: float) -> tuple[int, str, str, float]:
@@ -284,7 +285,11 @@ def main(argv: list[str] | None = None) -> int:
     base = args.base_url.rstrip("/")
     if args.task == "auth" and args.restart_app:
         phase_space = f"{space}-p1"
-        phase1 = PRELUDE.format(name=json.dumps(phase_space), base=json.dumps(base), route=json.dumps("/login")) + AUTH_PHASE1 + 'console.log("RESULT:" + JSON.stringify(RESULT));\n'
+        phase1 = (
+            PRELUDE.format(name=json.dumps(phase_space), base=json.dumps(base), route=json.dumps("/login"))
+            + AUTH_PHASE1
+            + 'console.log("RESULT:" + JSON.stringify(RESULT));\n'
+        )
         started = time.monotonic()
         stdout2 = ""
         stderr2 = ""
@@ -303,7 +308,11 @@ def main(argv: list[str] | None = None) -> int:
             quit_ego_lite()
             relaunch_ego_lite(args.binary)
             second_space = f"{space}-p2"
-            phase2 = PRELUDE.format(name=json.dumps(second_space), base=json.dumps(base), route=json.dumps("/account")) + AUTH_PHASE2 + 'console.log("RESULT:" + JSON.stringify(RESULT));\n'
+            phase2 = (
+                PRELUDE.format(name=json.dumps(second_space), base=json.dumps(base), route=json.dumps("/account"))
+                + AUTH_PHASE2
+                + 'console.log("RESULT:" + JSON.stringify(RESULT));\n'
+            )
             pid2 = find_pid("/Applications/ego lite.app/Contents/MacOS/ego lite")
             sampler2 = TreeSampler(pid2) if pid2 else None
             if sampler2:
@@ -344,7 +353,9 @@ def main(argv: list[str] | None = None) -> int:
             "stdout_tail": (stdout + stdout2)[-800:],
             "stderr_tail": (stderr + stderr2)[-800:],
         }
-        out = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="ego-receipt-")) / f"{stamp}-auth-restart.json"
+        out = (
+            Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="ego-receipt-")) / f"{stamp}-auth-restart.json"
+        )
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(receipt, indent=1))
         print(json.dumps({"result": receipt["result"], "failures": failures, "evidence": str(out)}, indent=1))

@@ -367,7 +367,11 @@ def _worker_native_source(arm_name: str, arm: Any) -> dict:
         if not _valid_service_time(created_at):
             raise ValueError("native_service_create_time")
         return {"kind": "native_status", "binary": binary, "pid": pid, "created_at": created_at}
-    return {"kind": "pid_file", "service": "native" if os.environ.get("OPENBROWSER_NATIVE_SPEC") else "python", "binary": binary}
+    return {
+        "kind": "pid_file",
+        "service": "native" if os.environ.get("OPENBROWSER_NATIVE_SPEC") else "python",
+        "binary": binary,
+    }
 
 
 def _fresh_identity(pid: int) -> ServiceIdentity:
@@ -2042,8 +2046,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-workdir", type=Path, default=Path("/tmp/obib-warm-resource-runs"))
     parser.add_argument("--interval", type=float, default=0.02)
     parser.add_argument("--worker-timeout", type=float, default=180.0)
-    parser.add_argument("--native-cli", action="store_true", help="Warm resource rows for openbrowser-fast use the CLI spec")
-    parser.add_argument("--native-mcp", action="store_true", help="Warm resource rows for openbrowser-mcp-fast use the MCP spec")
+    parser.add_argument(
+        "--native-cli", action="store_true", help="Warm resource rows for openbrowser-fast use the CLI spec"
+    )
+    parser.add_argument(
+        "--native-mcp", action="store_true", help="Warm resource rows for openbrowser-mcp-fast use the MCP spec"
+    )
     args = parser.parse_args(argv)
     if args.worker:
         if not args.arm or not args.workdir:

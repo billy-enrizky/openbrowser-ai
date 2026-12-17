@@ -87,7 +87,7 @@ def build_script(task: str, base_url: str, space: str) -> str:
 
 
 def cleanup_script(space: str) -> str:
-    return f'const task = await useTaskSpace({json.dumps(space)});\nawait task.finish({{ keep: [] }});\n'
+    return f"const task = await useTaskSpace({json.dumps(space)});\nawait task.finish({{ keep: [] }});\n"
 
 
 def run_ego(binary: str, script: str, timeout: float) -> tuple[int, str, str, float]:
@@ -140,10 +140,18 @@ def validate(task: str, result: dict) -> list[str]:
         return [] if isinstance(skus, list) and exact_js_list([str(sku) for sku in skus]) else ["js list oracle failed"]
     if task == "pagination":
         ids = result.get("ids")
-        return [] if isinstance(ids, list) and exact_pagination([str(item) for item in ids]) else ["pagination oracle failed"]
+        return (
+            []
+            if isinstance(ids, list) and exact_pagination([str(item) for item in ids])
+            else ["pagination oracle failed"]
+        )
     if task == "table":
         rows = result.get("rows")
-        return [] if isinstance(rows, list) and exact_table([[str(cell) for cell in row] for row in rows]) else ["table oracle failed"]
+        return (
+            []
+            if isinstance(rows, list) and exact_table([[str(cell) for cell in row] for row in rows])
+            else ["table oracle failed"]
+        )
     if task == "asset_heavy":
         return [] if exact_assets(str(result.get("content") or "")) else ["asset oracle failed"]
     return [f"unknown task {task}"]
@@ -203,7 +211,11 @@ def main(argv: list[str] | None = None) -> int:
         "binary": args.binary,
         "memory": memory,
     }
-    out = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="ego-scrape-receipt-")) / f"{stamp}-{args.task}.json"
+    out = (
+        Path(args.out)
+        if args.out
+        else Path(tempfile.mkdtemp(prefix="ego-scrape-receipt-")) / f"{stamp}-{args.task}.json"
+    )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(receipt, indent=1))
     print(json.dumps({"result": verdict, "failures": failures, "evidence": str(out)}, indent=1))
