@@ -64,3 +64,64 @@ def test_should_setup_logging_matrix():
     assert _should_setup_logging(["openbrowser-ai", "scrape", "https://example.com"], {}) is True
     assert _should_setup_logging(["my-script.py", "-c", "config.json"], {}) is True
     assert _should_setup_logging(["openbrowser-ai", "-c", "print(1)"], {"OPENBROWSER_SETUP_LOGGING": "false"}) is False
+
+
+def test_package_version_attribute_matches_installed_metadata():
+    import importlib.metadata
+
+    import openbrowser
+
+    installed = importlib.metadata.version("openbrowser-ai")
+    assert installed != "unknown"
+    assert openbrowser.__version__ == installed
+
+
+def test_package_version_agrees_with_version_helper():
+    import openbrowser
+    from openbrowser.utils import get_openbrowser_version
+
+    assert openbrowser.__version__ == get_openbrowser_version()
+
+
+def test_package_version_is_cached(monkeypatch):
+    import openbrowser
+
+    calls = []
+
+    def fake_version() -> str:
+        calls.append(1)
+        return "9.9.9-test"
+
+    monkeypatch.setattr(openbrowser, "_package_version", fake_version)
+    openbrowser._import_cache.pop("__version__", None)
+    openbrowser.__dict__.pop("__version__", None)
+    try:
+        assert openbrowser.__version__ == "9.9.9-test"
+        assert openbrowser.__version__ == "9.9.9-test"
+        assert len(calls) == 1
+    finally:
+        openbrowser._import_cache.pop("__version__", None)
+        openbrowser.__dict__.pop("__version__", None)
+
+
+def test_package_version_falls_back_to_unknown(monkeypatch):
+    import importlib.metadata
+
+    import openbrowser
+
+    def missing(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", missing)
+    assert openbrowser._package_version() == "unknown"
+
+
+def test_package_version_import_form():
+    result = _run(
+        "import importlib.metadata\n"
+        "from openbrowser import __version__\n"
+        "print(__version__ == importlib.metadata.version('openbrowser-ai'))\n",
+        argv=[],
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "True"
