@@ -349,4 +349,7 @@ def test_hcaptcha_challenge_frame_returns_typed_challenge():
     )
     assert result["error"]["code"] == "captcha_interactive_challenge"
     assert result["state"] == "needs_human"
+    message = result["error"]["message"]
+    assert "Accessibility Cookie" in message
+    assert "audio" not in message
     assert driver.calls[-1] == ("checkbox-frame", "[role=checkbox]")
