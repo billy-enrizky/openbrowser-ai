@@ -255,6 +255,63 @@ def test_hcaptcha_prefers_the_checkbox_frame_over_the_challenge_frame():
     ]
 
 
+def test_hcaptcha_waits_for_a_late_checkbox_frame(monkeypatch):
+    monkeypatch.setattr(interactive, "FRAME_READY_TIMEOUT", 0.2)
+    monkeypatch.setattr(interactive, "FRAME_READY_POLL", 0.01)
+
+    class LateDriver(FakeDriver):
+        def __init__(self) -> None:
+            super().__init__([True])
+            self.probes = 0
+
+        async def frame_contains(self, frame_id: str, selector: str) -> bool:
+            if frame_id == "checkbox-frame" and selector == "[role=checkbox]":
+                self.probes += 1
+                return self.probes >= 3
+            return False
+
+    frames = FakeFrames(
+        {
+            "top-frame": {
+                "id": "top-frame",
+                "url": "https://accounts.hcaptcha.com/demo",
+            },
+            "challenge-frame": {
+                "id": "challenge-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html",
+            },
+            "checkbox-frame": {
+                "id": "checkbox-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html",
+            },
+        }
+    )
+    detail = {
+        "provider": "hcaptcha",
+        "kind": "checkbox",
+        "sitekey": "site-key",
+        "frame_id": "top-frame",
+        "frame_depth": 0,
+    }
+    detected = {
+        "state": "needs_human",
+        "present": True,
+        "solved": False,
+        "providers": ["hcaptcha"],
+        "details": [detail],
+    }
+    driver = LateDriver()
+    result = run(
+        sequence(detected, detection(state="solved", provider="hcaptcha", kind="checkbox", token_present=True)),
+        browser_session=frames,
+        driver=driver,
+        timeout=1.0,
+        poll=0.01,
+    )
+    assert result["state"] == "solved"
+    assert driver.calls[0][0] == "checkbox-frame"
+
+
 def test_hcaptcha_challenge_frame_returns_typed_challenge():
     driver = FakeDriver(
         [False, True],
