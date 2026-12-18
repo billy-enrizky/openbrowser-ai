@@ -247,11 +247,11 @@ Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the nati
 
 The full Python server remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior.
 
-**Cold interactive.** OpenBrowser MCP wins 28 of 30 cold median groups and 27 of 30 cold p95 groups. OpenBrowser CLI wins 21 of 30 median groups and 24 of 30 p95 groups. Both surfaces win 25 of 25 sample pairs against ego lite. CLI wins 118 of 150 pairs against the six other interfaces; MCP wins 135 of 150. MCP wins the 25-pair head-to-head 23 to 2.
+**Cold interactive.** OpenBrowser MCP wins 28 of 30 cold median groups and 27 of 30 cold p95 groups. OpenBrowser CLI wins 21 of 30 median groups and 24 of 30 p95 groups. Both surfaces win 25 of 25 sample pairs against ego lite. CLI wins 118 of 150 pairs against the six other interfaces; MCP wins 137 of 150. MCP wins the 25-pair head-to-head 23 to 2.
 
-**Warm interactive.** MCP has the lowest warm p50 on all four tasks and the lowest warm p95 on `wizard`, `modal`, and `tabs`; CLI has the lowest warm p95 on `download`. Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups. MCP wins 20 of 20 pairs against each of the six comparators, including ego lite, and 14 of 20 head-to-head pairs. CLI wins 20 of 20 pairs against five comparators, 18 of 20 against Playwright MCP, and 6 of 20 head-to-head pairs.
+**Warm interactive.** MCP has the lowest warm p50 on `wizard`, `modal`, and `download`; CLI has it on `tabs`. MCP has the lowest warm p95 on `download` and `tabs`; CLI has it on `wizard` and `modal`. Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups. MCP wins 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP, and 14 of 20 head-to-head pairs. CLI wins 20 of 20 pairs against four comparators, 19 of 20 against agent-browser, 18 of 20 against Playwright MCP, and 6 of 20 head-to-head pairs.
 
-**Warm resources.** The valid lane covers 160 of 160 observations. Both surfaces win 24 of 24 median groups and 24 of 24 maximum groups for RSS, footprint, and CPU. They win all 720 of 720 pairs across the three metrics.
+**Warm resources.** The valid lane covers 160 of 160 observations. Both surfaces win 24 of 24 median groups and 24 of 24 maximum groups for RSS, footprint, and CPU. Across the three metrics they win 714 of 720 pairs: RSS 240 of 240, footprint 240 of 240, and CPU 234 of 240.
 
 OpenBrowser uses `473.8` to `485.4 MiB` RSS task medians, `355.4` to `362.9 MiB` footprint task medians, and `0.1` to `0.2 s` CPU task medians. Playwright MCP uses `614.2` to `645.8 MiB` RSS and `439.3` to `459.8 MiB` footprint. ego lite uses `1,406.5` to `1,493.0 MiB` RSS, `916.8` to `1,009.3 MiB` footprint, and `1.3` to `1.9 s` CPU.
 

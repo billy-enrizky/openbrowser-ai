@@ -96,7 +96,7 @@ Latency (ms), median / p95. Lower is better.
 | `tabs` | 1022.1 / 1685.0 | 888.6 / 955.9 | 2449.8 / 3498.7 | 1092.5 / 1344.0 | **811.0 / 957.4** | 1725.7 / 2586.4 | 869.6 / 989.0 | 2925.5 / 4781.2 |
 | `auth` | 2157.4 / 2412.9 | 2296.0 / 3355.0 | 3721.2 / 4500.4 | 1560.3 / 1896.1 | **1283.4 / 1475.0** | 3573.1 / 5092.9 | 1295.4 / 1526.4 | 4486.9 / 7206.8 |
 
-OpenBrowser MCP wins 28 of 30 cold median groups and 27 of 30 cold p95 groups. OpenBrowser CLI wins 21 of 30 median groups and 24 of 30 p95 groups. MCP wins 25 of 25 pairs against ego lite; CLI also wins 25 of 25. CLI wins 118 of 150 cold pairs against the six other interfaces; MCP wins 135 of 150. MCP wins the 25-pair head-to-head 23 to 2 in section 2.19.
+OpenBrowser MCP wins 28 of 30 cold median groups and 27 of 30 cold p95 groups. OpenBrowser CLI wins 21 of 30 median groups and 24 of 30 p95 groups. MCP wins 25 of 25 pairs against ego lite; CLI also wins 25 of 25. CLI wins 118 of 150 cold pairs against the six other interfaces; MCP wins 137 of 150. MCP wins the 25-pair head-to-head 23 to 2 in section 2.19.
 
 Host load was `15.417`, `15.174`, and `17.167` at lane start and `19.813`, `18.816`, and `18.514` at the end. Interleaving rotates arm order.
 
@@ -121,7 +121,7 @@ Latency (ms), median / p95. Lower is better.
 | `download` | 392.9 / 458.1 | 724.9 / 993.4 | 797.5 / 833.8 | 359.2 / 457.4 | **347.2 / 367.0** | 650.8 / 898.2 | 394.1 / 474.9 | 1201.6 / 2256.7 |
 | `tabs` | 327.9 / 386.8 | 281.3 / 433.7 | 1482.2 / 1526.6 | **112.3 / 244.0** | 119.1 / 161.2 | 328.4 / 503.4 | 154.1 / 194.0 | 1063.7 / 1326.6 |
 
-OpenBrowser MCP has the lowest warm p50 on all four tasks and the lowest warm p95 on `wizard`, `modal`, and `tabs`; OpenBrowser CLI has the lowest warm p95 on `download`. Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups. OpenBrowser MCP wins 20 of 20 pairs against each of the six other interfaces, including ego lite, and 14 of 20 head-to-head pairs. OpenBrowser CLI wins 20 of 20 pairs against five comparators, 18 of 20 against Playwright MCP, and 6 of 20 head-to-head pairs.
+OpenBrowser MCP has the lowest warm p50 on `wizard`, `modal`, and `download`; OpenBrowser CLI has it on `tabs`. MCP has the lowest warm p95 on `download` and `tabs`; CLI has it on `wizard` and `modal`. Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups. OpenBrowser MCP wins 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP, and 14 of 20 head-to-head pairs. OpenBrowser CLI wins 20 of 20 pairs against four comparators, 19 of 20 against agent-browser, 18 of 20 against Playwright MCP, and 6 of 20 head-to-head pairs.
 
 Host load was `19.514`, `20.110`, and `18.139` at warmup and `18.776`, `22.583`, and `19.929` at the end.
 
@@ -134,9 +134,9 @@ Raw data:
 
 A pair is one OpenBrowser sample and one comparator sample on the same task and sample index.
 
-Cold: CLI won 118 of 150 pairs against the six other interfaces and MCP won 135 of 150. Both won 25 of 25 pairs against ego lite. The 0.1.209 head-to-head is 23 to 2 in section 2.19.
+Cold: CLI won 118 of 150 pairs against the six other interfaces and MCP won 137 of 150. Both won 25 of 25 pairs against ego lite. The 0.1.209 head-to-head is 23 to 2 in section 2.19.
 
-Warm: OpenBrowser MCP won 20 of 20 pairs against each of the six other interfaces, including ego lite. OpenBrowser CLI won 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP. MCP won the 20-pair head-to-head 14 to 6.
+Warm: OpenBrowser MCP won 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP. OpenBrowser CLI won 20 of 20 pairs against four comparators, 19 of 20 against agent-browser, and 18 of 20 against Playwright MCP. MCP won the 20-pair head-to-head 14 to 6.
 
 The raw artifacts keep the per-sample ledger.
 

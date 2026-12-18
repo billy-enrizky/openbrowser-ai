@@ -193,7 +193,7 @@ def test_headline_claims_name_the_current_measurements() -> None:
         "OpenBrowser MCP wins 28 of 30 cold median groups and 27 of 30 cold p95 groups. "
         "OpenBrowser CLI wins 21 of 30 median groups and 24 of 30 p95 groups."
     )
-    pairs = "CLI wins 118 of 150 pairs against the six other interfaces; MCP wins 135 of 150."
+    pairs = "CLI wins 118 of 150 pairs against the six other interfaces; MCP wins 137 of 150."
     head_to_head = "MCP wins the 25-pair OpenBrowser head-to-head 23 to 2."
     readme = (ROOT / "README.md").read_text()
     assert "All 240 rows passed." in readme
@@ -209,3 +209,108 @@ def test_headline_claims_name_the_current_measurements() -> None:
     assert headline in plugin
     assert pairs in plugin
     assert "MCP wins the 25-pair head-to-head 23 to 2." in plugin
+
+
+def test_current_comparison_prose_matches_the_manifest() -> None:
+    manifest = _manifest()
+    cold = manifest["interactive"]["cold"]
+    warm = manifest["interactive"]["warm"]
+    comparators = (
+        "agent-browser",
+        "browser-use",
+        "chrome-devtools-mcp",
+        "ego-lite",
+        "playwright-cli",
+        "playwright-mcp",
+    )
+
+    def total(lane, arm):
+        return sum(lane["pair_wins"][arm][comparator]["wins"] for comparator in comparators)
+
+    cold_cli = total(cold, "openbrowser-fast")
+    cold_mcp = total(cold, "openbrowser-mcp-fast")
+    warm_cli = total(warm, "openbrowser-fast")
+    warm_mcp = total(warm, "openbrowser-mcp-fast")
+    mcp_20 = sum(1 for comparator in comparators if warm["pair_wins"]["openbrowser-mcp-fast"][comparator]["wins"] == 20)
+    cli_20 = sum(1 for comparator in comparators if warm["pair_wins"]["openbrowser-fast"][comparator]["wins"] == 20)
+    mcp_playwright = warm["pair_wins"]["openbrowser-mcp-fast"]["playwright-mcp"]["wins"]
+    cli_agent = warm["pair_wins"]["openbrowser-fast"]["agent-browser"]["wins"]
+    cli_playwright = warm["pair_wins"]["openbrowser-fast"]["playwright-mcp"]["wins"]
+    assert (cold_cli, cold_mcp) == (118, 137)
+    assert (warm_cli, warm_mcp) == (117, 118)
+    assert (mcp_20, cli_20, mcp_playwright, cli_agent, cli_playwright) == (5, 4, 18, 19, 18)
+
+    text = (ROOT / "docs/comparison.mdx").read_text(encoding="utf-8")
+    assert f"CLI wins {cold_cli} of 150 pairs against the six other interfaces; MCP wins {cold_mcp} of 150." in text
+    assert (
+        f"MCP wins 20 of 20 pairs against {'five' if mcp_20 == 5 else mcp_20} comparators and "
+        f"{mcp_playwright} of 20 against Playwright MCP" in text
+    )
+    assert (
+        f"CLI wins 20 of 20 pairs against {'four' if cli_20 == 4 else cli_20} comparators, "
+        f"{cli_agent} of 20 against agent-browser, {cli_playwright} of 20 against Playwright MCP" in text
+    )
+
+    for metric in ("p50_ms", "p95_ms"):
+        for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
+            wins = warm["group_wins"][arm][metric]["wins"]
+            groups = warm["group_wins"][arm][metric]["groups"]
+            assert (wins, groups) == ((24, 24) if metric == "p50_ms" else (23, 24))
+    assert "Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups." in text
+
+    scraping = manifest["scraping"]["latency"]
+    group_wins = sum(value["wins"] for arm in scraping["group_wins"].values() for value in arm.values())
+    group_total = sum(value["groups"] for arm in scraping["group_wins"].values() for value in arm.values())
+    pair_wins = sum(value["wins"] for comps in scraping["pair_wins"].values() for value in comps.values())
+    pair_total = sum(value["pairs"] for comps in scraping["pair_wins"].values() for value in comps.values())
+    assert (group_wins, group_total) == (150, 150)
+    assert (pair_wins, pair_total) == (749, 750)
+    assert (
+        f"OpenBrowser wins {group_wins // 2} of {group_total // 2} p50 groups and "
+        f"{group_wins // 2} of {group_total // 2} p95 groups." in text
+    )
+    assert f"It wins {pair_wins} of {pair_total} pairs against the five other scraping interfaces" in text
+
+    scoreboard = manifest["scraping"]["resources"]["scoreboard_counts"]
+    assert scoreboard["wins"] == scoreboard["cells"] == 225
+    assert (
+        f"OpenBrowser wins {scoreboard['wins']} of {scoreboard['cells']} published cells and "
+        f"{scoreboard['wins']} of {scoreboard['cells']} strict cells." in text
+    )
+
+    resources = manifest["interactive"]["warm_resources"]
+    for metric in ("rss_mib", "footprint_mib", "cpu_seconds"):
+        for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
+            for kind in ("median_group_wins", "maximum_group_wins"):
+                value = resources[kind][metric][arm]
+                assert value["wins"] == value["groups"] == 24
+    wins = {
+        metric: sum(
+            resources["pair_wins"][metric][arm][comparator]["wins"]
+            for arm in ("openbrowser-fast", "openbrowser-mcp-fast")
+            for comparator in comparators
+        )
+        for metric in ("rss_mib", "footprint_mib", "cpu_seconds")
+    }
+    per_metric_total = 2 * len(comparators) * 20
+    total = 3 * per_metric_total
+    assert wins == {"rss_mib": 240, "footprint_mib": 240, "cpu_seconds": 234}
+    assert per_metric_total == 240
+    assert total == 720
+    summary = (
+        f"Across the three metrics they win {sum(wins.values())} of {total} pairs: "
+        f"RSS {wins['rss_mib']} of 240, footprint {wins['footprint_mib']} of 240, "
+        f"and CPU {wins['cpu_seconds']} of 240."
+    )
+    for name in ("README.md", "plugin/README.md", "docs/comparison.mdx"):
+        assert summary in (ROOT / name).read_text(encoding="utf-8"), name
+    assert (
+        "Both surfaces win 24 of 24 median groups and 24 of 24 maximum groups for each of RSS, footprint, and CPU."
+        in text
+    )
+    pair_claim = (
+        f"That is {sum(wins.values())} of {total} pairs across the three metrics: "
+        f"RSS {wins['rss_mib']} of 240, footprint {wins['footprint_mib']} of 240, "
+        f"and CPU {wins['cpu_seconds']} of 240."
+    )
+    assert pair_claim in text

@@ -242,9 +242,9 @@ N=6 collected, five scored. All 240 collected rows passed the adapter, exact ora
 
 The measured CLI fast path executes one cell per request and does not persist `-c` variables. The Python daemon keeps variables when `OPENBROWSER_NATIVE_SPEC` is unset.
 
-OpenBrowser MCP holds the lowest cold p50 on all five tasks and the lowest cold p95 on all five tasks. OpenBrowser CLI is second on four tasks and third on `download`.
+OpenBrowser MCP holds the lowest cold p50 on `auth`, `tabs`, and `wizard`; agent-browser holds it on `download` and Playwright MCP on `modal`. MCP holds the lowest cold p95 on `auth` and `wizard`; Playwright MCP holds it on `download` and `modal`, and browser-use edges `tabs` by 1.5 ms.
 
-OpenBrowser MCP wins 28 of 30 cold median groups and 27 of 30 cold p95 groups. OpenBrowser CLI wins 21 of 30 median groups and 24 of 30 p95 groups. MCP wins 25 of 25 pairs against ego lite; CLI also wins 25 of 25. CLI wins 118 of 150 pairs against the six other interfaces; MCP wins 135 of 150. MCP wins the 25-pair OpenBrowser head-to-head 23 to 2.
+OpenBrowser MCP wins 28 of 30 cold median groups and 27 of 30 cold p95 groups. OpenBrowser CLI wins 21 of 30 median groups and 24 of 30 p95 groups. MCP wins 25 of 25 pairs against ego lite; CLI also wins 25 of 25. CLI wins 118 of 150 pairs against the six other interfaces; MCP wins 137 of 150. MCP wins the 25-pair OpenBrowser head-to-head 23 to 2.
 
 Cold p50 / p95 in milliseconds:
 
@@ -267,9 +267,9 @@ The raw summary records host load before and after the warm lane.
 
 All 192 collected rows passed the adapter, exact oracle, and keychain checks. N=6 collected, five scored.
 
-OpenBrowser MCP holds the lowest warm p50 on all four tasks and the lowest warm p95 on `wizard`, `modal`, and `tabs`; OpenBrowser CLI holds the lowest warm p95 on `download`. Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups.
+OpenBrowser MCP holds the lowest warm p50 on `wizard`, `modal`, and `download`; OpenBrowser CLI holds it on `tabs`. MCP holds the lowest warm p95 on `download` and `tabs`; CLI holds it on `wizard` and `modal`. Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups.
 
-OpenBrowser MCP wins 20 of 20 pairs against each of the six comparators, including ego lite, and 14 of 20 head-to-head pairs. OpenBrowser CLI wins 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP, and 6 of 20 head-to-head pairs.
+OpenBrowser MCP wins 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP, and 14 of 20 head-to-head pairs. OpenBrowser CLI wins 20 of 20 pairs against four comparators, 19 of 20 against agent-browser, 18 of 20 against Playwright MCP, and 6 of 20 head-to-head pairs.
 
 Warm p50 / p95 in milliseconds:
 
@@ -280,7 +280,7 @@ Warm raw data: [JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main
 
 ### 4.3. Paired results
 
-Cold: CLI won 118 of 150 pairs against the six other interfaces and MCP won 135 of 150. Both won 25 of 25 pairs against ego lite. MCP won the head-to-head 23 to 2.
+Cold: CLI won 118 of 150 pairs against the six other interfaces and MCP won 137 of 150. Both won 25 of 25 pairs against ego lite. MCP won the head-to-head 23 to 2.
 
 Warm: OpenBrowser MCP won 20 of 20 pairs against each of the six other interfaces, including ego lite. OpenBrowser CLI won 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP. MCP won the 20-pair OpenBrowser head-to-head 14 to 6.
 
@@ -302,7 +302,7 @@ The cold resource lane is not published for this release. One observation in the
 
 The warm resource lane has 160 of 160 valid observations at five samples per cell. It measures process-tree RSS, child footprint, and task CPU delta. The worker is inside the warm tree.
 
-Both OpenBrowser surfaces win 24 of 24 median groups and 24 of 24 maximum groups for each warm metric. They win all 720 of 720 pairs across the three metrics. Against ego lite, each OpenBrowser surface wins 20 of 20 pairs on every metric.
+Both OpenBrowser surfaces win 24 of 24 median groups and 24 of 24 maximum groups for each warm metric. Across the three metrics they win 714 of 720 pairs: RSS 240 of 240, footprint 240 of 240, and CPU 234 of 240. Against ego lite, each OpenBrowser surface wins 20 of 20 pairs on every metric.
 
 OpenBrowser uses `473.8` to `485.4 MiB` warm RSS task medians, `355.4` to `362.9 MiB` footprint task medians, and `0.1` to `0.2 s` CPU task medians. Playwright MCP uses `614.2` to `645.8 MiB` warm RSS and `439.3` to `459.8 MiB` footprint. ego lite uses `1,406.5` to `1,493.0 MiB` warm RSS, `916.8` to `1,009.3 MiB` footprint, and `1.3` to `1.9 s` CPU.
 
@@ -393,20 +393,20 @@ The Firecrawl Local batch uses a job-poll workflow and returns markdown pages. O
 Interactive claims below refer to the measured native fast-path arms only. The default full Python surface is outside these lanes.
 
 - **Cold interactive time.**
-  - Both OpenBrowser surfaces win 25 of 25 cold median groups. MCP wins 25 of 25 cold p95 groups; CLI wins 22 of 25. CLI wins 243 of 250 pairs against the five other interfaces; MCP wins 245 of 250.
-  - CLI has the lowest cold p50 on `wizard`, `modal`, and `auth`; MCP has it on `download` and `tabs`. CLI has the lowest cold p95 on `wizard` and `tabs`; MCP has it on `modal`, `download`, and `auth`. CLI wins the 50-pair head-to-head 31 to 19.
+  - OpenBrowser MCP wins 28 of 30 cold p50 groups and 27 of 30 cold p95 groups; OpenBrowser CLI wins 21 of 30 cold p50 groups and 24 of 30 cold p95 groups. CLI wins 118 of 150 pairs against the six other interfaces; MCP wins 137 of 150. Both win 25 of 25 pairs against ego lite.
+  - MCP has the lowest cold p50 on `auth`, `tabs`, and `wizard`; agent-browser has it on `download` and Playwright MCP on `modal`. MCP has the lowest cold p95 on `auth` and `wizard`; Playwright MCP has it on `download` and `modal`, and browser-use edges `tabs` by 1.5 ms. MCP wins the 25-pair head-to-head 23 to 2.
 - **Warm interactive time.**
-  - Both surfaces win 20 of 20 warm p50 groups and 20 of 20 warm p95 groups. MCP is lowest by p50 on all four tasks and by p95 on `download` and `tabs`; CLI is lowest by p95 on `wizard` and `modal`.
-  - MCP wins 20 of 20 pairs against each of the five comparators; CLI wins 20 of 20 against four comparators and 18 of 20 against Playwright MCP. MCP wins the 20-pair head-to-head 17 to 3.
-- **Cold interactive memory.** Not published. Two full-lane attempts failed the harness resource verification in a comparator cleanup. No cold memory value is used.
+  - Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups. MCP is lowest by p50 on `wizard`, `modal`, and `download`; CLI is lowest on `tabs`. MCP is lowest by p95 on `download` and `tabs`; CLI is lowest on `wizard` and `modal`.
+  - MCP wins 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP; CLI wins 20 of 20 against four comparators, 19 of 20 against agent-browser, and 18 of 20 against Playwright MCP. MCP wins the 20-pair head-to-head 14 to 6.
+- **Cold interactive memory.** Not published. Repeated full-lane attempts produced harness-level resource verification failures in a comparator cleanup. No cold memory value is used.
 - **Warm interactive memory.**
-  - Both surfaces win 40 of 40 RSS medians, maxima, footprint medians, footprint maxima, CPU medians, and CPU maxima.
-  - That is 120 of 120 medians, 120 of 120 maxima, and 600 of 600 pairs.
+  - Both surfaces win 24 of 24 median groups and 24 of 24 maximum groups for each of RSS, footprint, and CPU.
+  - That is 714 of 720 pairs across the three metrics: RSS 240 of 240, footprint 240 of 240, and CPU 234 of 240.
 - **Scraping latency.**
-  - OpenBrowser wins 60 of 60 p50 groups and 59 of 60 p95 groups.
-  - It wins 595 of 600 pairs against all four other scraping interfaces; the five losses are OpenBrowser no-render pairs against Playwright MCP on `js_list` and `asset_heavy`.
-- **Scraping resources.** OpenBrowser wins 180 of 180 published cells and 180 of 180 strict cells. The ledger has 0 losses, 0 unknowns, and 0 validation errors.
-- **Typing latency.** The paired N=10 `send_keys` A/B improved p50 from `517.41 ms` to `63.08 ms` and p95 from `522.23 ms` to `66.78 ms`. Candidate won 10 of 10 pairs, median saving `456.70 ms`, bootstrap 95% CI `450.52` to `459.74 ms`. All 20 exact value oracles passed.
+  - OpenBrowser wins 75 of 75 p50 groups and 75 of 75 p95 groups.
+  - It wins 749 of 750 pairs against the five other scraping interfaces; the one loss is an OpenBrowser lightweight pair against Playwright MCP.
+- **Scraping resources.** OpenBrowser wins 225 of 225 published cells and 225 of 225 strict cells. The ledger has 0 losses, 0 unknowns, and 0 validation errors.
+- **Typing latency.** The paired N=10 `send_keys` A/B improved p50 from `532.01 ms` to `69.74 ms` and p95 from `627.78 ms` to `94.12 ms`. Candidate won 10 of 10 pairs, median saving `462.27 ms`, bootstrap 95% CI `451.27` to `510.27 ms`. All 20 exact value oracles passed.
 - **Startup modes (retained earlier check).** Full Chrome `554.0 MiB` base RSS and `511.5 ms` `tabs` p50. Headless shell `324.9 MiB` and `373.6 ms`. Low-memory shell `183.7 MiB` and `344.9 ms`. The current interactive default is full Chrome; the shell is an explicit opt-in and the scrape fallback.
 
 The local fixtures are scripted and deterministic. The cold and warm interactive lanes each use six collected samples, with five scored. The resource lanes score every collected sample. CPU is a sampled lower bound. RSS can double-count shared pages.
