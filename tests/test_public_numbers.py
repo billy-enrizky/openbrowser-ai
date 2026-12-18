@@ -456,3 +456,19 @@ def test_current_comparison_artifact_details_match_the_raw_data() -> None:
     assert "`25.734` to `27.703 MiB`" in plugin
     assert "a `28.094 MiB` sample maximum" in plugin
     assert "The published Lightpanda RSS is `201.0 MiB`." in plugin
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert (
+        f"OpenBrowser service-tree RSS spans a `{ob_rss_min} MiB` task median "
+        f"to a `{ob_rss_max} MiB` sample maximum." in readme
+    )
+    assert (
+        f"Lightpanda 1.0.9 strict child RSS has a "
+        f"`{fmt(min(group['rss_median'] for group in strict_groups))}` to "
+        f"`{fmt(max(group['rss_median'] for group in strict_groups))} MiB` median range "
+        f"and a `{fmt(max(group['rss_max'] for group in strict_groups))} MiB` sample maximum." in readme
+    )
+    assert (
+        "Playwright MCP service-tree RSS spans a `772.000 MiB` task median to a "
+        "`895.922 MiB` sample maximum; Playwright CLI spans `676.203` to `886.922 MiB`." in readme
+    )
