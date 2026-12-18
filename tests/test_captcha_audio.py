@@ -2597,6 +2597,145 @@ async def test_reset_that_removes_the_frame_reopens_and_solves():
     assert transcriber.calls == 1
 
 
+class _FakePage:
+    def __init__(self, session):
+        self.session = session
+
+    async def createIsolatedWorld(self, *, params, session_id):
+        context = self.session.next_context
+        self.session.next_context += 1
+        self.session.context_frames[context] = params["frameId"]
+        return {"executionContextId": context}
+
+
+class _FakeRuntime:
+    def __init__(self, session):
+        self.session = session
+
+    async def evaluate(self, *, params, session_id):
+        frame_id = self.session.context_frames.get(params.get("contextId"))
+        return {"result": {"value": bool(self.session.usable.get(frame_id, False))}}
+
+
+class _FakeSend:
+    def __init__(self, session):
+        self.Page = _FakePage(session)
+        self.Runtime = _FakeRuntime(session)
+
+
+class _FakeCdpClient:
+    def __init__(self, session):
+        self.send = _FakeSend(session)
+
+
+class _FakeCdpSession:
+    def __init__(self, owner):
+        self.owner = owner
+        self.session_id = "fake"
+        self.cdp_client = _FakeCdpClient(owner)
+
+
+class _FramesSession:
+    def __init__(self, frames, usable, drop_challenge_after=None):
+        self.frames = dict(frames)
+        self.usable = dict(usable)
+        self.context_frames = {}
+        self.next_context = 1
+        self.challenge_reads = 0
+        self.drop_challenge_after = drop_challenge_after
+
+    async def get_all_frames(self):
+        challenge = [key for key, frame in self.frames.items() if "/bframe" in str(frame.get("url") or "")]
+        if challenge:
+            self.challenge_reads += 1
+            if self.drop_challenge_after is not None and self.challenge_reads > self.drop_challenge_after:
+                for key in challenge:
+                    self.frames.pop(key, None)
+                self.drop_challenge_after = None
+        return dict(self.frames), {}
+
+    async def get_or_create_cdp_session(self, target_id=None, focus=True):
+        return _FakeCdpSession(self)
+
+
+ANCHOR_FRAME = {
+    "url": "https://www.google.com/recaptcha/api2/anchor?k=site",
+    "id": "anchor",
+    "frameTargetId": "T1",
+}
+STALE_FRAME = {
+    "url": "https://www.google.com/recaptcha/api2/bframe?k=site&c=1",
+    "id": "stale",
+    "frameTargetId": "T1",
+}
+
+
+@pytest.mark.asyncio
+async def test_reopen_challenge_treats_a_persistent_dead_frame_as_removed(monkeypatch):
+    from openbrowser.browser import captcha_audio as captcha_audio_module
+
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_STALE_GRACE", 0.05)
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_OPEN_POLL", 0.01)
+    session = _FramesSession({"anchor": ANCHOR_FRAME, "stale": STALE_FRAME}, {"stale": False})
+
+    class Driver(CdpChallengeDriver):
+        async def _open_challenge(self, target_id, frame_id):
+            session.frames["new"] = {
+                "url": "https://www.google.com/recaptcha/api2/bframe?k=site&c=2",
+                "id": "new",
+                "frameTargetId": "T1",
+            }
+            session.usable["new"] = True
+
+    driver = Driver(session)
+
+    assert await driver.reopen_challenge(timeout=1.0) is True
+    assert session.usable["new"] is True
+
+
+@pytest.mark.asyncio
+async def test_reopen_challenge_keeps_the_reload_path_for_a_usable_frame(monkeypatch):
+    from openbrowser.browser import captcha_audio as captcha_audio_module
+
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_STALE_GRACE", 0.05)
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_OPEN_POLL", 0.01)
+    session = _FramesSession({"anchor": ANCHOR_FRAME, "live": STALE_FRAME}, {"stale": True})
+
+    class Driver(CdpChallengeDriver):
+        async def _open_challenge(self, target_id, frame_id):
+            raise AssertionError("a usable challenge frame must keep the reload path")
+
+    driver = Driver(session)
+
+    assert await driver.reopen_challenge(timeout=1.0) is False
+
+
+@pytest.mark.asyncio
+async def test_reopen_challenge_waits_out_an_async_frame_removal(monkeypatch):
+    from openbrowser.browser import captcha_audio as captcha_audio_module
+
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_STALE_GRACE", 0.2)
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_OPEN_POLL", 0.01)
+    session = _FramesSession(
+        {"anchor": ANCHOR_FRAME, "live": STALE_FRAME},
+        {"stale": True},
+        drop_challenge_after=1,
+    )
+
+    class Driver(CdpChallengeDriver):
+        async def _open_challenge(self, target_id, frame_id):
+            session.frames["new"] = {
+                "url": "https://www.google.com/recaptcha/api2/bframe?k=site&c=3",
+                "id": "new",
+                "frameTargetId": "T1",
+            }
+            session.usable["new"] = True
+
+    driver = Driver(session)
+
+    assert await driver.reopen_challenge(timeout=2.0) is True
+
+
 @pytest.mark.asyncio
 async def test_terminal_fetch_failure_returns_unavailable():
     driver = FakeDriver([probe(), True, probe("https://example.test/audio.mp3"), json.dumps({"error": "empty"})])
