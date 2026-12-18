@@ -102,3 +102,15 @@ def test_current_cohort_version_sentences_match_the_measured_arms() -> None:
         assert match, (path, "scraping sentence")
         for label, arm in scraping_labels:
             assert f"{label} `{versions[arm]}`" in match.group(1), (path, label)
+
+
+def test_interactive_setup_pins_match_the_measured_arms() -> None:
+    versions = _measured_versions()
+    text = (ROOT / "benchmarks/interactive/README.md").read_text(encoding="utf-8")
+    cdt = versions["chrome-devtools-mcp"]
+    pwcli = versions["playwright-cli"]
+    pwmcp = versions["playwright-mcp"]
+    assert f"chrome-devtools-mcp@{cdt}" in text
+    assert f"playwright-native-{pwmcp}-{pwcli}" in text
+    assert f"@playwright/mcp@{pwmcp} @playwright/cli@{pwcli}" in text
+    assert f"The local `chrome-devtools-mcp` binary is the same {cdt} package" in text
