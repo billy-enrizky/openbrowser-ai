@@ -1,0 +1,7 @@
+# Generated benchmark artifacts are data, not hand-written code. Reviewing
+# them stalls the advisory review on large cohorts and adds no signal beyond
+# the public-number and raw-artifact tests.
+reviews:
+  path_filters:
+    - "!benchmarks/**/results/**"
+    - "!benchmarks/public_numbers/**"

@@ -17,42 +17,42 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.189.json"
+OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.209.json"
 MIB = 1024 * 1024
 
-RELEASE_VERSION = "0.1.189"
-LAST_UPDATED = "December 15, 2026"
-MEASURED_SOURCE_COMMIT = "36f9e81e18dbc3a3218b37177857d0b251167a69"
-RELEASE_SOURCE_COMMIT = "36f9e81e"
-MEASURED_DIST_VERSION = "0.1.189"
-NATIVE_DIST_VERSION = "0.1.189"
-NATIVE_BINARY_SHA256 = "f94204bdb89beae9fcd5d646645cadbe6ed5774669e2ab9dca12d365cb395708"
-NATIVE_WHEEL_SHA256 = "aa295ee2352aa0ecdafd41c5eea4c9ee7d465d5c02f478c6b5ad63e26ae65596"
+RELEASE_VERSION = "0.1.209"
+LAST_UPDATED = "December 17, 2026"
+MEASURED_SOURCE_COMMIT = "7b256677bb8e90cbfd6bd302e1230c5469cee2dd"
+RELEASE_SOURCE_COMMIT = "7b256677"
+MEASURED_DIST_VERSION = "0.1.209"
+NATIVE_DIST_VERSION = "0.1.209"
+NATIVE_BINARY_SHA256 = "55841ccc609f6b3055f2585730bc5de6d05ac03ff9e584257ae470199ac39e5f"
+NATIVE_WHEEL_SHA256 = "4f74c066c75c75b3fe5c98b60e247e5eb1846ad9b584b081f0ae15e9cebf5c69"
 CHROME_VERSION = "Google Chrome for Testing 159.0.8154.59"
 
 RESULTS = ROOT / "benchmarks/interactive/results"
 SCRAPING_RESULTS = ROOT / "benchmarks/scraping/results"
 
 ARTIFACTS = {
-    "interactive_cold_latency": RESULTS / "results-cold-seven-arm-ob189-native-2026-12-15.jsonl",
-    "interactive_cold_summary": RESULTS / "results-cold-seven-arm-ob189-native-2026-12-15.summary.json",
-    "interactive_cold_meta": RESULTS / "results-cold-seven-arm-ob189-native-2026-12-15.meta.json",
-    "interactive_cold_native": RESULTS / "results-cold-seven-arm-ob189-native-2026-12-15.meta.json",
-    "interactive_warm_latency": RESULTS / "results-warm-seven-arm-ob189-native-2026-12-15.jsonl",
-    "interactive_warm_summary": RESULTS / "results-warm-seven-arm-ob189-native-2026-12-15.summary.json",
-    "interactive_warm_resources": RESULTS / "results-warm-resources-seven-arm-ob189-native-2026-12-15.jsonl",
-    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob189-quiet-2026-12-15.json",
-    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob189-quiet-2026-12-15.jsonl",
-    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob189-2026-12-15.json",
-    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob189-2026-12-15.jsonl",
+    "interactive_cold_latency": RESULTS / "results-cold-eight-arm-ob209-native-2026-12-17.jsonl",
+    "interactive_cold_summary": RESULTS / "results-cold-eight-arm-ob209-native-2026-12-17.summary.json",
+    "interactive_cold_meta": RESULTS / "results-cold-eight-arm-ob209-native-2026-12-17.meta.json",
+    "interactive_cold_native": RESULTS / "results-cold-eight-arm-ob209-native-2026-12-17.meta.json",
+    "interactive_warm_latency": RESULTS / "results-warm-eight-arm-ob209-native-2026-12-17.jsonl",
+    "interactive_warm_summary": RESULTS / "results-warm-eight-arm-ob209-native-2026-12-17.summary.json",
+    "interactive_warm_resources": RESULTS / "results-warm-resources-eight-arm-ob209-native-n5.jsonl",
+    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-eight-arm-ob209-2026-12-17.json",
+    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-eight-arm-ob209-2026-12-17.jsonl",
+    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-eight-arm-ob209-2026-12-17.json",
+    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-eight-arm-ob209-2026-12-17.jsonl",
     "scraping_resources_scoreboard": SCRAPING_RESULTS
-    / "results-scraping-resources-all-arms-scoreboard-ob189-2026-12-15.json",
+    / "results-scraping-resources-all-arms-scoreboard-ob209-2026-12-17.json",
     "scraping_lightpanda_strict": SCRAPING_RESULTS
-    / "results-scraping-resources-lightpanda-strict-ob189-2026-12-15-n5.json",
+    / "results-scraping-resources-lightpanda-strict-ob209-2026-12-17-n5.json",
     "scraping_resources_strict_scoreboard": SCRAPING_RESULTS
-    / "results-scraping-resources-all-arms-strict-scoreboard-ob189-2026-12-15.json",
-    "typing_send_keys": RESULTS / "results-typing-send-keys-ob189-2026-12-15-n10.summary.json",
-    "typing_send_keys_raw": RESULTS / "results-typing-send-keys-ob189-2026-12-15-n10.jsonl",
+    / "results-scraping-resources-all-arms-strict-scoreboard-ob209-2026-12-17.json",
+    "typing_send_keys": RESULTS / "results-typing-send-keys-ob209-2026-12-17-n10.summary.json",
+    "typing_send_keys_raw": RESULTS / "results-typing-send-keys-ob209-2026-12-17-n10.jsonl",
 }
 
 COLD_TASKS = ("wizard", "modal", "download", "tabs", "auth")
@@ -65,9 +65,10 @@ INTERACTIVE_COMPARATORS = (
     "chrome-devtools-mcp",
     "playwright-cli",
     "playwright-mcp",
+    "ego-lite",
 )
 SCRAPING_OPENBROWSER_ARMS = ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render")
-SCRAPING_COMPARATORS = ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp")
+SCRAPING_COMPARATORS = ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp", "ego-lite")
 
 
 def _sha256(path: Path) -> str:
@@ -182,7 +183,7 @@ def _resource_lane(
     validate_end,
 ) -> dict[str, Any]:
     records = [row for row in _jsonl(path) if row.get("record_type") not in {"run", "end"}]
-    assert len(records) == len(tasks) * samples * 7, (path, len(records))
+    assert len(records) == len(tasks) * samples * 8, (path, len(records))
     assert all(row.get("ok") is True for row in records), path
     grouped: dict[str, dict[tuple[str, str], list[float]]] = {name: defaultdict(list) for name in fields}
     for row in records:
@@ -294,7 +295,7 @@ def _scraping_latency() -> dict[str, Any]:
     report = _json(ARTIFACTS["scraping_latency"])
     raw = _jsonl(ARTIFACTS["scraping_latency_raw"])
     samples = [row for row in raw if row.get("record_type") == "sample"]
-    assert len(samples) == 350, len(samples)
+    assert len(samples) == 400, len(samples)
     assert all(row.get("ok") is True for row in samples)
     run = next(row for row in raw if row.get("record_type") == "run")
     assert run["environment"]["source_commit"] == MEASURED_SOURCE_COMMIT
@@ -355,7 +356,7 @@ def _scoreboard_counts(payload: dict[str, Any]) -> dict[str, int]:
 def _scraping_resources() -> dict[str, Any]:
     report = _json(ARTIFACTS["scraping_resources"])
     records = report["records"]
-    assert len(records) == 175
+    assert len(records) == 200
     assert all(row.get("ok") is True for row in records)
     assert report["environment"]["source_commit"] == MEASURED_SOURCE_COMMIT
     assert report["environment"]["cleanup_completed"] is True
@@ -465,11 +466,11 @@ def build() -> dict[str, Any]:
     cold = _latency_lane(
         ARTIFACTS["interactive_cold_latency"],
         COLD_TASKS,
-        collected=385,
-        samples=11,
+        collected=240,
+        samples=6,
         scored_from=1,
     )
-    warm = _latency_lane(ARTIFACTS["interactive_warm_latency"], WARM_TASKS, collected=168)
+    warm = _latency_lane(ARTIFACTS["interactive_warm_latency"], WARM_TASKS, collected=192)
     warm_resources = _resource_lane(
         ARTIFACTS["interactive_warm_resources"],
         tasks=WARM_TASKS,
@@ -480,7 +481,7 @@ def build() -> dict[str, Any]:
             "cpu_seconds": ("warm_task_tree_cpu_delta_seconds", 1.0),
         },
         row_filter=_warm_resource_row_ok,
-        validate_end=lambda terminal: terminal.get("observations") == 140 and terminal.get("failures") == 0,
+        validate_end=lambda terminal: terminal.get("observations") == 160 and terminal.get("failures") == 0,
     )
     warm_resources["ranges"] = {
         "openbrowser-fast": {

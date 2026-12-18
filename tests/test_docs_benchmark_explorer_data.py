@@ -25,9 +25,9 @@ def test_generated_docs_data_matches_its_sources():
     assert generated["render"](data) == OUTPUT.read_text(encoding="utf-8")
     lanes = {lane["id"]: lane for lane in data["lanes"]}
     expected_arms = {
-        "cold": 7,
-        "warm": 7,
-        "scraping": 7,
+        "cold": 8,
+        "warm": 8,
+        "scraping": 8,
     }
     assert set(lanes) == set(expected_arms)
     for lane in lanes.values():
@@ -37,6 +37,22 @@ def test_generated_docs_data_matches_its_sources():
             assert set(metric["rows"]) == {task["id"] for task in lane["tasks"]}
             for task_rows in metric["rows"].values():
                 assert len(task_rows) == expected_arms[lane["id"]]
+
+
+def test_ego_lite_is_a_normal_arm_in_every_lane_and_task():
+    generated = module()
+    data = generated["build_dataset"]()
+    assert [lane["id"] for lane in data["lanes"]] == ["cold", "warm", "scraping"]
+    for lane in data["lanes"]:
+        arms = [arm["id"] for arm in lane["arms"]]
+        assert arms.count("ego-lite") == 1, lane["id"]
+        labels = {arm["id"]: arm["label"] for arm in lane["arms"]}
+        assert labels["ego-lite"] == "ego lite"
+        for task in lane["tasks"]:
+            for metric in lane["metrics"]:
+                rows = metric["rows"][task["id"]]
+                assert "ego-lite" in rows, (lane["id"], task["id"], metric["id"])
+                assert isinstance(rows["ego-lite"], (int, float))
 
 
 def test_docs_latency_medians_match_the_scored_cold_samples():
@@ -94,6 +110,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
         "OpenBrowser MCP": "openbrowser-mcp-fast",
         "Playwright CLI": "playwright-cli",
         "Playwright MCP": "playwright-mcp",
+        "ego lite": "ego-lite",
     }
     for heading, result_path in (
         ("### 2.1. Cold interactive", generated["COLD_LATENCY"]),
@@ -103,7 +120,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
         table_start = readme.index("| Task |", start)
         header_end = readme.find("\n", table_start)
         header = [cell.strip() for cell in readme[table_start:header_end].strip().strip("|").split("|")]
-        assert len(header) == 8, (heading, header)
+        assert len(header) == 9, (heading, header)
         rows = []
         cursor = header_end + 1
         cursor = readme.find("\n", cursor) + 1

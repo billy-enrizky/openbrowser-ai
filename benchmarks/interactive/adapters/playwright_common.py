@@ -13,9 +13,9 @@ from ..fixtures.server import BENCH_PASSWORD, REPORT_SHA256, REPORT_SIZE
 from .base import RunContext, matched_chrome, verify_mock_keychain
 from .playwright_tasks import SECRET_PASSWORD
 
-MCP_VERSION = "0.0.87"
-CLI_VERSION = "0.1.26"
-PLAYWRIGHT_VERSION = "1.66.0-alpha-2026-12-10"
+MCP_VERSION = "0.0.88"
+CLI_VERSION = "0.1.27"
+PLAYWRIGHT_VERSION = "1.67.0-alpha-2026-12-17"
 CACHE_ROOT = Path.home() / ".cache" / "openbrowser-interactive-bench" / f"playwright-native-{MCP_VERSION}-{CLI_VERSION}"
 DEFAULT_MCP_BINARY = CACHE_ROOT / "node_modules" / ".bin" / "playwright-mcp"
 DEFAULT_CLI_BINARY = CACHE_ROOT / "node_modules" / ".bin" / "playwright-cli"

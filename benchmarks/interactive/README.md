@@ -4,7 +4,7 @@
 ## Contents
 
 - [1. How to read these numbers](#1-how-to-read-these-numbers)
-- [2. Current results, rotated, eleven cold and six warm collected samples](#2-current-results-rotated-eleven-cold-and-six-warm-collected-samples)
+- [2. Current results, rotated, six cold and six warm collected samples](#2-current-results-rotated-six-cold-and-six-warm-collected-samples)
   - [2.1. Cold interactive](#21-cold-interactive)
   - [2.2. Warm interactive](#22-warm-interactive)
   - [2.3. Pair results](#23-pair-results)
@@ -46,11 +46,13 @@
 
 Deterministic local benchmark for scripted interactive browser tasks. No LLM, no cloud browser, no AWS, and no external network. Every task is scored by a server-side oracle.
 
-Cohort last updated: December 15, 2026.
+Cohort last updated: December 17, 2026.
 
-Versions compared: OpenBrowser `0.1.185`, agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, and Chrome DevTools MCP `1.16.0`. The Playwright arms use CLI `0.1.26` and MCP `0.0.87`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.9 are retained historical sweeps on older OpenBrowser builds. Section 2.11 is a 2026-12-14 two-sample smoke of published `0.1.176` against the same pins. Section 2.12 is the six-sample cohort on the same build. Section 2.13 is the 0.1.177 full cohort. Section 2.15 is the 0.1.182 full cohort. Section 2.17 is the current 0.1.185 cold and warm cohort, section 2.18 covers its warm resources, and scraping README sections 2.10 through 2.12 cover its resource and quiet latency lanes. Sections 2.1 through 2.4 carry the current 0.1.185 public tables and methodology.
+Versions compared: OpenBrowser `0.1.209`, agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.16.0`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and ego lite `0.6.5.36` with ego-browser guide `v2.3.1`. Every Chromium arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. Sections 2.5 through 2.20 are retained historical sweeps on older builds. Sections 2.1 through 2.4 carry the current 0.1.209 public tables and methodology.
 
-The benchmark runs the published `0.1.185` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `2243c683`.
+The benchmark runs the published `0.1.209` native wheel. The wheel and the source tree share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `7b256677`.
+
+Verified on 2026-12-17 against ego lite `0.6.5.36`: `ego-browser --help` exposes no headless flag, and the public `citrolabs/ego-lite` repository at HEAD contains no `headless` option. ego lite is a visible desktop browser, so it ran visible in every lane.
 
 The official `@playwright/cli` `0.1.26` and `@playwright/mcp` `0.0.87` packages declare `playwright-core` `1.66.0-alpha-2026-12-10`. A paired stable `1.66.0` override passed every task but added a median `19.6 ms` on `wizard`, `44.9 ms` on `modal`, and `23.9 ms` on `tabs` for the CLI arm, with MCP neutral. The cohort keeps the official alpha dependency. The crossed N=6 evidence is in the `results-playwright-stable-ab-*-2026-12-12` result files.
 
@@ -61,74 +63,80 @@ The official `@playwright/cli` `0.1.26` and `@playwright/mcp` `0.0.87` packages 
 - Cold means a fresh process tree, daemon or server, and browser for every task. It includes startup cost.
 - Warm means each arm starts once and the browser stays open. Each task still runs against a fresh fixture server. The `auth` task is cold only because it restarts the browser.
 - Lower latency is better. Lower memory is better. A higher speedup is better.
-- The current cold lane collects eleven samples per arm and task and scores samples 1 through 10. The warm lane collects six samples and scores samples 1 through 5. Arm order rotates.
+- The current cold and warm lanes collect six samples per arm and task and score samples 1 through 5. Arm order rotates.
 - `OpenBrowser MCP` means the package MCP stdio arm. `OpenBrowser CLI` means the one-cell CLI arm.
 - Each sample uses an isolated HOME. The host Playwright cache is exposed to every arm. Lean MCP transport is the default.
 - No AWS or cloud browser is used.
 
-Cold-lane load was 2.631, 3.277, and 3.630 at 1, 5, and 15 minutes before the lane. It was 3.234, 3.720, and 3.877 after. Warm-lane load was 4.975, 4.022, and 3.975 before. It was 4.033, 3.941, and 3.938 after. The host has 18 logical CPUs.
+Each cohort records its own host load in the section that reports it. For example, the retained 0.1.185 cohort recorded cold-lane load 2.631, 3.277, and 3.630 before the lane and 3.234, 3.720, and 3.877 after. The host has 18 logical CPUs.
 
 The linked cold and warm latency summary files report every collected sample. The latency tables and latency explorer views use the scored samples. The resource tables score every collected sample. The raw JSONL keeps every sample.
 
-## 2. Current results, rotated, eleven cold and six warm collected samples
+Cohort last updated: December 17, 2026.
 
-Seven interfaces run in both lanes: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP. Every arm uses one pinned browser: Chrome for Testing `159.0.8154.59`, revision 1739869.
+## 2. Current results, rotated, six cold and six warm collected samples
+
+This cohort uses OpenBrowser `0.1.209`. Eight interfaces run in both lanes: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, Playwright MCP, and ego lite. Every Chromium arm uses one pinned browser: Chrome for Testing `159.0.8154.59`, revision 1739869. ego lite uses its own bundled Chromium and has no headless mode.
 
 The table lists each interface by name. The best p50 in each task row is bold. The p95 inside the same cell is listed for completeness.
 
 ### 2.1. Cold interactive
 
-Cold means a fresh process tree, daemon or server, and browser for every task.
+Cold means a fresh process tree, daemon or server, and browser for every task. ego lite launches its visible desktop app inside the timed interval.
 
-All 385 collected rows passed the exact oracle and the native gate. The table scores the 350 rows in samples 1 through 10.
+All 240 collected rows passed the exact oracle and the native gate. The table scores the 200 rows in samples 1 through 5.
 
 Latency (ms), median / p95. Lower is better.
 
-| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 1161.0 / 1220.2 | 965.1 / 997.4 | 4084.9 / 4106.7 | **539.1 / 579.1** | 558.9 / 646.9 | 1584.6 / 1700.0 | 865.5 / 913.6 |
-| `modal` | 1724.5 / 1754.2 | 1616.1 / 1851.4 | 3356.1 / 3376.6 | **698.7 / 773.3** | 709.6 / 754.5 | 1533.7 / 1680.6 | 805.8 / 875.7 |
-| `download` | 866.0 / 927.6 | 1060.1 / 1094.6 | 1355.0 / 1378.6 | 837.1 / 1022.7 | **835.8 / 863.0** | 1596.4 / 2715.8 | 901.7 / 996.6 |
-| `tabs` | 745.2 / 856.9 | 694.6 / 771.3 | 2065.1 / 2089.5 | 569.6 / 600.3 | **567.0 / 641.5** | 1349.9 / 2530.8 | 638.6 / 661.1 |
-| `auth` | 1398.7 / 1462.2 | 1561.3 / 1665.2 | 3350.1 / 3541.6 | **926.3 / 1252.4** | 969.5 / 1029.6 | 2741.9 / 3792.8 | 983.1 / 1060.1 |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP | ego lite |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 1458.1 / 1651.2 | 1626.3 / 2025.9 | 4420.0 / 4692.3 | 1209.8 / 1261.1 | **786.4 / 954.8** | 2233.4 / 2689.6 | 1062.4 / 1413.5 | 3330.1 / 3816.9 |
+| `modal` | 2021.6 / 2378.2 | 1651.6 / 2113.9 | 3797.6 / 4577.8 | 1201.4 / 1343.6 | 972.6 / 1120.0 | 2042.8 / 2116.0 | **933.5 / 1053.8** | 3794.7 / 5363.4 |
+| `download` | **1131.3 / 1453.9** | 1345.3 / 1496.5 | 1628.7 / 2137.0 | 1430.9 / 1476.8 | 1163.7 / 1389.2 | 2072.5 / 2452.4 | 1171.0 / 1200.9 | 3077.3 / 3730.8 |
+| `tabs` | 1022.1 / 1685.0 | 888.6 / 955.9 | 2449.8 / 3498.7 | 1092.5 / 1344.0 | **811.0 / 957.4** | 1725.7 / 2586.4 | 869.6 / 989.0 | 2925.5 / 4781.2 |
+| `auth` | 2157.4 / 2412.9 | 2296.0 / 3355.0 | 3721.2 / 4500.4 | 1560.3 / 1896.1 | **1283.4 / 1475.0** | 3573.1 / 5092.9 | 1295.4 / 1526.4 | 4486.9 / 7206.8 |
 
-Both OpenBrowser surfaces win 25 of 25 cold median groups. OpenBrowser MCP wins 25 of 25 cold p95 groups; OpenBrowser CLI wins 22 of 25. CLI wins 243 of 250 cold pairs against the five other interfaces; MCP wins 245 of 250. The losses are against agent-browser and Playwright MCP. OpenBrowser CLI has the lowest cold p50 on `wizard`, `modal`, and `auth`; OpenBrowser MCP has it on `download` and `tabs`. OpenBrowser CLI has the lowest cold p95 on `wizard` and `tabs`; OpenBrowser MCP has it on `modal`, `download`, and `auth`. The current 0.1.189 head-to-head is 31 to 19 in section 2.19.
+OpenBrowser MCP wins 28 of 30 cold median groups and 27 of 30 cold p95 groups. OpenBrowser CLI wins 21 of 30 median groups and 24 of 30 p95 groups. MCP wins 25 of 25 pairs against ego lite; CLI also wins 25 of 25. CLI wins 118 of 150 cold pairs against the six other interfaces; MCP wins 137 of 150. MCP wins the 25-pair head-to-head 23 to 2 in section 2.19.
+
+Host load was `15.417`, `15.174`, and `17.167` at lane start and `19.813`, `18.816`, and `18.514` at the end. Interleaving rotates arm order.
 
 Raw evidence:
 
-- [results-cold-seven-arm-ob189-native-2026-12-15.jsonl](results/results-cold-seven-arm-ob189-native-2026-12-15.jsonl)
-- [results-cold-seven-arm-ob189-native-2026-12-15.summary.json](results/results-cold-seven-arm-ob189-native-2026-12-15.summary.json)
-- [results-cold-seven-arm-ob189-native-2026-12-15.meta.json](results/results-cold-seven-arm-ob189-native-2026-12-15.meta.json)
+- [results-cold-eight-arm-ob209-native-2026-12-17.jsonl](results/results-cold-eight-arm-ob209-native-2026-12-17.jsonl)
+- [results-cold-eight-arm-ob209-native-2026-12-17.summary.json](results/results-cold-eight-arm-ob209-native-2026-12-17.summary.json)
+- [results-cold-eight-arm-ob209-native-2026-12-17.meta.json](results/results-cold-eight-arm-ob209-native-2026-12-17.meta.json)
 
 ### 2.2. Warm interactive
 
 Warm-session readiness means each arm starts once. Every task gets a fresh fixture page and reuses the browser. The `auth` task is cold only because it restarts the browser.
 
-All 168 collected rows passed. The table scores the 140 rows in samples 1 through 5.
+All 192 collected rows passed. The table scores the 160 rows in samples 1 through 5.
 
 Latency (ms), median / p95. Lower is better.
 
-| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 668.9 / 724.8 | 548.8 / 671.9 | 3456.2 / 3506.0 | 67.7 / 73.2 | **52.6 / 90.8** | 539.9 / 562.3 | 361.4 / 376.8 |
-| `modal` | 1227.5 / 1251.0 | 807.6 / 1324.4 | 2759.8 / 2778.6 | 219.5 / 221.2 | **198.9 / 232.5** | 480.7 / 508.2 | 291.1 / 292.9 |
-| `download` | 390.2 / 400.4 | 630.9 / 659.9 | 776.8 / 791.4 | 349.9 / 355.4 | **338.8 / 345.4** | 556.1 / 560.7 | 374.6 / 382.0 |
-| `tabs` | 314.9 / 342.9 | 168.8 / 194.1 | 1483.6 / 1485.5 | 110.4 / 114.3 | **82.8 / 103.9** | 287.0 / 320.5 | 127.2 / 147.0 |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP | ego lite |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 655.7 / 800.0 | 774.7 / 1043.2 | 3462.6 / 3522.5 | 106.9 / 161.8 | **96.7 / 268.4** | 572.5 / 592.6 | 363.9 / 394.0 | 1492.9 / 1857.0 |
+| `modal` | 1229.8 / 1372.4 | 1278.7 / 1522.0 | 2751.6 / 2794.9 | 224.3 / 289.7 | **192.5 / 410.7** | 528.1 / 696.0 | 297.7 / 371.3 | 1595.0 / 1865.1 |
+| `download` | 392.9 / 458.1 | 724.9 / 993.4 | 797.5 / 833.8 | 359.2 / 457.4 | **347.2 / 367.0** | 650.8 / 898.2 | 394.1 / 474.9 | 1201.6 / 2256.7 |
+| `tabs` | 327.9 / 386.8 | 281.3 / 433.7 | 1482.2 / 1526.6 | **112.3 / 244.0** | 119.1 / 161.2 | 328.4 / 503.4 | 154.1 / 194.0 | 1063.7 / 1326.6 |
 
-OpenBrowser MCP has the lowest warm p50 on all four tasks. It has the lowest warm p95 on `download` and `tabs`; OpenBrowser CLI has it on `wizard` and `modal`. Both surfaces win 20 of 20 warm p50 groups and 20 of 20 warm p95 groups. OpenBrowser MCP wins 20 of 20 pairs against each of the five other interfaces. OpenBrowser CLI wins 20 of 20 pairs against four comparators and 18 of 20 against Playwright MCP. OpenBrowser CLI wins 3 of 20 head-to-head pairs against MCP. The current 0.1.189 warm head-to-head is 17 to 3 in section 2.19. No comparator group is a loss for either surface.
+OpenBrowser MCP has the lowest warm p50 on `wizard`, `modal`, and `download`; OpenBrowser CLI has it on `tabs`. MCP has the lowest warm p95 on `download` and `tabs`; CLI has it on `wizard` and `modal`. Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups. OpenBrowser MCP wins 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP, and 14 of 20 head-to-head pairs. OpenBrowser CLI wins 20 of 20 pairs against four comparators, 19 of 20 against agent-browser, 18 of 20 against Playwright MCP, and 6 of 20 head-to-head pairs.
+
+Host load was `20.511`, `19.068`, and `18.614` at warmup and `10.604`, `15.644`, and `17.323` at the end.
 
 Raw data:
 
-- [results-warm-seven-arm-ob189-native-2026-12-15.jsonl](results/results-warm-seven-arm-ob189-native-2026-12-15.jsonl)
-- [results-warm-seven-arm-ob189-native-2026-12-15.summary.json](results/results-warm-seven-arm-ob189-native-2026-12-15.summary.json)
+- [results-warm-eight-arm-ob209-native-2026-12-17.jsonl](results/results-warm-eight-arm-ob209-native-2026-12-17.jsonl)
+- [results-warm-eight-arm-ob209-native-2026-12-17.summary.json](results/results-warm-eight-arm-ob209-native-2026-12-17.summary.json)
 
 ### 2.3. Pair results
 
 A pair is one OpenBrowser sample and one comparator sample on the same task and sample index.
 
-Cold: CLI won 243 of 250 pairs and MCP won 245 of 250 against the five other interfaces. The current 0.1.189 head-to-head is 31 to 19.
+Cold: CLI won 118 of 150 pairs against the six other interfaces and MCP won 137 of 150. Both won 25 of 25 pairs against ego lite. The 0.1.209 head-to-head is 23 to 2 in section 2.19.
 
-Warm: OpenBrowser MCP won 20 of 20 pairs against each of the five other interfaces. OpenBrowser CLI won 20 of 20 pairs against four comparators and 18 of 20 against Playwright MCP. MCP won the 20-pair OpenBrowser head-to-head 17 to 3.
+Warm: OpenBrowser MCP won 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP. OpenBrowser CLI won 20 of 20 pairs against four comparators, 19 of 20 against agent-browser, and 18 of 20 against Playwright MCP. MCP won the 20-pair head-to-head 14 to 6.
 
 The raw artifacts keep the per-sample ledger.
 
@@ -1009,7 +1017,7 @@ The OpenBrowser daemon is stopped and removed before every cold run. `agent-brow
 ## 7. Metrics
 
 - p50: arithmetic median over successful runs. p95: nearest rank over successful runs.
-- The current cold lane uses ten scored samples per arm and task. The warm lane uses five. These descriptive values make no significance claim.
+- The current cold and warm lanes each use six collected samples per arm and task, with five scored. These descriptive values make no significance claim.
 - `tool calls`, `process starts`, and `output bytes` describe the adapter. They are not directly comparable across architectures.
 - `requests` and `request bytes` describe the fixture server.
 
@@ -1030,7 +1038,7 @@ Screenshots are not needed to resolve interactive indexes. The `--openbrowser-ex
 
 ## 9. Limitations
 
-- The current cold lane uses ten scored samples and the warm lane uses five. Run a significance test for statistical claims.
+- The current cold and warm lanes each use six collected samples, with five scored. Run a significance test for statistical claims.
 - Custom widget fidelity differs. `chrome-devtools-mcp` does not expose the ARIA listbox options in its accessibility snapshot, so the adapter uses its native `evaluate_script` fallback.
 - Auth mechanisms differ by product. OpenBrowser exports and reloads a storage state file. The other arms rely on a persistent Chrome profile.
 - Tool-call counts reflect architecture.

@@ -54,6 +54,7 @@ from .resource_compare import (
     cleanup_owned,
     source_manifest,
 )
+from .arms import keychain_gate_passes
 from .resource_provenance import _launcher_interpreter
 from .run_benchmark import make_arm
 from .tasks import ORACLES
@@ -67,15 +68,13 @@ from .warm_benchmark import (
 
 LOGGER = logging.getLogger(__name__)
 METHOD = "warm-session-resources-v3"
-# ego lite is a visible desktop app with no mock-keychain flag, so it cannot
-# satisfy the warm resource gate. Its memory is measured in the cold resource
-# lane and in the dedicated head-to-head lane.
-DEFAULT_RESOURCE_ARMS = tuple(arm for arm in DEFAULT_ARMS if arm != "ego-lite")
+DEFAULT_RESOURCE_ARMS = tuple(DEFAULT_ARMS)
 FINISH_GRACE_SECONDS = 5.0
 FINISH_WAIT_SECONDS = 5.0
 WORKER_GATE_TIMEOUT_SECONDS = 120.0
 HERE = Path(__file__).resolve().parent
 _MCP_ARMS = frozenset({"openbrowser-mcp-fast", "playwright-mcp", "chrome-devtools-mcp"})
+_POPEN_ARMS = _MCP_ARMS | {"ego-lite"}
 _FILE_SERVICE_ARMS = frozenset({"openbrowser-fast", "agent-browser", "browser-use"})
 _OPENBROWSER_ARMS = frozenset({"openbrowser-fast", "openbrowser-mcp-fast"})
 _NODE_ARMS = frozenset({"playwright-mcp", "playwright-cli", "chrome-devtools-mcp"})
@@ -188,7 +187,7 @@ def _native_request(arm: str, ready: dict, scope: NativeRunScope) -> NativeServi
         raise ValueError("native_service_source")
     expected_kind = (
         "popen"
-        if arm in _MCP_ARMS
+        if arm in _POPEN_ARMS
         else "native_status"
         if arm == "playwright-cli"
         else "pid_file"
@@ -343,6 +342,20 @@ def _worker_native_source(arm_name: str, arm: Any) -> dict:
     binary = getattr(arm, "binary", None)
     if not isinstance(binary, str) or not binary:
         return {"kind": "unsupported", "binary": None}
+    if arm_name == "ego-lite":
+        pid = getattr(arm, "app_pid", None)
+        if type(pid) is not int or pid <= 0:
+            raise ValueError("native_service_pid")
+        created_at = psutil.Process(pid).create_time()
+        if not _valid_service_time(created_at):
+            raise ValueError("native_service_create_time")
+        return {
+            "kind": "popen",
+            "binary": "/Applications/ego lite.app/Contents/MacOS/ego lite",
+            "pid": pid,
+            "created_at": created_at,
+            "service": "native",
+        }
     if arm_name in _MCP_ARMS:
         client = getattr(arm, "_client", None)
         process = getattr(client, "process", None)
@@ -848,6 +861,7 @@ def run_worker(arm_name: str, workdir: Path) -> int:
                     "error": result.error,
                     "reported": result.reported,
                     "keychain_verified": result.keychain_verified,
+                    "keychain_status": result.keychain_status,
                     "browser_version": result.browser_version,
                     "stdout": result.stdout,
                     "stderr": result.stderr,
@@ -1629,7 +1643,9 @@ def run_warm_lane(
                 not item.get("ok")
                 or not item.get("adapter_ok")
                 or not item.get("oracle_ok")
-                or item.get("keychain_verified") is not True
+                or not keychain_gate_passes(
+                    str(item.get("arm") or ""), item.get("keychain_verified"), item.get("keychain_status")
+                )
                 or not item.get("resource_ok")
                 for item in records
             )
@@ -1820,13 +1836,14 @@ def _native_snapshot_valid(snapshot: object, proof: dict, *, final: bool) -> boo
 
 
 def _warm_resource_row_valid(row: dict, ready: object) -> bool:
+    if not keychain_gate_passes(str(row.get("arm") or ""), row.get("keychain_verified"), row.get("keychain_status")):
+        return False
     if any(
         row.get(key) is not True
         for key in (
             "ok",
             "adapter_ok",
             "oracle_ok",
-            "keychain_verified",
             "resource_ok",
             "provenance_verified",
             "warm_native_roots_observed",
