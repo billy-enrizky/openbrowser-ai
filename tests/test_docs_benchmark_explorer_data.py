@@ -39,6 +39,22 @@ def test_generated_docs_data_matches_its_sources():
                 assert len(task_rows) == expected_arms[lane["id"]]
 
 
+def test_ego_lite_is_a_normal_arm_in_every_lane_and_task():
+    generated = module()
+    data = generated["build_dataset"]()
+    assert [lane["id"] for lane in data["lanes"]] == ["cold", "warm", "scraping"]
+    for lane in data["lanes"]:
+        arms = [arm["id"] for arm in lane["arms"]]
+        assert arms.count("ego-lite") == 1, lane["id"]
+        labels = {arm["id"]: arm["label"] for arm in lane["arms"]}
+        assert labels["ego-lite"] == "ego lite"
+        for task in lane["tasks"]:
+            for metric in lane["metrics"]:
+                rows = metric["rows"][task["id"]]
+                assert "ego-lite" in rows, (lane["id"], task["id"], metric["id"])
+                assert isinstance(rows["ego-lite"], (int, float))
+
+
 def test_docs_latency_medians_match_the_scored_cold_samples():
     generated = module()
     data = generated["build_dataset"]()
