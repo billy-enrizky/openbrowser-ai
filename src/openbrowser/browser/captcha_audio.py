@@ -939,6 +939,19 @@ class CdpChallengeDriver:
             LOGGER.debug("trusted captcha answer entry failed", exc_info=True)
             return False
 
+    async def _response_token(self) -> str | None:
+        """Read the top-page reCAPTCHA response, or None when it is unreadable."""
+        try:
+            page = await self.browser_session.get_current_page()
+            value = await page.evaluate(
+                "() => (document.querySelector('#g-recaptcha-response')?.value "
+                "|| document.querySelector('[name=\"g-recaptcha-response\"]')?.value "
+                "|| document.querySelector('#token')?.value || '')"
+            )
+        except Exception:
+            return None
+        return str(value or "")
+
     async def submit_answer(self, answer: str) -> bool:
         """Fill the answer with trusted CDP typing, then submit with a trusted verify click."""
         if not await self._trusted_fill_answer(answer):
@@ -946,7 +959,14 @@ class CdpChallengeDriver:
             if fallback is not True:
                 return False
         if await self._trusted_click_cross_origin("#recaptcha-verify-button"):
-            return True
+            # Live geometry can make a dispatched click miss the button even
+            # though the events were accepted. Confirm the response appeared
+            # before trusting the path; an unreadable page keeps the old trust.
+            for _ in range(5):
+                token = await self._response_token()
+                if token is None or token:
+                    return True
+                await asyncio.sleep(0.1)
         try:
             return await self.evaluate(_CLICK_VERIFY_JS) is True
         except CaptchaAudioError:

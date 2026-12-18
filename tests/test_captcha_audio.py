@@ -2137,6 +2137,60 @@ async def test_submit_answer_falls_back_to_javascript_click():
 
 
 @pytest.mark.asyncio
+async def test_submit_answer_trusts_a_trusted_click_when_the_token_appears():
+    expressions = []
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self.tokens = ["local-token"]
+
+        async def evaluate(self, expression):
+            expressions.append(expression)
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+        async def _response_token(self):
+            return self.tokens.pop(0) if self.tokens else ""
+
+    driver = Driver()
+
+    assert await driver.submit_answer("hello") is True
+    assert not any("verify.click()" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_submit_answer_falls_back_when_the_trusted_click_leaves_no_token(monkeypatch):
+    expressions = []
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(captcha_audio.asyncio, "sleep", no_sleep)
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+
+        async def evaluate(self, expression):
+            expressions.append(expression)
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+        async def _response_token(self):
+            return ""
+
+    driver = Driver()
+
+    assert await driver.submit_answer("hello") is True
+    assert any("verify.click()" in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
 async def test_submit_answer_returns_false_without_an_input():
     selectors = []
 
