@@ -165,9 +165,9 @@ OpenBrowser wins 75 of 75 p50 groups and 75 of 75 p95 groups. It wins 749 of 750
 
 Each OpenBrowser mode wins at least 49 of 50 pairs against Firecrawl Local, Playwright MCP, Lightpanda, Playwright CLI, and ego lite.
 
-`asset_heavy` contains 20 images, 2 stylesheets, a web font, and 20 JavaScript-rendered headlines. Its oracle checks only the 20 headlines. The OpenBrowser full mode averaged 23.5 requests, lightweight 3.2, and no-render 1.0. Firecrawl Local and both Playwright arms averaged 24.0. The table measures task completion under each configured render policy. It makes no claim of equal subresource loading.
+`asset_heavy` contains 20 images, 2 stylesheets, a web font, and 20 JavaScript-rendered headlines. Its oracle checks only the 20 headlines. The OpenBrowser full mode averaged 23.5 requests, lightweight 3.2, and no-render 1.1. Firecrawl Local, both Playwright arms, and ego lite averaged 24.0; Lightpanda averaged 1.0. The table measures task completion under each configured render policy. It makes no claim of equal subresource loading.
 
-Host load was `17.352`, `16.294`, and `15.453` at lane start and `15.806`, `15.688`, and `15.309` at the end on the 18-logical-CPU host. Interleaving rotates arm order so slow load changes affect all arms.
+Host load was `20.297`, `17.172`, and `15.960` at lane start and `19.135`, `17.625`, and `16.371` at the end on the 18-logical-CPU host. Interleaving rotates arm order so slow load changes affect all arms.
 
 Raw data: [latency JSON](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-eight-arm-ob209-2026-12-17.json) and [raw JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/scraping/results/results-scraping-latency-eight-arm-ob209-2026-12-17.jsonl).
 
@@ -189,17 +189,17 @@ Across all 225 resource comparisons, including Firecrawl Local, Lightpanda, and 
 
 Against each comparator, all 45 comparisons win: 45 against Firecrawl Local, 45 against Lightpanda, 45 against Playwright CLI, 45 against Playwright MCP, and 45 against ego lite. Against Playwright combined, all 90 comparisons win.
 
-The three OpenBrowser resource columns execute the same native HTTP/QuickJS path on these five fixtures. Collapsing those labels gives 60 of 60 unique-path comparisons.
+The three OpenBrowser resource columns execute the same native HTTP/QuickJS path on these five fixtures. Collapsing those labels gives 75 of 75 unique-path comparisons.
 
 Every one of the 200 raw rows passed its exact oracle. Every group is 5/5, and cleanup completed. A per-sample audit shows every OpenBrowser sample was below every corresponding other-arm sample.
 
-OpenBrowser service-tree RSS spans a `2.766 MiB` task median to a `5.656 MiB` sample maximum. OpenBrowser service-tree CPU is `0.289` to `2.555 ms` median. Firecrawl Local service-tree RSS spans a `13.438 MiB` task median to a `2,089.500 MiB` sample maximum.
+OpenBrowser service-tree RSS spans a `2.703 MiB` task median to a `5.656 MiB` sample maximum. OpenBrowser service-tree CPU is `0.306` to `2.870 ms` median. Firecrawl Local service-tree RSS spans a `13.406 MiB` task median to a `1,766.281 MiB` sample maximum.
 
 Lightpanda's published RSS is a cumulative `RUSAGE_CHILDREN` high-water mark. Its published CPU uses the live-tree fallback.
 
-A separate same-fixture audit samples the Lightpanda child process tree every 1 ms and reads CPU from `RUSAGE_CHILDREN`. The audit reports `25.297` to `27.641 MiB` median RSS across the five tasks, a `27.719 MiB` sample maximum, and `17.652` to `89.834 ms` median CPU. The published Lightpanda RSS is `213.172 MiB`.
+A separate same-fixture audit samples the Lightpanda child process tree every 1 ms and reads CPU from `RUSAGE_CHILDREN`. The audit reports `25.734` to `27.703 MiB` median RSS across the five tasks, a `28.094 MiB` sample maximum, and `20.527` to `107.750 ms` median CPU. The published Lightpanda RSS is `201.0 MiB`.
 
-The strict scoreboard substitutes only the 45 Lightpanda comparisons with that 1 ms child audit. The other 135 comparisons and all OpenBrowser values remain from the main run. Under that strict substitution OpenBrowser also wins 180 of 180 comparisons.
+The strict scoreboard substitutes only the 45 Lightpanda comparisons with that 1 ms child audit. The other 180 comparisons and all OpenBrowser values remain from the main run. Under that strict substitution OpenBrowser also wins 225 of 225 comparisons.
 
 CPU is a sampled lower bound. The 50 ms sampler adds overhead. Use the scraping latency lane for clean task time.
 
@@ -274,7 +274,7 @@ OpenBrowser MCP wins 20 of 20 pairs against five comparators and 18 of 20 agains
 Warm p50 / p95 in milliseconds:
 
 
-Host load was `19.514`, `20.110`, and `18.139` at warmup and `18.776`, `22.583`, and `19.929` at the end. The rotated order balances the changing load across arms.
+Host load was `20.511`, `19.068`, and `18.614` at warmup and `10.604`, `15.644`, and `17.323` at the end. The rotated order balances the changing load across arms.
 
 Warm raw data: [JSONL](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-eight-arm-ob209-native-2026-12-17.jsonl) and [summary](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/interactive/results/results-warm-eight-arm-ob209-native-2026-12-17.summary.json).
 

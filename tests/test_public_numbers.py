@@ -314,3 +314,104 @@ def test_current_comparison_prose_matches_the_manifest() -> None:
         f"and CPU {wins['cpu_seconds']} of 240."
     )
     assert pair_claim in text
+
+
+def test_current_comparison_artifact_details_match_the_raw_data() -> None:
+    manifest = _manifest()
+    text = (ROOT / "docs/comparison.mdx").read_text(encoding="utf-8")
+
+    def quoted(values):
+        parts = [f"`{value:.3f}`" for value in values]
+        return ", ".join(parts[:-1]) + f", and {parts[-1]}"
+
+    cold_meta = json.loads((ROOT / manifest["artifacts"]["interactive_cold_meta"]).read_text(encoding="utf-8"))
+    assert f"Host load was {quoted(cold_meta['load_before'])} at lane start" in text
+    assert f"{quoted(cold_meta['load_after'])} at the end" in text
+
+    warm_summary = json.loads((ROOT / manifest["artifacts"]["interactive_warm_summary"]).read_text(encoding="utf-8"))
+    warm_environment = warm_summary["environment"]
+    assert f"Host load was {quoted(warm_environment['load_before'])} at warmup" in text
+    assert f"{quoted(warm_environment['load_after'])} at the end." in text
+
+    latency_raw = ROOT / manifest["artifacts"]["scraping_latency_raw"]
+    latency_lines = [line for line in latency_raw.read_text(encoding="utf-8").splitlines() if line.strip()]
+    run = json.loads(latency_lines[0])["environment"]
+    assert f"Host load was {quoted(run['load_average_start'])} at lane start" in text
+    assert f"{quoted(run['load_average_end'])} at the end" in text
+
+    samples = [json.loads(line) for line in latency_lines[1:]]
+    requests = {}
+    for arm in (
+        "openbrowser-full",
+        "openbrowser-lightweight",
+        "openbrowser-no-render",
+        "firecrawl-local",
+        "playwright-cli",
+        "playwright-mcp",
+        "ego-lite",
+        "lightpanda",
+    ):
+        values = [
+            row["requests"]
+            for row in samples
+            if row.get("task") == "asset_heavy" and row.get("arm") == arm and row.get("ok")
+        ]
+        requests[arm] = sum(values) / len(values)
+    assert round(requests["openbrowser-full"], 1) == 23.5
+    assert round(requests["openbrowser-lightweight"], 1) == 3.2
+    assert round(requests["openbrowser-no-render"], 1) == 1.1
+    assert round(requests["firecrawl-local"], 1) == 24.0
+    assert round(requests["playwright-cli"], 1) == 24.0
+    assert round(requests["playwright-mcp"], 1) == 24.0
+    assert round(requests["ego-lite"], 1) == 24.0
+    assert round(requests["lightpanda"], 1) == 1.0
+    request_claim = (
+        "The OpenBrowser full mode averaged 23.5 requests, lightweight 3.2, and no-render 1.1. "
+        "Firecrawl Local, both Playwright arms, and ego lite averaged 24.0; Lightpanda averaged 1.0."
+    )
+    assert request_claim in text
+
+    resources = json.loads((ROOT / manifest["artifacts"]["scraping_resources"]).read_text(encoding="utf-8"))
+    groups = resources["groups"]
+    openbrowser = [group for group in groups if group["arm"].startswith("openbrowser-")]
+    firecrawl = [group for group in groups if group["arm"] == "firecrawl-local"]
+    lightpanda = [group for group in groups if group["arm"] == "lightpanda"]
+
+    def fmt(value):
+        return f"{value:,.3f}"
+
+    ob_rss_min = fmt(min(group["service_tree_rss_mb_p50"] for group in openbrowser))
+    ob_rss_max = fmt(max(group["service_tree_rss_mb_max"] for group in openbrowser))
+    ob_cpu_min = fmt(min(group["service_tree_cpu_ms_p50"] for group in openbrowser))
+    ob_cpu_max = fmt(max(group["service_tree_cpu_ms_p50"] for group in openbrowser))
+    fc_rss_min = fmt(min(group["service_tree_rss_mb_p50"] for group in firecrawl))
+    fc_rss_max = fmt(max(group["service_tree_rss_mb_max"] for group in firecrawl))
+    service_claim = (
+        f"OpenBrowser service-tree RSS spans a `{ob_rss_min} MiB` task median to a `{ob_rss_max} MiB` sample maximum. "
+        f"OpenBrowser service-tree CPU is `{ob_cpu_min}` to `{ob_cpu_max} ms` median. "
+        f"Firecrawl Local service-tree RSS spans a `{fc_rss_min} MiB` task median "
+        f"to a `{fc_rss_max} MiB` sample maximum."
+    )
+    assert service_claim in text
+    assert len(openbrowser) == 15
+    assert len(firecrawl) == 5
+    assert {group["primary_rss_mb_p50"] for group in lightpanda} == {201.0}
+
+    strict = json.loads((ROOT / manifest["artifacts"]["scraping_lightpanda_strict"]).read_text(encoding="utf-8"))
+    strict_groups = strict["groups"]
+    strict_claim = (
+        f"The audit reports `{fmt(min(group['rss_median'] for group in strict_groups))}` to "
+        f"`{fmt(max(group['rss_median'] for group in strict_groups))} MiB` median RSS across the five tasks, "
+        f"a `{fmt(max(group['rss_max'] for group in strict_groups))} MiB` sample maximum, and "
+        f"`{fmt(min(group['cpu_median'] for group in strict_groups))}` to "
+        f"`{fmt(max(group['cpu_median'] for group in strict_groups))} ms` median CPU. "
+        f"The published Lightpanda RSS is `201.0 MiB`."
+    )
+    assert strict_claim in text
+    assert len(strict_groups) == 5
+
+    assert "Collapsing those labels gives 75 of 75 unique-path comparisons." in text
+    assert (
+        "The other 180 comparisons and all OpenBrowser values remain from the main run. "
+        "Under that strict substitution OpenBrowser also wins 225 of 225 comparisons." in text
+    )
