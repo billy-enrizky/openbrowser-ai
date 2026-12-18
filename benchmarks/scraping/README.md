@@ -573,7 +573,7 @@ This cohort uses OpenBrowser `0.1.209`, Firecrawl Local `0.1.1`, Lightpanda `1.0
 
 ## 5. Run
 
-Run every command from the repository root. Install Firecrawl Local 0.1.1 as shown in section 7.1. Install Lightpanda 1.0.8, Playwright CLI 0.1.26, Playwright MCP 0.0.87, and Chrome for Testing revision 1739869 before the resource run.
+Run every command from the repository root. Install Firecrawl Local 0.1.1 as shown in section 7.1. Install Lightpanda 1.0.9, Playwright CLI 0.1.27, Playwright MCP 0.0.88, and Chrome for Testing revision 1739869 before the resource run.
 
 ```sh
 uv run --locked python -m benchmarks.scraping.scrape_compare \
