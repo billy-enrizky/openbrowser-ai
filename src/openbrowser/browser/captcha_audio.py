@@ -1058,7 +1058,9 @@ class CdpChallengeDriver:
         reopening. A single challenge frame that stays usable returns False so
         the normal reload path keeps its existing behavior. A frame that
         persists without challenge content, or disappears during a short grace
-        period, is treated as removed and the anchor is clicked again.
+        period, is treated as removed; the loop then waits for a replacement
+        anchor and challenge, because a live reset can remove both frames and
+        recreate them within about a second without any click.
         """
         self.reset()
         frames = await self._challenge_frames()
@@ -1069,17 +1071,23 @@ class CdpChallengeDriver:
         if len(frames) == 1 and await self._frame_usable(frames[0][0], frames[0][1]):
             return False
         stale = {frame_id for _, frame_id, _ in frames}
-        anchor = await self._matching_frame(ANCHOR_URL_MARKERS)
-        if anchor is None:
-            return False
-        await self._open_challenge(*anchor)
         deadline = time.monotonic() + max(1.0, timeout)
+        last_click_at: float | None = None
+        last_clicked_anchor: str | None = None
         while time.monotonic() < deadline:
             for target_id, frame_id, _ in await self._challenge_frames():
                 if frame_id in stale:
                     continue
                 if await self._frame_usable(target_id, frame_id):
                     return True
+            anchor = await self._matching_frame(ANCHOR_URL_MARKERS)
+            now = time.monotonic()
+            if anchor is not None and (
+                last_click_at is None or last_clicked_anchor != anchor[1] or now - last_click_at >= 2.0
+            ):
+                await self._open_challenge(*anchor)
+                last_click_at = now
+                last_clicked_anchor = anchor[1]
             await asyncio.sleep(CHALLENGE_OPEN_POLL)
         return False
 

@@ -2736,6 +2736,62 @@ async def test_reopen_challenge_waits_out_an_async_frame_removal(monkeypatch):
     assert await driver.reopen_challenge(timeout=2.0) is True
 
 
+class _AppearingFramesSession:
+    def __init__(self):
+        self.reads = 0
+        self.context_frames = {}
+        self.next_context = 1
+        self.opened = 0
+
+    async def get_all_frames(self):
+        self.reads += 1
+        frames = {}
+        if self.reads >= 3:
+            frames["anchor"] = ANCHOR_FRAME
+        if self.reads >= 7:
+            frames["live"] = STALE_FRAME
+        return frames, {}
+
+    async def get_or_create_cdp_session(self, target_id=None, focus=True):
+        return _FakeCdpSession(self)
+
+
+@pytest.mark.asyncio
+async def test_reopen_challenge_waits_for_an_automatic_reappearance(monkeypatch):
+    from openbrowser.browser import captcha_audio as captcha_audio_module
+
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_STALE_GRACE", 0.05)
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_OPEN_POLL", 0.01)
+    session = _AppearingFramesSession()
+    session.usable = {"stale": True}
+
+    class Driver(CdpChallengeDriver):
+        async def _open_challenge(self, target_id, frame_id):
+            session.opened += 1
+
+    driver = Driver(session)
+
+    assert await driver.reopen_challenge(timeout=2.0) is True
+    assert session.reads >= 7
+
+
+@pytest.mark.asyncio
+async def test_reopen_challenge_bounds_a_missing_anchor(monkeypatch):
+    from openbrowser.browser import captcha_audio as captcha_audio_module
+
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_STALE_GRACE", 0.05)
+    monkeypatch.setattr(captcha_audio_module, "CHALLENGE_OPEN_POLL", 0.01)
+    session = _FramesSession({}, {})
+
+    class Driver(CdpChallengeDriver):
+        async def _open_challenge(self, target_id, frame_id):
+            raise AssertionError("no anchor is present")
+
+    driver = Driver(session)
+
+    assert await driver.reopen_challenge(timeout=0.2) is False
+
+
 @pytest.mark.asyncio
 async def test_terminal_fetch_failure_returns_unavailable():
     driver = FakeDriver([probe(), True, probe("https://example.test/audio.mp3"), json.dumps({"error": "empty"})])
