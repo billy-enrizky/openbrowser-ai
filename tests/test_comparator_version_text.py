@@ -63,3 +63,42 @@ def test_docs_comparison_version_sentences_match_the_measured_arms() -> None:
         ("ego lite", "ego-lite"),
     ):
         assert f"{label} `{versions[arm]}`" in scraping.group(1), (label, versions[arm])
+
+
+def test_current_cohort_version_sentences_match_the_measured_arms() -> None:
+    versions = _measured_versions()
+    interactive_labels = (
+        ("agent-browser CLI", "agent-browser"),
+        ("browser-use CLI", "browser-use"),
+        ("Chrome DevTools MCP", "chrome-devtools-mcp"),
+        ("Playwright CLI", "playwright-cli"),
+        ("Playwright MCP", "playwright-mcp"),
+        ("ego lite", "ego-lite"),
+    )
+    scraping_labels = (
+        ("Firecrawl Local", "firecrawl-local"),
+        ("Lightpanda", "lightpanda"),
+        ("Playwright CLI", "playwright-cli"),
+        ("Playwright MCP", "playwright-mcp"),
+        ("ego lite", "ego-lite"),
+    )
+    interactive = {
+        "README.md": r"The interactive lanes use OpenBrowser `[^`]+`\. Comparator versions are (.*?)\. ",
+        "plugin/README.md": r"Interactive lanes use OpenBrowser `[^`]+`\. Comparators are (.*?)\. ",
+        "benchmarks/interactive/README.md": r"Versions compared: (.*?)\. Every Chromium",
+    }
+    scraping = {
+        "README.md": r"The scraping lanes use OpenBrowser `[^`]+`.*?Scraping comparators are (.*?)\. ",
+        "plugin/README.md": r"Scraping lanes use OpenBrowser `[^`]+`.*?Comparators are (.*?)\. ",
+        "benchmarks/scraping/README.md": r"Scraping comparators are (.*?)\. ",
+    }
+    for path, pattern in interactive.items():
+        match = re.search(pattern, (ROOT / path).read_text(encoding="utf-8"), re.S)
+        assert match, (path, "interactive sentence")
+        for label, arm in interactive_labels:
+            assert f"{label} `{versions[arm]}`" in match.group(1), (path, label)
+    for path, pattern in scraping.items():
+        match = re.search(pattern, (ROOT / path).read_text(encoding="utf-8"), re.S)
+        assert match, (path, "scraping sentence")
+        for label, arm in scraping_labels:
+            assert f"{label} `{versions[arm]}`" in match.group(1), (path, label)
