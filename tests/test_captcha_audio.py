@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from openbrowser.browser import captcha_audio
 from openbrowser.browser.captcha_audio import (
     _CLICK_AUDIO_JS,
     CaptchaAudioError,
@@ -2790,6 +2791,72 @@ async def test_reopen_challenge_bounds_a_missing_anchor(monkeypatch):
     driver = Driver(session)
 
     assert await driver.reopen_challenge(timeout=0.2) is False
+
+
+def test_faster_whisper_set_round_escalates_on_retries():
+    transcriber = captcha_audio.FasterWhisperTranscriber(model_size="tiny")
+
+    transcriber.set_round(1)
+    assert transcriber.preferred_model_size is None
+    transcriber.set_round(2)
+    assert transcriber.preferred_model_size == "base"
+    transcriber.set_round(3)
+    assert transcriber.preferred_model_size == "small"
+    transcriber.set_round(4)
+    assert transcriber.preferred_model_size == "small"
+
+
+def test_faster_whisper_set_round_respects_a_larger_configured_model():
+    base = captcha_audio.FasterWhisperTranscriber(model_size="base")
+    base.set_round(2)
+    assert base.preferred_model_size is None
+    base.set_round(3)
+    assert base.preferred_model_size == "small"
+
+    small = captcha_audio.FasterWhisperTranscriber(model_size="small")
+    small.set_round(2)
+    assert small.preferred_model_size is None
+    small.set_round(3)
+    assert small.preferred_model_size is None
+
+
+def test_asr_metadata_reports_the_round_model():
+    transcriber = captcha_audio.FasterWhisperTranscriber(model_size="tiny")
+    transcriber.last_model_size = "base"
+
+    metadata = captcha_audio._asr_metadata(transcriber)
+
+    assert metadata == {"provider": "local", "model": "base"}
+
+
+@pytest.mark.asyncio
+async def test_solver_sets_the_round_on_the_transcriber():
+    class RoundsTranscriber(FakeTranscriber):
+        def __init__(self, text):
+            super().__init__(text)
+            self.rounds = []
+
+        def set_round(self, round_number):
+            self.rounds.append(round_number)
+
+    driver = ResettableDriver([*one_round_responses(), False, *one_round_responses()])
+    transcriber = RoundsTranscriber("answer")
+
+    async def detect():
+        return NEEDS_HUMAN if driver.round == 0 else SOLVED
+
+    result = await solve_recaptcha_audio(
+        detect,
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=2.0,
+    )
+
+    assert result["state"] == "solved"
+    assert transcriber.rounds[:2] == [1, 2]
 
 
 @pytest.mark.asyncio
