@@ -225,7 +225,12 @@ CAPTCHA_PROBE_JS = """(() => {
   const geetestV4Token = allTokens(geetestV4Fields);
   const geetestV3Token = allTokens(geetestV3Fields);
   const geetestV4Script = Boolean(queryOne('script[src*="gt4.js"], script[src*="geetest.com/v4"]'));
-  const geetestV3Script = Boolean(queryOne('script[src*="gt.0.4.9.js"], script[src*="geetest.com"]'));
+  const geetestV3Script = Boolean(
+    queryOne(
+      'script[src*="gt.0.4.9.js"], script[src*="/gt.js"], '
+      + 'script[src*="geetest.com/get.php"], script[src*="geetest.com/gettype.php"]'
+    )
+  );
   const geetestWidget = queryOne(
     '.geetest_holder, .geetest_panel, .geetest_radar_btn, iframe[src*="geetest.com"]'
   );
@@ -251,8 +256,8 @@ CAPTCHA_PROBE_JS = """(() => {
       token_present: geetestV3Token || geetestV4Token,
       frame_url: geetestWidget.tagName === 'IFRAME' ? geetestWidget.getAttribute('src') : null,
     });
-  } else if (geetestV3Token || geetestV4Token || geetestV3Script || geetestV4Script) {
-    add('geetest', geetestV4Token || geetestV4Script ? 'v4' : 'v3', {
+  } else if (geetestV3Token || geetestV4Token) {
+    add('geetest', geetestV4Token ? 'v4' : 'v3', {
       sitekey: geetestParams.gt || geetestParams.captcha_id,
       gt: geetestParams.gt,
       challenge: geetestParams.challenge,
@@ -497,7 +502,7 @@ CAPTCHA_PROBE_JS = """(() => {
   if (token(['h-captcha-response'])) providers.add('hcaptcha');
   if (friendlyV2Token || friendlyV1Token || friendlyV2Script || friendlyV1Script ||
       friendlyV2Frame || friendlyV1Frame || friendlyElements.length) providers.add('friendlycaptcha');
-  if (geetestV3Token || geetestV4Token || geetestV3Script || geetestV4Script || geetestWidget) providers.add('geetest');
+  if (geetestV3Token || geetestV4Token || geetestWidget) providers.add('geetest');
   if (awsWafWidget || awsWafScript || awsWafToken) providers.add('aws_waf');
   if (arkoseWidget || arkoseFrame || arkoseScript || arkoseToken) providers.add('arkose');
   if (dataDomeWidget || dataDomeFrame || dataDomeScript || dataDomeToken) providers.add('datadome');
