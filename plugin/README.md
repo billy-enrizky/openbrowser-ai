@@ -207,29 +207,29 @@ Interactive lanes use OpenBrowser `0.1.209`. Comparators are agent-browser CLI `
 
 ### 4.1. Scraping lanes
 
-The scraping latency and resource lanes run seven arms: OpenBrowser no-render, OpenBrowser full, OpenBrowser lightweight, Firecrawl Local, Lightpanda, Playwright CLI, and Playwright MCP.
+The scraping latency and resource lanes run eight arms: OpenBrowser no-render, OpenBrowser full, OpenBrowser lightweight, Firecrawl Local, Lightpanda, Playwright CLI, Playwright MCP, and ego lite.
 
 The OpenBrowser resource rows run in the native scrape worker. Static HTTP work stays in that process. Supported JavaScript pages run in the embedded QuickJS `0.15.0` DOM. Pages outside that API surface use the browser fallback to one pinned Playwright headless shell `159.0.8154.59` (revision 1739869).
 
-Scraping latency uses N=10 after two warmups, interleaved, with exact oracles. All 350 measured samples passed. OpenBrowser wins 60 of 60 p50 groups, 59 of 60 p95 groups, and 595 of 600 paired samples; the five losses are OpenBrowser no-render pairs against Playwright MCP on `js_list` and `asset_heavy`.
+Scraping latency uses N=10 after two warmups, interleaved, with exact oracles. All 400 measured samples passed. OpenBrowser wins 75 of 75 p50 groups, 75 of 75 p95 groups, and 749 of 750 paired samples; the one loss is an OpenBrowser lightweight pair against Playwright MCP.
 
 The `asset_heavy` oracle checks 20 JavaScript-rendered headlines. The render modes load different subresources. The task measures configured render policy. It makes no claim of equal asset transfer.
 
-Each OpenBrowser mode wins at least 45 of 50 pairs against Firecrawl Local, Playwright MCP, Lightpanda, and Playwright CLI.
+Each OpenBrowser mode wins at least 49 of 50 pairs against Firecrawl Local, Playwright MCP, Lightpanda, Playwright CLI, and ego lite.
 
-Scraping resources use N=5 per arm and task. OpenBrowser wins 180 of 180 published cells against Firecrawl Local, Lightpanda, Playwright MCP, and Playwright CLI, with zero losses, zero unknowns, and zero validation errors.
+Scraping resources use N=5 per arm and task. OpenBrowser wins 225 of 225 published cells against Firecrawl Local, Lightpanda, Playwright MCP, Playwright CLI, and ego lite, with zero losses, zero unknowns, and zero validation errors.
 
-The scoreboard contains 60 of 60 RSS median comparisons, 60 of 60 RSS maximum comparisons, and 60 of 60 CPU median comparisons. Every one of the 175 resource rows passed its exact oracle. Every group is 5/5, and cleanup completed.
+The scoreboard contains 75 of 75 RSS median comparisons, 75 of 75 RSS maximum comparisons, and 75 of 75 CPU median comparisons. Every one of the 200 resource rows passed its exact oracle. Every group is 5/5, and cleanup completed.
 
-The three OpenBrowser resource columns execute the same native HTTP/QuickJS path on these five fixtures. Collapsing those labels gives 60 of 60 unique-path comparisons.
+The three OpenBrowser resource columns execute the same native HTTP/QuickJS path on these five fixtures. Collapsing those labels gives 75 of 75 unique-path comparisons.
 
-OpenBrowser service-tree RSS spans a `2.766 MiB` task median to a `5.656 MiB` sample maximum. OpenBrowser service-tree CPU is `0.289` to `2.555 ms` median. Firecrawl Local service-tree RSS spans a `13.438 MiB` task median to a `2,089.500 MiB` sample maximum. Playwright MCP service-tree RSS spans a `770.172 MiB` task median to a `980.281 MiB` sample maximum; Playwright CLI spans `777.672` to `983.500 MiB`.
+OpenBrowser service-tree RSS spans a `2.703 MiB` task median to a `5.656 MiB` sample maximum. OpenBrowser service-tree CPU is `0.306` to `2.870 ms` median. Firecrawl Local service-tree RSS spans a `13.406 MiB` task median to a `1,766.281 MiB` sample maximum. Playwright MCP service-tree RSS spans a `772.000 MiB` task median to a `895.922 MiB` sample maximum; Playwright CLI spans `676.203` to `886.922 MiB`.
 
 **Strict Lightpanda boundary.** Lightpanda declares no service root. Its published RSS is a cumulative `RUSAGE_CHILDREN` high-water mark. Its published CPU uses the live-tree fallback.
 
-A separate same-fixture audit samples each Lightpanda child process tree every 1 ms. It measured `25.297` to `27.641 MiB` median RSS across the five tasks, with a `27.719 MiB` sample maximum. The published Lightpanda RSS is `213.172 MiB`.
+A separate same-fixture audit samples each Lightpanda child process tree every 1 ms. It measured `25.734` to `27.703 MiB` median RSS across the five tasks, with a `28.094 MiB` sample maximum. The published Lightpanda RSS is `201.0 MiB`.
 
-The strict scoreboard substitutes only the 45 Lightpanda comparisons with that 1 ms child audit. It keeps the other 135 comparisons and every OpenBrowser value from the main run. Under that strict substitution OpenBrowser wins 180 of 180 comparisons.
+The strict scoreboard substitutes only the 45 Lightpanda comparisons with that 1 ms child audit. It keeps the other 180 comparisons and every OpenBrowser value from the main run. Under that strict substitution OpenBrowser wins 225 of 225 comparisons.
 
 CPU is a sampled lower bound. The QuickJS lane extracts text. Image, CSS, font, and media loading stay outside it. The Playwright fallback remains available for pages outside the QuickJS API surface.
 

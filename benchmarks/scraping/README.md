@@ -67,7 +67,7 @@ The OpenBrowser resource rows use native HTTP for the three static tasks. The tw
 
 The latency table lists the interfaces measured in the cohort. Bold marks the lowest p50 in a row. Each cell also lists p95.
 
-The [comparison page](https://docs.openbrowser.me/comparison) shows all seven arms and uses a green background for the lower p50 or resource median. Its latency tabs use interleaved arm order. Its resource tabs use sequential arm blocks.
+The [comparison page](https://docs.openbrowser.me/comparison) shows all eight arms and uses a green background for the lower p50 or resource median. Its latency tabs use interleaved arm order. Its resource tabs use sequential arm blocks.
 
 ### 2.1. Scraping latency
 

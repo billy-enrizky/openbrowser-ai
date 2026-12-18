@@ -251,6 +251,20 @@ def test_current_comparison_prose_matches_the_manifest() -> None:
         f"{cli_agent} of 20 against agent-browser, {cli_playwright} of 20 against Playwright MCP" in text
     )
 
+    mcp_claim = (
+        f"MCP wins 20 of 20 pairs against {'five' if mcp_20 == 5 else mcp_20} comparators and "
+        f"{mcp_playwright} of 20 against Playwright MCP"
+    )
+    cli_claim = (
+        f"CLI wins 20 of 20 pairs against {'four' if cli_20 == 4 else cli_20} comparators, "
+        f"{cli_agent} of 20 against agent-browser, {cli_playwright} of 20 against Playwright MCP"
+    )
+    for name in ("README.md", "plugin/README.md", "benchmarks/interactive/README.md"):
+        surface = (ROOT / name).read_text(encoding="utf-8")
+        assert f"MCP wins {cold_mcp} of 150" in surface, name
+        assert mcp_claim in surface, name
+        assert cli_claim in surface, name
+
     for metric in ("p50_ms", "p95_ms"):
         for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
             wins = warm["group_wins"][arm][metric]["wins"]
@@ -415,3 +429,25 @@ def test_current_comparison_artifact_details_match_the_raw_data() -> None:
         "The other 180 comparisons and all OpenBrowser values remain from the main run. "
         "Under that strict substitution OpenBrowser also wins 225 of 225 comparisons." in text
     )
+
+    scoreboard = manifest["scraping"]["resources"]["scoreboard_counts"]
+    plugin = (ROOT / "plugin/README.md").read_text(encoding="utf-8")
+    assert (
+        "All 400 measured samples passed. OpenBrowser wins 75 of 75 p50 groups, "
+        "75 of 75 p95 groups, and 749 of 750 paired samples; the one loss is an "
+        "OpenBrowser lightweight pair against Playwright MCP." in plugin
+    )
+    assert (
+        "Each OpenBrowser mode wins at least 49 of 50 pairs against Firecrawl Local, "
+        "Playwright MCP, Lightpanda, Playwright CLI, and ego lite." in plugin
+    )
+    assert f"OpenBrowser wins {scoreboard['wins']} of {scoreboard['cells']} published cells" in plugin
+    assert (
+        "The scoreboard contains 75 of 75 RSS median comparisons, 75 of 75 RSS maximum comparisons, "
+        "and 75 of 75 CPU median comparisons. Every one of the 200 resource rows passed its exact oracle." in plugin
+    )
+    assert "Collapsing those labels gives 75 of 75 unique-path comparisons." in plugin
+    assert service_claim in plugin
+    assert "`25.734` to `27.703 MiB`" in plugin
+    assert "a `28.094 MiB` sample maximum" in plugin
+    assert "The published Lightpanda RSS is `201.0 MiB`." in plugin
