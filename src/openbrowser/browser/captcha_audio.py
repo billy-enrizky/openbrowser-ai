@@ -63,6 +63,8 @@ CONFIDENCE_GATE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE"
 AUDIO_SOURCE_TIMEOUT_ENV = "OPENBROWSER_CAPTCHA_AUDIO_SOURCE_TIMEOUT"
 ESCALATION_MODEL_ENV = "OPENBROWSER_CAPTCHA_WHISPER_ESCALATION_MODEL"
 DEFAULT_ESCALATION_MODEL = "base"
+RETRY_MODEL_SIZES = {2: "base", 3: "small"}
+MODEL_SIZE_ORDER = ("tiny", "base", "small", "medium", "large-v1", "large-v2", "large-v3")
 ENGLISH_FALLBACK_ENV = "OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK"
 MIN_AVG_LOGPROB_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MIN_AVG_LOGPROB"
 MAX_NO_SPEECH_ENV = "OPENBROWSER_CAPTCHA_AUDIO_MAX_NO_SPEECH"
@@ -1256,6 +1258,18 @@ class FasterWhisperTranscriber:
         self.last_confidence: TranscriptConfidence | None = None
         self.last_escalation: dict[str, Any] | None = None
         self.last_primary_text: str | None = None
+        self.preferred_model_size: str | None = None
+        self.last_model_size: str | None = None
+
+    def set_round(self, round_number: int) -> None:
+        """Escalate the primary model on retries while keeping round one fast."""
+        target = RETRY_MODEL_SIZES.get(round_number, "small" if round_number > 3 else None)
+        if target is None:
+            self.preferred_model_size = None
+            return
+        ranks = {name: index for index, name in enumerate(MODEL_SIZE_ORDER)}
+        configured = ranks.get(self.model_size, 0)
+        self.preferred_model_size = target if ranks.get(target, 0) > configured else None
 
     def _model(self, model_size: str | None = None) -> Any:
         size = model_size or self.model_size
@@ -1318,12 +1332,15 @@ class FasterWhisperTranscriber:
         self.last_escalation = None
         self.last_primary_text = None
         source, path = self._prepare_source(audio)
+        primary = self.preferred_model_size or self.model_size
+        self.last_model_size = primary
         try:
-            text, confidence = self._transcribe_source(self.model_size, source, language)
+            text, confidence = self._transcribe_source(primary, source, language)
             self.last_primary_text = text
+            escalation_model = "" if self.escalation_model_size == primary else self.escalation_model_size
             numeric_reason = escalation_decision(
-                model_size=self.model_size,
-                escalation_model_size=self.escalation_model_size,
+                model_size=primary,
+                escalation_model_size=escalation_model,
                 language=language,
                 text=text,
             )
@@ -1331,8 +1348,8 @@ class FasterWhisperTranscriber:
                 False
                 if numeric_reason
                 else word_escalation_decision(
-                    model_size=self.model_size,
-                    escalation_model_size=self.escalation_model_size,
+                    model_size=primary,
+                    escalation_model_size=escalation_model,
                     language=language,
                     text=text,
                     confidence=confidence,
@@ -1341,7 +1358,7 @@ class FasterWhisperTranscriber:
             if not numeric_reason and not word_reason:
                 return text, confidence
             escalated_text, escalated_confidence = self._transcribe_source(
-                self.escalation_model_size,
+                escalation_model,
                 source,
                 language,
             )
@@ -2036,6 +2053,8 @@ def _asr_metadata(transcriber: AudioTranscriber | None) -> dict[str, Any] | None
     metadata: dict[str, Any] = {"provider": backend}
     model = getattr(transcriber, "model", None)
     if not isinstance(model, str) or not model:
+        model = getattr(transcriber, "last_model_size", None)
+    if not isinstance(model, str) or not model:
         model = getattr(transcriber, "model_size", None)
     if isinstance(model, str) and model:
         metadata["model"] = model
@@ -2497,6 +2516,9 @@ async def solve_recaptcha_audio(
                     if callable(resolver)
                     else normalize_language(os.environ.get(AUDIO_LANGUAGE_ENV))
                 )
+            set_round = getattr(transcriber, "set_round", None)
+            if callable(set_round):
+                set_round(rounds)
             transcript = normalize_transcript(await transcriber.transcribe(audio, language=language))
             last_confidence = getattr(transcriber, "last_confidence", None)
             last_asr = _asr_metadata(transcriber)
