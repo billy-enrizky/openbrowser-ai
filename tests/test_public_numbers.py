@@ -344,8 +344,13 @@ def test_current_comparison_artifact_details_match_the_raw_data() -> None:
 
     warm_summary = json.loads((ROOT / manifest["artifacts"]["interactive_warm_summary"]).read_text(encoding="utf-8"))
     warm_environment = warm_summary["environment"]
-    assert f"Host load was {quoted(warm_environment['load_before'])} at warmup" in text
-    assert f"{quoted(warm_environment['load_after'])} at the end." in text
+    warm_before = quoted(warm_environment["load_before"])
+    warm_after = quoted(warm_environment["load_after"])
+    interactive_readme = (ROOT / "benchmarks/interactive/README.md").read_text(encoding="utf-8")
+    for surface in (text, interactive_readme):
+        assert f"Host load was {warm_before} at warmup" in surface
+        assert f"{warm_after} at the end." in surface
+        assert f"Host load was {quoted(cold_meta['load_before'])} at lane start" in surface
 
     latency_raw = ROOT / manifest["artifacts"]["scraping_latency_raw"]
     latency_lines = [line for line in latency_raw.read_text(encoding="utf-8").splitlines() if line.strip()]

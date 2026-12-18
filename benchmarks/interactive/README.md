@@ -123,7 +123,7 @@ Latency (ms), median / p95. Lower is better.
 
 OpenBrowser MCP has the lowest warm p50 on `wizard`, `modal`, and `download`; OpenBrowser CLI has it on `tabs`. MCP has the lowest warm p95 on `download` and `tabs`; CLI has it on `wizard` and `modal`. Both surfaces win 24 of 24 warm p50 groups and 23 of 24 warm p95 groups. OpenBrowser MCP wins 20 of 20 pairs against five comparators and 18 of 20 against Playwright MCP, and 14 of 20 head-to-head pairs. OpenBrowser CLI wins 20 of 20 pairs against four comparators, 19 of 20 against agent-browser, 18 of 20 against Playwright MCP, and 6 of 20 head-to-head pairs.
 
-Host load was `19.514`, `20.110`, and `18.139` at warmup and `18.776`, `22.583`, and `19.929` at the end.
+Host load was `20.511`, `19.068`, and `18.614` at warmup and `10.604`, `15.644`, and `17.323` at the end.
 
 Raw data:
 
