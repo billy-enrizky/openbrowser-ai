@@ -46,6 +46,7 @@ FRAME_CLICK_MARKERS = (
     "challenges.cloudflare.com",
 )
 CHALLENGE_OPEN_TIMEOUT = 5.0
+CHALLENGE_REOPEN_TIMEOUT = 20.0
 CHALLENGE_OPEN_POLL = 0.2
 RECAPTCHA_FRAME_HOSTS = frozenset({"www.google.com", "recaptcha.google.com", "www.recaptcha.net", "recaptcha.net"})
 DEFAULT_MAX_ROUNDS = 3
@@ -990,6 +991,31 @@ class CdpChallengeDriver:
             "captcha_audio_frame_missing",
             "no matching reCAPTCHA audio challenge frame is present",
         )
+
+    async def reopen_challenge(
+        self,
+        *,
+        timeout: float = CHALLENGE_REOPEN_TIMEOUT,  # noqa: ASYNC109 - bounded reopen window
+    ) -> bool:
+        """Reopen the anchor when a widget reset removed the challenge frame.
+
+        Returns True only when a new challenge frame appears after reopening.
+        A challenge that is still present returns False so the normal reload
+        path keeps its existing behavior.
+        """
+        self.reset()
+        if await self._matching_frame(CHALLENGE_URL_MARKERS) is not None:
+            return False
+        anchor = await self._matching_frame(ANCHOR_URL_MARKERS)
+        if anchor is None:
+            return False
+        await self._open_challenge(*anchor)
+        deadline = time.monotonic() + max(1.0, timeout)
+        while time.monotonic() < deadline:
+            if await self._matching_frame(CHALLENGE_URL_MARKERS) is not None:
+                return True
+            await asyncio.sleep(CHALLENGE_OPEN_POLL)
+        return False
 
     async def _get_session(self) -> Any:
         if self._session is not None:
@@ -2293,15 +2319,25 @@ async def solve_recaptcha_audio(
                         reset = await reset
                     if reset is True:
                         LOGGER.info("captcha audio widget reset through grecaptcha.reset")
-                await _maybe_reset(driver)
-                try:
-                    reloaded = await driver.evaluate(_CLICK_RELOAD_JS)
-                except CaptchaAudioError as error:
-                    if error.code not in {"captcha_audio_frame_error", "captcha_audio_frame_missing"}:
-                        raise
-                    reloaded = False
-                if reloaded:
-                    await sleep(poll)
+                reopened = False
+                reopen = getattr(driver, "reopen_challenge", None)
+                if callable(reopen):
+                    reopen_timeout = max(1.0, min(CHALLENGE_REOPEN_TIMEOUT, deadline - clock()))
+                    reopened = reopen(timeout=reopen_timeout)
+                    if inspect.isawaitable(reopened):
+                        reopened = await reopened
+                    if reopened:
+                        LOGGER.info("captcha audio challenge reopened after reset")
+                if not reopened:
+                    await _maybe_reset(driver)
+                    try:
+                        reloaded = await driver.evaluate(_CLICK_RELOAD_JS)
+                    except CaptchaAudioError as error:
+                        if error.code not in {"captcha_audio_frame_error", "captcha_audio_frame_missing"}:
+                            raise
+                        reloaded = False
+                    if reloaded:
+                        await sleep(poll)
             if clock() >= deadline:
                 raise CaptchaAudioError("captcha_audio_timeout", "the audio challenge deadline expired")
             round_deadline = min(deadline, clock() + audio_source_budget)

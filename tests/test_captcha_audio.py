@@ -2523,6 +2523,81 @@ async def test_missing_audio_source_retries_with_reload_then_returns_unavailable
 
 
 @pytest.mark.asyncio
+async def test_reset_that_removes_the_frame_reopens_and_solves():
+    class ReopeningDriver:
+        def __init__(self):
+            self.expressions = []
+            self.reopened = False
+            self.reset_widget_calls = 0
+            self.reopen_calls = 0
+            self.resets = 0
+
+        async def evaluate(self, expression):
+            self.expressions.append(expression)
+            if "has_audio_button" in expression:
+                if not self.reopened:
+                    return probe(button=True)
+                return probe("https://example.test/audio.mp3")
+            if "arrayBuffer" in expression:
+                return audio_payload()
+            if "recaptcha-verify-button" in expression:
+                return True
+            return True
+
+        async def reset(self):
+            self.resets += 1
+
+        async def reset_widget(self):
+            self.reset_widget_calls += 1
+            return True
+
+        async def reopen_challenge(self, *, timeout=20.0):  # noqa: ASYNC109 - test double
+            self.reopen_calls += 1
+            self.reopened = True
+            return True
+
+        async def audio_mute_state(self):
+            return {
+                "armed": True,
+                "playing": True,
+                "ended": False,
+                "fallback": False,
+                "muted": True,
+            }
+
+    def fast_clock():
+        now = [0.0]
+
+        def clock():
+            now[0] += 0.05
+            return now[0]
+
+        return clock
+
+    driver = ReopeningDriver()
+    transcriber = FakeTranscriber("Hello, World!")
+
+    result = await solve_recaptcha_audio(
+        detect_sequence([NEEDS_HUMAN, SOLVED]),
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=2,
+        audio_source_timeout=0.5,
+        sleep=no_sleep,
+        clock=fast_clock(),
+        timeout=100.0,
+    )
+
+    assert result["state"] == "solved"
+    assert result["rounds"] == 2
+    assert driver.reset_widget_calls == 1
+    assert driver.reopen_calls == 1
+    assert driver.resets == 0
+    assert not any("recaptcha-reload-button" in expression for expression in driver.expressions)
+    assert transcriber.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_terminal_fetch_failure_returns_unavailable():
     driver = FakeDriver([probe(), True, probe("https://example.test/audio.mp3"), json.dumps({"error": "empty"})])
 
