@@ -409,7 +409,7 @@ Interactive claims below refer to the measured native fast-path arms only. The d
 - **Typing latency.** The paired N=10 `send_keys` A/B improved p50 from `517.41 ms` to `63.08 ms` and p95 from `522.23 ms` to `66.78 ms`. Candidate won 10 of 10 pairs, median saving `456.70 ms`, bootstrap 95% CI `450.52` to `459.74 ms`. All 20 exact value oracles passed.
 - **Startup modes (retained earlier check).** Full Chrome `554.0 MiB` base RSS and `511.5 ms` `tabs` p50. Headless shell `324.9 MiB` and `373.6 ms`. Low-memory shell `183.7 MiB` and `344.9 ms`. The current interactive default is full Chrome; the shell is an explicit opt-in and the scrape fallback.
 
-The local fixtures are scripted and deterministic. The cold interactive lane uses ten scored samples and the warm lane uses five. The resource lanes score every collected sample. CPU is a sampled lower bound. RSS can double-count shared pages.
+The local fixtures are scripted and deterministic. The cold and warm interactive lanes each use six collected samples, with five scored. The resource lanes score every collected sample. CPU is a sampled lower bound. RSS can double-count shared pages.
 
 If a fixture uses the OpenBrowser browser fallback, that path runs `--single-process` and removes Chromium site isolation. None of these five fixtures used it. The measured rows are HTTP or QuickJS.
 

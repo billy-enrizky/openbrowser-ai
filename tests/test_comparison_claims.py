@@ -366,9 +366,7 @@ def test_benchmark_matrix_tables_mark_the_best_value_per_row():
                 bold_best = [
                     row[column].strip()
                     for value, column in values
-                    if value == best
-                    and row[column].strip().startswith("**")
-                    and row[column].strip().endswith("**")
+                    if value == best and row[column].strip().startswith("**") and row[column].strip().endswith("**")
                 ]
                 assert bold_best, (name, header, row)
 
@@ -395,3 +393,18 @@ def test_github_main_links_are_tracked() -> None:
             check=False,
         )
         assert result.returncode == 0, path
+
+
+def test_current_interactive_sample_counts_are_not_stale() -> None:
+    manifest = json.loads((ROOT / "benchmarks/public_numbers/openbrowser-0.1.209.json").read_text(encoding="utf-8"))
+    cold = manifest["interactive"]["cold"]
+    warm = manifest["interactive"]["warm"]
+    assert cold["collected_rows"] == 240 and cold["scored_samples"] == 5
+    assert warm["collected_rows"] == 192 and warm["scored_samples"] == 5
+    for name in ("docs/comparison.mdx", "benchmarks/interactive/README.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for stale in (
+            "cold lane uses ten scored samples",
+            "cold interactive lane uses ten scored samples",
+        ):
+            assert stale not in text, name
