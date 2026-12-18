@@ -47,6 +47,7 @@ FRAME_CLICK_MARKERS = (
 )
 CHALLENGE_OPEN_TIMEOUT = 5.0
 CHALLENGE_REOPEN_TIMEOUT = 20.0
+CHALLENGE_STALE_GRACE = 0.5
 CHALLENGE_OPEN_POLL = 0.2
 RECAPTCHA_FRAME_HOSTS = frozenset({"www.google.com", "recaptcha.google.com", "www.recaptcha.net", "recaptcha.net"})
 DEFAULT_MAX_ROUNDS = 3
@@ -388,6 +389,13 @@ _CLICK_RELOAD_JS = """(() => {
   if (!button || button.disabled) return false;
   button.click();
   return true;
+})()"""
+
+_CHALLENGE_USABLE_JS = """(() => {
+  const audio = document.querySelector('#recaptcha-audio-button');
+  const reload = document.querySelector('#recaptcha-reload-button');
+  const source = document.querySelector('audio#audio-source');
+  return Boolean(audio || reload || (source && source.src));
 })()"""
 
 _PLAY_BUTTON_SELECTOR = ".rc-audiochallenge-play-button > button"
@@ -992,6 +1000,53 @@ class CdpChallengeDriver:
             "no matching reCAPTCHA audio challenge frame is present",
         )
 
+    async def _challenge_frames(self) -> list[tuple[str, str, str]]:
+        """Return every frame whose URL matches a challenge, with its target id."""
+        matches: list[tuple[str, str, str]] = []
+        frames, _ = await self.browser_session.get_all_frames()
+        for frame_key, frame in frames.items():
+            url = str(frame.get("url") or "")
+            if not self._frame_matches(url, CHALLENGE_URL_MARKERS):
+                continue
+            target_id = frame.get("frameTargetId")
+            frame_id = frame.get("id") or frame_key
+            if target_id and frame_id:
+                matches.append((str(target_id), str(frame_id), url))
+        return matches
+
+    async def _frame_usable(self, target_id: str, frame_id: str) -> bool:
+        """Return True when a challenge frame exposes audio or reload controls.
+
+        A live reset can leave the old bframe in the DOM while showing no
+        challenge content. URL matching alone cannot tell that dead frame from
+        a live one, so retries probe the content before trusting it.
+        """
+        try:
+            session = await self.browser_session.get_or_create_cdp_session(target_id, focus=False)
+            world = await session.cdp_client.send.Page.createIsolatedWorld(
+                params={
+                    "frameId": frame_id,
+                    "worldName": "openbrowser-captcha-usable",
+                    "grantUniveralAccess": True,
+                },
+                session_id=session.session_id,
+            )
+            context_id = world.get("executionContextId") if isinstance(world, dict) else None
+            if not isinstance(context_id, int):
+                return False
+            response = await session.cdp_client.send.Runtime.evaluate(
+                params={
+                    "expression": _CHALLENGE_USABLE_JS,
+                    "contextId": context_id,
+                    "returnByValue": True,
+                },
+                session_id=session.session_id,
+            )
+        except Exception:
+            return False
+        result = response.get("result") if isinstance(response, dict) else None
+        return bool(result.get("value")) if isinstance(result, dict) else False
+
     async def reopen_challenge(
         self,
         *,
@@ -999,21 +1054,32 @@ class CdpChallengeDriver:
     ) -> bool:
         """Reopen the anchor when a widget reset removed the challenge frame.
 
-        Returns True only when a new challenge frame appears after reopening.
-        A challenge that is still present returns False so the normal reload
-        path keeps its existing behavior.
+        Returns True only when a new usable challenge frame appears after
+        reopening. A single challenge frame that stays usable returns False so
+        the normal reload path keeps its existing behavior. A frame that
+        persists without challenge content, or disappears during a short grace
+        period, is treated as removed and the anchor is clicked again.
         """
         self.reset()
-        if await self._matching_frame(CHALLENGE_URL_MARKERS) is not None:
+        frames = await self._challenge_frames()
+        grace_deadline = time.monotonic() + CHALLENGE_STALE_GRACE
+        while frames and time.monotonic() < grace_deadline:
+            await asyncio.sleep(CHALLENGE_OPEN_POLL)
+            frames = await self._challenge_frames()
+        if len(frames) == 1 and await self._frame_usable(frames[0][0], frames[0][1]):
             return False
+        stale = {frame_id for _, frame_id, _ in frames}
         anchor = await self._matching_frame(ANCHOR_URL_MARKERS)
         if anchor is None:
             return False
         await self._open_challenge(*anchor)
         deadline = time.monotonic() + max(1.0, timeout)
         while time.monotonic() < deadline:
-            if await self._matching_frame(CHALLENGE_URL_MARKERS) is not None:
-                return True
+            for target_id, frame_id, _ in await self._challenge_frames():
+                if frame_id in stale:
+                    continue
+                if await self._frame_usable(target_id, frame_id):
+                    return True
             await asyncio.sleep(CHALLENGE_OPEN_POLL)
         return False
 
