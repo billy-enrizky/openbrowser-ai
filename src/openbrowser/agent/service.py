@@ -148,6 +148,14 @@ def _exclusive_agent_operation(method):
 	return wrapper
 
 
+def _agent_eventbus_suffix(agent_id: str) -> str:
+	"""Return an identifier-safe suffix for an agent EventBus name."""
+	suffix = str(agent_id)[-4:].replace('-', '_')
+	if suffix and suffix[0].isdigit():
+		suffix = 'a' + suffix
+	return suffix
+
+
 class Agent(Generic[Context, AgentStructuredOutput]):
 	@time_execution_sync('--init')
 	def __init__(
@@ -479,7 +487,7 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 		# Event bus with WAL persistence
 		# Default to ~/.config/openbrowser/events/{agent_session_id}.jsonl
 		# wal_path = CONFIG.OPENBROWSER_CONFIG_DIR / 'events' / f'{self.session_id}.jsonl'
-		self.eventbus = EventBus(name=f'Agent_{str(self.id)[-4:]}')
+		self.eventbus = EventBus(name=f'Agent_{_agent_eventbus_suffix(self.id)}')
 
 		if self.settings.save_conversation_path:
 			self.settings.save_conversation_path = Path(self.settings.save_conversation_path).expanduser().resolve()
@@ -878,10 +886,7 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 		self._run_finished_at = None
 		self._run_step_base = 0
 		self._run_history_start = len(self.history.history)
-		agent_id_suffix = str(self.id)[-4:].replace('-', '_')
-		if agent_id_suffix and agent_id_suffix[0].isdigit():
-			agent_id_suffix = 'a' + agent_id_suffix
-		self.eventbus = EventBus(name=f'Agent_{agent_id_suffix}')
+		self.eventbus = EventBus(name=f'Agent_{_agent_eventbus_suffix(self.id)}')
 
 	async def _check_stop_or_pause(self) -> None:
 		"""Wait while paused, and raise a typed interruption for stop."""
