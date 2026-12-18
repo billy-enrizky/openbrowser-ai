@@ -481,6 +481,17 @@ def test_captcha_probe_js_collects_open_shadow_roots():
     assert "roots.length < 128" in CAPTCHA_PROBE_JS
 
 
+def test_geetest_provider_scripts_alone_do_not_mark_a_challenge():
+    # A vendor-domain analytics script is not a GeeTest client script, and a
+    # client script without a widget or token is not a challenge surface.
+    assert 'script[src*="geetest.com"]' not in CAPTCHA_PROBE_JS
+    assert "geetestV3Token || geetestV4Token || geetestV3Script" not in CAPTCHA_PROBE_JS
+    assert "else if (geetestV3Token || geetestV4Token) {" in CAPTCHA_PROBE_JS
+    assert 'script[src*="/gt.js"]' in CAPTCHA_PROBE_JS
+    assert 'script[src*="geetest.com/get.php"]' in CAPTCHA_PROBE_JS
+    assert 'script[src*="geetest.com/gettype.php"]' in CAPTCHA_PROBE_JS
+
+
 def test_merge_drops_bare_recaptcha_v3_when_hcaptcha_widget_is_present():
     result = _merge_frame_results(
         [
