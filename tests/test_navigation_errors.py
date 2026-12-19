@@ -50,3 +50,79 @@ def test_known_net_errors_have_actionable_messages(message, code, text):
 def test_non_network_errors_return_none():
     assert navigation_error_detail("Navigation deadline expired") is None
     assert navigation_failure_message("https://example.test/", "Navigation failed: boom") is None
+
+
+def test_proxy_errors_name_the_configured_proxy():
+    message = "net::ERR_PROXY_CONNECTION_FAILED"
+    failure = navigation_failure_message("https://example.test/", message, proxy_server="http://127.0.0.1:8118")
+    assert failure is not None
+    assert "browser proxy refused the connection" in failure
+    assert "(ERR_PROXY_CONNECTION_FAILED)" in failure
+    assert "The configured proxy 127.0.0.1:8118 refused the connection." in failure
+    assert "Start it, change it, or remove it from the profile." in failure
+
+
+def test_proxy_error_hint_redacts_credentials():
+    failure = navigation_failure_message(
+        "https://example.test/",
+        "net::ERR_PROXY_CONNECTION_FAILED",
+        proxy_server="http://user:secret@proxy.example.test:8080",
+    )
+    assert failure is not None
+    assert "secret" not in failure
+    assert "user" not in failure
+    assert "proxy.example.test:8080" in failure
+
+
+def test_tunnel_error_uses_its_own_hint():
+    failure = navigation_failure_message(
+        "https://example.test/", "net::ERR_TUNNEL_CONNECTION_FAILED", proxy_server="http://127.0.0.1:8118"
+    )
+    assert failure is not None
+    assert "could not open a tunnel" in failure
+    assert "Check the proxy or remove it from the profile." in failure
+
+
+def test_proxy_error_without_configured_proxy_points_at_system_proxy():
+    failure = navigation_failure_message("https://example.test/", "net::ERR_PROXY_CONNECTION_FAILED")
+    assert failure is not None
+    assert "configures no proxy" in failure
+    assert "Check the system proxy." in failure
+
+
+def test_non_proxy_errors_do_not_mention_the_proxy():
+    failure = navigation_failure_message(
+        "https://example.test/", "net::ERR_NAME_NOT_RESOLVED", proxy_server="http://127.0.0.1:8118"
+    )
+    assert (
+        failure
+        == "Navigation failed: host name could not be resolved for https://example.test/ (ERR_NAME_NOT_RESOLVED)"
+    )
+
+
+def test_rejected_proxy_url_names_the_endpoint_and_the_fix():
+    failure = navigation_failure_message(
+        "https://example.test/",
+        "net::ERR_NO_SUPPORTED_PROXIES",
+        proxy_server="http://user:secret@127.0.0.1:9",
+    )
+    assert failure is not None
+    assert "browser proxy URL was rejected" in failure
+    assert "(ERR_NO_SUPPORTED_PROXIES)" in failure
+    assert "127.0.0.1:9" in failure
+    assert "use the proxy username and password fields" in failure
+    assert "secret" not in failure
+
+
+def test_malformed_proxy_urls_do_not_crash_or_leak():
+    for server in (
+        "http://user:secret@proxy.example.test:notaport",
+        "http://[::1:8080",
+        "http://user:secret@[::1:8080",
+    ):
+        failure = navigation_failure_message(
+            "https://example.test/", "net::ERR_PROXY_CONNECTION_FAILED", proxy_server=server
+        )
+        assert failure is not None
+        assert "secret" not in failure
+        assert "user" not in failure

@@ -38,6 +38,18 @@ from openbrowser.code_use.executor import CodeExecutor
             False,
         ),
         (
+            "Navigation failed: browser proxy refused the connection for https://example.test/ "
+            "(ERR_PROXY_CONNECTION_FAILED). The configured proxy 127.0.0.1:8118 refused the connection.",
+            "ERR_PROXY_CONNECTION_FAILED",
+            False,
+        ),
+        (
+            "Navigation failed: browser proxy could not open a tunnel for https://example.test/ "
+            "(ERR_TUNNEL_CONNECTION_FAILED).",
+            "ERR_TUNNEL_CONNECTION_FAILED",
+            False,
+        ),
+        (
             "The browser blocked navigation to https://10.0.0.1/ (private_target)",
             "navigation_blocked",
             False,

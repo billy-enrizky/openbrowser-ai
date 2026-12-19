@@ -3071,7 +3071,9 @@ def create_namespace(
                     raise RuntimeError(f"The browser rejected the TLS certificate for {url} ({error_msg})") from e
                 from openbrowser.browser.navigation_errors import navigation_failure_message
 
-                failure = navigation_failure_message(url, error_msg)
+                proxy_settings = getattr(getattr(browser_session, "browser_profile", None), "proxy", None)
+                proxy_server = getattr(proxy_settings, "server", None) if proxy_settings is not None else None
+                failure = navigation_failure_message(url, error_msg, proxy_server=proxy_server)
                 if failure is not None:
                     raise RuntimeError(failure) from e
                 raise RuntimeError(f"Navigation failed: {error_msg}") from e
