@@ -286,6 +286,8 @@ graph LR
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `OPENBROWSER_HEADLESS` | Run browser without GUI | `true` |
+| `OPENBROWSER_LOCALE` | Locale for `navigator.language`, `navigator.languages`, `Accept-Language`, and `Intl` formatting, for example `ja-JP`. Adds `--lang` and `--accept-lang` so new tabs and workers start aligned | (system) |
+| `OPENBROWSER_TIMEZONE` | IANA timezone for `Intl.DateTimeFormat` and `Date`, for example `Asia/Tokyo`. Align it with the proxy exit region | (system) |
 | `OPENBROWSER_MAX_OUTPUT` | Maximum output characters per execution | `10000` |
 | `OPENBROWSER_SOCKET` | Custom Unix socket path | `~/.openbrowser/daemon.sock` |
 | `OPENBROWSER_DAEMON_PROFILE_DIR` | Explicit daemon profile directory | `~/.config/openbrowser/profiles/daemon` |

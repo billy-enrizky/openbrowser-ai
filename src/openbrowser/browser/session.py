@@ -5088,6 +5088,19 @@ class BrowserSession(BaseModel):
 			except Exception as e:
 				self.logger.warning(f'Failed to set viewport for new tab {event.target_id[-8:]}: {e}')
 
+		if self._stealth_enabled() or self.browser_profile.locale or self.browser_profile.timezone_id:
+			try:
+				root = self._cdp_client_root
+				assert root is not None
+				session = await self.get_or_create_cdp_session(target_id=event.target_id, focus=False)
+				if session.cdp_client is root:
+					if self._stealth_enabled():
+						await self._apply_stealth(root, str(session.session_id), event.target_id)
+					else:
+						await self._apply_context_emulation(root, str(session.session_id))
+			except Exception as error:
+				self.logger.debug(f'New tab overrides skipped: {type(error).__name__}: {error}')
+
 	@staticmethod
 	def _build_stealth_metadata(
 		user_agent: str, high_entropy: dict[str, Any] | None = None
@@ -5193,8 +5206,48 @@ class BrowserSession(BaseModel):
 		"""Return plausible window and display bounds for a headless viewport."""
 		return stealth_window_geometry(viewport_width, viewport_height)
 
+	async def _apply_worker_emulation(self, root: CDPClientType, session_id: str) -> None:
+		"""Apply locale and timezone to a worker target. Best effort; never fails the worker."""
+		if not self.browser_profile.locale and not self.browser_profile.timezone_id:
+			return
+		try:
+			await self._apply_context_emulation(root, session_id)
+		except Exception as error:
+			self.logger.debug(f'Worker emulation skipped: {type(error).__name__}: {error}')
+
+	async def _apply_context_emulation(self, root: CDPClientType, session_id: str) -> None:
+		"""Apply profile locale and timezone overrides. Best effort; never fails the tab."""
+		timezone_id = self.browser_profile.timezone_id
+		locale = self.browser_profile.locale
+		if not timezone_id and not locale:
+			return
+		if locale:
+			try:
+				await root.send.Emulation.setUserAgentOverride(
+					params=cast(Any, {'userAgent': '', 'acceptLanguage': locale}), session_id=session_id
+				)
+			except Exception as error:
+				self.logger.warning(f'Locale Accept-Language override failed for {locale}: {type(error).__name__}: {error}')
+			try:
+				await root.send.Emulation.setLocaleOverride(params={'locale': locale}, session_id=session_id)
+			except Exception as error:
+				if 'Another locale override is already in effect' not in str(error):
+					self.logger.warning(f'Locale override failed for {locale}: {type(error).__name__}: {error}')
+		if timezone_id:
+			try:
+				await root.send.Emulation.setTimezoneOverride(
+					params={'timezoneId': timezone_id}, session_id=session_id
+				)
+			except Exception as error:
+				if 'Timezone override is already in effect' not in str(error):
+					self.logger.warning(
+						f'Timezone override failed for {timezone_id}: {type(error).__name__}: {error}'
+					)
+		self.logger.debug(f'Context emulation applied: timezone={timezone_id} locale={locale}')
+
 	async def _apply_stealth(self, root: CDPClientType, session_id: str, target_id: str) -> None:
 		"""Normalize headless fingerprints. Best effort; never fails the tab."""
+		await self._apply_context_emulation(root, session_id)
 		try:
 			viewport_width, viewport_height = self._stealth_viewport()
 			window_width, window_height, screen_width, screen_height = self._stealth_window_geometry(
@@ -5260,6 +5313,8 @@ class BrowserSession(BaseModel):
 			user_agent_params: dict[str, Any] = {'userAgent': self._stealth_user_agent}
 			if self._stealth_metadata:
 				user_agent_params['userAgentMetadata'] = self._stealth_metadata
+			if self.browser_profile.locale:
+				user_agent_params['acceptLanguage'] = self.browser_profile.locale
 			await root.send.Emulation.setUserAgentOverride(params=cast(Any, user_agent_params), session_id=session_id)
 			if not self.browser_profile.no_viewport:
 				await root.send.Emulation.setDeviceMetricsOverride(
@@ -5350,11 +5405,14 @@ class BrowserSession(BaseModel):
 			)
 
 	async def _apply_stealth_to_current_target(self) -> None:
-		if not self._stealth_enabled() or self._cdp_client_root is None:
+		if self._cdp_client_root is None:
 			return
 		try:
 			session = await self.get_or_create_cdp_session()
-			await self._apply_stealth(self._cdp_client_root, str(session.session_id), session.target_id)
+			if self._stealth_enabled():
+				await self._apply_stealth(self._cdp_client_root, str(session.session_id), session.target_id)
+			else:
+				await self._apply_context_emulation(self._cdp_client_root, str(session.session_id))
 		except Exception as error:
 			self.logger.debug(f'Stealth initial target skipped: {type(error).__name__}: {error}')
 
@@ -5364,7 +5422,8 @@ class BrowserSession(BaseModel):
 		viewport = self.browser_profile.viewport
 		needs_viewport = bool(viewport and not self.browser_profile.no_viewport)
 		stealth = self._stealth_enabled()
-		if needs_viewport or stealth:
+		emulation = bool(self.browser_profile.locale or self.browser_profile.timezone_id)
+		if needs_viewport or stealth or emulation:
 			assert root is not None
 			session = await self.get_or_create_cdp_session(target_id=event.target_id, focus=False)
 			self._check_navigation_owner(operation, root)
@@ -5383,6 +5442,8 @@ class BrowserSession(BaseModel):
 				)
 			if stealth:
 				await self._apply_stealth(root, session_id, event.target_id)
+			elif emulation:
+				await self._apply_context_emulation(root, session_id)
 			self._check_navigation_owner(operation, root)
 			if session.session_id != session_id:
 				raise NavigationError('Navigation new-tab session binding changed')

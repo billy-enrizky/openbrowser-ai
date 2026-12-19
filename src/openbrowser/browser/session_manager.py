@@ -617,6 +617,16 @@ class SessionManager:
 
 		if context is not None and not self._event_context_is_current(context):
 			return
+		if target_type in ('worker', 'service_worker', 'shared_worker'):
+			worker_root = context.root if context is not None else self.browser_session._cdp_client_root
+			if worker_root is not None:
+				try:
+					await self.browser_session._apply_worker_emulation(worker_root, session_id)
+				except Exception as error:
+					self.logger.debug(
+						f'[SessionManager] Worker emulation failed for target {target_id[:8]}...: '
+						f'{type(error).__name__}: {error}'
+					)
 		if rebound_session is not None:
 			handler = getattr(self.browser_session, '_handle_attached_session', None)
 			if callable(handler):
