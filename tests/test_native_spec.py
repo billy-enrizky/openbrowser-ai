@@ -121,7 +121,11 @@ def test_emit_native_spec_adds_launch_ua_and_cdp_stealth_block(tmp_path, monkeyp
     assert stealth["set_viewport"] is True
     assert stealth["normalize_notifications"] is True
     assert stealth["user_agent"] == ua
-    assert stealth["user_agent_metadata"]["brands"][-1] == {"brand": "Google Chrome", "version": "159"}
+    assert stealth["user_agent_metadata"]["brands"] == [
+        {"brand": "Google Chrome", "version": "159"},
+        {"brand": "Not/A)Brand", "version": "8"},
+        {"brand": "Chromium", "version": "159"},
+    ]
     assert spec["spec_sha256"] == spec_sha256(spec)
     assert verify_spec_file(emitted["path"])["verified"] is True
 
@@ -197,7 +201,11 @@ def test_emit_mcp_spec_adds_stealth_block_and_managed_profile(tmp_path, monkeypa
     assert spec["surface"] == "mcp"
     assert spec["profile_dir"].endswith("/profiles/mcp-" + "a" * 12)
     assert any(argument == f"--user-agent={ua}" for argument in spec["argv"])
-    assert spec["stealth"]["user_agent_metadata"]["brands"][-1]["brand"] == "Google Chrome"
+    assert spec["stealth"]["user_agent_metadata"]["brands"] == [
+        {"brand": "Google Chrome", "version": "159"},
+        {"brand": "Not/A)Brand", "version": "8"},
+        {"brand": "Chromium", "version": "159"},
+    ]
     assert verify_spec_file(emitted["path"])["verified"] is True
 
 
