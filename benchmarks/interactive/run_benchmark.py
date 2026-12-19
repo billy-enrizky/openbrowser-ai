@@ -1,7 +1,7 @@
 """Run the deterministic interactive browser benchmark.
 
 Usage:
-  uv run --no-project python benchmarks/interactive/run_benchmark.py \
+  uv run --no-project python -m benchmarks.interactive.run_benchmark \
     --arms openbrowser chrome-devtools-mcp agent-browser browser-use \
     --tasks wizard modal download tabs auth --samples 1
 
