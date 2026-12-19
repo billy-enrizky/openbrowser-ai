@@ -646,7 +646,7 @@ The MCP server exposes seven tools to modern `2026-07-28` clients. The legacy ha
 
 Both catalogs include stateless `web_search`. The modern catalog adds stateless `scrape_web`, which requests one HTTP(S) page in OpenBrowser no-browser mode. It starts no Chrome, Blink, or V8 process and stays on the HTTP path. JavaScript, screenshots, and browser cookies are unavailable on this path.
 
-- `create_context` creates an isolated context and returns a server-minted `context_id`. It does not start a browser until the first `execute_code` call.
+- `create_context` creates an isolated context and returns a server-minted `context_id`. It accepts optional `locale` and `timezone_id` for that context and does not start a browser until the first `execute_code` call.
 - `execute_code` runs Python code in the namespace for one context. Modern calls require `context_id`.
 - `execute_code` accepts `reset_before=true` to close a stuck browser and rerun the code on the same profile in one call. Scalar variables and login state are preserved, and a reset failure returns an error without running the code.
 - `get_status` returns server, context, browser, profile, tab, tools, downloads, storage-state, namespace-transfer, and config state as JSON. It includes `tools` availability and `downloads` (`count`, `pending`, `recent`, `pdf_detection`). It reads state and returns it without starting a browser.
@@ -664,6 +664,8 @@ A successful `close_context` invalidates the handle. If cleanup fails, the resul
 Clients that negotiate `2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25` see four tools: `execute_code`, `get_status`, `reset_browser`, and `web_search`. The catalog includes stateless `web_search` and uses a legacy no-handle context. OpenBrowser rejects other protocol versions with MCP error `-32602`.
 
 `execute_code` runs Python in the MCP server process with the permissions of the user that starts the server. It can read and write files, read environment variables, and open network connections. The MCP client's Bash permission rules do not apply to this path, and the client's tool log sees only the outer tool call. Set `OPENBROWSER_MCP_DISABLE_EXECUTE_CODE=true` to remove the tool, and run the server under a least-privilege account when the client is not fully trusted.
+
+Pass optional `locale` and `timezone_id` to `create_context` to align `navigator.language`, `Accept-Language`, `Intl`, and `Date` with the proxy exit region for that context. `OPENBROWSER_LOCALE` and `OPENBROWSER_TIMEZONE` remain hard overrides when set.
 
 A modern stateful request without `context_id` fails before it affects a browser. `create_context` does not need a handle. The default limit is 16 open contexts, including the legacy context. Set `OPENBROWSER_MCP_MAX_CONTEXTS` to change the limit.
 

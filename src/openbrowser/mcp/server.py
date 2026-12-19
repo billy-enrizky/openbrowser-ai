@@ -802,7 +802,26 @@ def _tool_catalog(description: str, *, modern: bool) -> tuple[Any, ...]:
 			'The context lives until close_context or server exit and cannot be resumed by a new server process. '
 			'Close it with close_context when finished.'
 		),
-		input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
+		input_schema={
+			'type': 'object',
+			'properties': {
+				'locale': {
+					'type': 'string',
+					'description': (
+						'Optional BCP 47 locale for this context, for example ja-JP. Sets navigator.language, '
+						'navigator.languages, Accept-Language, and Intl formatting.'
+					),
+				},
+				'timezone_id': {
+					'type': 'string',
+					'description': (
+						'Optional IANA timezone for this context, for example Asia/Tokyo. Aligns '
+						'Intl.DateTimeFormat and Date with the proxy exit region.'
+					),
+				},
+			},
+			'additionalProperties': False,
+		},
 		output_schema={
 			'type': 'object',
 			'properties': {'context_id': context_property},
@@ -1006,10 +1025,12 @@ class _BrowserOwner:
 		adapter: Any = None,
 		workspace_dir: Path | None = None,
 		downloads_dir: Path | None = None,
+		profile_overrides: dict[str, Any] | None = None,
 	):
 		self.owner_id = owner_id
 		self._adapter = adapter
 		self.config = config
+		self._profile_overrides = dict(profile_overrides or {})
 		self.browser_session: Any = None
 		self._retained_prelaunched: Any = None
 		self._browser_lifecycle = LifecycleMachine(f'mcp_browser:{owner_id}')
@@ -1248,6 +1269,9 @@ class _BrowserOwner:
 					'storage_state', profile_data['storage_state'], ProfileValueSource.CONFIG
 				)
 
+		if self._profile_overrides:
+			profile_data.update(self._profile_overrides)
+			provenance.record_mapping(self._profile_overrides, ProfileValueSource.CALLER)
 		before_managed = dict(profile_data)
 		profile_data = apply_managed_browser_profile_defaults(profile_data, managed_default_dir)
 		provenance.record_changes(before_managed, profile_data, ProfileValueSource.MANAGED)
@@ -2447,7 +2471,7 @@ class ContextLease:
 class OpenBrowserContext(_BrowserOwner):
 	"""One isolated browser and Python namespace selected by an explicit handle."""
 
-	def __init__(self, server: Any, context_id: str):
+	def __init__(self, server: Any, context_id: str, profile_overrides: dict[str, Any] | None = None):
 		owner_id = uuid.uuid4().hex
 		super().__init__(
 			owner_id=owner_id,
@@ -2456,6 +2480,7 @@ class OpenBrowserContext(_BrowserOwner):
 			adapter=server,
 			workspace_dir=_MCP_WORKSPACE_DIR / owner_id,
 			downloads_dir=Path.home() / 'Downloads' / 'openbrowser-mcp' / owner_id,
+			profile_overrides=profile_overrides,
 		)
 		self.context_id = context_id
 
@@ -2487,7 +2512,7 @@ class ContextRegistry:
 			entries.append(self._legacy_entry)
 		return entries
 
-	async def create(self) -> str:
+	async def create(self, profile_overrides: dict[str, Any] | None = None) -> str:
 		async with self._lock:
 			if self._admission is not ServerAdmission.RUNNING:
 				raise ContextUnavailable('server_stopping', 'Server is shutting down')
@@ -2497,7 +2522,7 @@ class ContextRegistry:
 					f'At most {self.max_contexts} contexts may be open at once',
 				)
 			context_id = uuid.uuid4().hex
-			owner = OpenBrowserContext(self._server, context_id)
+			owner = OpenBrowserContext(self._server, context_id, profile_overrides=profile_overrides)
 			self._entries[context_id] = ContextEntry(context_id=context_id, owner=owner)
 			return context_id
 
@@ -2894,7 +2919,7 @@ class OpenBrowserServer(_BrowserOwner):
 			if era == 'modern':
 				if name == 'create_context':
 					try:
-						return await self._create_context_result()
+						return await self._create_context_result(call_arguments)
 					except ContextUnavailable as error:
 						telemetry_error = error.code
 						error_msg = f'Error: {error.code}: {error}'
@@ -3007,8 +3032,30 @@ class OpenBrowserServer(_BrowserOwner):
 			return result
 		return ToolCallOutcome.text(str(result))
 
-	async def _create_context_result(self) -> ToolCallOutcome:
-		context_id = await self._contexts.create()
+	async def _create_context_result(self, arguments: dict[str, Any] | None = None) -> ToolCallOutcome:
+		from openbrowser.browser.profile import normalize_locale, normalize_timezone_id
+
+		arguments = arguments or {}
+		try:
+			locale = normalize_locale(arguments.get('locale'))
+			timezone_id = normalize_timezone_id(arguments.get('timezone_id'))
+		except ValueError as error:
+			payload = {
+				'error_code': 'invalid_context_option',
+				'message': str(error),
+				'retryable': False,
+			}
+			return ToolCallOutcome(
+				content=({'type': 'text', 'text': json.dumps(payload)},),
+				structured_content=payload,
+				is_error=True,
+			)
+		overrides: dict[str, Any] = {}
+		if locale:
+			overrides['locale'] = locale
+		if timezone_id:
+			overrides['timezone_id'] = timezone_id
+		context_id = await self._contexts.create(profile_overrides=overrides)
 		payload = {'context_id': context_id}
 		return ToolCallOutcome(
 			content=({'type': 'text', 'text': json.dumps(payload)},),

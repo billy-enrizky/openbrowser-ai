@@ -25,6 +25,8 @@ VALUE_FIELDS = (
     "wait_between_actions",
     "device_scale_factor",
     "disable_security",
+    "locale",
+    "timezone_id",
 )
 MODE_FIELDS = ("storage_state", "args", "proxy")
 ALL_FIELDS = VALUE_FIELDS + MODE_FIELDS
@@ -38,6 +40,7 @@ class ProfileValueSource(StrEnum):
     ENVIRONMENT = "environment"
     MANAGED = "managed"
     CLI = "cli"
+    CALLER = "caller"
 
 
 @dataclass(frozen=True)
