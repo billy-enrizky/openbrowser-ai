@@ -6,12 +6,12 @@
     "url": "https://github.com/billy-enrizky/openbrowser-ai.git",
     "source": "github"
   },
-  "version": "0.1.223",
+  "version": "0.1.224",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "openbrowser-ai",
-      "version": "0.1.223",
+      "version": "0.1.224",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
