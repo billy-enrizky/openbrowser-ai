@@ -90,6 +90,7 @@ from openbrowser.browser.navigation import (
 	NavigationTimeoutError,
 	WaitUntil,
 	await_document_ready,
+	navigation_deadline_detail,
 	read_document_snapshot,
 	security_policy_blocked_message,
 	validate_actor_wait_until,
@@ -3554,6 +3555,8 @@ class BrowserSession(BaseModel):
 
 	def _reserve_navigation(self, operation: NavigationOperation) -> None:
 		self._check_failed_runtime_retirement()
+		if operation.started_at is None:
+			operation.started_at = asyncio.get_running_loop().time()
 		if self._lifecycle.phase is LifecyclePhase.STOPPING or self._lifecycle_lock.locked():
 			raise NavigationBusyError('Browser lifecycle cleanup is in progress')
 		if self._navigation_task is not None and not self._navigation_task.done():
@@ -3638,7 +3641,7 @@ class BrowserSession(BaseModel):
 		self, operation: NavigationOperation, root: CDPClientType, session: CDPSession | None = None
 	) -> None:
 		if operation.deadline is not None and asyncio.get_running_loop().time() >= operation.deadline:
-			raise NavigationTimeoutError('Navigation deadline expired')
+			raise NavigationTimeoutError(navigation_deadline_detail(operation))
 		if (
 			self._navigation_monitor.active is not operation
 			or operation.terminal
@@ -3811,7 +3814,10 @@ class BrowserSession(BaseModel):
 				duration = min(duration, event.event_timeout)
 			if not math.isfinite(duration) or duration <= 0:
 				raise NavigationError('Navigation timeout must be positive and finite')
-			operation.deadline = asyncio.get_running_loop().time() + duration
+			loop = asyncio.get_running_loop()
+			if operation.started_at is None:
+				operation.started_at = loop.time()
+			operation.deadline = loop.time() + duration
 		return operation.deadline
 
 	def _policy_owned(self, operation: NavigationOperation, root: CDPClientType, session: CDPSession) -> bool:
@@ -4513,8 +4519,9 @@ class BrowserSession(BaseModel):
 			raise
 		except TimeoutError as error:
 			if loop.time() >= deadline:
-				operation.finish(NavigationPhase.TIMED_OUT, 'Navigation deadline expired')
-				raise NavigationTimeoutError('Navigation deadline expired') from error
+				detail = navigation_deadline_detail(operation)
+				operation.finish(NavigationPhase.TIMED_OUT, detail)
+				raise NavigationTimeoutError(detail) from error
 			operation.finish(NavigationPhase.FAILED, error)
 			raise NavigationError(str(error)) from error
 		except Exception as error:
@@ -4717,13 +4724,14 @@ class BrowserSession(BaseModel):
 			raise
 		except TimeoutError as error:
 			expired = loop.time() >= deadline
+			detail = navigation_deadline_detail(operation) if operation is not None else 'Navigation deadline expired'
 			if operation is not None:
 				if expired:
-					operation.finish(NavigationPhase.TIMED_OUT, 'Navigation deadline expired')
+					operation.finish(NavigationPhase.TIMED_OUT, detail)
 				else:
 					operation.finish(NavigationPhase.FAILED, error)
 			if expired:
-				raise NavigationTimeoutError('Navigation deadline expired') from error
+				raise NavigationTimeoutError(detail) from error
 			raise NavigationError(str(error)) from error
 		except Exception as error:
 			if operation is not None:
@@ -7329,7 +7337,6 @@ class BrowserSession(BaseModel):
 		operation = event.get_navigation_operation(self._lifecycle.generation)
 		event_bus = self.event_bus
 		deadline = self._navigation_deadline(event, operation)
-		started = asyncio.get_running_loop().time()
 		await self._prepare_stealth_permission_for_url(url)
 		self._reserve_navigation(operation)
 		try:
@@ -7338,12 +7345,7 @@ class BrowserSession(BaseModel):
 				await self._normalize_notification_permission_current_target()
 		except (asyncio.CancelledError, TimeoutError) as error:
 			expired = asyncio.get_running_loop().time() >= deadline
-			timeout_detail = (
-				f'Navigation deadline expired for {url} while waiting for {wait_until} '
-				f'after {asyncio.get_running_loop().time() - started:.1f}s. '
-				'The page may still be loading. Retry with wait_until="domcontentloaded" '
-				'to continue once the document is parsed, or pass a larger timeout_ms.'
-			)
+			timeout_detail = navigation_deadline_detail(operation)
 			phase = (
 				NavigationPhase.TIMED_OUT
 				if expired

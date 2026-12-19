@@ -138,6 +138,7 @@ class NavigationOperation:
 	phase: NavigationPhase = NavigationPhase.PREPARING
 	last_error: str | None = None
 	deadline: float | None = None
+	started_at: float | None = None
 	publication_attempted: bool = False
 	child_tasks: set[asyncio.Task[Any]] = field(default_factory=set, repr=False)
 	_changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
@@ -443,8 +444,27 @@ class NavigationOperation:
 	def snapshot(self) -> dict[str, Any]:
 		return {name: getattr(self, name) for name in (
 			'navigation_id', 'generation', 'requested_url', 'wait_until', 'target_id', 'session_id',
-			'frame_id', 'loader_id', 'observed_url', 'last_error',
+			'frame_id', 'loader_id', 'observed_url', 'last_error', 'started_at', 'deadline',
 		)} | {'phase': self.phase.value, 'containment': self.containment.snapshot() if self.containment else None}
+
+
+def navigation_deadline_detail(operation: NavigationOperation, *, now: float | None = None) -> str:
+	"""Return the deadline failure with the request, elapsed time, and recovery path."""
+	if now is None:
+		try:
+			now = asyncio.get_running_loop().time()
+		except RuntimeError:
+			now = operation.started_at or 0.0
+	elapsed = max(0.0, now - operation.started_at) if operation.started_at is not None else 0.0
+	observed = f' Last observed URL: {operation.observed_url}.' if operation.observed_url else ''
+	target = operation.target_id or 'unknown'
+	return (
+		f'Navigation deadline expired for {operation.requested_url} while waiting for {operation.wait_until} '
+		f'after {elapsed:.1f}s.{observed} Target: {target}. '
+		'The page may still be loading. Retry with wait_until="domcontentloaded" to continue once the document '
+		'is parsed, or pass a larger timeout_ms. If the browser is unresponsive, read '
+		'browser.lifecycle_snapshot() and use reset_browser when no usable target exists.'
+	)
 
 
 class NavigationMonitor:
