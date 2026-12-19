@@ -241,14 +241,14 @@ class DOMWatchdog(BaseWatchdog):
 
 		return []
 
-	async def _get_target_snapshot_for_state(self) -> list[TargetInfo] | None:
+	async def _get_target_snapshot_for_state(self, event_id: str | None = None) -> list[TargetInfo] | None:
 		"""Return one snapshot that contains the focused target when possible."""
-		targets = await self._get_target_snapshot()
+		targets = await self._get_target_snapshot(event_id=event_id)
 		if targets is None:
 			return None
 		focus = self.browser_session.agent_focus
 		if focus and not any(target.get('targetId') == focus.target_id for target in targets):
-			targets = await self._get_target_snapshot()
+			targets = await self._get_target_snapshot(event_id=event_id, refresh=True)
 		return targets
 
 	@observe_debug(ignore_input=True, ignore_output=True, name='browser_state_request_event')
@@ -266,7 +266,7 @@ class DOMWatchdog(BaseWatchdog):
 		from openbrowser.browser.views import BrowserStateSummary, PageInfo
 
 		self.logger.debug('🔍 DOMWatchdog.on_BrowserStateRequestEvent: STARTING browser state request')
-		targets = await self._get_target_snapshot_for_state()
+		targets = await self._get_target_snapshot_for_state(event_id=event.event_id)
 		page_url = await self.browser_session.get_current_page_url(targets=targets)
 		self.logger.debug(f'🔍 DOMWatchdog.on_BrowserStateRequestEvent: Got page URL: {page_url}')
 		if self.browser_session.agent_focus:
