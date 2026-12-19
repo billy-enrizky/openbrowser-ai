@@ -26,6 +26,7 @@ from openbrowser.browser.captcha_audio import (
     _with_query_language,
     confidence_is_low,
     create_audio_transcriber,
+    empty_primary_decision,
     escalated_transcript_is_better,
     escalated_word_is_better,
     escalation_decision,
@@ -354,6 +355,72 @@ def test_faster_whisper_does_not_word_escalate_english_or_high_confidence(monkey
         assert text == "hola mondo"
         assert calls["loaded"] == ["tiny"]
         assert transcriber.last_escalation is None
+
+
+def test_empty_primary_decision_requires_a_distinct_model_and_empty_text():
+    assert empty_primary_decision(model_size="tiny", escalation_model_size="base", text="")
+    assert empty_primary_decision(model_size="tiny", escalation_model_size="base", text=" ,. ")
+    assert not empty_primary_decision(model_size="tiny", escalation_model_size="base", text=" Thanks.")
+    assert not empty_primary_decision(model_size="tiny", escalation_model_size="", text="")
+    assert not empty_primary_decision(model_size="tiny", escalation_model_size="tiny", text="")
+
+
+def test_faster_whisper_retries_an_empty_primary_with_the_escalation_model(monkeypatch):
+    calls = {}
+    transcriber = _fake_two_models(
+        monkeypatch,
+        calls,
+        primary_text="",
+        escalated_text=" 8",
+        primary_confidence=-1.10,
+        escalated_confidence=-0.70,
+    )
+
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="en"))
+
+    assert normalize_transcript(text) == "8"
+    assert calls["loaded"] == ["tiny", "base"]
+    assert transcriber.last_escalation is not None
+    assert transcriber.last_escalation["reason"] == "empty_primary"
+    assert transcriber.last_escalation["chosen"] == "escalated"
+    assert transcriber.last_escalation["primary_answer"] == ""
+    assert transcriber.last_escalation["escalated_answer"] == "8"
+
+
+def test_faster_whisper_keeps_empty_primary_when_escalation_is_also_empty(monkeypatch):
+    calls = {}
+    transcriber = _fake_two_models(
+        monkeypatch,
+        calls,
+        primary_text="",
+        escalated_text=" ",
+        primary_confidence=-1.10,
+        escalated_confidence=-0.70,
+    )
+
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="en"))
+
+    assert text == ""
+    assert calls["loaded"] == ["tiny", "base"]
+    assert transcriber.last_escalation is not None
+    assert transcriber.last_escalation["reason"] == "empty_primary"
+    assert transcriber.last_escalation["chosen"] == "primary"
+
+
+def test_faster_whisper_does_not_empty_retry_a_non_empty_transcript(monkeypatch):
+    calls = {}
+    transcriber = _fake_two_models(
+        monkeypatch,
+        calls,
+        primary_text=" Thanks.",
+        escalated_text=" 8",
+    )
+
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="en"))
+
+    assert text == " Thanks."
+    assert calls["loaded"] == ["tiny"]
+    assert transcriber.last_escalation is None
 
 
 def test_word_escalation_decision_and_comparison():

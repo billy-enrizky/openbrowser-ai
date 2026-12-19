@@ -1364,9 +1364,14 @@ class FasterWhisperTranscriber:
                 language=language,
                 text=text,
             )
+            empty_reason = empty_primary_decision(
+                model_size=primary,
+                escalation_model_size=escalation_model,
+                text=text,
+            )
             word_reason = (
                 False
-                if numeric_reason
+                if numeric_reason or empty_reason
                 else word_escalation_decision(
                     model_size=primary,
                     escalation_model_size=escalation_model,
@@ -1375,7 +1380,7 @@ class FasterWhisperTranscriber:
                     confidence=confidence,
                 )
             )
-            if not numeric_reason and not word_reason:
+            if not numeric_reason and not word_reason and not empty_reason:
                 return text, confidence
             escalated_text, escalated_confidence = self._transcribe_source(
                 escalation_model,
@@ -1385,6 +1390,9 @@ class FasterWhisperTranscriber:
             if numeric_reason:
                 use_escalated = escalated_transcript_is_better(text, escalated_text)
                 reason = "partial_numeric"
+            elif empty_reason:
+                use_escalated = bool(normalize_transcript(escalated_text))
+                reason = "empty_primary"
             else:
                 use_escalated = escalated_word_is_better(confidence, escalated_text, escalated_confidence)
                 reason = "low_confidence_word"
@@ -1997,6 +2005,22 @@ def escalation_decision(
     if not answer or answer.isdigit():
         return False
     return _numeric_content_score(text) > 0
+
+
+def empty_primary_decision(
+    *,
+    model_size: str,
+    escalation_model_size: str,
+    text: str,
+) -> bool:
+    """Return True when an empty primary transcript should retry once.
+
+    An empty answer is never valid, so trying the escalation model cannot make
+    the result worse. A distinct escalation model is required.
+    """
+    if not escalation_model_size or escalation_model_size == model_size:
+        return False
+    return not normalize_transcript(text)
 
 
 def escalated_transcript_is_better(primary: str, escalated: str) -> bool:
