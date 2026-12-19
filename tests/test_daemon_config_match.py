@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from openbrowser.daemon.client import DaemonResponse
-from openbrowser.daemon.config_match import requested_headless, status_matches_request
+from openbrowser.daemon.config_match import headed_daemon_notice, requested_headless, status_matches_request
 
 
 @pytest.fixture(autouse=True)
@@ -67,3 +67,20 @@ def test_status_matches_isolated_custom_socket(monkeypatch):
     expected = f"daemon-{hashlib.sha256(str(get_socket_path()).encode('utf-8')).hexdigest()[:12]}"
     assert status_matches_request(_response({"profile": {"user_data_dir": f"/tmp/{expected}"}})) is True
     assert status_matches_request(_response({"profile": {"user_data_dir": "/tmp/daemon-other"}})) is False
+
+
+def test_headed_notice_only_for_a_headed_daemon():
+    assert headed_daemon_notice(_response({"profile": {"headless": True}})) is None
+    assert headed_daemon_notice(_response({"profile": {"headless": None}})) is None
+    assert headed_daemon_notice(_response({"profile": {}})) is None
+    notice = headed_daemon_notice(_response({"profile": {"headless": False}}))
+    assert notice is not None
+    assert "visible browser window" in notice
+    assert "OPENBROWSER_HEADLESS=true" in notice
+
+
+def test_headed_notice_ignores_failed_or_unparseable_status():
+    assert headed_daemon_notice(_response({"profile": {"headless": False}}, success=False)) is None
+    assert headed_daemon_notice(DaemonResponse(success=True, output="not-json", error=None)) is None
+    assert headed_daemon_notice(DaemonResponse(success=True, output="[]", error=None)) is None
+    assert headed_daemon_notice(_response({"profile": "headed"})) is None

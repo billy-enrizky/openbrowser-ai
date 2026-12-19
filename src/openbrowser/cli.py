@@ -109,6 +109,22 @@ def _status_matches_request(resp) -> bool:
 	return status_matches_request(resp)
 
 
+async def _notify_headed(client) -> None:
+	try:
+		resp = await client.status()
+	except (TimeoutError, OSError, ValueError):
+		return
+	_print_headed_notice(resp)
+
+
+def _print_headed_notice(resp) -> None:
+	from openbrowser.daemon.config_match import headed_daemon_notice
+
+	notice = headed_daemon_notice(resp)
+	if notice:
+		print(f'Warning: {notice}', file=sys.stderr)
+
+
 async def _warm_daemon(*, force_restart: bool = False) -> None:
 	from openbrowser.daemon.warm import warm_daemon
 
@@ -327,6 +343,7 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 			status = await client.status()
 			if status.success and _status_matches_request(status):
 				print('Daemon is already running')
+				_print_headed_notice(status)
 				return
 			if status.success:
 				print('Daemon configuration differs; restarting')
@@ -340,12 +357,14 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 				print(f'Daemon failed to start: {error}', file=sys.stderr)
 				sys.exit(1)
 			print('Daemon started')
+			await _notify_headed(client)
 		asyncio.run(_start())
 	elif sub == 'ensure':
 		async def _ensure():
 			status = await client.status()
 			if status.success and _status_matches_request(status):
 				print('Daemon already matches the requested configuration')
+				_print_headed_notice(status)
 				return
 			if status.success:
 				print('Daemon configuration differs; restarting')
@@ -359,6 +378,7 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 				print(f'Daemon failed to start: {error}', file=sys.stderr)
 				sys.exit(1)
 			print('Daemon started')
+			await _notify_headed(client)
 		asyncio.run(_ensure())
 	elif sub == 'warm':
 		asyncio.run(_warm_daemon())
@@ -398,6 +418,7 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 				print(f'Daemon failed to start: {error}', file=sys.stderr)
 				sys.exit(1)
 			print('Daemon restarted')
+			await _notify_headed(client)
 		asyncio.run(_restart())
 	elif sub == 'list':
 		async def _list():
