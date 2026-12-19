@@ -1052,11 +1052,11 @@ Tools live outside the repository:
 ```sh
 mkdir -p ~/.cache/openbrowser-interactive-bench/npm
 npm install --prefix ~/.cache/openbrowser-interactive-bench/npm \
-  chrome-devtools-mcp@1.16.0 agent-browser@0.45.1
+  chrome-devtools-mcp@1.17.0 agent-browser@0.45.1
 
 npm install --prefix \
-  ~/.cache/openbrowser-interactive-bench/playwright-native-0.0.87-0.1.26 \
-  @playwright/mcp@0.0.87 @playwright/cli@0.1.26
+  ~/.cache/openbrowser-interactive-bench/playwright-native-0.0.88-0.1.27 \
+  @playwright/mcp@0.0.88 @playwright/cli@0.1.27
 
 uv venv ~/.cache/openbrowser-interactive-bench/browser-use-venv --python 3.12
 uv pip install --python ~/.cache/openbrowser-interactive-bench/browser-use-venv/bin/python \
@@ -1066,7 +1066,7 @@ UV_PROJECT_ENVIRONMENT=~/.cache/openbrowser-interactive-bench/openbrowser-env \
   uv sync --locked --all-extras
 ```
 
-The local `chrome-devtools-mcp` binary is the same 1.16.0 package that `npx -y chrome-devtools-mcp@1.16.0` downloads. The harness uses the local install to remove network and npx startup jitter.
+The local `chrome-devtools-mcp` binary is the same 1.17.0 package that `npx -y chrome-devtools-mcp@1.17.0` downloads. The harness uses the local install to remove network and npx startup jitter. These setup pins track the latest comparator releases checked on 2026-12-19. The measured tables in sections 2.1 through 2.4 remain the 0.1.209 cohort pins, 1.16.0, 0.1.26, and 0.0.87, until a new cohort is measured.
 
 The Playwright adapters use pinned local binaries. Override their paths with `PLAYWRIGHT_MCP_BIN` and `PLAYWRIGHT_CLI_BIN` when needed. Both adapters use the same pinned Chrome for Testing executable, 1280x800 viewport, and mock-keychain flag.
 
