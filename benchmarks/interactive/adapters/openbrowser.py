@@ -370,12 +370,20 @@ def _write_config(ctx: RunContext, *, extensions: bool) -> None:
     (ctx.config / "config.json").write_text(json.dumps(config))
 
 
+def _socket_path(ctx: RunContext) -> Path:
+    return Path(ctx.env["OPENBROWSER_SOCKET"])
+
+
+def _pid_path(ctx: RunContext) -> Path:
+    socket_path = _socket_path(ctx)
+    return socket_path.parent / (socket_path.stem + ".pid")
+
+
 def _env(ctx: RunContext) -> dict[str, str]:
     env = ctx.env
     env.update(
         {
             "OPENBROWSER_CONFIG_DIR": str(ctx.config),
-            "OPENBROWSER_SOCKET": str(ctx.home / ".openbrowser" / "daemon.sock"),
             "OPENBROWSER_LOGGING_LEVEL": "result",
             "OPENBROWSER_SETUP_LOGGING": "false",
             "OPENBROWSER_HEADLESS": "true",
@@ -444,7 +452,7 @@ class OpenBrowserArm:
         return str(ctx.config / "profiles" / "daemon")
 
     def _server_pid(self, ctx: RunContext) -> int | None:
-        return read_pid_file(ctx.home / ".openbrowser" / "daemon.pid")
+        return read_pid_file(_pid_path(ctx))
 
     def run(
         self,
@@ -576,8 +584,8 @@ class OpenBrowserArm:
 
     def _stop_daemon(self, ctx: RunContext) -> None:
         self._launch_proof = None
-        pid_file = ctx.home / ".openbrowser" / "daemon.pid"
-        socket_file = ctx.home / ".openbrowser" / "daemon.sock"
+        pid_file = _pid_path(ctx)
+        socket_file = _socket_path(ctx)
         with contextlib.suppress(Exception):
             run_process([self.binary, "daemon", "stop"], env=_env(ctx), timeout=60)
         profile_marker = str(ctx.config / "profiles" / "daemon")
@@ -597,7 +605,7 @@ class OpenBrowserArm:
         self._launch_proof = None
         with contextlib.suppress(Exception):
             run_process([self.binary, "daemon", "force-stop"], env=_env(ctx), timeout=30)
-        kill_pidfile(ctx.home / ".openbrowser" / "daemon.pid")
+        kill_pidfile(_pid_path(ctx))
         terminate_matching(str(ctx.profile))
         terminate_matching(str(ctx.root))
 

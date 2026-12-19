@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 from benchmarks.interactive.adapters.base import RunContext
@@ -115,3 +116,11 @@ def test_ego_lite_launch_suppresses_the_onboarding_gate(monkeypatch):
     ego_lite_app.launch()
 
     assert "--skip-onboarding" in seen["argv"]
+
+
+def test_run_context_sets_a_short_daemon_socket(tmp_path):
+    ctx = _context(tmp_path)
+    socket_path = ctx.env["OPENBROWSER_SOCKET"]
+    assert socket_path.startswith(tempfile.gettempdir())
+    assert len(socket_path.encode()) <= 100
+    assert socket_path.endswith(".sock")

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -96,6 +98,8 @@ class RunContext:
                 "BROWSER_USE_NO_UPDATE_CHECK": "1",
             }
         )
+        socket_key = hashlib.sha256(str(self.home).encode()).hexdigest()[:12]
+        env["OPENBROWSER_SOCKET"] = str(Path(tempfile.gettempdir()) / f"ob-bench-{socket_key}.sock")
         browser_cache = host_playwright_cache()
         if browser_cache is not None:
             env["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_cache)
