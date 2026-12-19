@@ -63,6 +63,12 @@ from openbrowser.code_use.executor import CodeExecutor
             False,
         ),
         ("Browser connection error: CDP client not initialized", "browser_unavailable", True),
+        ("Navigation failed: WebSocket connection closed", "cdp_connection_lost", True),
+        (
+            "RuntimeError: Navigation failed: WebSocket connection closed [code=navigation_failed retryable=false]",
+            "cdp_connection_lost",
+            True,
+        ),
         ("No element matches CSS selector '#missing' within 5 seconds", "element_not_found", True),
         ("Element not found after 5s: #missing. Read the current browser state.", "element_not_found", True),
         ("No element found for prompt: search box", "element_not_found", True),
