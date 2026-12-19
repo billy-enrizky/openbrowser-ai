@@ -5,10 +5,35 @@ import os
 import platform
 from unittest.mock import patch
 
-from openbrowser.code_use.namespace import _strip_js_comments
+from openbrowser.code_use.namespace import _is_iife, _strip_js_comments
 from openbrowser.daemon import IS_WINDOWS, get_pid_path, get_socket_path
 
 logger = logging.getLogger(__name__)
+
+
+class TestIsIife:
+    """Tests for the IIFE detector used by evaluate_wrapper."""
+
+    def test_detects_function_iife_with_and_without_spacing(self):
+        assert _is_iife("(function(){return 1})()")
+        assert _is_iife("(function () { return 1 })()")
+        assert _is_iife("(async function(){return 1})()")
+        assert _is_iife("(async function () {\n  return 1;\n})()")
+
+    def test_detects_arrow_iife_forms(self):
+        assert _is_iife("(() => 1)()")
+        assert _is_iife("(async () => ({a: 1}))()")
+        assert _is_iife("(async()=>{return 1})()")
+        assert _is_iife("(x => x + 1)(1)")
+
+    def test_detects_trailing_semicolon_and_whitespace(self):
+        assert _is_iife("  (function(){return 1})();  ")
+
+    def test_rejects_non_iife_code(self):
+        assert not _is_iife("document.title")
+        assert not _is_iife("(a + b)")
+        assert not _is_iife("async function f() {}")
+        assert not _is_iife("const x = (function(){return 1})()")
 
 
 class TestStripJsComments:

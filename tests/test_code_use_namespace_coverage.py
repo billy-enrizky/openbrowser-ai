@@ -208,6 +208,47 @@ class TestEvaluateWrapperEdgeCases:
             assert result == "ok"
 
     @pytest.mark.asyncio
+    async def test_spaced_async_iife_is_not_double_wrapped(self):
+        """A naturally spaced async IIFE must be evaluated once, not wrapped again."""
+        mock_session = MagicMock()
+        mock_cdp = AsyncMock()
+        mock_cdp.cdp_client.send.Runtime.evaluate = AsyncMock(
+            return_value={"result": {"value": {"a": 1}}}
+        )
+        mock_session.get_or_create_cdp_session = AsyncMock(return_value=mock_cdp)
+        mock_tools = MagicMock()
+        mock_tools.registry.registry.actions = {}
+        ns = create_namespace(mock_session, tools=mock_tools)
+        code = "(async function () {\n  return {a: 1};\n})()"
+        result = await ns["evaluate"](code)
+        assert result == {"a": 1}
+        expression = mock_cdp.cdp_client.send.Runtime.evaluate.await_args.kwargs[
+            "params"
+        ]["expression"]
+        assert expression == code
+
+    @pytest.mark.asyncio
+    async def test_spaced_async_iife_with_variables_keeps_injection(self):
+        """Variables are injected into a spaced async IIFE without double wrapping."""
+        mock_session = MagicMock()
+        mock_cdp = AsyncMock()
+        mock_cdp.cdp_client.send.Runtime.evaluate = AsyncMock(
+            return_value={"result": {"value": 5}}
+        )
+        mock_session.get_or_create_cdp_session = AsyncMock(return_value=mock_cdp)
+        mock_tools = MagicMock()
+        mock_tools.registry.registry.actions = {}
+        ns = create_namespace(mock_session, tools=mock_tools)
+        code = "(async function () { return params.x; })()"
+        result = await ns["evaluate"](code, variables={"x": 5})
+        assert result == 5
+        expression = mock_cdp.cdp_client.send.Runtime.evaluate.await_args.kwargs[
+            "params"
+        ]["expression"]
+        assert expression.startswith("(async function () { const params = ")
+        assert "return params.x;" in expression
+
+    @pytest.mark.asyncio
     async def test_evaluate_wrapper_with_semicolon(self):
         """Code with semicolons is treated as multi-statement."""
         ns = self._make_ns()
