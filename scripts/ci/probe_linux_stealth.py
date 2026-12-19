@@ -92,10 +92,15 @@ def summarize(fingerprint: dict) -> dict:
     return {"checks": checks, "passed": all(checks.values())}
 
 
-async def probe(url: str, executable_path: str | None) -> dict:
+async def probe(url: str, executable_path: str | None, extra_args: list[str] | None = None) -> dict:
     """Run one headless stealth session and return its fingerprint."""
     profile = tempfile.mkdtemp(prefix="ob-linux-stealth-")
-    session = BrowserSession(headless=True, user_data_dir=profile, executable_path=executable_path)
+    session = BrowserSession(
+        headless=True,
+        user_data_dir=profile,
+        executable_path=executable_path,
+        args=extra_args or None,
+    )
     try:
         await session.start()
         await session.navigate_to(url, wait_until="domcontentloaded")
@@ -146,6 +151,7 @@ def main() -> int:
     parser.add_argument("--mode", choices=("software", "gpu"), required=True)
     parser.add_argument("--url", default="https://example.com")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--extra-arg", action="append", default=[])
     args = parser.parse_args()
 
     if args.mode == "gpu":
@@ -157,13 +163,14 @@ def main() -> int:
     os.environ.setdefault("OPENBROWSER_SETUP_LOGGING", "false")
 
     executable_path = os.environ.get("CHROME_BIN")
-    fingerprint = asyncio.run(probe(args.url, executable_path))
+    fingerprint = asyncio.run(probe(args.url, executable_path, args.extra_arg))
     summary = summarize(fingerprint)
     payload = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "mode": args.mode,
         "url": args.url,
         "chrome": executable_path,
+        "extra_args": args.extra_arg,
         "fingerprint": fingerprint,
         **summary,
     }
