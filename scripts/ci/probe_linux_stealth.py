@@ -38,7 +38,15 @@ JS = """(async () => {
     brands: null,
     high: null,
     webglVendor: "",
-    webglRenderer: ""
+    webglRenderer: "",
+    webglLimits: null,
+    webgpuAdapter: null,
+    webglProbeInjected: false,
+    webglOriginalVendor: "",
+    webglOriginalRenderer: "",
+    webglPatchSource: "",
+    webglTokenNative: null,
+    webgl2TokenNative: null
   };
   try {
     out.notification = Notification.permission;
@@ -53,6 +61,42 @@ JS = """(async () => {
       out.webglRenderer = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
     }
   } catch (e) { out.webglError = String(e); }
+  try {
+    const probe = window.__obWebglProbe || null;
+    out.webglProbeInjected = Boolean(probe);
+    if (probe) {
+      out.webglOriginalVendor = probe.original ? probe.original.vendor : "";
+      out.webglOriginalRenderer = probe.original ? probe.original.renderer : "";
+      out.webglPatchSource = probe.source || "";
+    }
+    out.webglTokenNative = WebGLRenderingContext.prototype.getParameter.toString().includes('[native code]');
+    if (window.WebGL2RenderingContext) {
+      out.webgl2TokenNative = WebGL2RenderingContext.prototype.getParameter.toString().includes('[native code]');
+    }
+    const limitsCanvas = document.createElement('canvas');
+    const limitsGl = limitsCanvas.getContext('webgl') || limitsCanvas.getContext('experimental-webgl');
+    if (limitsGl) {
+      out.webglLimits = {
+        maxTextureSize: limitsGl.getParameter(limitsGl.MAX_TEXTURE_SIZE),
+        maxRenderbufferSize: limitsGl.getParameter(limitsGl.MAX_RENDERBUFFER_SIZE),
+        maxViewportDims: Array.from(limitsGl.getParameter(limitsGl.MAX_VIEWPORT_DIMS) || []),
+        maxVertexAttribs: limitsGl.getParameter(limitsGl.MAX_VERTEX_ATTRIBS),
+        maxFragmentUniformVectors: limitsGl.getParameter(limitsGl.MAX_FRAGMENT_UNIFORM_VECTORS),
+        aliasedLineWidthRange: Array.from(limitsGl.getParameter(limitsGl.ALIASED_LINE_WIDTH_RANGE) || [])
+      };
+    }
+  } catch (e) { out.webglProbeError = String(e); }
+  try {
+    if (navigator.gpu && navigator.gpu.requestAdapter) {
+      const adapter = await navigator.gpu.requestAdapter();
+      out.webgpuAdapter = adapter ? {
+        vendor: adapter.info ? adapter.info.vendor : null,
+        architecture: adapter.info ? adapter.info.architecture : null,
+        device: adapter.info ? adapter.info.device : null,
+        description: adapter.info ? adapter.info.description : null
+      } : null;
+    }
+  } catch (e) { out.webgpuError = String(e); }
   try {
     out.mediaDevices = navigator.mediaDevices && navigator.mediaDevices.enumerateDevices
       ? (await navigator.mediaDevices.enumerateDevices()).map((d) => d.kind)
@@ -69,6 +113,67 @@ JS = """(async () => {
   }
   return out;
 })()"""
+
+
+RENDERER_PROFILES: dict[str, dict[str, str]] = {
+    "native": {},
+    "intel": {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)",
+    },
+    "amd": {
+        "vendor": "Google Inc. (AMD)",
+        "renderer": "ANGLE (AMD, AMD Radeon RX 6600 (RADV NAVI23), OpenGL 4.6)",
+    },
+    "nvidia": {
+        "vendor": "Google Inc. (NVIDIA Corporation)",
+        "renderer": "ANGLE (NVIDIA Corporation, NVIDIA GeForce GTX 1650/PCIe/SSE2, OpenGL 4.6.0)",
+    },
+}
+
+_OVERRIDE_SCRIPT = """(() => {
+  const target = {vendor: %(vendor)s, renderer: %(renderer)s};
+  try {
+    const canvas = document.createElement('canvas');
+    const capture = canvas.getContext('webgl');
+    const original = WebGLRenderingContext.prototype.getParameter;
+    const originalToString = Function.prototype.toString;
+    const originalValues = capture
+      ? {vendor: original.call(capture, 37445), renderer: original.call(capture, 37446)}
+      : null;
+    const patched = function getParameter(parameter) {
+      if (parameter === 37445) return target.vendor;
+      if (parameter === 37446) return target.renderer;
+      return original.call(this, parameter);
+    };
+    const source = originalToString.call(patched);
+    Function.prototype.toString = function toString() {
+      if (this === patched) return 'function getParameter() { [native code] }';
+      return originalToString.call(this);
+    };
+    WebGLRenderingContext.prototype.getParameter = patched;
+    if (window.WebGL2RenderingContext) {
+      WebGL2RenderingContext.prototype.getParameter = patched;
+    }
+    Object.defineProperty(window, '__obWebglProbe', {
+      value: {target: target, original: originalValues, source: source}
+    });
+  } catch (e) {
+    Object.defineProperty(window, '__obWebglProbe', {value: {error: String(e)}});
+  }
+})();
+"""
+
+
+def renderer_override_script(profile: str) -> str:
+    """Return a diagnostic document-start script for one renderer profile."""
+    if profile == "native":
+        return ""
+    values = RENDERER_PROFILES[profile]
+    return _OVERRIDE_SCRIPT % {
+        "vendor": json.dumps(values["vendor"]),
+        "renderer": json.dumps(values["renderer"]),
+    }
 
 
 def summarize(fingerprint: dict) -> dict:
@@ -93,7 +198,12 @@ def summarize(fingerprint: dict) -> dict:
     return {"checks": checks, "passed": all(checks.values())}
 
 
-async def probe(url: str, executable_path: str | None, extra_args: list[str] | None = None) -> dict:
+async def probe(
+    url: str,
+    executable_path: str | None,
+    extra_args: list[str] | None = None,
+    renderer: str = "native",
+) -> dict:
     """Run one headless stealth session and return its fingerprint."""
     profile = tempfile.mkdtemp(prefix="ob-linux-stealth-")
     session = BrowserSession(
@@ -104,6 +214,13 @@ async def probe(url: str, executable_path: str | None, extra_args: list[str] | N
     )
     try:
         await session.start()
+        script = renderer_override_script(renderer)
+        if script:
+            cdp = await session.get_or_create_cdp_session()
+            await session.cdp_client.send.Page.addScriptToEvaluateOnNewDocument(
+                params={"source": script},
+                session_id=str(cdp.session_id),
+            )
         await session.navigate_to(url, wait_until="domcontentloaded")
         cdp = await session.get_or_create_cdp_session()
         result = await session.cdp_client.send.Runtime.evaluate(
@@ -129,6 +246,9 @@ def write_summary(payload: dict) -> None:
         ("webdriver", fingerprint.get("webdriver")),
         ("webglVendor", fingerprint.get("webglVendor")),
         ("webglRenderer", fingerprint.get("webglRenderer")),
+        ("webglOriginalRenderer", fingerprint.get("webglOriginalRenderer")),
+        ("webglTokenNative", fingerprint.get("webglTokenNative")),
+        ("webgpuAdapter", fingerprint.get("webgpuAdapter")),
         ("mediaDevices", fingerprint.get("mediaDevices")),
         ("notification", f"{fingerprint.get('notification')} / {fingerprint.get('notificationQuery')}"),
         ("plugins", fingerprint.get("plugins")),
@@ -153,6 +273,7 @@ def main() -> int:
     parser.add_argument("--url", default="https://example.com")
     parser.add_argument("--output", required=True)
     parser.add_argument("--extra-arg", action="append", default=[])
+    parser.add_argument("--webgl-renderer", choices=tuple(RENDERER_PROFILES), default="native")
     args = parser.parse_args()
 
     if args.mode == "gpu":
@@ -164,7 +285,7 @@ def main() -> int:
     os.environ.setdefault("OPENBROWSER_SETUP_LOGGING", "false")
 
     executable_path = os.environ.get("CHROME_BIN")
-    fingerprint = asyncio.run(probe(args.url, executable_path, args.extra_arg))
+    fingerprint = asyncio.run(probe(args.url, executable_path, args.extra_arg, args.webgl_renderer))
     summary = summarize(fingerprint)
     payload = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -172,6 +293,7 @@ def main() -> int:
         "url": args.url,
         "chrome": executable_path,
         "extra_args": args.extra_arg,
+        "webgl_renderer": args.webgl_renderer,
         "fingerprint": fingerprint,
         **summary,
     }
