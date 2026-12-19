@@ -140,6 +140,20 @@ def _stealth_settings(profile, argv: list[str], executable: str, child_env: dict
     }
 
 
+def _emulation_settings(profile) -> dict[str, Any] | None:
+    """Describe locale and timezone CDP overrides that apply independently of stealth."""
+    locale = getattr(profile, "locale", None)
+    timezone_id = getattr(profile, "timezone_id", None)
+    if not locale and not timezone_id:
+        return None
+    settings: dict[str, Any] = {}
+    if locale:
+        settings["locale"] = str(locale)
+    if timezone_id:
+        settings["timezone_id"] = str(timezone_id)
+    return settings
+
+
 def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | None = None) -> dict[str, Any]:
     """Build and persist an M3 MCP launch spec (surface mcp) for one measured MCP context.
 
@@ -163,6 +177,7 @@ def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | Non
 
         argv = with_stealth_user_agent(argv, executable)
     stealth = _stealth_settings(profile, argv, executable, child_env)
+    emulation = _emulation_settings(profile)
     engine_pin = {name: child_env[name] for name in PIN_ENV_NAMES if name in child_env}
     if "CHROME_BIN" not in engine_pin:
         raise NativeSpecError("CHROME_BIN is required for a native measurement")
@@ -191,6 +206,8 @@ def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | Non
     }
     if stealth is not None:
         spec["stealth"] = stealth
+    if emulation is not None:
+        spec["emulation"] = emulation
     storage_state = _storage_state_path(profile, ctx)
     if storage_state is not None:
         spec["storage_state"] = storage_state
@@ -239,6 +256,7 @@ def emit_native_spec(ctx, *, env: dict[str, str] | None = None, blank_page_polic
 
         argv = with_stealth_user_agent(argv, executable)
     stealth = _stealth_settings(profile, argv, executable, child_env)
+    emulation = _emulation_settings(profile)
     profile_dir = Path(str(profile.user_data_dir))
     if not profile_dir.is_absolute():
         raise NativeSpecError("resolved profile_dir is not absolute")
@@ -267,6 +285,8 @@ def emit_native_spec(ctx, *, env: dict[str, str] | None = None, blank_page_polic
     }
     if stealth is not None:
         spec["stealth"] = stealth
+    if emulation is not None:
+        spec["emulation"] = emulation
     storage_state = _storage_state_path(profile, ctx)
     if storage_state is not None:
         spec["storage_state"] = storage_state
