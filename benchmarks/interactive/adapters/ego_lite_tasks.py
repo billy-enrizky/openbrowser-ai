@@ -29,7 +29,7 @@ from benchmarks.interactive.fixtures.server import (  # noqa: E402
 )
 
 DEFAULT_BINARY = str(Path.home() / ".local" / "bin" / "ego-browser")
-from benchmarks.ego_lite_app import APP_PATH, app_version  # noqa: E402
+from benchmarks.ego_lite_app import APP_PATH, LAUNCH_ARGS, app_version  # noqa: E402
 
 
 def wait_ready(binary: str, timeout: float = 120.0) -> float:
@@ -175,7 +175,13 @@ def quit_ego_lite() -> None:
 
 
 def relaunch_ego_lite(binary: str) -> None:
-    subprocess.run(["open", "-a", "ego lite"], capture_output=True, text=True, timeout=60, check=False)
+    subprocess.run(
+        ["open", "-a", "ego lite", "--args", *LAUNCH_ARGS],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         try:

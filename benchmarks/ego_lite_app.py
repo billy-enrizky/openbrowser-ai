@@ -18,9 +18,10 @@ import psutil
 
 APP_PATH = "/Applications/ego lite.app/Contents/MacOS/ego lite"
 APP_BUNDLE = Path("/Applications/ego lite.app")
-# The GUI onboarding gate blocks the ego-browser CLI on a fresh profile.
-# Suppress the setup window for the benchmark process and record the flag.
-LAUNCH_ARGS = ("--skip-onboarding",)
+# Onboarding is completed once on the host. A fresh install can opt into the
+# suppression flag with EGO_BROWSER_SKIP_ONBOARDING=1, but the normal
+# onboarded launch is the faithful comparator default.
+LAUNCH_ARGS = ("--skip-onboarding",) if os.environ.get("EGO_BROWSER_SKIP_ONBOARDING") == "1" else ()
 
 
 def app_version() -> str:
