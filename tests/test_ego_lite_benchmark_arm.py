@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
-
-import pytest
 
 from benchmarks.interactive.adapters.base import RunContext
 
@@ -99,7 +96,6 @@ def test_scraping_factory_returns_the_ego_lite_arm():
     assert arm.last_engine == "ego lite"
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="ego lite is a macOS app")
 def test_ego_lite_launch_suppresses_the_onboarding_gate(monkeypatch):
     from benchmarks import ego_lite_app
 
@@ -112,6 +108,7 @@ def test_ego_lite_launch_suppresses_the_onboarding_gate(monkeypatch):
         seen["argv"] = list(argv)
         return _Process()
 
+    monkeypatch.setattr(ego_lite_app.Path, "is_file", lambda _path: True)
     monkeypatch.setattr(ego_lite_app, "terminate_existing", lambda timeout=30.0: None)
     monkeypatch.setattr(ego_lite_app.subprocess, "Popen", fake_popen)
 
