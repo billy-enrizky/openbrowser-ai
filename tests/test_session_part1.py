@@ -1234,7 +1234,7 @@ class TestNewPage:
         ):
             page = await session.new_page()
         call_args = client.send.Target.createTarget.call_args
-        assert call_args[0][0]["url"] == "about:blank"
+        assert call_args.kwargs["params"]["url"] == "about:blank"
 
 
 @pytest.mark.asyncio
