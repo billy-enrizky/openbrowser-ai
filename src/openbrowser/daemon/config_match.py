@@ -21,6 +21,25 @@ def requested_headless() -> bool | None:
     return raw.lower() not in ("false", "0", "no")
 
 
+def headed_daemon_notice(resp: DaemonResponse) -> str | None:
+    """Return a notice when the running daemon opens a visible browser window."""
+    if not resp.success:
+        return None
+    try:
+        payload = json.loads(resp.output)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    profile = payload.get("profile") or {}
+    if profile.get("headless") is not False:
+        return None
+    return (
+        "The daemon is running headed, so a visible browser window opens on first use. "
+        "Set OPENBROWSER_HEADLESS=true and run `openbrowser-ai daemon restart` to hide it."
+    )
+
+
 def status_matches_request(resp: DaemonResponse) -> bool:
     """Return True when a running daemon satisfies the requested environment."""
     if not resp.success:
