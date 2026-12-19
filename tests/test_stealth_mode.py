@@ -399,3 +399,107 @@ def test_without_stealth_unsafe_features_matrix_keeps_safe_features():
         assert "--no-first-run" in result
         if set(features) - set(CHROME_STEALTH_UNSAFE_FEATURES):
             assert result != broken(args)
+
+
+def test_build_stealth_metadata_uses_chrome_159_grease_tuple():
+    ua = (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    )
+    metadata = BrowserSession._build_stealth_metadata(ua)
+    assert metadata is not None
+    assert metadata["brands"] == [
+        {"brand": "Google Chrome", "version": "159"},
+        {"brand": "Not/A)Brand", "version": "8"},
+        {"brand": "Chromium", "version": "159"},
+    ]
+    assert metadata["fullVersionList"] == [
+        {"brand": "Google Chrome", "version": "159.0.0.0"},
+        {"brand": "Not/A)Brand", "version": "8.0.0.0"},
+        {"brand": "Chromium", "version": "159.0.0.0"},
+    ]
+
+
+def test_build_stealth_metadata_preserves_real_brand_order_and_grease():
+    high = {
+        "uaFullVersion": "159.0.8154.113",
+        "brands": [
+            {"brand": "Google Chrome", "version": "159"},
+            {"brand": "Not/A)Brand", "version": "8"},
+            {"brand": "Chromium", "version": "159"},
+        ],
+        "fullVersionList": [
+            {"brand": "Google Chrome", "version": "159.0.8154.113"},
+            {"brand": "Not/A)Brand", "version": "8.0.0.0"},
+            {"brand": "Chromium", "version": "159.0.8154.113"},
+        ],
+    }
+    metadata = BrowserSession._build_stealth_metadata(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+        high,
+    )
+    assert metadata is not None
+    assert metadata["brands"] == high["brands"]
+    assert metadata["fullVersionList"] == high["fullVersionList"]
+
+
+def test_build_stealth_metadata_drops_headless_brands_from_real_payload():
+    high = {
+        "uaFullVersion": "159.0.8154.113",
+        "brands": [
+            {"brand": "HeadlessChrome", "version": "159"},
+            {"brand": "Google Chrome", "version": "159"},
+        ],
+        "fullVersionList": [
+            {"brand": "HeadlessChrome", "version": "159.0.8154.113"},
+            {"brand": "Google Chrome", "version": "159.0.8154.113"},
+        ],
+    }
+    metadata = BrowserSession._build_stealth_metadata(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+        high,
+    )
+    assert metadata is not None
+    assert "HeadlessChrome" not in str(metadata)
+    assert metadata["brands"] == [{"brand": "Google Chrome", "version": "159"}]
+
+
+@pytest.mark.parametrize("major", range(120, 181))
+def test_chrome_brand_lists_are_internally_consistent(major: int):
+    from openbrowser.browser.stealth import chrome_brand_version_lists
+
+    full_version = f"{major}.0.8000.100"
+    low, full = chrome_brand_version_lists(major, full_version)
+    assert len(low) == len(full) == 3
+    assert [item["brand"] for item in low] == [item["brand"] for item in full]
+    assert all("Headless" not in item["brand"] for item in low + full)
+    for low_item, full_item in zip(low, full, strict=True):
+        assert low_item["version"] == full_item["version"].split(".")[0]
+
+
+def test_build_stealth_metadata_rebuilds_brands_from_the_full_list_on_mismatch():
+    high = {
+        "uaFullVersion": "159.0.8154.113",
+        "brands": [
+            {"brand": "Chromium", "version": "159"},
+            {"brand": "Google Chrome", "version": "159"},
+        ],
+        "fullVersionList": [
+            {"brand": "Google Chrome", "version": "159.0.8154.113"},
+            {"brand": "Not/A)Brand", "version": "8.0.0.0"},
+            {"brand": "Chromium", "version": "159.0.8154.113"},
+        ],
+    }
+    metadata = BrowserSession._build_stealth_metadata(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+        high,
+    )
+    assert metadata is not None
+    assert metadata["brands"] == [
+        {"brand": "Google Chrome", "version": "159"},
+        {"brand": "Not/A)Brand", "version": "8"},
+        {"brand": "Chromium", "version": "159"},
+    ]

@@ -95,7 +95,7 @@ from openbrowser.browser.navigation import (
 	validate_actor_wait_until,
 )
 from openbrowser.browser.profile import BrowserProfile, ProxySettings, RenderMode
-from openbrowser.browser.stealth import stealth_window_geometry
+from openbrowser.browser.stealth import chrome_brand_version_lists, stealth_window_geometry
 from openbrowser.browser.render_policy import (
 	LIGHTWEIGHT_BLOCKED_RESOURCE_TYPES as LIGHTWEIGHT_BLOCKED_RESOURCE_TYPES,
 )
@@ -5116,19 +5116,48 @@ class BrowserSession(BaseModel):
 		model = high_entropy.get('model')
 		if not isinstance(model, str):
 			model = ''
+		try:
+			major_number = int(major)
+		except (TypeError, ValueError):
+			major_number = 0
+		fallback_brands, fallback_full_version_list = chrome_brand_version_lists(major_number, full_version)
 		full_version_list = high_entropy.get('fullVersionList')
-		if not isinstance(full_version_list, list) or not full_version_list:
+		if isinstance(full_version_list, list):
 			full_version_list = [
-				{'brand': 'Chromium', 'version': full_version},
-				{'brand': 'Not.A/Brand', 'version': '24.0.0.0'},
-				{'brand': 'Google Chrome', 'version': full_version},
+				item
+				for item in full_version_list
+				if isinstance(item, dict) and 'headless' not in str(item.get('brand', '')).lower()
+			]
+		if not isinstance(full_version_list, list) or not full_version_list:
+			full_version_list = fallback_full_version_list
+		raw_brands = high_entropy.get('brands')
+		brands: list[dict[str, str]] = []
+		if isinstance(raw_brands, list):
+			for item in raw_brands:
+				if not isinstance(item, dict):
+					continue
+				brand = item.get('brand')
+				version = item.get('version')
+				if not isinstance(brand, str) or not brand or 'headless' in brand.lower():
+					continue
+				if not isinstance(version, str) or not version:
+					version = major
+				if brand in ('Chromium', 'Google Chrome'):
+					version = full_version
+				brands.append({'brand': brand, 'version': version.split('.')[0]})
+		if not brands:
+			brands = fallback_brands
+		full_brand_names = [
+			str(item.get('brand', '')) for item in full_version_list if isinstance(item, dict) and item.get('brand')
+		]
+		if [item['brand'] for item in brands] != full_brand_names:
+			brands = [
+				{'brand': str(item.get('brand', '')), 'version': str(item.get('version', '')).split('.')[0] or major}
+				for item in full_version_list
+				if isinstance(item, dict) and item.get('brand')
 			]
 		return {
-			'brands': [
-				{'brand': 'Chromium', 'version': major},
-				{'brand': 'Not.A/Brand', 'version': '24'},
-				{'brand': 'Google Chrome', 'version': major},
-			],
+			'brands': brands,
 			'fullVersionList': full_version_list,
 			'fullVersion': full_version,
 			'platform': platform_name,
@@ -5173,8 +5202,12 @@ class BrowserSession(BaseModel):
 					high_result = await root.send.Runtime.evaluate(
 						params={
 							'expression': (
-								"navigator.userAgentData ? navigator.userAgentData.getHighEntropyValues("
-								"['uaFullVersion', 'fullVersionList', 'platformVersion', 'architecture', 'bitness', 'model']) : null"
+								"(async () => {"
+								" if (!navigator.userAgentData) return null;"
+								" const high = await navigator.userAgentData.getHighEntropyValues("
+								"['uaFullVersion', 'fullVersionList', 'platformVersion', 'architecture', 'bitness', 'model']);"
+								" return Object.assign({}, high, {brands: navigator.userAgentData.brands});"
+								"})()"
 							),
 							'returnByValue': True,
 							'awaitPromise': True,
