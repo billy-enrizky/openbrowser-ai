@@ -7815,8 +7815,15 @@ class BrowserSession(BaseModel):
 		return None
 
 	async def remove_highlights(self) -> None:
-		"""Remove highlights from the page using CDP."""
-		if not self.browser_profile.highlight_elements:
+		"""Remove highlights from the page using CDP.
+
+		Interaction highlights and state highlights are added under different
+		flags, and enabling ``dom_highlight_elements`` forces
+		``highlight_elements`` off. Cleanup must run when either flag can have
+		added elements.
+		"""
+		profile = self.browser_profile
+		if not (profile.highlight_elements or profile.dom_highlight_elements):
 			return
 
 		try:

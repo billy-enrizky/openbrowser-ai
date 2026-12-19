@@ -1499,25 +1499,35 @@ class TestGetIndexByClass:
 
 @pytest.mark.asyncio
 class TestRemoveHighlights:
-    async def test_skips_when_highlights_disabled(self):
+    async def test_skips_when_both_flags_disabled(self):
         session, mocks = _make_session_with_mocks()
         session.browser_profile.highlight_elements = False
+        session.browser_profile.dom_highlight_elements = False
 
         await session.remove_highlights()
-        # get_or_create_cdp_session should not be called
-        mocks["session_manager"].get_session_for_target.assert_not_called()
+        mocks["cdp_root"].send.Runtime.evaluate.assert_not_called()
 
-    async def test_removes_highlights_successfully(self):
+    async def test_runs_for_interaction_highlights(self):
         session, mocks = _make_session_with_mocks()
         session.browser_profile.highlight_elements = True
-
-        mocks["cdp_root"].send.Runtime.evaluate = AsyncMock(return_value={"result": {"value": {"removed": 3}}})
+        session.browser_profile.dom_highlight_elements = False
+        mocks["cdp_root"].send.Runtime.evaluate = AsyncMock(return_value={"result": {"value": None}})
 
         await session.remove_highlights()
+        mocks["cdp_root"].send.Runtime.evaluate.assert_awaited_once()
+
+    async def test_runs_for_dom_highlights_after_validation_disables_interaction(self):
+        session, mocks = _make_session_with_mocks()
+        session.browser_profile.dom_highlight_elements = True
+        assert session.browser_profile.highlight_elements is False
+        mocks["cdp_root"].send.Runtime.evaluate = AsyncMock(return_value={"result": {"value": None}})
+
+        await session.remove_highlights()
+        mocks["cdp_root"].send.Runtime.evaluate.assert_awaited_once()
 
     async def test_handles_exception_gracefully(self):
         session, mocks = _make_session_with_mocks()
-        session.browser_profile.highlight_elements = True
+        session.browser_profile.dom_highlight_elements = True
 
         # Make get_or_create_cdp_session raise
         with patch.object(
@@ -1528,7 +1538,7 @@ class TestRemoveHighlights:
 
     async def test_logs_when_no_result_value(self):
         session, mocks = _make_session_with_mocks()
-        session.browser_profile.highlight_elements = True
+        session.browser_profile.dom_highlight_elements = True
 
         mocks["cdp_root"].send.Runtime.evaluate = AsyncMock(return_value={"result": {}})
 
