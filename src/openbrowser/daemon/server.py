@@ -42,6 +42,7 @@ from openbrowser.daemon import (
     EXIT_OWNER_BUSY,
     IS_WINDOWS,
     WINDOWS_PORT,
+    ensure_socket_parent,
     get_pid_path,
     get_socket_path,
 )
@@ -427,6 +428,7 @@ def _acquire_pid_file(pid: int | None = None) -> bool:
     """Publish a complete PID file without exposing an empty owner file."""
     owner = os.getpid() if pid is None else pid
     pid_path = get_pid_path()
+    ensure_socket_parent(get_socket_path())
     pid_path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(
         prefix=f'.{pid_path.name}.',
@@ -1677,7 +1679,7 @@ class DaemonServer:
         idle_task: asyncio.Task | None = None
         prewarm_task: asyncio.Task | None = None
         try:
-            sock_path.parent.mkdir(parents=True, exist_ok=True)
+            ensure_socket_parent(sock_path)
             self._set_startup(DaemonStartupPhase.CHECKING_OWNERSHIP, f'pid_file={get_pid_path()}')
             if not owner_lock.acquire():
                 existing_pid = _peek_pid()

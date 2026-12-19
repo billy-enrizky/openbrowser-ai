@@ -165,6 +165,11 @@ class TestDaemonResponse:
 class TestDaemonClientRecoveryDiscovery:
     """Tests for finding browser leases without a responsive daemon socket."""
 
+    @pytest.fixture(autouse=True)
+    def _skip_socket_parent(self):
+        with patch("openbrowser.daemon.client.ensure_socket_parent", return_value=None):
+            yield
+
     def _write_metadata(self, profile_dir: Path, *, owner_pid: int, owner_start_time: float) -> None:
         profile_dir.mkdir(parents=True)
         (profile_dir / '.openbrowser-profile.json').write_text(

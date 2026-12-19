@@ -506,6 +506,7 @@ class TestDaemonClientStartDaemon:
 
         with (
             patch("openbrowser.daemon.client.get_socket_path", return_value=socket_path),
+            patch("openbrowser.daemon.client.ensure_socket_parent", return_value=None),
             patch.object(first_client, "_start_daemon_unlocked", side_effect=fake_start_unlocked),
             patch.object(second_client, "_start_daemon_unlocked", side_effect=fake_start_unlocked),
         ):

@@ -46,9 +46,11 @@ def socket_candidates() -> list[Path]:
     ``<stem>.pid`` file created by a daemon for that socket.
     """
     sockets = {get_socket_path()}
-    for path in DAEMON_DIR.glob('*.sock'):
-        if path == SOCKET_PATH or (path.parent / f'{path.stem}.pid').exists():
-            sockets.add(path)
+    directories = {DAEMON_DIR, get_socket_path().parent}
+    for directory in directories:
+        for path in directory.glob('*.sock'):
+            if path == SOCKET_PATH or (path.parent / f'{path.stem}.pid').exists():
+                sockets.add(path)
     return sorted(sockets)
 
 
