@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from openbrowser.browser.profile import BrowserProfile
+from openbrowser.browser.profile import BrowserProfile, ViewportSize
 from openbrowser.browser.session import BrowserSession
 
 
@@ -43,13 +43,23 @@ def test_build_stealth_metadata_removes_headless_brand_and_matches_version():
     assert metadata["bitness"] == "64"
 
 
-def test_stealth_viewport_prefers_profile_values():
+def test_stealth_viewport_prefers_profile_values(monkeypatch):
+    monkeypatch.setattr("openbrowser.browser.profile.get_display_size", lambda: None)
     session = _session(headless=True, viewport={"width": 1280, "height": 720})
     assert session._stealth_viewport() == (1280, 720)
     session = _session(headless=True, window_size={"width": 1440, "height": 900})
     assert session._stealth_viewport() == (1440, 900)
     session = _session(headless=True)
     assert session._stealth_viewport() == (1920, 1080)
+
+
+def test_stealth_viewport_follows_the_host_screen(monkeypatch):
+    monkeypatch.setattr(
+        "openbrowser.browser.profile.get_display_size",
+        lambda: ViewportSize(width=2560, height=1440),
+    )
+    session = _session(headless=True)
+    assert session._stealth_viewport() == (2560, 1440)
 
 
 @pytest.mark.parametrize(
@@ -129,7 +139,8 @@ def test_stealth_omits_automation_only_chrome_defaults(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_apply_stealth_sets_ua_metadata_window_and_screen():
+async def test_apply_stealth_sets_ua_metadata_window_and_screen(monkeypatch):
+    monkeypatch.setattr("openbrowser.browser.profile.get_display_size", lambda: None)
     session = _session(headless=True)
     root = MagicMock()
     root.send.Runtime.evaluate = AsyncMock(
