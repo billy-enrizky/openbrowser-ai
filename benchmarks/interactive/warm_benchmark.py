@@ -29,6 +29,7 @@ from typing import Any
 from .adapters.base import ArmResult, RunContext
 from .adapters.openbrowser import _write_config
 from .arms import CANONICAL_ARMS, SUPPORTED_ARMS, WARM_METHOD_ID, WARM_METHOD_LABEL
+from .comparator_pins import check_pins, default_pins, write_report
 from .engine_preflight import configured_engine_pin
 from .engine_session import EngineSession
 from .fixtures.server import FixtureServer
@@ -198,6 +199,12 @@ def main() -> int:
         action="store_true",
         help="Rotate the arm order for each sample so host-load drift is balanced across arms.",
     )
+    parser.add_argument(
+        "--require-comparator-pins",
+        action="store_true",
+        help="Refuse the lane unless every requested comparator and Chrome reports its exact pinned version.",
+    )
+    parser.add_argument("--comparator-pins-report", type=Path, help="Write the comparator pin report to this path.")
     args = parser.parse_args()
 
     unknown_tasks = [task for task in args.tasks if task not in ORACLES]
@@ -208,6 +215,18 @@ def main() -> int:
     unknown_arms = [arm for arm in args.arms if arm not in SUPPORTED_ARMS]
     if unknown_arms:
         parser.error(f"unknown arms: {unknown_arms}")
+
+    if args.require_comparator_pins:
+        requested = list(args.arms)
+        if any(not arm.startswith("openbrowser") for arm in requested):
+            requested.append("chrome")
+        report = check_pins(default_pins(), requested=requested)
+        if args.comparator_pins_report:
+            write_report(report, args.comparator_pins_report)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        if not report["all_ok"]:
+            print("comparator pins failed; refusing the lane", file=sys.stderr)
+            return 2
 
     args.workdir.mkdir(parents=True, exist_ok=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
