@@ -30,6 +30,12 @@ _RETRYABLE_NET_CODES = frozenset(
     }
 )
 _NET_CODE = re.compile(r"\b(ERR_[A-Z0-9_]+)\b")
+_CONNECTION_LOST_MARKERS = (
+    "websocket connection closed",
+    "cdp connection lost",
+    "browser connection closed",
+    "browser connection lost",
+)
 
 
 def classify_action_error(message: str) -> ActionErrorCode | None:
@@ -37,6 +43,9 @@ def classify_action_error(message: str) -> ActionErrorCode | None:
     text = str(message)
     if "Navigation deadline expired" in text:
         return ActionErrorCode("navigation_timeout", True)
+    lowered = text.lower()
+    if any(marker in lowered for marker in _CONNECTION_LOST_MARKERS):
+        return ActionErrorCode("cdp_connection_lost", True)
 
     detail = navigation_error_detail(text)
     if detail is not None:
@@ -47,7 +56,6 @@ def classify_action_error(message: str) -> ActionErrorCode | None:
     if match is not None:
         return ActionErrorCode(match.group(1), False)
 
-    lowered = text.lower()
     if "browser blocked navigation" in lowered:
         return ActionErrorCode("navigation_blocked", False)
     if "browser connection error" in lowered:
