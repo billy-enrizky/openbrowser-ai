@@ -1,5 +1,6 @@
 """Stealth normalization: UA, window and screen alignment, and enablement."""
 
+import sys
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -219,6 +220,19 @@ def test_headless_gpu_defaults_on_macos_stealth(monkeypatch):
     assert headless_gpu_args(stealth=False) == ["--disable-gpu"]
     monkeypatch.setenv("OPENBROWSER_HEADLESS_GPU", "0")
     assert headless_gpu_args(stealth=True) == ["--disable-gpu"]
+
+
+def test_linux_stealth_enables_software_webgl(monkeypatch):
+    from openbrowser.browser.chrome_args import headless_gpu_args
+
+    monkeypatch.delenv("OPENBROWSER_HEADLESS_GPU", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert headless_gpu_args(stealth=True) == ["--disable-gpu", "--enable-unsafe-swiftshader"]
+    monkeypatch.setenv("OPENBROWSER_HEADLESS_GPU", "1")
+    assert headless_gpu_args(stealth=True) == ["--enable-unsafe-swiftshader"]
+    monkeypatch.setenv("OPENBROWSER_HEADLESS_GPU", "0")
+    assert headless_gpu_args(stealth=True) == ["--disable-gpu", "--enable-unsafe-swiftshader"]
+    assert headless_gpu_args(stealth=False) == ["--disable-gpu"]
 
 
 def test_build_stealth_metadata_preserves_high_entropy_full_version():
