@@ -736,11 +736,11 @@ async def test_exact_catalog_input_contracts_and_annotations(monkeypatch):
             "on every stateful call for that context."
         ),
     }
-    assert create.input_schema == {
-        "type": "object",
-        "properties": {},
-        "additionalProperties": False,
-    }
+    assert create.input_schema["type"] == "object"
+    assert set(create.input_schema["properties"]) == {"locale", "timezone_id"}
+    assert create.input_schema["additionalProperties"] is False
+    for name in ("locale", "timezone_id"):
+        assert create.input_schema["properties"][name]["type"] == "string"
     assert create.output_schema == {
         "type": "object",
         "properties": {"context_id": context_property},

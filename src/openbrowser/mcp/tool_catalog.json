@@ -132,7 +132,16 @@
       "description": "Create an isolated OpenBrowser context and return its context_id. No separate OpenAI, OpenBrowser, or MCP API key is required. No browser starts until the first execute_code call. Call this once, then pass context_id to execute_code, get_status, and reset_browser. The context lives until close_context or server exit and cannot be resumed by a new server process. Close it with close_context when finished.",
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "locale": {
+            "description": "Optional BCP 47 locale for this context, for example ja-JP. Sets navigator.language, navigator.languages, Accept-Language, and Intl formatting.",
+            "type": "string"
+          },
+          "timezone_id": {
+            "description": "Optional IANA timezone for this context, for example Asia/Tokyo. Aligns Intl.DateTimeFormat and Date with the proxy exit region.",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "name": "create_context",
@@ -548,7 +557,16 @@
       "description": "Create an isolated OpenBrowser context and return its context_id. No separate OpenAI, OpenBrowser, or MCP API key is required. No browser starts until the first execute_code call. Call this once, then pass context_id to execute_code, get_status, and reset_browser. The context lives until close_context or server exit and cannot be resumed by a new server process. Close it with close_context when finished.",
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "locale": {
+            "description": "Optional BCP 47 locale for this context, for example ja-JP. Sets navigator.language, navigator.languages, Accept-Language, and Intl formatting.",
+            "type": "string"
+          },
+          "timezone_id": {
+            "description": "Optional IANA timezone for this context, for example Asia/Tokyo. Aligns Intl.DateTimeFormat and Date with the proxy exit region.",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "name": "create_context",

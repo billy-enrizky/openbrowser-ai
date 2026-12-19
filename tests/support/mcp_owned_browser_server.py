@@ -23,8 +23,8 @@ async def main() -> None:
     contexts = []
     original_context_init = module.OpenBrowserContext.__init__
 
-    def capture_context(self, owner_server, context_id):
-        original_context_init(self, owner_server, context_id)
+    def capture_context(self, owner_server, context_id, profile_overrides=None):
+        original_context_init(self, owner_server, context_id, profile_overrides=profile_overrides)
         contexts.append(self)
 
     module.OpenBrowserContext.__init__ = capture_context

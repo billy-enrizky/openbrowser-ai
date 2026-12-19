@@ -47,6 +47,34 @@ from openbrowser.config import CONFIG, is_running_in_docker
 from openbrowser.utils import _log_pretty_path, logger
 
 
+def normalize_locale(value: str | None) -> str | None:
+	"""Normalize a BCP 47 locale and reject malformed tags."""
+	if value is None:
+		return None
+	locale = str(value).strip().replace('_', '-')
+	if not locale:
+		return None
+	if not re.fullmatch(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*', locale):
+		raise ValueError(f'Invalid locale: {value!r}. Use a BCP 47 tag such as ja-JP.')
+	return locale
+
+
+def normalize_timezone_id(value: str | None) -> str | None:
+	"""Normalize an IANA timezone id and reject unknown zones."""
+	if value is None:
+		return None
+	from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+	timezone_id = str(value).strip()
+	if not timezone_id:
+		return None
+	try:
+		ZoneInfo(timezone_id)
+	except (ZoneInfoNotFoundError, ValueError) as error:
+		raise ValueError(f'Invalid timezone_id: {value!r}. Use an IANA name such as Asia/Tokyo.') from error
+	return timezone_id
+
+
 class ViewportSize(BaseModel):
 	model_config = ConfigDict(defer_build=True)
 
@@ -240,32 +268,12 @@ class BrowserContextArgs(BaseModel):
 	@field_validator('locale')
 	@classmethod
 	def _validate_locale(cls, value: str | None) -> str | None:
-		if value is None:
-			return None
-		locale = str(value).strip().replace('_', '-')
-		if not locale:
-			return None
-		if not re.fullmatch(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*', locale):
-			raise ValueError(f'Invalid locale: {value!r}. Use a BCP 47 tag such as ja-JP.')
-		return locale
+		return normalize_locale(value)
 
 	@field_validator('timezone_id')
 	@classmethod
 	def _validate_timezone_id(cls, value: str | None) -> str | None:
-		if value is None:
-			return None
-		timezone_id = str(value).strip()
-		if not timezone_id:
-			return None
-		from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-		try:
-			ZoneInfo(timezone_id)
-		except (ZoneInfoNotFoundError, ValueError) as error:
-			raise ValueError(
-				f'Invalid timezone_id: {value!r}. Use an IANA name such as Asia/Tokyo.'
-			) from error
-		return timezone_id
+		return normalize_timezone_id(value)
 
 	# Recording Options
 	record_har_content: RecordHarContent = RecordHarContent.EMBED

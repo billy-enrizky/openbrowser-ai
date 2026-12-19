@@ -36,6 +36,8 @@ def test_record_mapping_covers_every_exposed_value_field():
         "wait_between_actions": 0.5,
         "device_scale_factor": 1.0,
         "disable_security": False,
+        "locale": "ja-JP",
+        "timezone_id": "Asia/Tokyo",
     }
 
     provenance = ProfileProvenance()
