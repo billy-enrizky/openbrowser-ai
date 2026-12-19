@@ -241,6 +241,22 @@ TABULATE_AVAILABLE = _optional_module_available("tabulate")
 tabulate = _LazyOptionalBinding("tabulate", "tabulate") if TABULATE_AVAILABLE else None
 
 
+_IIFE_END = re.compile(r"\)\s*\([^;]*\)\s*;?$")
+
+
+def _is_iife(js_code: str) -> bool:
+    """Return whether code is already a parenthesized IIFE call.
+
+    Allows whitespace between ``function`` and its parameter list, and between
+    the closing parenthesis and the call, so naturally formatted async IIFEs
+    are not wrapped a second time and silently lose their promise.
+    """
+    stripped = js_code.strip()
+    if not stripped.startswith("("):
+        return False
+    return bool(_IIFE_END.search(stripped))
+
+
 def _strip_js_comments(js_code: str) -> str:
     """
     Remove JavaScript comments before CDP evaluation.
@@ -602,22 +618,17 @@ def create_namespace(
 
             # Check if code is already a function expression expecting params
             # Pattern: (function(params) { ... }) or (async function(params) { ... })
-            if re.match(r"\((?:async\s+)?function\s*\(\s*\w+\s*\)", stripped):
+            if re.match(r"\(\s*(?:async\s+)?function\s*\(\s*\w+\s*\)", stripped):
                 # Already expects params, wrap to call it with our variables
                 code = f"(function(){{ const params = {vars_json}; return {stripped}(params); }})()"
             else:
                 # Not a parameterized function, inject params in scope
                 # Check if already wrapped in IIFE (including arrow function IIFEs)
-                is_wrapped = (
-                    (stripped.startswith("(function()") and "})()" in stripped[-10:])
-                    or (stripped.startswith("(async function()") and "})()" in stripped[-10:])
-                    or (stripped.startswith("(() =>") and ")()" in stripped[-10:])
-                    or (stripped.startswith("(async () =>") and ")()" in stripped[-10:])
-                )
+                is_wrapped = _is_iife(stripped)
                 if is_wrapped:
                     # Already wrapped, inject params at the start
                     # Try to match regular function IIFE
-                    match = re.match(r"(\((?:async\s+)?function\s*\(\s*\)\s*\{)", stripped)
+                    match = re.match(r"(\(\s*(?:async\s+)?function\s*\(\s*\)\s*\{)", stripped)
                     if match:
                         prefix = match.group(1)
                         rest = stripped[len(prefix) :]
@@ -625,7 +636,7 @@ def create_namespace(
                     else:
                         # Try to match arrow function IIFE
                         # Patterns: (() => expr)() or (() => { ... })() or (async () => ...)()
-                        arrow_match = re.match(r"(\((?:async\s+)?\(\s*\)\s*=>\s*\{)", stripped)
+                        arrow_match = re.match(r"(\(\s*(?:async\s+)?\(\s*\)\s*=>\s*\{)", stripped)
                         if arrow_match:
                             # Arrow function with block body: (() => { ... })()
                             prefix = arrow_match.group(1)
@@ -644,12 +655,7 @@ def create_namespace(
         if not variables:
             stripped = code.strip()
             # Check for regular function IIFEs, async function IIFEs, and arrow function IIFEs
-            is_wrapped = (
-                (stripped.startswith("(function()") and "})()" in stripped[-10:])
-                or (stripped.startswith("(async function()") and "})()" in stripped[-10:])
-                or (stripped.startswith("(() =>") and ")()" in stripped[-10:])
-                or (stripped.startswith("(async () =>") and ")()" in stripped[-10:])
-            )
+            is_wrapped = _is_iife(stripped)
             if not is_wrapped:
                 # For simple single-expression code (no newlines, no semicolons,
                 # not a statement keyword), wrap with return so the value is
