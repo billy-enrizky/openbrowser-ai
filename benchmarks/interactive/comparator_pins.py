@@ -47,6 +47,7 @@ class Pin:
     binary: Path
     expected: str | None
     pattern: str | None = None
+    args: tuple[str, ...] = ("--version",)
     timeout: float = 15.0
 
 
@@ -78,6 +79,17 @@ def default_pins() -> dict[str, Pin]:
             "Version 0.0.88",
         ),
         "ego-lite": Pin("ego-lite", Path.home() / ".local" / "bin" / "ego-browser", None),
+        "firecrawl-local": Pin(
+            "firecrawl-local",
+            Path.home() / ".local" / "firecrawl-tools" / "bin" / "firecrawl-local",
+            "firecrawl-local 0.1.1",
+        ),
+        "lightpanda": Pin(
+            "lightpanda",
+            CACHE / "lightpanda-1.0.10" / "lightpanda",
+            "1.0.10",
+            args=("version",),
+        ),
         "chrome": Pin(
             "chrome",
             Path(os.environ.get("CHROME_BIN", DEFAULT_CHROME)),
@@ -116,7 +128,7 @@ def check_pins(
             rows.append({"arm": name, "binary": None, "expected": None, "observed": None, "status": "unpinned"})
             continue
         try:
-            observed = runner([str(pin.binary), "--version"], pin.timeout)
+            observed = runner([str(pin.binary), *pin.args], pin.timeout)
         except (OSError, subprocess.TimeoutExpired):
             all_ok = False
             rows.append(

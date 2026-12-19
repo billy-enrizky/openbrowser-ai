@@ -1078,6 +1078,14 @@ uv run --no-project python -m benchmarks.interactive.comparator_pins \
   --output /tmp/comparator-pins.json
 ```
 
+The same preflight covers the scraping comparators. Firecrawl Local is probed with `--version` and Lightpanda with its `version` subcommand:
+
+```sh
+uv run --no-project python -m benchmarks.interactive.comparator_pins \
+  --arms firecrawl-local lightpanda playwright-cli playwright-mcp chrome \
+  --output /tmp/scraping-pins.json
+```
+
 ## 11. Run
 
 Select the Python environment from the setup step. Read the Chrome version before any observation.

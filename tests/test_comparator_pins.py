@@ -7,8 +7,10 @@ from benchmarks.interactive.comparator_pins import Pin, check_pins, default_pins
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def fake_runner(versions):
+def fake_runner(versions, commands=None):
     def run(command, timeout):
+        if commands is not None:
+            commands.append(tuple(command))
         binary = command[0]
         for suffix, value in versions.items():
             if binary.endswith(suffix):
@@ -116,3 +118,26 @@ def test_default_pins_match_the_adapter_versions():
     assert pins["chrome-devtools-mcp"].expected == cdt
     assert pins["playwright-mcp"].expected == f"Version {pwmcp}"
     assert pins["playwright-cli"].expected == pwcli
+
+
+def test_lightpanda_uses_the_version_subcommand(monkeypatch):
+    commands = []
+    report = check_pins(
+        default_pins(),
+        requested=["lightpanda"],
+        runner=fake_runner({"/lightpanda": "1.0.10"}, commands),
+    )
+    assert report["all_ok"] is True
+    assert commands == [
+        (
+            str(Path.home() / ".cache" / "openbrowser-interactive-bench" / "lightpanda-1.0.10" / "lightpanda"),
+            "version",
+        )
+    ]
+
+
+def test_scraping_pins_are_current():
+    pins = default_pins()
+    assert pins["firecrawl-local"].expected == "firecrawl-local 0.1.1"
+    assert pins["lightpanda"].expected == "1.0.10"
+    assert "lightpanda-1.0.10" in str(pins["lightpanda"].binary)
