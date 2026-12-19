@@ -747,6 +747,67 @@ def test_strict_pdf_url_negatives(url):
     assert watchdog._check_url_for_pdf(url) is False
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "data:text/html,<h1>probe</h1>",
+        "data:text/html;base64,AAAA",
+        "about:blank",
+        "chrome://settings/?search=pdf",
+        "devtools://devtools/bundled/inspector.html",
+        "view-source:https://example.com/report.pdf",
+        "chrome-error://chromewebdata/",
+    ],
+)
+async def test_non_pdf_scheme_short_circuits_before_target_lookup(url):
+    watchdog, session = _make_watchdog()
+    with patch.object(DownloadsWatchdog, "_check_network_headers_for_pdf", new_callable=AsyncMock) as history:
+        assert await watchdog.check_for_pdf_viewer("t1", url=url) is False
+    assert session.cdp_client.send.Target.getTargets.await_count == 0
+    assert history.await_count == 0
+    snapshot = watchdog.pdf_detection_snapshot()
+    assert snapshot.phase is PdfDetectionPhase.NOT_PDF
+    assert "non-PDF URL scheme" in (snapshot.detail or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "data:application/pdf;base64,AAAA",
+        "chrome://pdf-viewer/index.html",
+        "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html",
+        "https://example.com/report.pdf",
+    ],
+)
+async def test_pdf_capable_urls_still_reach_the_detector(url):
+    watchdog, session = _make_watchdog()
+    session.cdp_client.send.Target.getTargets = AsyncMock(return_value=_targets(("t1", url)))
+    with patch.object(
+        DownloadsWatchdog,
+        "_check_network_headers_for_pdf",
+        new_callable=AsyncMock,
+        side_effect=AssertionError("history must not run for a URL or viewer match"),
+    ):
+        assert await watchdog.check_for_pdf_viewer("t1", url=url) is True
+    assert session.cdp_client.send.Target.getTargets.await_count == 1
+    assert watchdog.pdf_detection_snapshot().phase is PdfDetectionPhase.PDF
+
+
+@pytest.mark.asyncio
+async def test_redirect_to_non_pdf_scheme_skips_history_after_lookup():
+    watchdog, session = _make_watchdog()
+    session.cdp_client.send.Target.getTargets = AsyncMock(return_value=_targets(("t1", "about:blank")))
+    with patch.object(DownloadsWatchdog, "_check_network_headers_for_pdf", new_callable=AsyncMock) as history:
+        assert await watchdog.check_for_pdf_viewer("t1", url="https://example.com/redirect") is False
+    assert session.cdp_client.send.Target.getTargets.await_count == 1
+    assert history.await_count == 0
+    snapshot = watchdog.pdf_detection_snapshot()
+    assert snapshot.phase is PdfDetectionPhase.NOT_PDF
+    assert "non-PDF URL scheme" in (snapshot.detail or "")
+
+
 def test_chrome_viewer_identity_is_exact():
     watchdog, _ = _make_watchdog()
     assert watchdog._is_chrome_pdf_viewer_url("chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html") is True
