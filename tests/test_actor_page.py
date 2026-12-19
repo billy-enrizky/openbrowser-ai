@@ -95,7 +95,7 @@ class TestPageEnsureSession:
         client.send.Target.attachToTarget.assert_called_once()
         client.send.Page.enable.assert_called_once()
         client.send.DOM.enable.assert_called_once()
-        client.send.Runtime.enable.assert_called_once()
+        client.send.Runtime.enable.assert_not_called()
         client.send.Network.enable.assert_called_once()
 
 
