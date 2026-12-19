@@ -77,6 +77,8 @@ def _fake_profile(tmp_path, *, headless: bool = True, stealth: bool = True):
         no_viewport=False,
         storage_state=None,
         user_agent=None,
+        locale=None,
+        timezone_id=None,
         stealth_enabled=lambda: stealth,
     )
     profile.get_args = lambda: [
@@ -163,6 +165,39 @@ def test_emit_native_spec_omits_stealth_when_disabled(tmp_path, monkeypatch):
 
     assert "stealth" not in emitted["spec"]
     assert not any(argument.startswith("--user-agent=") for argument in emitted["spec"]["argv"])
+
+
+def test_emit_native_spec_carries_locale_and_timezone(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path, stealth=False)
+    profile.locale = "ja-JP"
+    profile.timezone_id = "Asia/Tokyo"
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+
+    emitted = emit_native_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome"},
+        blank_page_policy="pristine",
+    )
+
+    assert emitted["spec"]["emulation"] == {"locale": "ja-JP", "timezone_id": "Asia/Tokyo"}
+    assert verify_spec_file(emitted["path"])["verified"] is True
+
+
+def test_emit_mcp_spec_carries_locale_and_timezone(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path, stealth=False)
+    profile.locale = "de-DE"
+    profile.timezone_id = "Europe/Berlin"
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+    monkeypatch.setattr(native_spec, "_measured_server_version", lambda binary: "0.1.236")
+
+    emitted = emit_mcp_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome"},
+        owner_id="b" * 12,
+    )
+
+    assert emitted["spec"]["emulation"] == {"locale": "de-DE", "timezone_id": "Europe/Berlin"}
+    assert verify_spec_file(emitted["path"])["verified"] is True
 
 
 def test_emit_native_spec_carries_private_network_policy(tmp_path, monkeypatch):

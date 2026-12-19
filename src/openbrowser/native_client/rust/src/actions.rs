@@ -63,6 +63,14 @@ pub struct StealthSpec {
     pub normalize_notifications: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmulationSpec {
+    #[serde(default)]
+    pub locale: Option<String>,
+    #[serde(default)]
+    pub timezone_id: Option<String>,
+}
+
 fn default_scale_factor() -> f64 {
     1.0
 }
@@ -183,6 +191,8 @@ pub struct LaunchSpec {
     #[serde(default)]
     pub stealth: Option<StealthSpec>,
     #[serde(default)]
+    pub emulation: Option<EmulationSpec>,
+    #[serde(default)]
     pub block_private_networks: bool,
     pub spec_sha256: String,
 }
@@ -267,6 +277,22 @@ impl LaunchSpec {
         }
         if self.engine_pin.is_empty() {
             return Err("engine_pin is required".to_string());
+        }
+        if let Some(emulation) = &self.emulation {
+            if emulation
+                .locale
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+            {
+                return Err("emulation locale must be non-empty".to_string());
+            }
+            if emulation
+                .timezone_id
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+            {
+                return Err("emulation timezone_id must be non-empty".to_string());
+            }
         }
         if let Some(stealth) = &self.stealth {
             if stealth.viewport_width == 0
@@ -703,6 +729,8 @@ struct StealthState {
     applied: bool,
     error: Option<String>,
     targets: HashSet<String>,
+    emulation_applied: bool,
+    emulation_error: Option<String>,
 }
 
 impl StealthState {
@@ -719,6 +747,10 @@ impl StealthState {
 
     fn receipt_applied(&self) -> bool {
         self.applied && self.error.is_none()
+    }
+
+    fn emulation_receipt_applied(&self) -> bool {
+        self.emulation_applied && self.emulation_error.is_none()
     }
 }
 
@@ -926,8 +958,20 @@ impl Browser {
             events,
         };
         let (target_id, session) = attach_page(&cdp).await?;
+        let (emulation_applied, emulation_error) = match &spec.emulation {
+            Some(emulation) => match apply_emulation(&cdp, &session, emulation).await {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error)),
+            },
+            None => (false, None),
+        };
+        let locale = spec
+            .emulation
+            .as_ref()
+            .and_then(|emulation| emulation.locale.as_deref());
         let (stealth_applied, stealth_error) = match &spec.stealth {
-            Some(stealth) => match apply_stealth(&cdp, &target_id, &session, stealth).await {
+            Some(stealth) => match apply_stealth(&cdp, &target_id, &session, stealth, locale).await
+            {
                 Ok(()) => (true, None),
                 Err(error) => (false, Some(error)),
             },
@@ -962,6 +1006,8 @@ impl Browser {
                 applied: stealth_applied,
                 error: stealth_error,
                 targets: stealth_targets,
+                emulation_applied,
+                emulation_error,
             }),
             pointer: std::sync::Mutex::new((10.0, 10.0)),
         };
@@ -1274,6 +1320,7 @@ async fn apply_stealth(
     target_id: &str,
     session: &str,
     stealth: &StealthSpec,
+    locale: Option<&str>,
 ) -> Result<(), String> {
     let mut errors: Vec<String> = Vec::new();
     match cdp
@@ -1313,6 +1360,9 @@ async fn apply_stealth(
         let mut params = json!({"userAgent": user_agent});
         if let Some(metadata) = &stealth.user_agent_metadata {
             params["userAgentMetadata"] = metadata.clone();
+        }
+        if let Some(locale) = locale {
+            params["acceptLanguage"] = json!(locale);
         }
         if let Err(error) = cdp
             .send("Emulation.setUserAgentOverride", params, Some(session))
@@ -1358,6 +1408,57 @@ async fn apply_stealth(
         }
     }
 
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+async fn apply_emulation(
+    cdp: &Cdp,
+    session: &str,
+    emulation: &EmulationSpec,
+) -> Result<(), String> {
+    let mut errors: Vec<String> = Vec::new();
+    if let Some(locale) = &emulation.locale {
+        if let Err(error) = cdp
+            .send(
+                "Emulation.setUserAgentOverride",
+                json!({"userAgent": "", "acceptLanguage": locale}),
+                Some(session),
+            )
+            .await
+        {
+            errors.push(format!("accept-language: {error}"));
+        }
+        if let Err(error) = cdp
+            .send(
+                "Emulation.setLocaleOverride",
+                json!({"locale": locale}),
+                Some(session),
+            )
+            .await
+        {
+            if !error.contains("Another locale override is already in effect") {
+                errors.push(format!("locale: {error}"));
+            }
+        }
+    }
+    if let Some(timezone_id) = &emulation.timezone_id {
+        if let Err(error) = cdp
+            .send(
+                "Emulation.setTimezoneOverride",
+                json!({"timezoneId": timezone_id}),
+                Some(session),
+            )
+            .await
+        {
+            if !error.contains("Timezone override is already in effect") {
+                errors.push(format!("timezone: {error}"));
+            }
+        }
+    }
     if errors.is_empty() {
         Ok(())
     } else {
@@ -2882,7 +2983,7 @@ impl Browser {
         }
     }
 
-    fn stealth_target_covered(&self, target_id: &str) -> bool {
+    fn target_overrides_covered(&self, target_id: &str) -> bool {
         self.stealth
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -2898,10 +2999,23 @@ impl Browser {
     }
 
     async fn apply_stealth_to_target(&self, target_id: &str, session: &str) {
-        let Some(stealth) = &self.spec.stealth else {
+        if self.spec.stealth.is_none() && self.spec.emulation.is_none() {
             return;
-        };
-        let result = apply_stealth(&self.cdp, target_id, session, stealth).await;
+        }
+        let mut result = Ok(());
+        if let Some(emulation) = &self.spec.emulation {
+            result = apply_emulation(&self.cdp, session, emulation).await;
+        }
+        if result.is_ok() {
+            if let Some(stealth) = &self.spec.stealth {
+                let locale = self
+                    .spec
+                    .emulation
+                    .as_ref()
+                    .and_then(|emulation| emulation.locale.as_deref());
+                result = apply_stealth(&self.cdp, target_id, session, stealth, locale).await;
+            }
+        }
         self.record_stealth_result(target_id, result);
     }
 
@@ -2940,7 +3054,9 @@ impl Browser {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(target_id.to_string(), session.clone());
-        if self.spec.stealth.is_some() && !self.stealth_target_covered(target_id) {
+        if (self.spec.stealth.is_some() || self.spec.emulation.is_some())
+            && !self.target_overrides_covered(target_id)
+        {
             self.apply_stealth_to_target(target_id, &session).await;
         }
         self.session = session;
@@ -3340,7 +3456,9 @@ impl Browser {
                         .cdp
                         .send("Runtime.enable", json!({}), Some(session))
                         .await;
-                    if self.spec.stealth.is_some() && !self.stealth_target_covered(&new_target) {
+                    if (self.spec.stealth.is_some() || self.spec.emulation.is_some())
+                        && !self.target_overrides_covered(&new_target)
+                    {
                         self.apply_stealth_to_target(&new_target, session).await;
                     }
                     native_debug(format!(
@@ -4372,6 +4490,11 @@ pub fn native_receipt(
             "error": stealth_state.error.clone(),
             "targets": stealth_state.targets.len(),
         },
+        "emulation": {
+            "requested": browser.spec.emulation.is_some(),
+            "applied": stealth_state.emulation_receipt_applied(),
+            "error": stealth_state.emulation_error.clone(),
+        },
     });
     if let Some(context_id) = context_id {
         receipt["schema"] = json!(RECEIPT_SCHEMA_V3);
@@ -4589,6 +4712,32 @@ mod tests {
     }
 
     #[test]
+    fn emulation_spec_round_trips_and_rejects_empty_values() {
+        std::env::set_var("CHROME_BIN", "/usr/bin/true");
+        let mut spec = minimal_spec();
+        spec.emulation = Some(EmulationSpec {
+            locale: Some("ja-JP".to_string()),
+            timezone_id: Some("Asia/Tokyo".to_string()),
+        });
+        assert!(spec.validate().is_ok(), "{:?}", spec.validate());
+        let value = serde_json::to_value(&spec).unwrap();
+        let parsed: LaunchSpec = serde_json::from_value(value).unwrap();
+        let emulation = parsed.emulation.unwrap();
+        assert_eq!(emulation.locale.as_deref(), Some("ja-JP"));
+        assert_eq!(emulation.timezone_id.as_deref(), Some("Asia/Tokyo"));
+        spec.emulation = Some(EmulationSpec {
+            locale: Some("  ".to_string()),
+            timezone_id: None,
+        });
+        assert!(spec.validate().unwrap_err().contains("locale"));
+        spec.emulation = Some(EmulationSpec {
+            locale: None,
+            timezone_id: Some(String::new()),
+        });
+        assert!(spec.validate().unwrap_err().contains("timezone_id"));
+    }
+
+    #[test]
     fn v1_spec_rejects_v2_fields() {
         std::env::set_var("CHROME_BIN", "/usr/bin/true");
         let mut spec = minimal_spec();
@@ -4630,6 +4779,7 @@ mod tests {
             server_version: None,
             storage_state: None,
             stealth: None,
+            emulation: None,
             block_private_networks: false,
             spec_sha256: "0".repeat(64),
         }
@@ -4851,7 +5001,12 @@ mod tests {
             applied: true,
             error: None,
             targets: HashSet::new(),
+            emulation_applied: true,
+            emulation_error: None,
         };
+        assert!(state.emulation_receipt_applied());
+        state.emulation_error = Some("timezone failed".to_string());
+        assert!(!state.emulation_receipt_applied());
         state.record("initial", Ok(()));
         assert!(state.receipt_applied());
         assert_eq!(state.targets.len(), 1);
