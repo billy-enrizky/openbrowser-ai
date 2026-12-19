@@ -527,6 +527,7 @@ class BrowserSession(BaseModel):
 
 	# Mutable private state shared between watchdogs
 	_cdp_client_root: CDPClientType | None = PrivateAttr(default=None)
+	_target_snapshot_cache: tuple[str, list[TargetInfo]] | None = PrivateAttr(default=None)
 	_cdp_session_pool: dict[str, CDPSession] = PrivateAttr(default_factory=dict)
 	_session_manager: Any = PrivateAttr(default=None)  # SessionManager instance
 	_cdp_health: CdpConnectionHealthTracker = PrivateAttr(default_factory=CdpConnectionHealthTracker)
@@ -7165,12 +7166,25 @@ class BrowserSession(BaseModel):
 		except Exception as e:
 			self.logger.debug(f'Skipping Fetch interception setup: {type(e).__name__}: {e}')
 
-	async def get_target_infos(self) -> list[TargetInfo]:
-		"""Return the raw CDP target list without filtering."""
+	async def get_target_infos(self, event_id: str | None = None, *, refresh: bool = False) -> list[TargetInfo]:
+		"""Return the raw CDP target list without filtering.
+
+		When an event id is given, one snapshot is shared by every handler of that
+		event. A different event never reads the cached list, so a stale focus or
+		tab cannot leak across requests. ``refresh`` forces a new fetch and
+		replaces the cached snapshot for that event.
+		"""
+		if event_id is not None and not refresh:
+			cached = self._target_snapshot_cache
+			if cached is not None and cached[0] == event_id:
+				return list(cached[1])
 		if not self._cdp_client_root:
 			return []
 		result = await self.cdp_client.send.Target.getTargets()
-		return result.get('targetInfos', [])
+		targets = result.get('targetInfos', [])
+		if event_id is not None and isinstance(targets, list):
+			self._target_snapshot_cache = (event_id, targets)
+		return targets
 
 	async def get_tabs(self, targets: list[TargetInfo] | None = None) -> list[TabInfo]:
 		"""Get information about all open tabs using CDP Target.getTargetInfo for speed.

@@ -65,10 +65,16 @@ class BaseWatchdog(BaseModel):
 		"""Get the logger from the browser session."""
 		return self.browser_session.logger
 
-	async def _get_target_snapshot(self) -> list[TargetInfo] | None:
-		"""Return one raw Target.getTargets snapshot, or None when unavailable."""
+	async def _get_target_snapshot(
+		self, event_id: str | None = None, *, refresh: bool = False
+	) -> list[TargetInfo] | None:
+		"""Return one raw Target.getTargets snapshot, or None when unavailable.
+
+		Handlers of one browser state request pass the same ``event_id`` so they
+		share one snapshot; ``refresh`` forces a new fetch for that event.
+		"""
 		try:
-			targets = await self.browser_session.get_target_infos()
+			targets = await self.browser_session.get_target_infos(event_id, refresh=refresh)
 		except Exception as e:
 			self.logger.debug(f'Target snapshot unavailable: {type(e).__name__}: {e}')
 			return None
