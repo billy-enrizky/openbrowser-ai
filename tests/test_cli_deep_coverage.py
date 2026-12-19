@@ -2193,6 +2193,7 @@ class TestModuleLevelEarlyExits:
         mock_client_instance = MagicMock()
         mock_client_instance.force_stop = AsyncMock(return_value=MagicMock(success=True))
         mock_client_instance._start_daemon = AsyncMock()
+        mock_client_instance.status = AsyncMock(return_value=MagicMock(success=False, output=""))
         mock_client_cls = MagicMock(return_value=mock_client_instance)
 
         original_argv = sys.argv[:]
