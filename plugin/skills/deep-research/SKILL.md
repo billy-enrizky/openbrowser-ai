@@ -71,31 +71,31 @@ openbrowser-ai --help >"$CHECK_DIR/help.out" 2>&1 & HELP_PID=$!
 openbrowser-ai --version >"$CHECK_DIR/version.out" 2>&1 & VERSION_PID=$!
 openbrowser-ai web-search --help >"$CHECK_DIR/web-search-help.out" 2>&1 & WEB_SEARCH_PID=$!
 openbrowser-ai daemon list >"$CHECK_DIR/daemon-list.out" 2>&1 & DAEMON_PID=$!
-python3 --version >"$CHECK_DIR/python-version.out" 2>&1 & PYTHON_PID=$!
 git rev-parse --show-toplevel >"$CHECK_DIR/project-root.out" 2>&1 & GIT_PID=$!
 CHECK_STATUS=0
-for pid in "$HELP_PID" "$VERSION_PID" "$WEB_SEARCH_PID" "$DAEMON_PID" "$PYTHON_PID" "$GIT_PID"; do
+for pid in "$HELP_PID" "$VERSION_PID" "$WEB_SEARCH_PID" "$DAEMON_PID" "$GIT_PID"; do
   wait "$pid" || CHECK_STATUS=1
 done
-cat "$CHECK_DIR/help.out" "$CHECK_DIR/version.out" "$CHECK_DIR/web-search-help.out" "$CHECK_DIR/daemon-list.out" "$CHECK_DIR/python-version.out" "$CHECK_DIR/project-root.out"
+cat "$CHECK_DIR/help.out" "$CHECK_DIR/version.out" "$CHECK_DIR/web-search-help.out" "$CHECK_DIR/daemon-list.out" "$CHECK_DIR/project-root.out"
 VERSION="$(head -1 "$CHECK_DIR/version.out")"
-python3 - "$VERSION" <<'PY'
+if ! python3 - "$VERSION" <<'PY'
 import re, sys
-match = re.search(r"(\d+)\.(\d+)\.(\d+)", sys.argv[1])
-if not match or tuple(map(int, match.groups())) < (0, 1, 62):
-    raise SystemExit(f"OpenBrowser 0.1.64 or later is required; got {sys.argv[1]!r}")
-PY
-python3 - <<'PY'
-import sys
 if sys.version_info < (3, 9):
     raise SystemExit("Python 3.9 or later is required")
+match = re.search(r"(\d+)\.(\d+)\.(\d+)", sys.argv[1])
+if not match or tuple(map(int, match.groups())) < (0, 1, 64):
+    raise SystemExit(f"OpenBrowser 0.1.64 or later is required; got {sys.argv[1]!r}")
 PY
+then
+  CHECK_STATUS=1
+fi
 if [ "$CHECK_STATUS" -ne 0 ]; then
   echo "One or more setup checks failed; see the output above." >&2
+  exit 1
 fi
 ```
 
-The six checks are independent. Launch them together, wait once, then read the captured output. The check set is unchanged; only the client-import cost overlaps.
+The five command checks are independent. Launch them together, wait once, then read the captured output. The Python runtime and CLI version check runs once after the wait, and the block exits non-zero when any check fails.
 
 Require Python 3.9 or later and OpenBrowser `0.1.64` or later. The workflow uses `web-search`, the generated `safe_scrape.py` wrapper around `scrape --no-browser`, `daemon list`, `daemon status`, and `-c`; the generated `ensure-daemon.sh` and `stop-daemon.sh` helpers own `warm` and `daemon force-stop`. The harness must allow the `source` builtin (`.`) and `ls`; the frontmatter declares them as `Bash(source:*)`, `Bash(.:*)`, and `Bash(ls:*)`. The browser fallback also needs a Chromium build. Run `openbrowser-ai install` once when the fallback browser is absent.
 
