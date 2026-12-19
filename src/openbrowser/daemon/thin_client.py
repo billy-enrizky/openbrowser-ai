@@ -17,7 +17,14 @@ import subprocess
 import sys
 import time
 
-from openbrowser.daemon import IS_WINDOWS, WINDOWS_PORT, get_log_path, get_pid_path, get_socket_path
+from openbrowser.daemon import (
+    IS_WINDOWS,
+    WINDOWS_PORT,
+    ensure_socket_parent,
+    get_log_path,
+    get_pid_path,
+    get_socket_path,
+)
 from openbrowser.daemon.ownership import (
     DaemonOwnerLock,
     owner_lock_path_for_pid_file,
@@ -182,7 +189,7 @@ def start_and_execute_sync(code: str, *, reset_before: bool = False) -> ThinResp
 
     import fcntl
 
-    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_socket_parent(socket_path)
     lock_path = socket_path.parent / f"{socket_path.stem}.start.lock"
     connected: socket.socket | None = None
     with open(lock_path, "a+b") as lock_handle:
@@ -206,7 +213,7 @@ def start_and_execute_sync(code: str, *, reset_before: bool = False) -> ThinResp
             owner_lock.release()
 
             log_file = get_log_path()
-            log_file.parent.mkdir(parents=True, exist_ok=True)
+            ensure_socket_parent(socket_path)
             spawn_env = dict(os.environ)
             spawn_env["OPENBROWSER_DAEMON_PREWARM"] = "1"
             with open(os.open(str(log_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as log_handle:

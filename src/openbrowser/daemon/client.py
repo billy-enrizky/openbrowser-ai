@@ -26,6 +26,7 @@ from openbrowser.daemon import (
     EXIT_OWNER_BUSY,
     IS_WINDOWS,
     WINDOWS_PORT,
+    ensure_socket_parent,
     get_log_path,
     get_pid_path,
     get_socket_path,
@@ -329,7 +330,7 @@ class DaemonClient:
         """Hold an OS start lock for this daemon socket across client processes."""
         socket_path = get_socket_path()
         lock_path = socket_path.parent / f'{socket_path.stem}.start.lock'
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_socket_parent(socket_path)
         handle = open(lock_path, 'a+b')
         if IS_WINDOWS and handle.tell() == 0:
             handle.write(b'\0')
@@ -396,7 +397,7 @@ class DaemonClient:
 
     async def _start_daemon_unlocked(self):
         """Spawn the daemon process and wait until it answers a status probe."""
-        get_socket_path().parent.mkdir(parents=True, exist_ok=True)
+        ensure_socket_parent()
         DAEMON_DIR.mkdir(parents=True, exist_ok=True)
         log_file = self._log_path()
 

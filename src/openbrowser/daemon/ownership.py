@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from openbrowser.daemon import ensure_socket_parent
+
 
 @dataclass(frozen=True)
 class SocketEntryIdentity:
@@ -50,7 +52,7 @@ class DaemonOwnerLock:
 
     def acquire(self) -> bool:
         """Try to take the lock without blocking."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_socket_parent(self.path)
         descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         handle = os.fdopen(descriptor, 'r+b', buffering=0)
         try:
