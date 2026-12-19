@@ -132,6 +132,12 @@ def load_snapshot_for_configuration(configured: object) -> StorageStateSnapshot:
 			error=f'{type(error).__name__}: {error}',
 			detail='storage-state path could not be resolved or inspected',
 		)
+	if not path.is_file():
+		return StorageStateSnapshot(
+			phase=StorageStatePhase.SKIPPED,
+			path=str(path),
+			detail='storage-state path is not a regular file',
+		)
 	return StorageStateSnapshot(
 		phase=StorageStatePhase.PENDING,
 		path=str(path),
@@ -162,5 +168,12 @@ def save_snapshot_for_configuration(configured: object) -> StorageStateSaveSnaps
 			path=str(configured),
 			error=f'{type(error).__name__}: {error}',
 			detail='storage-state path could not be resolved',
+		)
+	if path.exists() and not path.is_file():
+		return StorageStateSaveSnapshot(
+			phase=StorageStateSavePhase.FAILED,
+			path=str(path),
+			error='storage-state path is not a regular file',
+			detail='storage_state must be a file path or a new file path',
 		)
 	return StorageStateSaveSnapshot(phase=StorageStateSavePhase.IDLE, path=str(path))
