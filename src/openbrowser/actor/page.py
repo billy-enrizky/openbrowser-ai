@@ -69,13 +69,15 @@ class Page:
 			result = await self._client.send.Target.attachToTarget(params)
 			self._session_id = result['sessionId']
 
-			# Enable necessary domains
+			# Enable the domains the actor needs. The Runtime domain stays
+			# disabled: evaluate and callFunctionOn work without it, and enabling
+			# the domain is a known automation signal that the native attach paths
+			# already avoid.
 			import asyncio
 
 			await asyncio.gather(
 				self._client.send.Page.enable(session_id=self._session_id),
 				self._client.send.DOM.enable(session_id=self._session_id),
-				self._client.send.Runtime.enable(session_id=self._session_id),
 				self._client.send.Network.enable(session_id=self._session_id),
 			)
 
