@@ -51,6 +51,7 @@ class EgoLiteArm:
             "headless_available": False,
             "app_pid": self.app.pid if self.app is not None else None,
             "ready_ms": ready_ms,
+            "launch_args": list(ego_lite_app.LAUNCH_ARGS),
         }
         return payload, (time.monotonic() - started) * 1000.0
 

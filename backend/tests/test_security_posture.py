@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, WebSocket
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -204,6 +204,43 @@ def test_public_surfaces_are_fail_closed() -> None:
     assert "VNC_ENABLED=false" in compose
     assert "BROWSER_HEADLESS=true" in compose
     assert "ALLOW_INSECURE_LOCAL=true" in compose
+
+
+def test_start_task_requires_auth_when_enabled(monkeypatch) -> None:
+    from fastapi import FastAPI
+
+    from app.api import stream
+
+    app = FastAPI()
+    app.include_router(stream.router, prefix="/api/v1")
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+
+    response = TestClient(app).post("/api/v1/tasks/start", json={"task": "open example.com"})
+
+    assert response.status_code == 401
+
+
+def test_websocket_handler_rejects_auth_failure(monkeypatch) -> None:
+    from fastapi import FastAPI
+
+    from app.core.auth import AuthTokenError
+    from app.websocket import handler
+
+    app = FastAPI()
+
+    @app.websocket("/ws")
+    async def _websocket(websocket: WebSocket) -> None:
+        await handler.handle_websocket(websocket, "client-1")
+
+    async def _deny(_websocket):
+        raise AuthTokenError("Missing bearer token")
+
+    monkeypatch.setattr(handler, "authenticate_websocket", _deny)
+
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with TestClient(app).websocket_connect("/ws"):
+            pass
+    assert exc.value.code == 4401
 
 
 def test_anonymous_local_identity_is_stable() -> None:

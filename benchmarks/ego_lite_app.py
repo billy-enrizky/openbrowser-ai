@@ -18,6 +18,9 @@ import psutil
 
 APP_PATH = "/Applications/ego lite.app/Contents/MacOS/ego lite"
 APP_BUNDLE = Path("/Applications/ego lite.app")
+# The GUI onboarding gate blocks the ego-browser CLI on a fresh profile.
+# Suppress the setup window for the benchmark process and record the flag.
+LAUNCH_ARGS = ("--skip-onboarding",)
 
 
 def app_version() -> str:
@@ -67,7 +70,7 @@ def launch(timeout: float = 30.0) -> subprocess.Popen[bytes]:
         raise FileNotFoundError(f"ego lite app is missing at {APP_PATH}")
     terminate_existing(timeout=timeout)
     return subprocess.Popen(
-        [APP_PATH],
+        [APP_PATH, *LAUNCH_ARGS],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,

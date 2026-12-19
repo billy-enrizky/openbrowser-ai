@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+
+import pytest
 
 from benchmarks.interactive.adapters.base import RunContext
 
@@ -94,3 +97,24 @@ def test_scraping_factory_returns_the_ego_lite_arm():
     assert isinstance(arm, EgoLiteArm)
     assert arm.name == "ego-lite"
     assert arm.last_engine == "ego lite"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="ego lite is a macOS app")
+def test_ego_lite_launch_suppresses_the_onboarding_gate(monkeypatch):
+    from benchmarks import ego_lite_app
+
+    seen = {}
+
+    class _Process:
+        pid = 1
+
+    def fake_popen(argv, **_kwargs):
+        seen["argv"] = list(argv)
+        return _Process()
+
+    monkeypatch.setattr(ego_lite_app, "terminate_existing", lambda timeout=30.0: None)
+    monkeypatch.setattr(ego_lite_app.subprocess, "Popen", fake_popen)
+
+    ego_lite_app.launch()
+
+    assert "--skip-onboarding" in seen["argv"]
