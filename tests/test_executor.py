@@ -100,6 +100,43 @@ class TestCodeExecutor:
         assert result.success is False
         assert 'ValueError' in result.output
         assert 'test error' in result.output
+        assert 'Source line 1: raise ValueError("test error")' in result.output
+
+    @pytest.mark.asyncio
+    async def test_error_source_line_uses_submitted_line_numbers(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = mock_namespace
+
+        result = await executor.execute('x = 1\ny = 2\nraise ValueError("third")')
+        assert result.success is False
+        assert 'Source line 3: raise ValueError("third")' in result.output
+
+    @pytest.mark.asyncio
+    async def test_nested_error_traceback_shows_user_source(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = mock_namespace
+
+        result = await executor.execute('def inner():\n    raise RuntimeError("deep")\nawait inner()')
+        assert result.success is False
+        assert 'Source line 2: raise RuntimeError("deep")' in result.output
+        assert 'raise RuntimeError("deep")' in result.output
+
+    @pytest.mark.asyncio
+    async def test_error_source_line_redacts_secret_literals(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = mock_namespace
+
+        result = await executor.execute('token = "supersecret" + missing')
+        assert result.success is False
+        assert 'Source line 1:' in result.output
+        assert 'supersecret' not in result.output
+        assert '<redacted>' in result.output
 
     @pytest.mark.asyncio
     async def test_execute_stop_iteration_gets_a_clear_hint(self, mock_namespace):
