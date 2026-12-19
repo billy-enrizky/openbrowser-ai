@@ -45,6 +45,15 @@ jobs:
       - name: GPU probe with forced ANGLE SwiftShader
         continue-on-error: true
         run: uv run --locked python scripts/ci/probe_linux_stealth.py --mode gpu --extra-arg=--enable-unsafe-swiftshader --extra-arg=--use-gl=angle --extra-arg=--use-angle=swiftshader --output linux-gpu-angle-swiftshader.json
+      - name: Software probe with Intel renderer override
+        continue-on-error: true
+        run: uv run --locked python scripts/ci/probe_linux_stealth.py --mode software --webgl-renderer intel --output linux-software-intel.json
+      - name: Software probe with AMD renderer override
+        continue-on-error: true
+        run: uv run --locked python scripts/ci/probe_linux_stealth.py --mode software --webgl-renderer amd --output linux-software-amd.json
+      - name: Software probe with NVIDIA renderer override
+        continue-on-error: true
+        run: uv run --locked python scripts/ci/probe_linux_stealth.py --mode software --webgl-renderer nvidia --output linux-software-nvidia.json
       - name: Upload probe receipts
         if: always()
         uses: actions/upload-artifact@v4

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from scripts.ci.probe_linux_stealth import summarize
+from scripts.ci.probe_linux_stealth import RENDERER_PROFILES, renderer_override_script, summarize
 
 
 def _fingerprint(**overrides):
@@ -69,3 +69,21 @@ def test_missing_webgl_fails():
     result = summarize(_fingerprint(webglVendor="", webglRenderer=""))
     assert result["checks"]["webgl_present"] is False
     assert result["passed"] is False
+
+
+def test_native_renderer_has_no_override_script():
+    assert renderer_override_script("native") == ""
+
+
+def test_renderer_profiles_patch_vendor_and_renderer():
+    for profile in ("intel", "amd", "nvidia"):
+        script = renderer_override_script(profile)
+        assert RENDERER_PROFILES[profile]["vendor"] in script
+        assert RENDERER_PROFILES[profile]["renderer"] in script
+        assert "WebGL2RenderingContext.prototype.getParameter = patched" in script
+        assert "function getParameter() { [native code] }" in script
+        assert "__obWebglProbe" in script
+
+
+def test_renderer_profile_names_are_stable():
+    assert set(RENDERER_PROFILES) == {"native", "intel", "amd", "nvidia"}
