@@ -43,6 +43,20 @@ else:
 # Note: iframe limits are now configurable via BrowserProfile.max_iframes and BrowserProfile.max_iframe_depth
 
 
+def iframe_scroll_positions_from_value(value: Any) -> dict[str, dict[str, float]]:
+	"""Return the iframe scroll map from the merged ready-and-scroll evaluation.
+
+	The merged script returns ``{readyState, scrolls}``. Anything else, including
+	the old flat map shape or a failed call, yields an empty map.
+	"""
+	if not isinstance(value, dict):
+		return {}
+	scrolls = value.get('scrolls')
+	if not isinstance(scrolls, dict):
+		return {}
+	return {str(index): data for index, data in scrolls.items() if isinstance(data, dict)}
+
+
 @dataclass(frozen=True)
 class _LayoutSnapshot:
 	target_id: str
@@ -447,17 +461,12 @@ class DomService:
 	) -> TargetAllTrees:
 		cdp_session = await self.browser_session.get_or_create_cdp_session(target_id=target_id, focus=False)
 
-		# Wait for the page to be ready first
-		try:
-			ready_state = await cdp_session.cdp_client.send.Runtime.evaluate(
-				params={'expression': 'document.readyState'}, session_id=cdp_session.session_id
-			)
-		except Exception as e:
-			pass  # Page might not be ready yet
 		# DEBUG: Log before capturing snapshot
 		self.logger.debug(f'🔍 DEBUG: Capturing DOM snapshot for target {target_id}')
 
-		# Get actual scroll positions for all iframes before capturing snapshot
+		# One renderer round trip both waits for the document and reads the
+		# iframe scroll positions; the previous bare document.readyState
+		# evaluate was an unused second round trip.
 		iframe_scroll_positions = {}
 		try:
 			scroll_result = await cdp_session.cdp_client.send.Runtime.evaluate(
@@ -479,15 +488,16 @@ class DomService:
 								// Cross-origin iframe, can't access
 							}
 						});
-						return scrollData;
+						return {readyState: document.readyState, scrolls: scrollData};
 					})()
 					""",
 					'returnByValue': True,
 				},
 				session_id=cdp_session.session_id,
 			)
-			if scroll_result and 'result' in scroll_result and 'value' in scroll_result['result']:
-				iframe_scroll_positions = scroll_result['result']['value']
+			value = scroll_result.get('result', {}).get('value') if scroll_result else None
+			iframe_scroll_positions = iframe_scroll_positions_from_value(value)
+			if iframe_scroll_positions:
 				for idx, scroll_data in iframe_scroll_positions.items():
 					self.logger.debug(
 						f'🔍 DEBUG: Iframe {idx} actual scroll position - scrollTop={scroll_data.get("scrollTop", 0)}, scrollLeft={scroll_data.get("scrollLeft", 0)}'
