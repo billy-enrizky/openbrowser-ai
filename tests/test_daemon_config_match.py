@@ -83,3 +83,4 @@ def test_headed_notice_ignores_failed_or_unparseable_status():
     assert headed_daemon_notice(_response({"profile": {"headless": False}}, success=False)) is None
     assert headed_daemon_notice(DaemonResponse(success=True, output="not-json", error=None)) is None
     assert headed_daemon_notice(DaemonResponse(success=True, output="[]", error=None)) is None
+    assert headed_daemon_notice(_response({"profile": "headed"})) is None

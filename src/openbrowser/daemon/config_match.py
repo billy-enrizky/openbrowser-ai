@@ -31,8 +31,8 @@ def headed_daemon_notice(resp: DaemonResponse) -> str | None:
         return None
     if not isinstance(payload, dict):
         return None
-    profile = payload.get("profile") or {}
-    if profile.get("headless") is not False:
+    profile = payload.get("profile")
+    if not isinstance(profile, dict) or profile.get("headless") is not False:
         return None
     return (
         "The daemon is running headed, so a visible browser window opens on first use. "
