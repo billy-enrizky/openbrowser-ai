@@ -18,6 +18,14 @@ from openbrowser.code_use.executor import CodeExecutor
             True,
         ),
         (
+            "Navigation deadline expired for https://x.com/home while waiting for load after 6.0s. "
+            "Last observed URL: https://x.com/login. Target: T1. The page may still be loading. "
+            'Retry with wait_until="domcontentloaded" or pass a larger timeout_ms. '
+            "If the browser is unresponsive, read browser.lifecycle_snapshot() and use reset_browser.",
+            "navigation_timeout",
+            True,
+        ),
+        (
             "Navigation failed: network request failed for https://example.test/ (ERR_CONNECTION_REFUSED)",
             "ERR_CONNECTION_REFUSED",
             True,
