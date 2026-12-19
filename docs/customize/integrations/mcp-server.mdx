@@ -113,6 +113,8 @@ Optional configuration:
 |----------|-------------|---------|
 | `OPENBROWSER_MCP_TRANSPORT` | Stdio implementation: `lean` or `sdk`. Invalid values exit with code 2 | `lean` |
 | `OPENBROWSER_HEADLESS` | Run browser without GUI | `true` |
+| `OPENBROWSER_LOCALE` | Locale for `navigator.language`, `navigator.languages`, `Accept-Language`, and `Intl` formatting, for example `ja-JP`. Adds `--lang` and `--accept-lang` so new tabs and workers start aligned | (system) |
+| `OPENBROWSER_TIMEZONE` | IANA timezone for `Intl.DateTimeFormat` and `Date`, for example `Asia/Tokyo`. Align it with the proxy exit region | (system) |
 | `OPENBROWSER_RENDER_MODE` | Rendering policy for new contexts: `full`, `lightweight`, or `no-render` | `full` |
 | `OPENBROWSER_TEXT_ONLY` | Set to `1` to block external CSS, images, web fonts, media, and text tracks while keeping scripts and screenshots | `false` |
 | `OPENBROWSER_BLOCK_RESOURCES` | Comma-separated asset groups to block for new contexts: `css`, `images`, `fonts`, `media`, `scripts` | (none) |

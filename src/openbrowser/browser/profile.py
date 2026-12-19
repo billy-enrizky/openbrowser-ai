@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import tempfile
 from collections.abc import Iterable
@@ -207,6 +208,64 @@ class BrowserContextArgs(BaseModel):
 	no_viewport: bool | None = None
 	device_scale_factor: NonNegativeFloat | None = None
 	# geolocation: Geolocation | None = None
+	locale: str | None = Field(
+		default=None,
+		validate_default=True,
+		description=(
+			'Locale override, for example ja-JP. Sets navigator.language, navigator.languages, '
+			'Accept-Language, and Intl formatting so they match the proxy exit region.'
+		),
+	)
+	timezone_id: str | None = Field(
+		default=None,
+		validate_default=True,
+		description=(
+			'IANA timezone override, for example Asia/Tokyo. Aligns Intl.DateTimeFormat and Date '
+			'with the proxy exit region.'
+		),
+	)
+
+	@field_validator('locale', mode='before')
+	@classmethod
+	def _env_locale_override(cls, value: str | None) -> str | None:
+		raw = os.environ.get('OPENBROWSER_LOCALE', '').strip()
+		return raw or value
+
+	@field_validator('timezone_id', mode='before')
+	@classmethod
+	def _env_timezone_override(cls, value: str | None) -> str | None:
+		raw = os.environ.get('OPENBROWSER_TIMEZONE', '').strip()
+		return raw or value
+
+	@field_validator('locale')
+	@classmethod
+	def _validate_locale(cls, value: str | None) -> str | None:
+		if value is None:
+			return None
+		locale = str(value).strip().replace('_', '-')
+		if not locale:
+			return None
+		if not re.fullmatch(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*', locale):
+			raise ValueError(f'Invalid locale: {value!r}. Use a BCP 47 tag such as ja-JP.')
+		return locale
+
+	@field_validator('timezone_id')
+	@classmethod
+	def _validate_timezone_id(cls, value: str | None) -> str | None:
+		if value is None:
+			return None
+		timezone_id = str(value).strip()
+		if not timezone_id:
+			return None
+		from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+		try:
+			ZoneInfo(timezone_id)
+		except (ZoneInfoNotFoundError, ValueError) as error:
+			raise ValueError(
+				f'Invalid timezone_id: {value!r}. Use an IANA name such as Asia/Tokyo.'
+			) from error
+		return timezone_id
 
 	# Recording Options
 	record_har_content: RecordHarContent = RecordHarContent.EMBED
@@ -964,6 +1023,11 @@ class BrowserProfile(BrowserConnectArgs, BrowserLaunchPersistentContextArgs, Bro
 			pre_conversion_args.append(f'--proxy-server={proxy_server}')
 			if proxy_bypass:
 				pre_conversion_args.append(f'--proxy-bypass-list={proxy_bypass}')
+
+		# Locale flags so every target, worker, and new tab starts with the locale before any document runs.
+		if self.locale:
+			pre_conversion_args.append(f'--lang={self.locale}')
+			pre_conversion_args.append(f'--accept-lang={self.locale}')
 
 		# User agent flag
 		if self.user_agent:
