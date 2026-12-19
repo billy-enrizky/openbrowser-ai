@@ -104,13 +104,15 @@ def test_current_cohort_version_sentences_match_the_measured_arms() -> None:
             assert f"{label} `{versions[arm]}`" in match.group(1), (path, label)
 
 
-def test_interactive_setup_pins_match_the_measured_arms() -> None:
-    versions = _measured_versions()
+def test_interactive_setup_pins_match_the_adapter_pins() -> None:
     text = (ROOT / "benchmarks/interactive/README.md").read_text(encoding="utf-8")
-    cdt = versions["chrome-devtools-mcp"]
-    pwcli = versions["playwright-cli"]
-    pwmcp = versions["playwright-mcp"]
+    cdt_text = (ROOT / "benchmarks/interactive/adapters/chrome_devtools.py").read_text(encoding="utf-8")
+    pw_text = (ROOT / "benchmarks/interactive/adapters/playwright_common.py").read_text(encoding="utf-8")
+    cdt = re.search(r"chrome-devtools-mcp (\d+(?:\.\d+)+) adapter", cdt_text).group(1)
+    pwmcp = re.search(r'MCP_VERSION = "([^"]+)"', pw_text).group(1)
+    pwcli = re.search(r'CLI_VERSION = "([^"]+)"', pw_text).group(1)
     assert f"chrome-devtools-mcp@{cdt}" in text
     assert f"playwright-native-{pwmcp}-{pwcli}" in text
     assert f"@playwright/mcp@{pwmcp} @playwright/cli@{pwcli}" in text
     assert f"The local `chrome-devtools-mcp` binary is the same {cdt} package" in text
+    assert "remain the 0.1.209 cohort pins" in text
