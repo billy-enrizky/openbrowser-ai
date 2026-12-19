@@ -287,16 +287,67 @@ class EvaluateError(Exception):
 class ElementLookupError(LookupError):
     """A DOM helper could not find a visible element within its timeout."""
 
-    def __init__(self, helper: str, target: str, timeout_seconds: float) -> None:
+    def __init__(
+        self,
+        helper: str,
+        target: str,
+        timeout_seconds: float,
+        details: str | None = None,
+    ) -> None:
         self.helper = helper
         self.target = target
         self.timeout_seconds = timeout_seconds
+        self.details = details
         hint = (
             f"Retry with {helper}(..., timeout=5.0) to poll for dynamic elements, "
             "pass exact=False when the visible label is part of a longer row, "
             "or call get_browser_state_summary(include_screenshot=False) to inspect the page."
         )
-        super().__init__(f"{target} within {timeout_seconds:g} seconds. {hint}")
+        message = f"{target} within {timeout_seconds:g} seconds."
+        if details:
+            message = f"{message} {details}"
+        super().__init__(f"{message} {hint}")
+
+
+def _format_click_text_diagnostics(result: Any) -> str | None:
+    """Render the failure-only DOM diagnostics for a click_text lookup."""
+    if not isinstance(result, dict):
+        return None
+    counts = [result.get(key) for key in ("scanned", "related", "visible", "hidden")]
+    if not all(isinstance(value, int) and not isinstance(value, bool) for value in counts):
+        return None
+    scanned, related, visible, hidden = counts
+    url = str(result.get("url") or "")[:200]
+    title = str(result.get("title") or "")[:120]
+    ready = str(result.get("ready") or "")
+    parts = [f"Page: {title!r} ({url}, readyState={ready})."]
+    parts.append(
+        f"Scanned {scanned} controls; {related} contain the query "
+        f"({visible} visible, {hidden} hidden)."
+    )
+    examples = result.get("examples")
+    rendered: list[str] = []
+    if isinstance(examples, list):
+        for item in examples[:4]:
+            if not isinstance(item, dict):
+                continue
+            tag = str(item.get("tag") or "?")[:20]
+            role = str(item.get("role") or "")[:20]
+            label = str(item.get("label") or "")[:60]
+            hidden_reason = item.get("hidden")
+            text = f"<{tag}"
+            if role:
+                text += f" role={role}"
+            text += f"> {label!r}"
+            if hidden_reason:
+                text += f" ({hidden_reason})"
+            rendered.append(text)
+    if rendered:
+        parts.append("Candidates: " + "; ".join(rendered) + ".")
+    signals = result.get("signals")
+    if isinstance(signals, list) and signals:
+        parts.append("Signals: " + ", ".join(str(signal)[:40] for signal in signals[:5]) + ".")
+    return " ".join(parts)
 
 
 async def validate_task_completion(
@@ -1591,10 +1642,87 @@ def create_namespace(
             if remaining <= 0:
                 break
             await asyncio.sleep(min(0.025, remaining))
+        details = None
+        try:
+            diagnostics = await namespace["evaluate"](
+                """(function(params) {
+                    const norm = value => String(value || '').replace(/\\s+/g, ' ').trim();
+                    const target = norm(params.text).toLowerCase();
+                    const candidates = Array.from(document.querySelectorAll(
+                        'button,a,label,input[type="submit"],input[type="button"],[role="button"],[role="option"],[role="radio"],[role="checkbox"],[role="tab"],[role="link"],[role="menuitem"],li'
+                    ));
+                    const hiddenReason = element => {
+                        if (element.hidden) return 'hidden attribute';
+                        if (element.disabled) return 'disabled';
+                        if (element.closest('[hidden], [aria-hidden="true"]')) return 'inside hidden ancestor';
+                        const style = getComputedStyle(element);
+                        if (style.display === 'none') return 'display:none';
+                        if (style.visibility === 'hidden' || style.visibility === 'collapse') {
+                            return 'visibility:' + style.visibility;
+                        }
+                        const rect = element.getBoundingClientRect();
+                        if (!(rect.width > 0 && rect.height > 0)) return 'zero size';
+                        return null;
+                    };
+                    const related = [];
+                    for (const element of candidates) {
+                        const values = [
+                            element.innerText, element.textContent, element.value,
+                            element.getAttribute('aria-label'), element.getAttribute('title'),
+                            element.getAttribute('alt')
+                        ].map(norm).filter(Boolean);
+                        const lower = values.map(value => value.toLowerCase());
+                        if (!lower.some(value => value.includes(target))) continue;
+                        related.push({
+                            tag: element.tagName.toLowerCase(),
+                            role: element.getAttribute('role') || '',
+                            label: (
+                                values.find((value, index) => lower[index].includes(target)) ||
+                                values[0] ||
+                                ''
+                            ).slice(0, 80),
+                            hidden: hiddenReason(element)
+                        });
+                        if (related.length >= 60) break;
+                    }
+                    const visible = related.filter(item => !item.hidden);
+                    const hidden = related.filter(item => item.hidden);
+                    const body = norm(document.body ? document.body.innerText : '');
+                    const head = body.slice(0, 4000).toLowerCase();
+                    const signals = [];
+                    if (document.querySelector('input[type="password"]')) signals.push('password field');
+                    if (/log in|sign in|log in to|sign in to/.test(head)) signals.push('login text');
+                    if (document.querySelector('[role="dialog"]')) signals.push('dialog open');
+                    const challengeFrame = document.querySelector(
+                        'iframe[src*="captcha"], iframe[src*="challenge"], [class*="captcha"]'
+                    );
+                    if (challengeFrame) {
+                        signals.push('challenge widget');
+                    }
+                    if (!body) signals.push('empty body');
+                    if (document.readyState !== 'complete') signals.push('readyState:' + document.readyState);
+                    return {
+                        url: location.href.slice(0, 200),
+                        title: (document.title || '').slice(0, 120),
+                        ready: document.readyState,
+                        scanned: candidates.length,
+                        related: related.length,
+                        visible: visible.length,
+                        hidden: hidden.length,
+                        examples: (visible.length ? visible : related).slice(0, 4),
+                        signals
+                    };
+                })""",
+                variables={"text": text, "role": role},
+            )
+            details = _format_click_text_diagnostics(diagnostics)
+        except Exception:
+            logger.debug("click_text failure diagnostics are unavailable", exc_info=True)
         raise ElementLookupError(
             "click_text",
             f"No visible element with text {text!r}",
             timeout_seconds=timeout_seconds,
+            details=details,
         )
 
     async def fill_by_label(

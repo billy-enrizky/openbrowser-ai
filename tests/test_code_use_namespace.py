@@ -1081,6 +1081,52 @@ class TestInteractiveHelpers:
         assert 'timeout=5.0' in str(error.value)
 
     @pytest.mark.asyncio
+    async def test_click_text_missing_reports_page_and_candidates(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(side_effect=[
+            {'status': 'missing'},
+            {
+                'url': 'https://x.com/home',
+                'title': 'Home / X',
+                'ready': 'complete',
+                'scanned': 420,
+                'related': 2,
+                'visible': 0,
+                'hidden': 2,
+                'examples': [
+                    {'tag': 'button', 'role': '', 'label': 'Reply', 'hidden': 'inside hidden ancestor'},
+                ],
+                'signals': ['login text'],
+            },
+        ])
+
+        with pytest.raises(ElementLookupError) as error:
+            await ns['click_text']('Reply')
+        message = str(error.value)
+        assert 'Home / X' in message
+        assert 'https://x.com/home' in message
+        assert '420 controls' in message
+        assert '2 hidden' in message
+        assert 'Reply' in message
+        assert 'inside hidden ancestor' in message
+        assert 'login text' in message
+        assert ns['evaluate'].await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_click_text_diagnostics_failure_does_not_mask_lookup_error(self):
+        session = self._make_session([])
+        ns = self._namespace(session)
+        ns['evaluate'] = AsyncMock(side_effect=[
+            {'status': 'missing'},
+            RuntimeError('page crashed during diagnostics'),
+        ])
+
+        with pytest.raises(ElementLookupError, match='Retry with click_text'):
+            await ns['click_text']('Reply')
+        assert ns['evaluate'].await_count == 2
+
+    @pytest.mark.asyncio
     async def test_fill_by_label_missing_label_raises_typed_error(self):
         session = self._make_session([])
         ns = self._namespace(session)
