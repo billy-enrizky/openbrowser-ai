@@ -34,6 +34,7 @@ from .adapters.chrome_devtools import ChromeDevToolsArm
 from .adapters.openbrowser import OpenBrowserArm
 from .adapters.openbrowser_mcp import OpenBrowserMcpArm
 from .arms import CANONICAL_ARMS
+from .comparator_pins import check_pins, default_pins, write_report
 from .engine_preflight import configured_engine_pin
 from .engine_session import EngineSession
 from .fixtures.server import FixtureServer
@@ -460,10 +461,27 @@ def main() -> int:
     )
     parser.add_argument("--native-spec-sha256", help="Pin the launch spec hash for native rows")
     parser.add_argument("--native-binary-sha256", help="Pin the installed native entry hash for native rows")
+    parser.add_argument(
+        "--require-comparator-pins",
+        action="store_true",
+        help="Refuse the lane unless every requested comparator and Chrome reports its exact pinned version.",
+    )
+    parser.add_argument("--comparator-pins-report", type=Path, help="Write the comparator pin report to this path.")
     args = parser.parse_args()
     warning = warmup_warning(args.warmups)
     if warning:
         print(warning, file=sys.stderr)
+    if args.require_comparator_pins:
+        requested = list(args.arms)
+        if any(not arm.startswith("openbrowser") for arm in requested):
+            requested.append("chrome")
+        report = check_pins(default_pins(), requested=requested)
+        if args.comparator_pins_report:
+            write_report(report, args.comparator_pins_report)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        if not report["all_ok"]:
+            print("comparator pins failed; refusing the lane", file=sys.stderr)
+            return 2
 
     from .resource_compare import (
         apply_native_gate,
