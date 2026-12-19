@@ -5088,7 +5088,7 @@ class BrowserSession(BaseModel):
 			except Exception as e:
 				self.logger.warning(f'Failed to set viewport for new tab {event.target_id[-8:]}: {e}')
 
-		if self._stealth_enabled() or self.browser_profile.locale or self.browser_profile.timezone_id:
+		if self._stealth_enabled() or self._pause_new_targets():
 			try:
 				root = self._cdp_client_root
 				assert root is not None
@@ -5206,9 +5206,38 @@ class BrowserSession(BaseModel):
 		"""Return plausible window and display bounds for a headless viewport."""
 		return stealth_window_geometry(viewport_width, viewport_height)
 
+	def _context_emulation_values(self) -> tuple[str | None, str | None]:
+		"""Return configured locale and timezone, ignoring empty or non-string values."""
+		locale = self.browser_profile.locale
+		timezone_id = self.browser_profile.timezone_id
+		return (
+			locale if isinstance(locale, str) and locale else None,
+			timezone_id if isinstance(timezone_id, str) and timezone_id else None,
+		)
+
+	def _pause_new_targets(self) -> bool:
+		"""Pause new targets only when an override must land before their first script."""
+		locale, timezone_id = self._context_emulation_values()
+		return bool(locale or timezone_id)
+
+	def _context_emulation_commands(self) -> list[tuple[str, dict[str, Any], str | None]]:
+		"""Return the ordered emulation commands and their tolerated duplicate errors."""
+		locale, timezone_id = self._context_emulation_values()
+		commands: list[tuple[str, dict[str, Any], str | None]] = []
+		if locale:
+			commands.append(('setUserAgentOverride', {'userAgent': '', 'acceptLanguage': locale}, None))
+			commands.append(
+				('setLocaleOverride', {'locale': locale}, 'Another locale override is already in effect')
+			)
+		if timezone_id:
+			commands.append(
+				('setTimezoneOverride', {'timezoneId': timezone_id}, 'Timezone override is already in effect')
+			)
+		return commands
+
 	async def _apply_worker_emulation(self, root: CDPClientType, session_id: str) -> None:
 		"""Apply locale and timezone to a worker target. Best effort; never fails the worker."""
-		if not self.browser_profile.locale and not self.browser_profile.timezone_id:
+		if not self._pause_new_targets():
 			return
 		try:
 			await self._apply_context_emulation(root, session_id)
@@ -5217,33 +5246,68 @@ class BrowserSession(BaseModel):
 
 	async def _apply_context_emulation(self, root: CDPClientType, session_id: str) -> None:
 		"""Apply profile locale and timezone overrides. Best effort; never fails the tab."""
-		timezone_id = self.browser_profile.timezone_id
-		locale = self.browser_profile.locale
-		if not timezone_id and not locale:
+		locale, timezone_id = self._context_emulation_values()
+		commands = self._context_emulation_commands()
+		if not commands:
 			return
-		if locale:
+		for method, params, tolerated in commands:
 			try:
-				await root.send.Emulation.setUserAgentOverride(
-					params=cast(Any, {'userAgent': '', 'acceptLanguage': locale}), session_id=session_id
-				)
+				sender = getattr(root.send.Emulation, method)
+				await sender(params=cast(Any, params), session_id=session_id)
 			except Exception as error:
-				self.logger.warning(f'Locale Accept-Language override failed for {locale}: {type(error).__name__}: {error}')
-			try:
-				await root.send.Emulation.setLocaleOverride(params={'locale': locale}, session_id=session_id)
-			except Exception as error:
-				if 'Another locale override is already in effect' not in str(error):
-					self.logger.warning(f'Locale override failed for {locale}: {type(error).__name__}: {error}')
-		if timezone_id:
-			try:
-				await root.send.Emulation.setTimezoneOverride(
-					params={'timezoneId': timezone_id}, session_id=session_id
-				)
-			except Exception as error:
-				if 'Timezone override is already in effect' not in str(error):
-					self.logger.warning(
-						f'Timezone override failed for {timezone_id}: {type(error).__name__}: {error}'
-					)
+				if tolerated is not None and tolerated in str(error):
+					continue
+				self.logger.warning(f'Context emulation {method} failed: {type(error).__name__}: {error}')
 		self.logger.debug(f'Context emulation applied: timezone={timezone_id} locale={locale}')
+
+	async def _dispatch_context_emulation(
+		self, root: CDPClientType, session_id: str
+	) -> list[tuple[str, asyncio.Task[Any], str | None]]:
+		"""Put emulation frames on the wire without awaiting a paused target.
+
+		Chrome holds a paused opener popup until Runtime.runIfWaitingForDebugger
+		runs, and only then acknowledges these commands. Awaiting them before the
+		resume would deadlock. Frames keep their order on the WebSocket, so the
+		target applies them before its first document script when it resumes.
+		"""
+		dispatched: list[tuple[str, asyncio.Task[Any], str | None]] = []
+		try:
+			for method, params, tolerated in self._context_emulation_commands():
+				task = asyncio.create_task(root.send_raw(f'Emulation.{method}', params, session_id=session_id))
+				dispatched.append((method, task, tolerated))
+				await asyncio.sleep(0)
+		except BaseException:
+			for _method, task, _tolerated in dispatched:
+				if not task.done():
+					task.cancel()
+			raise
+		return dispatched
+
+	async def _settle_dispatched_emulation(
+		self, dispatched: list[tuple[str, asyncio.Task[Any], str | None]], wait_seconds: float = 5.0
+	) -> None:
+		"""Await dispatched emulation acknowledgements after the target resumed."""
+		if not dispatched:
+			return
+		tasks = [task for _method, task, _tolerated in dispatched]
+		done, pending = await asyncio.wait(tasks, timeout=wait_seconds)
+		for task in pending:
+			task.cancel()
+		for method, task, tolerated in dispatched:
+			if task in pending:
+				self.logger.warning(f'Context emulation {method} did not acknowledge within {wait_seconds:.1f}s')
+				continue
+			if task not in done:
+				continue
+			try:
+				error = task.exception()
+			except asyncio.CancelledError:
+				continue
+			if error is None:
+				continue
+			if tolerated is not None and tolerated in str(error):
+				continue
+			self.logger.warning(f'Context emulation {method} failed: {type(error).__name__}: {error}')
 
 	async def _apply_stealth(self, root: CDPClientType, session_id: str, target_id: str) -> None:
 		"""Normalize headless fingerprints. Best effort; never fails the tab."""
@@ -5422,7 +5486,7 @@ class BrowserSession(BaseModel):
 		viewport = self.browser_profile.viewport
 		needs_viewport = bool(viewport and not self.browser_profile.no_viewport)
 		stealth = self._stealth_enabled()
-		emulation = bool(self.browser_profile.locale or self.browser_profile.timezone_id)
+		emulation = self._pause_new_targets()
 		if needs_viewport or stealth or emulation:
 			assert root is not None
 			session = await self.get_or_create_cdp_session(target_id=event.target_id, focus=False)
@@ -5786,12 +5850,7 @@ class BrowserSession(BaseModel):
 
 	async def new_page(self, url: str | None = None) -> 'Page':
 		"""Create a new page (tab)."""
-		from cdp_use.cdp.target.commands import CreateTargetParameters
-
-		params: CreateTargetParameters = {'url': url or 'about:blank'}
-		result = await self.cdp_client.send.Target.createTarget(params)
-
-		target_id = result['targetId']
+		target_id = await self._cdp_create_new_page(url or 'about:blank')
 
 		# Import here to avoid circular import
 		from openbrowser.actor.page import Page as Target
@@ -6551,7 +6610,7 @@ class BrowserSession(BaseModel):
 			# Enable auto-attach so Chrome automatically notifies us when NEW targets attach/detach
 			# This is the foundation of event-driven session management
 			await self._cdp_client_root.send.Target.setAutoAttach(
-				params={'autoAttach': True, 'waitForDebuggerOnStart': False, 'flatten': True}
+				params={'autoAttach': True, 'waitForDebuggerOnStart': self._pause_new_targets(), 'flatten': True}
 			)
 			self.logger.debug('CDP client connected with auto-attach enabled')
 
@@ -6586,7 +6645,7 @@ class BrowserSession(BaseModel):
 
 					# Enable auto-attach for this target's children
 					await self._cdp_client_root.send.Target.setAutoAttach(
-						params={'autoAttach': True, 'waitForDebuggerOnStart': False, 'flatten': True},
+						params={'autoAttach': True, 'waitForDebuggerOnStart': self._pause_new_targets(), 'flatten': True},
 						session_id=session_id,
 					)
 
@@ -6725,7 +6784,7 @@ class BrowserSession(BaseModel):
 					)
 					fallback_sid = attached['sessionId']
 					await self._cdp_client_root.send.Target.setAutoAttach(
-						params={'autoAttach': True, 'waitForDebuggerOnStart': False, 'flatten': True},
+						params={'autoAttach': True, 'waitForDebuggerOnStart': self._pause_new_targets(), 'flatten': True},
 						session_id=fallback_sid,
 					)
 				except Exception as e:
@@ -8446,21 +8505,60 @@ class BrowserSession(BaseModel):
 			)
 		]
 
+	async def _wait_for_target_ready(self, target_id: str, wait_seconds: float = 5.0) -> 'CDPSession | None':
+		"""Wait until the session manager finished the paused attach for one target."""
+		manager = self._session_manager
+		loop = asyncio.get_running_loop()
+		deadline = loop.time() + wait_seconds
+		while True:
+			remaining = deadline - loop.time()
+			if manager is not None and remaining > 0:
+				try:
+					await manager.wait_for_paused_ready(target_id, wait_seconds=remaining)
+				except Exception as error:
+					self.logger.debug(f'Paused target readiness wait skipped: {type(error).__name__}: {error}')
+			session = self._cdp_session_pool.get(target_id)
+			if session is not None and session.session_id in self._cdp_resumed_sessions:
+				return session
+			if loop.time() >= deadline:
+				if session is not None and session.session_id in self._cdp_resumed_sessions:
+					return session
+				return None
+			await asyncio.sleep(0.005)
+
 	async def _cdp_create_new_page(
 		self, url: str = 'about:blank', background: bool = False, new_window: bool = False
 	) -> str:
 		"""Create a new page/tab using CDP Target.createTarget. Returns target ID."""
+		requested_url = url if isinstance(url, str) and url else 'about:blank'
+		# A paused target still runs its initial document before an override sent
+		# while paused reaches the renderer. Create blank, let the paused attach
+		# apply emulation, then navigate, so the requested page's first script
+		# already sees the override.
+		defer_navigation = self._pause_new_targets() and requested_url != 'about:blank'
+		create_url = 'about:blank' if defer_navigation else requested_url
 		# Use the root CDP client to create tabs at the browser level
 		if self._cdp_client_root:
 			result = await self._cdp_client_root.send.Target.createTarget(
-				params={'url': url, 'newWindow': new_window, 'background': background}
+				params={'url': create_url, 'newWindow': new_window, 'background': background}
 			)
 		else:
 			# Fallback to using cdp_client if root is not available
 			result = await self.cdp_client.send.Target.createTarget(
-				params={'url': url, 'newWindow': new_window, 'background': background}
+				params={'url': create_url, 'newWindow': new_window, 'background': background}
 			)
-		return result['targetId']
+		target_id = result['targetId']
+		if defer_navigation:
+			session = await self._wait_for_target_ready(target_id)
+			if session is None:
+				raise TimeoutError(
+					f'New tab {target_id[-8:]} did not become ready for emulation before navigation'
+				)
+			await self._apply_context_emulation(session.cdp_client, str(session.session_id))
+			await session.cdp_client.send.Page.navigate(
+				params={'url': requested_url}, session_id=session.session_id
+			)
+		return target_id
 
 	async def _cdp_close_page(self, target_id: TargetID) -> None:
 		"""Close a page/tab using CDP Target.closeTarget."""
