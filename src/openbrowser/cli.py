@@ -292,6 +292,14 @@ if _mode is CliMode.CONFIG:
 	from openbrowser.config import CONFIG
 
 	sub = sys.argv[2] if len(sys.argv) > 2 else 'status'
+	if sub in ('--help', '-h'):
+		print('Usage: openbrowser-ai config [status]')
+		print()
+		print('Print the resolved OpenBrowser configuration.')
+		print()
+		print('Commands:')
+		print('  status   Print the resolved configuration as JSON.')
+		sys.exit(0)
 	if sub == 'status':
 		result = CONFIG.load_result()
 		print(json.dumps(result.snapshot.to_dict(), indent=2))
