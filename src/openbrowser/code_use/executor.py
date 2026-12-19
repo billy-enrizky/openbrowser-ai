@@ -9,9 +9,11 @@ import asyncio
 import contextlib
 import difflib
 import io
+import linecache
 import logging
 import re
 import traceback
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,6 +39,47 @@ class ExecutionResult:
     success: bool
     output: str
     error: str | None = None  # raw exception message (not truncated), for callers to inspect
+
+
+_EXECUTE_CODE_PREFIX = "<execute_code"
+_EXECUTE_CODE_DISPLAY = "<execute_code>"
+_WRAPPER_PREFIX_LINES = 3
+_SOURCE_LINE_MAX_CHARS = 240
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b(token|api[_-]?key|secret|password|authorization|cookie)\b(\s*=\s*)(['\"]).*?\3"
+)
+_SECRET_BEARER = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/-]+=*")
+
+
+def redact_source_line(line: str) -> str:
+    """Redact obvious secret literals and bound one source line for display."""
+    line = _SECRET_ASSIGNMENT.sub(r"\1\2\3<redacted>\3", line)
+    line = _SECRET_BEARER.sub(r"\1 <redacted>", line)
+    return line[:_SOURCE_LINE_MAX_CHARS]
+
+
+def offending_source_line(code: str, exc: BaseException, filename: str | None = None) -> str | None:
+    """Return the user line that raised, numbered in the submitted code."""
+    lineno = None
+    tb = exc.__traceback__
+    while tb is not None:
+        frame_name = tb.tb_frame.f_code.co_filename
+        if filename is not None:
+            if frame_name == filename:
+                lineno = tb.tb_lineno
+        elif frame_name.startswith(_EXECUTE_CODE_PREFIX):
+            lineno = tb.tb_lineno
+        tb = tb.tb_next
+    if lineno is None:
+        return None
+    index = lineno - _WRAPPER_PREFIX_LINES
+    lines = code.splitlines()
+    if not 1 <= index <= len(lines):
+        return None
+    text = lines[index - 1].strip()
+    if not text:
+        return None
+    return f"Source line {index}: {redact_source_line(text)}"
 
 
 STOP_ITERATION_HINT = (
@@ -171,9 +214,17 @@ class CodeExecutor:
             )
 
             stdout_capture = stdout if stdout is not None else io.StringIO()
+            execute_filename = f"{_EXECUTE_CODE_PREFIX}:{uuid.uuid4().hex[:12]}>"
 
             try:
-                compiled = compile(wrapped, "<execute_code>", "exec")
+                display_wrapped = "\n".join(redact_source_line(line) for line in wrapped.split("\n"))
+                linecache.cache[execute_filename] = (
+                    len(display_wrapped),
+                    None,
+                    display_wrapped.splitlines(True),
+                    execute_filename,
+                )
+                compiled = compile(wrapped, execute_filename, "exec")
                 exec(compiled, namespace)
 
                 with contextlib.redirect_stdout(stdout_capture):
@@ -195,18 +246,23 @@ class CodeExecutor:
             except Exception as e:
                 captured = stdout_capture.getvalue()
                 raw_error = f"{type(e).__name__}: {e}{action_error_suffix(str(e))}"
-                tb = traceback.format_exc()
+                tb = traceback.format_exc().replace(execute_filename, _EXECUTE_CODE_DISPLAY)
                 hint = missing_name_hint(e, namespace)
+                source = offending_source_line(code, e, execute_filename)
+                parts = [f"Error: {raw_error}"]
                 if hint:
-                    error_output = f"Error: {raw_error}\n\n{hint}\n\nTraceback:\n{tb}"
-                else:
-                    error_output = f"Error: {raw_error}\n\nTraceback:\n{tb}"
+                    parts.append(hint)
+                if source:
+                    parts.append(source)
+                parts.append(f"Traceback:\n{tb}")
+                error_output = "\n\n".join(parts)
                 if captured.strip():
                     error_output = f"Output before error:\n{captured}\n\n{error_output}"
                 error_output = self._truncate(error_output)
                 return ExecutionResult(success=False, output=error_output, error=raw_error)
 
             finally:
+                linecache.cache.pop(execute_filename, None)
                 namespace.pop("__ob_exec__", None)
                 namespace.pop("__ob_result__", None)
 
