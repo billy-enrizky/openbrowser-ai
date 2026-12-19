@@ -109,6 +109,17 @@ def probe(command: Sequence[str], timeout: float) -> str:
     raise OSError("version command produced no output")
 
 
+def classify(pin: Pin, observed: str | None = None, error: Exception | None = None) -> str:
+    """Classify one probe result. Missing and unpinned results never pass."""
+    if error is not None:
+        return "missing"
+    if pin.expected is None:
+        return "recorded"
+    if observed is not None and re.fullmatch(pin.pattern or re.escape(pin.expected), observed):
+        return "match"
+    return "mismatch"
+
+
 def check_pins(
     pins: dict[str, Pin],
     *,
@@ -129,7 +140,7 @@ def check_pins(
             continue
         try:
             observed = runner([str(pin.binary), *pin.args], pin.timeout)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as error:
             all_ok = False
             rows.append(
                 {
@@ -137,16 +148,12 @@ def check_pins(
                     "binary": str(pin.binary),
                     "expected": pin.expected,
                     "observed": None,
-                    "status": "missing",
+                    "status": classify(pin, error=error),
                 }
             )
             continue
-        if pin.expected is None:
-            status = "recorded"
-        elif re.fullmatch(pin.pattern or re.escape(pin.expected), observed):
-            status = "match"
-        else:
-            status = "mismatch"
+        status = classify(pin, observed=observed)
+        if status == "mismatch":
             all_ok = False
         rows.append(
             {
