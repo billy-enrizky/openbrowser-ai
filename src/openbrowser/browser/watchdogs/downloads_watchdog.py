@@ -1902,6 +1902,18 @@ class DownloadsWatchdog(BaseWatchdog):
 		"""Run one isolated detection attempt and publish its terminal snapshot."""
 		serial, started_at = self._begin_pdf_detection(url)
 		page_url = url
+		if url and self._cannot_be_pdf_url(url):
+			scheme = urlsplit(url).scheme.lower()
+			snapshot = self._pdf_snapshot(
+				PdfDetectionPhase.NOT_PDF,
+				url=url,
+				started_at=started_at,
+				finished_at=time.time(),
+				detail=f'non-PDF URL scheme {scheme}',
+			)
+			self._publish_pdf_detection(snapshot, serial)
+			self.logger.debug(f'[DownloadsWatchdog] Skipping PDF detection for non-PDF URL scheme {scheme}')
+			return snapshot
 		self.logger.debug(f'[DownloadsWatchdog] Checking if target {target_id} is PDF viewer...')
 
 		try:
@@ -1935,6 +1947,18 @@ class DownloadsWatchdog(BaseWatchdog):
 				return snapshot
 
 			page_url = str(target_info.get('url', '') or url or '')
+			if page_url and self._cannot_be_pdf_url(page_url):
+				scheme = urlsplit(page_url).scheme.lower()
+				snapshot = self._pdf_snapshot(
+					PdfDetectionPhase.NOT_PDF,
+					url=page_url,
+					started_at=started_at,
+					finished_at=time.time(),
+					detail=f'non-PDF URL scheme {scheme}',
+				)
+				self._publish_pdf_detection(snapshot, serial)
+				self.logger.debug(f'[DownloadsWatchdog] Skipping PDF detection for non-PDF URL scheme {scheme}')
+				return snapshot
 
 			document_mime = self._pdf_document_mime.get((str(target_id), page_url), '')
 			if 'application/pdf' in document_mime:
@@ -2105,6 +2129,23 @@ class DownloadsWatchdog(BaseWatchdog):
 		for key, value in parse_qsl(parsed.query, keep_blank_values=True):
 			if key.lower() in {'content-type', 'mimetype', 'type'} and value.lower() == 'application/pdf':
 				return True
+		return False
+
+	def _cannot_be_pdf_url(self, url: str) -> bool:
+		"""Return True when the URL scheme cannot deliver a PDF document."""
+		if not url:
+			return False
+		try:
+			parsed = urlsplit(url)
+		except ValueError:
+			return False
+		scheme = parsed.scheme.lower()
+		if scheme == 'data':
+			return not self._check_url_for_pdf(url)
+		if scheme in {'about', 'devtools', 'view-source', 'chrome-error'}:
+			return True
+		if scheme == 'chrome':
+			return parsed.netloc.lower() != 'pdf-viewer'
 		return False
 
 	def _is_chrome_pdf_viewer_url(self, url: str) -> bool:
