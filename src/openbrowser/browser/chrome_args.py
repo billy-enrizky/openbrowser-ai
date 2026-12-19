@@ -276,7 +276,7 @@ def headless_disabled_feature_args(env: Mapping[str, str] | None = None) -> list
 
 
 def headless_gpu_args(env: Mapping[str, str] | None = None, *, stealth: bool = False) -> list[str]:
-    """Return headless GPU flags, honoring OPENBROWSER_HEADLESS_GPU.
+    """Return headless GPU and software WebGL flags, honoring OPENBROWSER_HEADLESS_GPU.
 
     Stealth mode keeps the GPU enabled on macOS, where Metal gives a real WebGL
     fingerprint at roughly +15 to 30 MiB RSS and no startup cost. Linux stays
@@ -286,13 +286,23 @@ def headless_gpu_args(env: Mapping[str, str] | None = None, *, stealth: bool = F
 
     values = os.environ if env is None else env
     override = str(values.get("OPENBROWSER_HEADLESS_GPU", "")).strip().lower()
-    if override in ("1", "true", "yes", "on"):
+
+    def software_webgl() -> list[str]:
+        # Chrome 137+ blocks the automatic SwiftShader fallback. Without this
+        # flag Linux headless has no WebGL context at all, which is a stronger
+        # automation signal than a software renderer. The flag only permits the
+        # fallback; a real GPU still wins.
+        if stealth and sys.platform.startswith("linux"):
+            return ["--enable-unsafe-swiftshader"]
         return []
+
+    if override in ("1", "true", "yes", "on"):
+        return [*software_webgl()]
     if override in ("0", "false", "no", "off"):
-        return ["--disable-gpu"]
+        return ["--disable-gpu", *software_webgl()]
     if stealth and sys.platform == "darwin":
         return []
-    return ["--disable-gpu"]
+    return ["--disable-gpu", *software_webgl()]
 
 
 _VERSION_CACHE: dict[tuple[str, int], str | None] = {}

@@ -9,6 +9,8 @@ def _fingerprint(**overrides):
     value = {
         "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
         "webdriver": False,
+        "webglVendor": "Google Inc. (Google)",
+        "webglRenderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)",
         "brands": [
             {"brand": "Google Chrome", "version": "159"},
             {"brand": "Not/A)Brand", "version": "8"},
@@ -60,4 +62,10 @@ def test_headless_brand_fails():
         )
     )
     assert result["checks"]["no_headless_brand"] is False
+    assert result["passed"] is False
+
+
+def test_missing_webgl_fails():
+    result = summarize(_fingerprint(webglVendor="", webglRenderer=""))
+    assert result["checks"]["webgl_present"] is False
     assert result["passed"] is False

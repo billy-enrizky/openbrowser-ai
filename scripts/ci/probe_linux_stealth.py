@@ -88,6 +88,7 @@ def summarize(fingerprint: dict) -> dict:
         "no_headless_brand": not any(
             "headless" in str(item.get("brand", "")).lower() for item in brand_items + full_items
         ),
+        "webgl_present": bool(fingerprint.get("webglVendor")) and bool(fingerprint.get("webglRenderer")),
     }
     return {"checks": checks, "passed": all(checks.values())}
 
