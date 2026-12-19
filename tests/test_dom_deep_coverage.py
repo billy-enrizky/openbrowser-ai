@@ -553,17 +553,16 @@ class TestDomServiceGetAllTreesDeep:
         cdp_session = MagicMock()
         cdp_session.session_id = "s1"
 
-        # First call: readyState
-        # Second call: scroll positions
+        # One call returns both the ready state and the iframe scroll positions.
         cdp_session.cdp_client.send.Runtime.evaluate = AsyncMock(
-            side_effect=[
-                {"result": {"value": "complete"}},
-                {
-                    "result": {
-                        "value": {"0": {"scrollTop": 100, "scrollLeft": 0}}
+            return_value={
+                "result": {
+                    "value": {
+                        "readyState": "complete",
+                        "scrolls": {"0": {"scrollTop": 100, "scrollLeft": 0}},
                     }
-                },
-            ]
+                }
+            }
         )
         cdp_session.cdp_client.send.DOMSnapshot.captureSnapshot = AsyncMock(
             return_value={"documents": [{"nodes": {}}], "strings": []}
@@ -597,10 +596,7 @@ class TestDomServiceGetAllTreesDeep:
         cdp_session.session_id = "s1"
 
         cdp_session.cdp_client.send.Runtime.evaluate = AsyncMock(
-            side_effect=[
-                {"result": {"value": "complete"}},
-                Exception("scroll fetch failed"),
-            ]
+            side_effect=Exception("scroll fetch failed")
         )
         cdp_session.cdp_client.send.DOMSnapshot.captureSnapshot = AsyncMock(
             return_value={"documents": [{"nodes": {}}], "strings": []}
