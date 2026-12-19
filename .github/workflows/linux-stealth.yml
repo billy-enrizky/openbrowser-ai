@@ -1,0 +1,63 @@
+name: Linux stealth probe
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/ci/probe_linux_stealth.py'
+      - 'tests/test_probe_linux_stealth.py'
+      - '.github/workflows/linux-stealth.yml'
+
+jobs:
+  probe:
+    name: Linux stealth probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CHROME_VERSION: 159.0.8154.59
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: 0.9.15
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked
+      - name: Install Chrome for Testing
+        run: |
+          curl -sSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/linux64/chrome-linux64.zip"
+          unzip -q /tmp/chrome.zip -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/chrome-linux64/chrome"
+          echo "CHROME_BIN=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/chrome-linux64/chrome" --version
+      - name: Software renderer probe
+        run: uv run --locked python scripts/ci/probe_linux_stealth.py --mode software --output linux-software.json
+      - name: Software probe with SwiftShader
+        continue-on-error: true
+        run: uv run --locked python scripts/ci/probe_linux_stealth.py --mode software --extra-arg=--enable-unsafe-swiftshader --output linux-software-swiftshader.json
+      - name: GPU-enabled probe
+        continue-on-error: true
+        run: uv run --locked python scripts/ci/probe_linux_stealth.py --mode gpu --output linux-gpu.json
+      - name: GPU probe with SwiftShader
+        continue-on-error: true
+        run: uv run --locked python scripts/ci/probe_linux_stealth.py --mode gpu --extra-arg=--enable-unsafe-swiftshader --output linux-gpu-swiftshader.json
+      - name: GPU probe with forced ANGLE SwiftShader
+        continue-on-error: true
+        run: uv run --locked python scripts/ci/probe_linux_stealth.py --mode gpu --extra-arg=--enable-unsafe-swiftshader --extra-arg=--use-gl=angle --extra-arg=--use-angle=swiftshader --output linux-gpu-angle-swiftshader.json
+      - name: Upload probe receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-stealth-probe
+          path: linux-*.json
+          if-no-files-found: warn
+      - name: Require the software probe to pass
+        run: |
+          uv run --locked python - <<'PY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("linux-software.json").read_text())
+          print(data["checks"])
+          raise SystemExit(0 if data["passed"] else 1)
+          PY

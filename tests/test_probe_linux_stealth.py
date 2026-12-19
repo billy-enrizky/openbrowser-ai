@@ -1,0 +1,63 @@
+"""The Linux stealth probe fails only on core automation invariants."""
+
+from __future__ import annotations
+
+from scripts.ci.probe_linux_stealth import summarize
+
+
+def _fingerprint(**overrides):
+    value = {
+        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+        "webdriver": False,
+        "brands": [
+            {"brand": "Google Chrome", "version": "159"},
+            {"brand": "Not/A)Brand", "version": "8"},
+            {"brand": "Chromium", "version": "159"},
+        ],
+        "high": {
+            "fullVersionList": [
+                {"brand": "Google Chrome", "version": "159.0.8154.59"},
+                {"brand": "Not/A)Brand", "version": "8.0.0.0"},
+                {"brand": "Chromium", "version": "159.0.8154.59"},
+            ]
+        },
+    }
+    value.update(overrides)
+    return value
+
+
+def test_clean_fingerprint_passes():
+    result = summarize(_fingerprint())
+    assert result["passed"] is True
+    assert all(result["checks"].values())
+
+
+def test_headless_ua_fails():
+    result = summarize(_fingerprint(ua="Mozilla/5.0 HeadlessChrome/159.0.0.0"))
+    assert result["checks"]["ua_not_headless"] is False
+    assert result["passed"] is False
+
+
+def test_webdriver_true_fails():
+    result = summarize(_fingerprint(webdriver=True))
+    assert result["checks"]["webdriver_false"] is False
+    assert result["passed"] is False
+
+
+def test_brand_mismatch_fails():
+    result = summarize(
+        _fingerprint(brands=[{"brand": "Chromium", "version": "159"}, {"brand": "Google Chrome", "version": "159"}])
+    )
+    assert result["checks"]["brand_strings_match"] is False
+    assert result["passed"] is False
+
+
+def test_headless_brand_fails():
+    result = summarize(
+        _fingerprint(
+            brands=[{"brand": "HeadlessChrome", "version": "159"}],
+            high={"fullVersionList": [{"brand": "HeadlessChrome", "version": "159.0.8154.59"}]},
+        )
+    )
+    assert result["checks"]["no_headless_brand"] is False
+    assert result["passed"] is False
