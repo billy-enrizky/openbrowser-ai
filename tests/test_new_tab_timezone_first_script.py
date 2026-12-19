@@ -74,6 +74,9 @@ async def test_create_new_page_defers_navigation_until_target_ready():
     root = MagicMock()
     root.send.Target.createTarget = AsyncMock(return_value={"targetId": "T1"})
     root.send.Page.navigate = AsyncMock(return_value={})
+    root.send.Emulation.setUserAgentOverride = AsyncMock(return_value={})
+    root.send.Emulation.setLocaleOverride = AsyncMock(return_value={})
+    root.send.Emulation.setTimezoneOverride = AsyncMock(return_value={})
     target_session = SimpleNamespace(session_id="S1", cdp_client=root)
     session._cdp_client_root = root
     session._wait_for_target_ready = AsyncMock(return_value=target_session)
@@ -160,10 +163,20 @@ async def test_paused_target_dispatches_before_resume_and_releases_gate():
     manager._register_paused_ready("target-1")
     waiter = asyncio.create_task(manager.wait_for_paused_ready("target-1", wait_seconds=1.0))
 
-    with patch("openbrowser.browser.session.CDPSession"):
-        await manager._handle_target_attached_and_notify(_attached_event(waiting=True), "session-1", (), context)
+    async def observer(_event, _session_id):
+        order.append("observer")
+        looked_up = await manager.get_live_session_for_target("target-1")
+        assert looked_up is not None
 
-    assert order == ["dispatch", "resume", "settle"]
+    with patch("openbrowser.browser.session.CDPSession"):
+        await asyncio.wait_for(
+            manager._handle_target_attached_and_notify(
+                _attached_event(waiting=True), "session-1", (("probe", observer),), context
+            ),
+            timeout=2.0,
+        )
+
+    assert order == ["dispatch", "resume", "observer", "settle"]
     await asyncio.wait_for(waiter, timeout=1.0)
     assert "target-1" not in manager._paused_ready
     assert "session-1" in session._cdp_resumed_sessions
@@ -224,3 +237,63 @@ async def test_clear_releases_paused_ready_waiters():
 
     await asyncio.wait_for(waiter, timeout=1.0)
     assert manager._paused_ready == {}
+
+
+class _BlockingRaw:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.cancelled = 0
+        self.started = asyncio.Event()
+
+    async def send_raw(self, method: str, params: dict, session_id: str) -> dict:
+        self.calls += 1
+        self.started.set()
+        try:
+            await asyncio.get_running_loop().create_future()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+
+
+@pytest.mark.asyncio
+async def test_dispatch_cancels_frames_when_owner_is_cancelled():
+    session = _session()
+    session._context_emulation_commands = lambda: [("setTimezoneOverride", {"timezoneId": "Asia/Tokyo"}, None)] * 1000
+    root = _BlockingRaw()
+    dispatch = asyncio.create_task(session._dispatch_context_emulation(root, "S1"))
+    await asyncio.wait_for(root.started.wait(), timeout=1.0)
+
+    dispatch.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await dispatch
+    await asyncio.sleep(0)
+
+    assert root.calls < 1000
+    assert root.cancelled == root.calls
+
+
+@pytest.mark.asyncio
+async def test_wait_for_target_ready_returns_none_when_still_paused():
+    session = _session()
+    session._session_manager = None
+    session._cdp_session_pool["T1"] = SimpleNamespace(session_id="S1")
+    session._cdp_resumed_sessions = set()
+
+    result = await session._wait_for_target_ready("T1", wait_seconds=0.02)
+
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_create_new_page_raises_when_target_never_ready():
+    session = _session()
+    root = MagicMock()
+    root.send.Target.createTarget = AsyncMock(return_value={"targetId": "T1"})
+    root.send.Page.navigate = AsyncMock()
+    session._cdp_client_root = root
+    session._wait_for_target_ready = AsyncMock(return_value=None)
+
+    with pytest.raises(TimeoutError):
+        await session._cdp_create_new_page("https://example.com")
+
+    root.send.Page.navigate.assert_not_awaited()

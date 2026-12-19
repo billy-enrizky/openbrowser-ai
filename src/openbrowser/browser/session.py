@@ -5271,10 +5271,16 @@ class BrowserSession(BaseModel):
 		target applies them before its first document script when it resumes.
 		"""
 		dispatched: list[tuple[str, asyncio.Task[Any], str | None]] = []
-		for method, params, tolerated in self._context_emulation_commands():
-			task = asyncio.create_task(root.send_raw(f'Emulation.{method}', params, session_id=session_id))
-			dispatched.append((method, task, tolerated))
-			await asyncio.sleep(0)
+		try:
+			for method, params, tolerated in self._context_emulation_commands():
+				task = asyncio.create_task(root.send_raw(f'Emulation.{method}', params, session_id=session_id))
+				dispatched.append((method, task, tolerated))
+				await asyncio.sleep(0)
+		except BaseException:
+			for _method, task, _tolerated in dispatched:
+				if not task.done():
+					task.cancel()
+			raise
 		return dispatched
 
 	async def _settle_dispatched_emulation(
@@ -8515,7 +8521,9 @@ class BrowserSession(BaseModel):
 			if session is not None and session.session_id in self._cdp_resumed_sessions:
 				return session
 			if loop.time() >= deadline:
-				return session
+				if session is not None and session.session_id in self._cdp_resumed_sessions:
+					return session
+				return None
 			await asyncio.sleep(0.005)
 
 	async def _cdp_create_new_page(
@@ -8543,10 +8551,9 @@ class BrowserSession(BaseModel):
 		if defer_navigation:
 			session = await self._wait_for_target_ready(target_id)
 			if session is None:
-				self.logger.warning(
-					f'New tab {target_id[-8:]} was not ready before navigation; navigating anyway'
+				raise TimeoutError(
+					f'New tab {target_id[-8:]} did not become ready for emulation before navigation'
 				)
-				session = await self.get_or_create_cdp_session(target_id=target_id, focus=False)
 			await self._apply_context_emulation(session.cdp_client, str(session.session_id))
 			await session.cdp_client.send.Page.navigate(
 				params={'url': requested_url}, session_id=session.session_id

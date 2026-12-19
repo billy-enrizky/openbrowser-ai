@@ -553,15 +553,33 @@ class SessionManager:
 	) -> None:
 		"""Update the base pool before invoking attach observers once."""
 		target_id = str(event['targetInfo']['targetId'])
+		dispatched: list[tuple[str, asyncio.Task[Any], str | None]] = []
+		settled = False
 		try:
 			if not self._event_context_is_current(context):
 				return
-			await self._handle_target_attached(event, context=context)
+			dispatched = await self._handle_target_attached(event, context=context)
+			self._resolve_paused_ready(target_id)
 			if not self._event_context_is_current(context):
 				return
 			await self._notify_target_attached_observers(event, callback_session_id, observers, context)
+			if dispatched and self._event_context_is_current(context):
+				settle = getattr(self.browser_session, '_settle_dispatched_emulation', None)
+				if callable(settle):
+					try:
+						await cast(Awaitable[Any], settle(dispatched))
+						settled = True
+					except Exception as error:
+						self.logger.warning(
+							f'[SessionManager] Paused emulation settle failed for target {target_id[:8]}...: '
+							f'{type(error).__name__}: {error}'
+						)
 		finally:
 			self._resolve_paused_ready(target_id)
+			if dispatched and not settled:
+				for _method, task, _tolerated in dispatched:
+					if not task.done():
+						task.cancel()
 
 	async def _notify_target_attached_observers(
 		self,
@@ -594,7 +612,7 @@ class SessionManager:
 		event: AttachedToTargetEvent,
 		*,
 		context: _AttachContext | None = None,
-	) -> None:
+	) -> list[tuple[str, asyncio.Task[Any], str | None]]:
 		"""Handle Target.attachedToTarget event.
 
 		Called automatically by Chrome when a new target/session is created.
@@ -606,7 +624,7 @@ class SessionManager:
 		waiting_for_debugger = event.get('waitingForDebugger', False)
 
 		if context is not None and not self._event_context_is_current(context):
-			return
+			return []
 
 		self.logger.debug(
 			f'[SessionManager] Target attached: {target_id[:8]}... (session={session_id[:8]}..., '
@@ -616,9 +634,9 @@ class SessionManager:
 		rebound_session = None
 		async with self._lock:
 			if self._closed:
-				return
+				return []
 			if context is not None and not self._event_context_is_current(context):
-				return
+				return []
 			# Track this session for the target
 			if target_id not in self._target_sessions:
 				self._target_sessions[target_id] = set()
@@ -676,7 +694,7 @@ class SessionManager:
 					)
 
 		if context is not None and not self._event_context_is_current(context):
-			return
+			return []
 		dispatched: list[tuple[str, asyncio.Task[Any], str | None]] = []
 		paused = bool(waiting_for_debugger)
 		if paused and target_type in ('page', 'iframe', 'worker', 'service_worker', 'shared_worker'):
@@ -716,7 +734,7 @@ class SessionManager:
 					)
 
 		if context is not None and not self._event_context_is_current(context):
-			return
+			return []
 
 		# Resume execution if waiting for debugger, or for newly attached opener popups
 		# (Chromium can hold rel="opener" popup navigation until runIfWaitingForDebugger runs).
@@ -732,16 +750,7 @@ class SessionManager:
 				self.logger.warning(f'[SessionManager] Failed to resume execution: {e}')
 		if resumed:
 			self.browser_session._cdp_resumed_sessions.add(session_id)
-		if dispatched:
-			settle = getattr(self.browser_session, '_settle_dispatched_emulation', None)
-			if callable(settle):
-				try:
-					await cast(Awaitable[Any], settle(dispatched))
-				except Exception as error:
-					self.logger.warning(
-						f'[SessionManager] Paused emulation settle failed for target {target_id[:8]}...: '
-						f'{type(error).__name__}: {error}'
-					)
+		return dispatched
 
 	async def _handle_target_detached(self, event: DetachedFromTargetEvent) -> None:
 		"""Handle Target.detachedFromTarget event.
