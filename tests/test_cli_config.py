@@ -107,6 +107,7 @@ def test_config_status_does_not_echo_rejected_values(tmp_path):
     assert secret not in result.stderr
     assert json.loads(result.stdout)["phase"] == "invalid"
 
+
 def test_config_help_through_console_entrypoint(tmp_path):
     result = _run(["-m", "openbrowser.cli_entry", "config", "--help"], env=_base_env(tmp_path / "config.json"))
 
@@ -120,4 +121,3 @@ def test_config_help_through_module_fast_path(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert "Usage: openbrowser-ai config [status]" in result.stdout
-
