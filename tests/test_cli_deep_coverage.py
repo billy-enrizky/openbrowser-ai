@@ -1848,7 +1848,7 @@ class TestModuleLevelEarlyExits:
                 ns = {"__name__": "__test__", "__file__": str(cli_path)}
                 exec(compile(code, str(cli_path), "exec"), ns)
 
-            assert exc_info.value.code == 1
+            assert exc_info.value.code == 2
         finally:
             sys.argv = original_argv
 

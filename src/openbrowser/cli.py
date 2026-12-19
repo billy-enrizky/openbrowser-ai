@@ -551,7 +551,7 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 			'[start|ensure|warm|stop|force-stop|status|reset|restart|list|reap|doctor]',
 			file=sys.stderr,
 		)
-		sys.exit(1)
+		sys.exit(2)
 	sys.exit(0)
 
 # Special case: install command doesn't need CLI dependencies
