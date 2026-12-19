@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 from benchmarks.interactive.adapters.base import RunContext, _process_table, host_playwright_cache
@@ -44,7 +45,10 @@ def test_openbrowser_benchmark_pins_the_daemon_socket(tmp_path: Path) -> None:
 
     assert env["HOME"] == str(ctx.home)
     assert env["OPENBROWSER_CONFIG_DIR"] == str(ctx.config)
-    assert env["OPENBROWSER_SOCKET"] == str(ctx.home / ".openbrowser" / "daemon.sock")
+    socket_path = env["OPENBROWSER_SOCKET"]
+    assert socket_path.startswith(tempfile.gettempdir())
+    assert socket_path.endswith(".sock")
+    assert len(socket_path.encode()) <= 100
     assert env["OPENBROWSER_IDLE_TIMEOUT"] == "86400"
 
 
