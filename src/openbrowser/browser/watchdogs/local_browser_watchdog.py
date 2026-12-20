@@ -399,6 +399,27 @@ class LocalBrowserWatchdog(BaseWatchdog):
 	def _resolve_dir_str(path: str | Path | None) -> str | None:
 		return str(Path(path).expanduser().resolve()) if path else None
 
+	@staticmethod
+	def _prefers_headless_shell(profile: Any) -> bool:
+		"""Return the headless-shell preference of a resolved BrowserProfile."""
+		prefers = getattr(profile, 'prefers_headless_shell', None)
+		if callable(prefers):
+			return bool(prefers())
+		return bool(getattr(profile, 'use_headless_shell', False))
+
+	@staticmethod
+	def _expected_spawn_args(profile: Any, executable_path: Any) -> set[str]:
+		"""Return the launch arguments the spawn path would use, minus ownership."""
+		args = list(profile.get_args())
+		stealth_switch = getattr(profile, 'stealth_enabled', None)
+		if callable(stealth_switch) and stealth_switch():
+			# The spawn path appends the launch-level stealth user agent after
+			# get_args(); adoption must compare the real spawn arguments.
+			from openbrowser.browser.chrome_args import with_stealth_user_agent
+
+			args = with_stealth_user_agent(args, str(executable_path) if executable_path else None)
+		return {arg for arg in args if not arg.startswith('--openbrowser-instance-id=')}
+
 	async def _abort_prelaunched(self, prelaunched: Any) -> None:
 		from openbrowser.browser.prelaunch import PrelaunchCleanupError
 
@@ -413,17 +434,22 @@ class LocalBrowserWatchdog(BaseWatchdog):
 
 		try:
 			resolved_dir = self._resolve_dir_str(profile.user_data_dir)
+			expected_executable = profile.executable_path
+			if not expected_executable:
+				# Mirror the launch path: when the profile leaves executable_path
+				# unset, the prelaunch resolves the same installed system browser.
+				expected_executable = self._find_installed_browser_path(
+					prefer_headless_shell=self._prefers_headless_shell(profile)
+				)
 			if (
 				resolved_dir != prelaunched.user_data_dir
-				or profile.executable_path != prelaunched.executable_path
+				or expected_executable != prelaunched.executable_path
 				or prelaunched.subprocess.returncode is not None
 			):
 				await self._abort_prelaunched(prelaunched)
 				return None
 
-			expected_args = {
-				arg for arg in profile.get_args() if not arg.startswith('--openbrowser-instance-id=')
-			}
+			expected_args = self._expected_spawn_args(profile, expected_executable)
 			actual_args = {
 				arg for arg in prelaunched.base_launch_args if not arg.startswith('--openbrowser-instance-id=')
 			}
@@ -547,11 +573,7 @@ class LocalBrowserWatchdog(BaseWatchdog):
 				else:
 					# Try fallback paths first (system browsers preferred)
 					browser_path = self._find_installed_browser_path(
-						prefer_headless_shell=(
-							profile.prefers_headless_shell()
-							if hasattr(profile, 'prefers_headless_shell')
-							else bool(getattr(profile, 'use_headless_shell', False))
-						)
+						prefer_headless_shell=self._prefers_headless_shell(profile)
 					)
 					if not browser_path:
 						self.logger.error(
@@ -829,119 +851,9 @@ class LocalBrowserWatchdog(BaseWatchdog):
 		Returns:
 			Path to browser executable or None if not found
 		"""
-		import glob
-		import platform
-		from pathlib import Path
+		from openbrowser.browser.executable_resolution import find_installed_browser_path
 
-		system = platform.system()
-		patterns = []
-
-		# Get playwright browsers path from environment variable if set
-		playwright_path = os.environ.get('PLAYWRIGHT_BROWSERS_PATH')
-
-		if system == 'Darwin':  # macOS
-			if not playwright_path:
-				playwright_path = '~/Library/Caches/ms-playwright'
-			headless_shell_patterns = [
-				f'{playwright_path}/chromium_headless_shell-*/chrome-headless-shell-mac-arm64/chrome-headless-shell',
-				f'{playwright_path}/chromium_headless_shell-*/chrome-headless-shell-mac-x64/chrome-headless-shell',
-			]
-			patterns = [
-				'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-				f'{playwright_path}/chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium',
-				'/Applications/Chromium.app/Contents/MacOS/Chromium',
-				'/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
-				'/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-				*headless_shell_patterns,
-			]
-			if prefer_headless_shell:
-				patterns = [*headless_shell_patterns, *patterns]
-		elif system == 'Linux':
-			if not playwright_path:
-				playwright_path = '~/.cache/ms-playwright'
-			headless_shell_patterns = [
-				f'{playwright_path}/chromium_headless_shell-*/chrome-linux64/headless_shell',
-				f'{playwright_path}/chromium_headless_shell-*/chrome-linux/headless_shell',
-				f'{playwright_path}/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell',
-			]
-			patterns = [
-				'/usr/bin/google-chrome-stable',
-				'/usr/bin/google-chrome',
-				'/usr/local/bin/google-chrome',
-				f'{playwright_path}/chromium-*/chrome-linux/chrome',
-				f'{playwright_path}/chromium-*/chrome-linux64/chrome',
-				'/usr/bin/chromium',
-				'/usr/bin/chromium-browser',
-				'/usr/local/bin/chromium',
-				'/snap/bin/chromium',
-				'/usr/bin/google-chrome-beta',
-				'/usr/bin/google-chrome-dev',
-				'/usr/bin/brave-browser',
-				*headless_shell_patterns,
-			]
-			if prefer_headless_shell:
-				patterns = [*headless_shell_patterns, *patterns]
-		elif system == 'Windows':
-			if not playwright_path:
-				playwright_path = r'%LOCALAPPDATA%\ms-playwright'
-			patterns = [
-				r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-				r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
-				r'%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe',
-				r'%PROGRAMFILES%\Google\Chrome\Application\chrome.exe',
-				r'%PROGRAMFILES(X86)%\Google\Chrome\Application\chrome.exe',
-				f'{playwright_path}\\chromium-*\\chrome-win\\chrome.exe',
-				r'C:\Program Files\Chromium\Application\chrome.exe',
-				r'C:\Program Files (x86)\Chromium\Application\chrome.exe',
-				r'%LOCALAPPDATA%\Chromium\Application\chrome.exe',
-				r'C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe',
-				r'C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe',
-				r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
-				r'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
-				r'%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe',
-			]
-			headless_shell_patterns = [
-				f'{playwright_path}\\chromium_headless_shell-*\\chrome-headless-shell-win64\\chrome-headless-shell.exe',
-				f'{playwright_path}\\chromium_headless_shell-*\\chrome-win\\headless_shell.exe',
-			]
-			patterns = [*patterns, *headless_shell_patterns]
-			if prefer_headless_shell:
-				patterns = [*headless_shell_patterns, *patterns]
-
-		for pattern in patterns:
-			# Expand user home directory
-			expanded_pattern = Path(pattern).expanduser()
-
-			# Handle Windows environment variables
-			if system == 'Windows':
-				pattern_str = str(expanded_pattern)
-				for env_var in ['%LOCALAPPDATA%', '%PROGRAMFILES%', '%PROGRAMFILES(X86)%']:
-					if env_var in pattern_str:
-						env_key = env_var.strip('%').replace('(X86)', ' (x86)')
-						env_value = os.environ.get(env_key, '')
-						if env_value:
-							pattern_str = pattern_str.replace(env_var, env_value)
-				expanded_pattern = Path(pattern_str)
-
-			# Convert to string for glob
-			pattern_str = str(expanded_pattern)
-
-			# Check if pattern contains wildcards
-			if '*' in pattern_str:
-				# Use glob to expand the pattern
-				matches = glob.glob(pattern_str)
-				if matches:
-					# Sort matches and take the last one (alphanumerically highest version)
-					matches.sort()
-					browser_path = matches[-1]
-					if Path(browser_path).exists() and Path(browser_path).is_file():
-						return browser_path
-			else:
-				# Direct path check
-				if expanded_pattern.exists() and expanded_pattern.is_file():
-					return str(expanded_pattern)
-
-		return None
+		return find_installed_browser_path(prefer_headless_shell=prefer_headless_shell)
 
 	async def _install_browser_with_playwright(self) -> str:
 		"""Get browser executable path from playwright in a subprocess to avoid thread issues."""

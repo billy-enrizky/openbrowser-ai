@@ -515,3 +515,193 @@ def test_prelaunch_existing_profile_blank_follows_startup_preferences(tmp_path, 
         assert (launch_args[-1] == "about:blank") is expect_blank
     finally:
         lease.release()
+
+
+def test_prelaunch_resolves_installed_browser_when_config_omits_executable(tmp_path, monkeypatch):
+    fake_chrome = tmp_path / "chrome"
+    fake_chrome.write_text("#!/bin/sh\n")
+    fake_chrome.chmod(0o755)
+    calls: list[bool] = []
+
+    def resolver(*, prefer_headless_shell: bool = False) -> str:
+        calls.append(prefer_headless_shell)
+        return str(fake_chrome)
+
+    monkeypatch.setattr(prelaunch_module, "find_installed_browser_path", resolver)
+    prepared = prelaunch_module._prepare_prelaunch_handle(
+        {"enable_default_extensions": False},
+        user_data_dir=tmp_path / "profile",
+        instance_id="resolve-instance",
+        headless=True,
+        env={},
+    )
+    assert prepared is not None
+    executable_path, _, _, _, _, ownership_marker, _, lease = prepared
+    try:
+        assert executable_path == str(fake_chrome)
+        assert ownership_marker == "--openbrowser-instance-id=resolve-instance"
+        assert calls == [False]
+    finally:
+        lease.release()
+
+
+def test_prelaunch_resolution_prefers_headless_shell_when_profile_requests_it(tmp_path, monkeypatch):
+    fake_shell = tmp_path / "chrome-headless-shell"
+    fake_shell.write_text("#!/bin/sh\n")
+    fake_shell.chmod(0o755)
+    calls: list[bool] = []
+
+    def resolver(*, prefer_headless_shell: bool = False) -> str:
+        calls.append(prefer_headless_shell)
+        return str(fake_shell)
+
+    monkeypatch.setattr(prelaunch_module, "find_installed_browser_path", resolver)
+    prepared = prelaunch_module._prepare_prelaunch_handle(
+        {"enable_default_extensions": False, "use_headless_shell": True},
+        user_data_dir=tmp_path / "profile",
+        instance_id="shell-instance",
+        headless=True,
+        env={},
+    )
+    assert prepared is not None
+    executable_path, _, _, _, _, _, _, lease = prepared
+    try:
+        assert executable_path == str(fake_shell)
+        assert calls == [True]
+    finally:
+        lease.release()
+
+
+def test_prelaunch_declines_low_memory_and_locale_profiles(tmp_path):
+    fake_chrome = tmp_path / "chrome"
+    fake_chrome.write_text("#!/bin/sh\n")
+    fake_chrome.chmod(0o755)
+    for extra in ({"low_memory": True}, {"locale": "en-US"}):
+        prepared = prelaunch_module._prepare_prelaunch_handle(
+            {"executable_path": str(fake_chrome), "enable_default_extensions": False, **extra},
+            user_data_dir=tmp_path / "profile",
+            instance_id="declined",
+            headless=True,
+            env={},
+        )
+        assert prepared is None
+
+
+def test_prelaunch_declines_low_memory_env(tmp_path):
+    fake_chrome = tmp_path / "chrome"
+    fake_chrome.write_text("#!/bin/sh\n")
+    fake_chrome.chmod(0o755)
+    prepared = prelaunch_module._prepare_prelaunch_handle(
+        {"executable_path": str(fake_chrome), "enable_default_extensions": False},
+        user_data_dir=tmp_path / "profile",
+        instance_id="declined",
+        headless=True,
+        env={"OPENBROWSER_LOW_MEMORY": "1"},
+    )
+    assert prepared is None
+
+
+@pytest.mark.asyncio
+async def test_prelaunch_for_daemon_respects_profile_headless_false(tmp_path, monkeypatch):
+    cfg = {
+        "browser_profile": {
+            "bench": {
+                "id": "bench",
+                "default": True,
+                "headless": False,
+                "enable_default_extensions": False,
+            }
+        }
+    }
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    resolver = MagicMock(return_value=None)
+    monkeypatch.setattr(prelaunch_module, "find_installed_browser_path", resolver)
+    env = {"OPENBROWSER_CONFIG_DIR": str(tmp_path)}
+    assert await try_prelaunch_for_daemon(env) is None
+    resolver.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_prelaunch_for_daemon_headless_env_override_wins(tmp_path, monkeypatch):
+    cfg = {
+        "browser_profile": {
+            "bench": {
+                "id": "bench",
+                "default": True,
+                "headless": False,
+                "enable_default_extensions": False,
+            }
+        }
+    }
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    resolver = MagicMock(return_value=None)
+    monkeypatch.setattr(prelaunch_module, "find_installed_browser_path", resolver)
+    env = {"OPENBROWSER_CONFIG_DIR": str(tmp_path), "OPENBROWSER_HEADLESS": "true"}
+    assert await try_prelaunch_for_daemon(env) is None
+    resolver.assert_called_once_with(prefer_headless_shell=False)
+
+
+@pytest.mark.asyncio
+async def test_try_adopt_prelaunched_resolves_missing_profile_executable(tmp_path, monkeypatch):
+    profile_dir = (tmp_path / "profile").resolve()
+    profile_dir.mkdir()
+    lease = ProfileLease(profile_dir, instance_id="inst-1", owner_pid=1234, owner_start_time=10.0)
+    lease.acquire()
+    fake_subproc = SimpleNamespace(
+        pid=9999,
+        returncode=None,
+        terminate=MagicMock(),
+        kill=MagicMock(),
+        wait=AsyncMock(return_value=0),
+    )
+    pre = PrelaunchedBrowser(
+        subprocess=fake_subproc,  # type: ignore[arg-type]
+        debug_port=9223,
+        user_data_dir=str(profile_dir),
+        profile_directory="Default",
+        executable_path="/resolved/chrome",
+        ownership_marker="--openbrowser-instance-id=inst-1",
+        instance_id="inst-1",
+        profile_lease=lease,
+        base_launch_args=("--headless=new", "--user-data-dir=" + str(profile_dir)),
+    )
+    profile = SimpleNamespace(
+        user_data_dir=str(profile_dir),
+        executable_path=None,
+        use_headless_shell=True,
+        get_args=lambda: ["--headless=new", "--different-flag", f"--user-data-dir={profile_dir}"],
+    )
+    resolver = MagicMock(return_value="/resolved/chrome")
+    monkeypatch.setattr(LocalBrowserWatchdog, "_find_installed_browser_path", staticmethod(resolver))
+    session = SimpleNamespace(browser_profile=profile, id="sess", logger=MagicMock())
+    watchdog = LocalBrowserWatchdog.model_construct(browser_session=session, event_bus=MagicMock())
+
+    adopted = await watchdog._try_adopt_prelaunched(pre, profile)
+    assert adopted is None
+    resolver.assert_called_once_with(prefer_headless_shell=True)
+    fake_subproc.terminate.assert_called_once()
+    assert lease.acquired is False
+
+
+def test_expected_spawn_args_include_stealth_user_agent(monkeypatch):
+    from openbrowser.browser import chrome_args as chrome_args_module
+
+    monkeypatch.setattr(
+        chrome_args_module,
+        "with_stealth_user_agent",
+        lambda args, executable: [*args, f"--user-agent=normalized:{executable}"],
+    )
+    profile = SimpleNamespace(
+        get_args=lambda: ["--headless=new", "--openbrowser-instance-id=x"],
+        stealth_enabled=lambda: True,
+    )
+    args = LocalBrowserWatchdog._expected_spawn_args(profile, "/native/chrome")
+    assert args == {"--headless=new", "--user-agent=normalized:/native/chrome"}
+
+
+def test_expected_spawn_args_filter_ownership_marker_without_stealth():
+    profile = SimpleNamespace(
+        get_args=lambda: ["--headless=new", "--openbrowser-instance-id=x"],
+        stealth_enabled=lambda: False,
+    )
+    assert LocalBrowserWatchdog._expected_spawn_args(profile, None) == {"--headless=new"}
