@@ -20,17 +20,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+try:
+    from benchmarks.interactive.chrome_resolver import matched_chrome
+except ModuleNotFoundError:  # direct script execution from benchmarks/interactive
+    from chrome_resolver import matched_chrome
+
 SCHEMA = "openbrowser-comparator-pins-v1"
 CACHE = Path.home() / ".cache" / "openbrowser-interactive-bench"
-DEFAULT_CHROME = (
-    CACHE
-    / "chrome-159.0.8154.112"
-    / "chrome-mac-arm64"
-    / "Google Chrome for Testing.app"
-    / "Contents"
-    / "MacOS"
-    / "Google Chrome for Testing"
-)
 OPENBROWSER_PREFIX = "openbrowser"
 
 VersionRunner = Callable[[Sequence[str], float], str]
@@ -50,6 +46,8 @@ class Pin:
 
 def default_pins() -> dict[str, Pin]:
     """Return the current interactive comparator and Chrome pins."""
+    ego_override = os.environ.get("EGO_BROWSER_BIN", "").strip()
+    ego_binary = Path(ego_override) if ego_override else Path.home() / ".local" / "bin" / "ego-browser"
     return {
         "agent-browser": Pin(
             "agent-browser",
@@ -75,7 +73,7 @@ def default_pins() -> dict[str, Pin]:
             CACHE / "playwright-native-0.0.88-0.1.27" / "node_modules" / ".bin" / "playwright-mcp",
             "Version 0.0.88",
         ),
-        "ego-lite": Pin("ego-lite", Path.home() / ".local" / "bin" / "ego-browser", "ego-browser 0.6.5.39"),
+        "ego-lite": Pin("ego-lite", ego_binary, "ego-browser 0.6.5.39"),
         "firecrawl-local": Pin(
             "firecrawl-local",
             Path.home() / ".local" / "firecrawl-tools" / "bin" / "firecrawl-local",
@@ -89,7 +87,7 @@ def default_pins() -> dict[str, Pin]:
         ),
         "chrome": Pin(
             "chrome",
-            Path(os.environ.get("CHROME_BIN", DEFAULT_CHROME)),
+            Path(matched_chrome()),
             "Google Chrome for Testing 159.0.8154.112",
         ),
     }

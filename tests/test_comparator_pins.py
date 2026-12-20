@@ -155,3 +155,19 @@ def test_record_only_pin_still_records_a_version():
     assert report["all_ok"] is True
     assert report["rows"][0]["status"] == "recorded"
     assert report["rows"][0]["observed"] == "ego-browser 0.6.5.39"
+
+
+def test_chrome_pin_uses_the_adapter_resolver(monkeypatch):
+    monkeypatch.setenv("CHROME_BIN", "/tmp/pinned-chrome")
+    assert default_pins()["chrome"].binary == Path("/tmp/pinned-chrome")
+
+    monkeypatch.delenv("CHROME_BIN")
+    assert default_pins()["chrome"].binary == Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+def test_ego_pin_uses_the_adapter_override(monkeypatch):
+    monkeypatch.setenv("EGO_BROWSER_BIN", "/tmp/pinned-ego")
+    assert default_pins()["ego-lite"].binary == Path("/tmp/pinned-ego")
+
+    monkeypatch.delenv("EGO_BROWSER_BIN")
+    assert default_pins()["ego-lite"].binary == Path.home() / ".local" / "bin" / "ego-browser"

@@ -1068,13 +1068,14 @@ UV_PROJECT_ENVIRONMENT=~/.cache/openbrowser-interactive-bench/openbrowser-env \
   uv sync --locked --all-extras
 ```
 
-The local `chrome-devtools-mcp` binary is the same 1.17.0 package that `npx -y chrome-devtools-mcp@1.17.0` downloads. The harness uses the local install to remove network and npx startup jitter. These setup pins track the latest comparator releases checked on 2026-12-19. The measured tables in sections 2.1 through 2.4 remain the 0.1.209 cohort pins, 1.16.0, 0.1.26, and 0.0.87, until a new cohort is measured.
+The local `chrome-devtools-mcp` binary is the same 1.17.0 package that `npx -y chrome-devtools-mcp@1.17.0` downloads. The harness uses the local install to remove network and npx startup jitter. These setup pins track the latest comparator releases checked on 2026-12-20. ego lite is an exact `0.6.5.39` pin and Chrome is `159.0.8154.112` for the next cohort. The measured tables in sections 2.1 through 2.4 remain the 0.1.209 cohort pins, 1.16.0, 0.1.26, and 0.0.87, until a new cohort is measured.
 
 The Playwright adapters use pinned local binaries. Override their paths with `PLAYWRIGHT_MCP_BIN` and `PLAYWRIGHT_CLI_BIN` when needed. Both adapters use the same pinned Chrome for Testing executable, 1280x800 viewport, and mock-keychain flag.
 
-Run the comparator pin preflight before a cohort. It probes every requested comparator and Chrome, requires the exact adapter versions, records the observed ego lite version when that binary is present, and fails closed on a missing, mismatched, or unpinned comparator. A non-zero exit forbids the lane.
+Run the comparator pin preflight before a cohort. It probes every requested comparator and Chrome, requires the exact adapter versions, requires ego lite `0.6.5.39`, and fails closed on a missing, mismatched, or unpinned comparator. A non-zero exit forbids the lane.
 
 ```sh
+CHROME_BIN="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
 uv run --no-project python -m benchmarks.interactive.comparator_pins \
   --arms agent-browser browser-use chrome-devtools-mcp playwright-cli playwright-mcp chrome \
   --output /tmp/comparator-pins.json
@@ -1083,6 +1084,7 @@ uv run --no-project python -m benchmarks.interactive.comparator_pins \
 The same preflight covers the scraping comparators. Firecrawl Local is probed with `--version` and Lightpanda with its `version` subcommand:
 
 ```sh
+CHROME_BIN="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
 uv run --no-project python -m benchmarks.interactive.comparator_pins \
   --arms firecrawl-local lightpanda playwright-cli playwright-mcp chrome \
   --output /tmp/scraping-pins.json
