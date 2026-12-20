@@ -23,6 +23,12 @@ def _read(relative: str) -> str:
     return (ROOT / relative).read_text(encoding="utf-8")
 
 
+def test_mcp_search_note_does_not_claim_a_minimum_version() -> None:
+    text = _read("docs/customize/integrations/mcp-server.mdx")
+    assert "OpenBrowser keeps `web_search` in the modern and legacy MCP catalogs." in text
+    assert "Upgrade an older install to" not in text
+
+
 def test_current_behavior_surfaces_report_the_shipped_version() -> None:
     version = _current_version()
     surfaces = {
@@ -44,10 +50,6 @@ def test_current_behavior_surfaces_report_the_shipped_version() -> None:
         "docs/customize/integrations/cli-daemon.mdx": [
             f"OpenBrowser {version} compatible wheels use the native frontend",
             f"These are the canonical names in OpenBrowser {version}.",
-        ],
-        "docs/customize/integrations/mcp-server.mdx": [
-            f"OpenBrowser `{version}` keeps `web_search` in the modern and legacy MCP catalogs. "
-            f"Upgrade an older install to `{version}` or later",
         ],
         "docs/quickstart.mdx": [
             f"OpenBrowser {version} compatible wheels include the native CLI frontend",
