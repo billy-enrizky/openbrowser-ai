@@ -50,14 +50,25 @@ def sequence(*items: dict):
 
 
 class FakeDriver:
-    def __init__(self, results: list[bool], contains: dict[str, set[str]] | None = None) -> None:
+    def __init__(
+        self,
+        results: list[bool],
+        contains: dict[str, set[str]] | None = None,
+        offset_result: dict | None = None,
+    ) -> None:
         self.results = list(results)
         self.calls: list[tuple[str, str]] = []
         self.contains = {frame: set(selectors) for frame, selectors in (contains or {}).items()}
+        self.offset_result = offset_result
+        self.offset_calls: list[tuple[str, dict]] = []
 
     async def click_frame_element(self, frame_id: str, selector: str) -> bool:
         self.calls.append((frame_id, selector))
         return self.results.pop(0) if self.results else False
+
+    async def click_frame_offset(self, frame_id: str, **kwargs) -> dict | None:
+        self.offset_calls.append((frame_id, kwargs))
+        return self.offset_result
 
     async def frame_contains(self, frame_id: str, selector: str) -> bool:
         return selector in self.contains.get(frame_id, set())
@@ -528,3 +539,31 @@ def test_hcaptcha_accessibility_challenge_reports_when_disabled(monkeypatch):
     assert result["accessibility_unavailable_reason"] == "challenge_not_enabled"
     assert "Accessibility Cookie" in result["error"]["message"]
     assert "audio_fallback_attempted" not in result
+
+
+def test_turnstile_closed_shadow_checkbox_uses_coordinate_click():
+    point = {"x": 30.0, "y": 200.0, "width": 300.0, "height": 65.0}
+    driver = FakeDriver([False, False, False], offset_result=point)
+    result = run(
+        sequence(
+            detection(provider="turnstile", kind="managed"),
+            detection(state="solved", provider="turnstile", kind="managed", token_present=True),
+        ),
+        driver=driver,
+        timeout=1.0,
+        poll=0.01,
+    )
+    assert result["state"] == "solved"
+    assert result["method"] == "coordinate"
+    assert result["clicked_selector"] is None
+    assert result["click_point"] == point
+    assert result["interactive_clicked"] is True
+    assert result["token_present"] is True
+    assert driver.offset_calls == [("frame-1", {"x_fraction": 0.09, "y_fraction": 0.5})]
+
+
+def test_coordinate_fallback_is_turnstile_only():
+    driver = FakeDriver([False], offset_result={"x": 1.0})
+    result = run(constant(detection()), driver=driver)
+    assert result["error"]["code"] == "captcha_interactive_click_failed"
+    assert driver.offset_calls == []

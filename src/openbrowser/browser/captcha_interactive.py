@@ -32,7 +32,7 @@ INTERACTIVE_PROVIDER_ALIASES = frozenset({"interactive", "local"})
 # The provider iframes can appear before the checkbox document is ready. Probe
 # the candidate frames for a short, bounded window before falling back to the
 # first URL match, which may be the challenge frame.
-FRAME_READY_TIMEOUT = 2.0
+FRAME_READY_TIMEOUT = 10.0
 FRAME_READY_POLL = 0.1
 
 # Selectors are tried in order inside the widget frame. The first selector that
@@ -85,6 +85,15 @@ HCAPTCHA_ACCESSIBILITY_MENU_SELECTOR = "#text_challenge"
 HCAPTCHA_ACCESSIBILITY_READY_SELECTORS = ("input.input-field", "#prompt-question", "#prompt-text")
 HCAPTCHA_ACCESSIBILITY_MENU_TIMEOUT = 2.0
 HCAPTCHA_ACCESSIBILITY_MENU_POLL = 0.1
+
+
+def coordinate_fallback_allowed(provider: str, kind: str, clicked: str | None) -> bool:
+    """Return True when the closed-shadow coordinate click may run.
+
+    Only a managed Turnstile widget renders its checkbox where no selector can
+    reach it. Every other provider keeps the typed click-failed result.
+    """
+    return clicked is None and provider == "turnstile" and kind == "managed"
 
 
 def interactive_provider_selected(provider: str | None = None) -> bool:
@@ -489,11 +498,23 @@ async def solve_captcha_interactive(
         )
 
     clicked: str | None = None
+    click_point: dict[str, Any] | None = None
     for selector in INTERACTIVE_SELECTORS[(provider, kind)]:
         if await driver.click_frame_element(frame_id, selector):
             clicked = selector
             break
-    if clicked is None:
+    if coordinate_fallback_allowed(provider, kind, clicked):
+        # Turnstile renders its checkbox inside a closed shadow root, so no
+        # selector can reach it. Click the stable checkbox corner of the
+        # widget frame owner box with trusted input instead.
+        offset_click = getattr(driver, "click_frame_offset", None)
+        if callable(offset_click):
+            outcome = offset_click(frame_id, x_fraction=0.09, y_fraction=0.5)
+            if inspect.isawaitable(outcome):
+                outcome = await outcome
+            if isinstance(outcome, dict):
+                click_point = outcome
+    if clicked is None and click_point is None:
         return _error_result(
             detected,
             "captcha_interactive_click_failed",
@@ -567,8 +588,9 @@ async def solve_captcha_interactive(
             result.update(
                 {
                     "provider": INTERACTIVE_PROVIDER,
-                    "method": "checkbox",
+                    "method": "coordinate" if click_point else "checkbox",
                     "clicked_selector": clicked,
+                    "click_point": click_point,
                     "interactive_clicked": True,
                     "token_present": True,
                     "solve_ms": elapsed_ms,
@@ -586,8 +608,11 @@ async def solve_captcha_interactive(
             return await challenge_result(last)
         if clock() >= settle_deadline and await _challenge_frame_present(session, provider, driver):
             return await challenge_result(last)
-    return _error_result(
+    timed_out = _error_result(
         last,
         "captcha_interactive_timeout",
         "the checkbox did not produce a response token before the deadline",
     )
+    if click_point is not None:
+        timed_out["click_point"] = click_point
+    return timed_out
