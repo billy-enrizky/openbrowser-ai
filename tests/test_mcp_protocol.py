@@ -435,7 +435,7 @@ async def test_catalog_is_snapshot_and_cannot_mutate_validation(monkeypatch):
         monkeypatch.delenv("OPENBROWSER_COMPACT_DESCRIPTION")
         fresh = await client.list_tools(cache_mode="refresh")
         fresh_execute = next(tool for tool in fresh.tools if tool.name == "execute_code")
-        keyless = 'No separate OpenAI, OpenBrowser, or MCP API key is required. '
+        keyless = "No separate OpenAI, OpenBrowser, or MCP API key is required. "
         expected = keyless + module._EXECUTE_CODE_DESCRIPTION_COMPACT
         assert fresh_execute.description == original == expected
         assert fresh_execute.input_schema["properties"]["code"]["type"] == "string"
@@ -822,6 +822,10 @@ async def test_exact_catalog_input_contracts_and_annotations(monkeypatch):
             "status": {"type": "string", "enum": ["closed", "close_failed"]},
             "error_code": {"type": ["string", "null"]},
             "retryable": {"type": "boolean"},
+            "error_category": {
+                "type": ["string", "null"],
+                "enum": ["retryable", "fatal", "cleanup_unverified", "user_action_required", None],
+            },
         },
         "required": ["context_id", "status", "retryable"],
         "additionalProperties": False,
@@ -897,12 +901,12 @@ async def test_exact_catalog_input_contracts_and_annotations(monkeypatch):
             "openWorldHint": True,
             "idempotentHint": False,
         },
-            {
-                "readOnlyHint": True,
-                "destructiveHint": False,
-                "openWorldHint": True,
-                "idempotentHint": True,
-            },
+        {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "openWorldHint": True,
+            "idempotentHint": True,
+        },
     ]
 
     legacy = await server.server.get_request_handler("tools/list").handler(None, None)
@@ -1583,6 +1587,7 @@ async def test_close_failure_is_explicit_and_retryable_over_stdio(tmp_path):
             "status": "close_failed",
             "error_code": "cleanup_failed",
             "retryable": True,
+            "error_category": "cleanup_unverified",
         }
         blocked = await c._raw_request(
             "status-1",

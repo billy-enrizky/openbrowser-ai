@@ -702,8 +702,10 @@ def _merge_frame_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     if dropped_bare_v3 and not any(str(detail.get("provider")) == "recaptcha" for detail in filtered):
         providers.discard("recaptcha")
+    merged_present = present or bool(filtered)
     return {
-        "present": present or bool(filtered),
+        "state": captcha_state(merged_present, solved),
+        "present": merged_present,
         "solved": solved,
         "providers": sorted(providers),
         "details": filtered,

@@ -854,6 +854,10 @@ def _tool_catalog(description: str, *, modern: bool) -> tuple[Any, ...]:
 				'status': {'type': 'string', 'enum': ['closed', 'close_failed']},
 				'error_code': {'type': ['string', 'null']},
 				'retryable': {'type': 'boolean'},
+				'error_category': {
+					'type': ['string', 'null'],
+					'enum': ['retryable', 'fatal', 'cleanup_unverified', 'user_action_required', None],
+				},
 			},
 			'required': ['context_id', 'status', 'retryable'],
 			'additionalProperties': False,
@@ -3063,12 +3067,16 @@ class OpenBrowserServer(_BrowserOwner):
 		)
 
 	async def _close_context_result(self, context_id: str) -> ToolCallOutcome:
+		from openbrowser.code_use.error_codes import close_error_category
+
 		result = await self._contexts.close(context_id)
+		category = close_error_category(result.status, result.error_code)
 		payload = {
 			'context_id': result.context_id,
 			'status': result.status,
 			'error_code': result.error_code,
 			'retryable': result.retryable,
+			'error_category': category.value if category is not None else None,
 		}
 		return ToolCallOutcome(
 			content=({'type': 'text', 'text': json.dumps(payload)},),

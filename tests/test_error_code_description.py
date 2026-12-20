@@ -9,7 +9,7 @@ from openbrowser.code_use.descriptions import (
     EXECUTE_CODE_DESCRIPTION_COMPACT,
 )
 
-SUFFIX = "[code=... retryable=...]"
+SUFFIX = "[code=... retryable=... category=...]"
 
 
 @pytest.mark.parametrize(
