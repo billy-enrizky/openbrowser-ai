@@ -1077,7 +1077,7 @@ Run the comparator pin preflight before a cohort. It probes every requested comp
 ```sh
 CHROME_BIN="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
 uv run --no-project python -m benchmarks.interactive.comparator_pins \
-  --arms agent-browser browser-use chrome-devtools-mcp playwright-cli playwright-mcp chrome \
+  --arms agent-browser browser-use chrome-devtools-mcp playwright-cli playwright-mcp ego-lite chrome \
   --output /tmp/comparator-pins.json
 ```
 
@@ -1086,7 +1086,7 @@ The same preflight covers the scraping comparators. Firecrawl Local is probed wi
 ```sh
 CHROME_BIN="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
 uv run --no-project python -m benchmarks.interactive.comparator_pins \
-  --arms firecrawl-local lightpanda playwright-cli playwright-mcp chrome \
+  --arms firecrawl-local lightpanda playwright-cli playwright-mcp ego-lite chrome \
   --output /tmp/scraping-pins.json
 ```
 

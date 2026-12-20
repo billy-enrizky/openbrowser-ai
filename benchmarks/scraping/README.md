@@ -44,7 +44,7 @@ Setup refresh checked on 2026-12-20: Lightpanda `1.0.10` is installed at `~/.cac
 ```sh
 CHROME_BIN="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
 uv run --no-project python -m benchmarks.interactive.comparator_pins \
-  --arms firecrawl-local lightpanda playwright-cli playwright-mcp chrome \
+  --arms firecrawl-local lightpanda playwright-cli playwright-mcp ego-lite chrome \
   --output /tmp/scraping-pins.json
 ```
 
@@ -606,13 +606,13 @@ uv venv /tmp/ob-native-venv --python 3.12
 uv pip install --python /tmp/ob-native-venv/bin/python /tmp/ob-native-wheel-dist/*.whl
 ```
 
-Run the next block in the same shell because it uses `CHROME` and `HEADLESS_SHELL`.
+Run the next block in the same shell because it uses `CHROME`, `HEADLESS_SHELL`, and the source commit. Build the native wheel from the same `HEAD` commit that the block records.
 
 ```sh
 export CHROME_BIN="$CHROME"
 export PLAYWRIGHT_BENCH_BROWSER_VERSION="$("$CHROME" --version)"
 export PWTEST_SOCKETS_DIR=/tmp/pw-sockets-native
-export OPENBROWSER_SOURCE_COMMIT=3e46ee7ed52527c0b8ba444be4bc6215608758a3
+export OPENBROWSER_SOURCE_COMMIT="$(git rev-parse HEAD)"
 export LIGHTPANDA="$HOME/.cache/openbrowser-interactive-bench/lightpanda-1.0.10/lightpanda"
 OUTDIR=$(mktemp -d /tmp/openbrowser-scraping-resources.XXXXXX)
 PYTHONPATH=. /tmp/ob-native-venv/bin/python -m benchmarks.scraping.resource_compare \

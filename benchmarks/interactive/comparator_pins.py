@@ -46,8 +46,17 @@ class Pin:
 
 def default_pins() -> dict[str, Pin]:
     """Return the current interactive comparator and Chrome pins."""
-    ego_override = os.environ.get("EGO_BROWSER_BIN", "").strip()
-    ego_binary = Path(ego_override) if ego_override else Path.home() / ".local" / "bin" / "ego-browser"
+    ego_override = os.environ.get("EGO_BROWSER_BIN")
+    if ego_override is not None:
+        if not ego_override.strip():
+            raise ValueError("EGO_BROWSER_BIN must name an executable")
+        ego_binary = Path(ego_override)
+    else:
+        ego_binary = Path.home() / ".local" / "bin" / "ego-browser"
+    try:
+        chrome_binary = Path(matched_chrome())
+    except ValueError:
+        chrome_binary = Path("/nonexistent/CHROME_BIN")
     return {
         "agent-browser": Pin(
             "agent-browser",
@@ -87,7 +96,7 @@ def default_pins() -> dict[str, Pin]:
         ),
         "chrome": Pin(
             "chrome",
-            Path(matched_chrome()),
+            chrome_binary,
             "Google Chrome for Testing 159.0.8154.112",
         ),
     }

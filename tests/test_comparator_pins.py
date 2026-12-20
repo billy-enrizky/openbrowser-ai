@@ -2,6 +2,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from benchmarks.interactive.comparator_pins import Pin, check_pins, default_pins
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -171,3 +173,15 @@ def test_ego_pin_uses_the_adapter_override(monkeypatch):
 
     monkeypatch.delenv("EGO_BROWSER_BIN")
     assert default_pins()["ego-lite"].binary == Path.home() / ".local" / "bin" / "ego-browser"
+
+
+def test_ego_blank_override_is_rejected(monkeypatch):
+    monkeypatch.setenv("EGO_BROWSER_BIN", " ")
+    with pytest.raises(ValueError, match="EGO_BROWSER_BIN"):
+        default_pins()
+
+
+def test_blank_chrome_override_reports_a_missing_pin(monkeypatch):
+    monkeypatch.setenv("CHROME_BIN", " ")
+    pins = default_pins()
+    assert pins["chrome"].binary == Path("/nonexistent/CHROME_BIN")
