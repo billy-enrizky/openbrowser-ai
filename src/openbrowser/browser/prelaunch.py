@@ -6,8 +6,8 @@ ownership marker, and launch arguments *before* heavy Python stacks
 importing, overlapping ~120 ms of Python startup with Chrome's ~300 ms C++
 initialization.
 
-Fail-closed by design: any unusual option, missing executable, invalid config,
-contended lease, or stale browser returns ``None`` so the standard
+Fail-closed by design: any unusual option, unresolvable executable, invalid
+config, contended lease, or stale browser returns ``None`` so the standard
 ``BrowserProfile`` + ``LocalBrowserWatchdog`` path handles it unchanged.
 """
 
@@ -41,6 +41,7 @@ from openbrowser.browser.chrome_args import (
     without_stealth_unsafe_defaults,
     without_stealth_unsafe_features,
 )
+from openbrowser.browser.executable_resolution import find_installed_browser_path
 from openbrowser.browser.parent_death import parent_death_preexec
 from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError, ProfileLease
 
@@ -50,6 +51,8 @@ _UNSUPPORTED_PROFILE_KEYS = frozenset(
         "ws_endpoint",
         "proxy",
         "ignore_default_args",
+        "locale",
+        "low_memory",
         "disable_security",
         "deterministic_rendering",
         "render_mode",
@@ -68,6 +71,7 @@ _UNSUPPORTED_PROFILE_KEYS = frozenset(
 _UNSUPPORTED_ENV_KEYS = frozenset(
     {
         "IN_DOCKER",
+        "OPENBROWSER_LOW_MEMORY",
         "OPENBROWSER_ALLOW_NO_SANDBOX",
         "OPENBROWSER_PROXY_URL",
         "OPENBROWSER_NO_PROXY",
@@ -318,6 +322,21 @@ def _validate_simple_profile(profile_dict: dict[str, Any], env: Mapping[str, str
     return profile_dict.get("enable_default_extensions", False) is False
 
 
+def _prefers_headless_shell(profile_dict: Mapping[str, Any], env: Mapping[str, str]) -> bool:
+    """Mirror BrowserProfile.prefers_headless_shell() for executable resolution.
+
+    Low-memory profiles are declined by ``_validate_simple_profile`` because
+    they add ``--single-process`` to the real launch arguments, so only the
+    explicit switch remains here.
+    """
+    override = env.get("OPENBROWSER_USE_HEADLESS_SHELL", "").strip().lower()
+    if override in ("0", "false", "no"):
+        return False
+    if override in ("1", "true", "yes"):
+        return True
+    return bool(profile_dict.get("use_headless_shell", False))
+
+
 def _prepare_prelaunch_handle(
     profile_dict: dict[str, Any],
     *,
@@ -330,8 +349,14 @@ def _prepare_prelaunch_handle(
     if not headless or not _validate_simple_profile(profile_dict, env):
         return None
 
-    executable_path = profile_dict.get("executable_path")
-    if not isinstance(executable_path, str) or not executable_path:
+    configured_executable = profile_dict.get("executable_path")
+    if configured_executable is None or configured_executable == "":
+        executable_path = find_installed_browser_path(prefer_headless_shell=_prefers_headless_shell(profile_dict, env))
+        if executable_path is None:
+            return None
+    elif isinstance(configured_executable, str):
+        executable_path = configured_executable
+    else:
         return None
     if not os.path.isfile(executable_path) or not os.access(executable_path, os.X_OK):
         return None
@@ -499,6 +524,9 @@ async def try_prelaunch_for_daemon(env: Mapping[str, str] | None = None) -> Prel
     profile_dict = _read_default_profile_from_config(config_path)
     if profile_dict is None or profile_dict.get("user_data_dir"):
         return None
+    headless = True if env_headless in ("true", "1", "yes") else bool(profile_dict.get("headless", True))
+    if not headless:
+        return None
 
     managed_dir = _resolve_config_dir(active_env) / "profiles" / "daemon"
     _ensure_downloads_dir(profile_dict)
@@ -507,7 +535,7 @@ async def try_prelaunch_for_daemon(env: Mapping[str, str] | None = None) -> Prel
         profile_dict,
         user_data_dir=managed_dir,
         instance_id=uuid.uuid4().hex,
-        headless=True,
+        headless=headless,
         env=active_env,
     )
 

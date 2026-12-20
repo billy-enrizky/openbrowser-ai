@@ -834,9 +834,9 @@ def test_headless_shell_preference_reaches_the_path_lookup(monkeypatch):
 def test_headless_shell_patterns_cover_each_platform_layout():
     import inspect
 
-    from openbrowser.browser.watchdogs import local_browser_watchdog as module
+    from openbrowser.browser import executable_resolution as module
 
-    source = inspect.getsource(module.LocalBrowserWatchdog._find_installed_browser_path)
+    source = inspect.getsource(module.candidate_patterns)
     assert "chrome-headless-shell-mac-arm64/chrome-headless-shell" in source
     assert "chrome-headless-shell-mac-x64/chrome-headless-shell" in source
     assert "chrome-linux64/headless_shell" in source
