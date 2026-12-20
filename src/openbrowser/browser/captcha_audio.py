@@ -856,6 +856,114 @@ class CdpChallengeDriver:
         """Click a selector inside a frame with trusted CDP input."""
         return await self._trusted_click_frame(frame_id, selector)
 
+    async def click_frame_offset(
+        self,
+        frame_id: str,
+        *,
+        x_fraction: float = 0.09,
+        y_fraction: float = 0.5,
+    ) -> dict[str, Any] | None:
+        """Click a fractional point inside a frame's owner box with trusted input.
+
+        Turnstile renders its checkbox inside a closed shadow root, so no
+        selector can reach it. The frame owner element is still addressable
+        through CDP, and the checkbox sits at a stable fraction of the widget.
+        """
+        try:
+            chain = await self._frame_chain(frame_id)
+            if not chain or len(chain) < 2:
+                return None
+            top_session = await self.browser_session.get_or_create_cdp_session(focus=False)
+            x = 0.0
+            y = 0.0
+            size: tuple[float, float] | None = None
+            for index, child in enumerate(chain[1:], start=1):
+                parent = chain[index - 1]
+                parent_target = parent.get("frameTargetId")
+                child_id = child.get("id")
+                if (
+                    not isinstance(parent_target, str)
+                    or not parent_target
+                    or not isinstance(child_id, str)
+                    or not child_id
+                ):
+                    return None
+                parent_session = await self.browser_session.get_or_create_cdp_session(parent_target, focus=False)
+                with contextlib.suppress(Exception):
+                    await parent_session.cdp_client.send.DOM.enable(session_id=parent_session.session_id)
+                owner = await parent_session.cdp_client.send.DOM.getFrameOwner(
+                    params={"frameId": child_id},
+                    session_id=parent_session.session_id,
+                )
+                backend = owner.get("backendNodeId") if isinstance(owner, dict) else None
+                if not isinstance(backend, int):
+                    return None
+                with contextlib.suppress(Exception):
+                    await parent_session.cdp_client.send.DOM.scrollIntoViewIfNeeded(
+                        params={"backendNodeId": backend},
+                        session_id=parent_session.session_id,
+                    )
+                model = await parent_session.cdp_client.send.DOM.getBoxModel(
+                    params={"backendNodeId": backend},
+                    session_id=parent_session.session_id,
+                )
+                content = ((model if isinstance(model, dict) else {}).get("model") or {}).get("content")
+                if not isinstance(content, list) or len(content) != 8:
+                    return None
+                left = float(content[0])
+                top = float(content[1])
+                width = float(content[2]) - left
+                height = float(content[5]) - top
+                if width <= 0 or height <= 0:
+                    return None
+                x += left
+                y += top
+                size = (width, height)
+            if size is None:
+                return None
+            width, height = size
+            # The checkbox sits near the left edge at a near-fixed pixel
+            # offset, so clamp the fraction for compact widgets.
+            offset_x = min(max(width * x_fraction, 24.0), max(4.0, width - 4.0))
+            offset_y = min(max(height * y_fraction, 4.0), max(4.0, height - 4.0))
+            point = {
+                "x": round(x + offset_x, 2),
+                "y": round(y + offset_y, 2),
+                "width": round(width, 2),
+                "height": round(height, 2),
+                "x_offset": round(offset_x, 2),
+                "y_offset": round(offset_y, 2),
+                "x_fraction": x_fraction,
+                "y_fraction": y_fraction,
+            }
+            for params in (
+                {"type": "mouseMoved", "x": point["x"], "y": point["y"], "button": "none"},
+                {
+                    "type": "mousePressed",
+                    "x": point["x"],
+                    "y": point["y"],
+                    "button": "left",
+                    "buttons": 1,
+                    "clickCount": 1,
+                },
+                {
+                    "type": "mouseReleased",
+                    "x": point["x"],
+                    "y": point["y"],
+                    "button": "left",
+                    "buttons": 0,
+                    "clickCount": 1,
+                },
+            ):
+                await top_session.cdp_client.send.Input.dispatchMouseEvent(
+                    params=params,
+                    session_id=top_session.session_id,
+                )
+            return point
+        except Exception:
+            LOGGER.debug("trusted captcha frame offset click failed frame=%s", frame_id, exc_info=True)
+            return None
+
     async def frame_contains(self, frame_id: str, selector: str) -> bool:
         """Return whether a frame's document contains a selector."""
         try:
