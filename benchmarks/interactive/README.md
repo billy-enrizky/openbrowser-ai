@@ -973,9 +973,7 @@ These figures describe the configured native workflows. The harness was configur
 
 Per-row browser identity is recorded where the adapter exposes it. Native OpenBrowser receipts and Playwright rows record the pinned browser. The agent-browser, browser-use, and Chrome DevTools rows leave a browser version blank or report their package version.
 
-Native fast-path surface: the measured interactive OpenBrowser CLI and MCP rows use the native fast path enabled by the harness native configuration. The path implements the five measured MCP tools with one context. It does not persist `-c` variables across calls and does not honor `reset_browser` `clear_variables`.
-
-The full Python server remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior.
+The main interactive cohort measures the default Python surface unless the harness native configuration is enabled. In the 0.1.209 cohort, the metadata records `native_cells` as empty and every OpenBrowser row records `native_spec` as null, so the CLI and MCP rows are the default Python daemon and the full MCP surface. The native fast path is measured only in the dedicated native lanes, where the harness emits a launch spec for a recognized program. Those native rows implement the five measured MCP tools with one context, do not persist `-c` variables across calls, and do not honor `reset_browser` `clear_variables`. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior.
 
 The native CLI frontend and explicit Python command are described in the [CLI frontend reference](/customize/integrations/native-cli).
 
