@@ -19,7 +19,7 @@ import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, cast
 
 LOGGER = logging.getLogger(__name__)
 
@@ -77,6 +77,14 @@ CHALLENGE_MARKERS: dict[str, tuple[str, ...]] = {
 CHALLENGE_FRAME_MARKERS: dict[str, tuple[str, ...]] = {
     "recaptcha": ("/recaptcha/api2/bframe", "/recaptcha/enterprise/bframe"),
 }
+
+# The hCaptcha challenge menu exposes the site-enabled Accessibility Challenge.
+# Opening it is a handoff to the user, never an automated solve.
+HCAPTCHA_MENU_OPEN_SELECTOR = "#menu-info"
+HCAPTCHA_ACCESSIBILITY_MENU_SELECTOR = "#text_challenge"
+HCAPTCHA_ACCESSIBILITY_READY_SELECTORS = ("input.input-field", "#prompt-question", "#prompt-text")
+HCAPTCHA_ACCESSIBILITY_MENU_TIMEOUT = 2.0
+HCAPTCHA_ACCESSIBILITY_MENU_POLL = 0.1
 
 
 def interactive_provider_selected(provider: str | None = None) -> bool:
@@ -210,6 +218,95 @@ def _challenge_opened(detected: dict[str, Any]) -> bool:
     return False
 
 
+async def _wait_for_frame_selector(
+    driver: Any,
+    frame_id: str,
+    selectors: tuple[str, ...],
+    *,
+    timeout: float,  # noqa: ASYNC109 - the bounded probe owns the wait
+    poll: float,
+) -> str | None:
+    probe = getattr(driver, "frame_contains", None)
+    if not callable(probe):
+        return None
+    frame_contains = cast(Callable[[str, str], Awaitable[bool]], probe)
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        for selector in selectors:
+            try:
+                if await frame_contains(frame_id, selector):
+                    return selector
+            except Exception:
+                return None
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(max(0.01, poll))
+
+
+async def _resolve_challenge_frame_id(session: Any, provider: str, driver: Any, fallback: str) -> str:
+    probe = getattr(driver, "frame_contains", None)
+    if session is None or not callable(probe):
+        return fallback
+    frame_contains = cast(Callable[[str, str], Awaitable[bool]], probe)
+    try:
+        frames, _ = await session.get_all_frames()
+    except Exception:
+        return fallback
+    markers = FRAME_MARKERS.get(provider, ())
+    selectors = CHALLENGE_SELECTORS.get(provider, ())
+    for key, frame in frames.items():
+        url = str(frame.get("url") or "")
+        if not any(marker in url for marker in markers):
+            continue
+        frame_id = frame.get("id") or key
+        if not isinstance(frame_id, str) or not frame_id:
+            continue
+        for selector in selectors:
+            try:
+                if await frame_contains(frame_id, selector):
+                    return frame_id
+            except Exception:
+                continue
+    return fallback
+
+
+async def _open_hcaptcha_accessibility_challenge(
+    driver: Any,
+    frame_id: str,
+    *,
+    timeout: float = HCAPTCHA_ACCESSIBILITY_MENU_TIMEOUT,  # noqa: ASYNC109 - the bounded probe owns the wait
+    poll: float = HCAPTCHA_ACCESSIBILITY_MENU_POLL,
+) -> dict[str, Any]:
+    """Open the site-enabled hCaptcha Accessibility Challenge, or report why not."""
+    click = getattr(driver, "click_frame_element", None)
+    if not callable(click):
+        return {"opened": False, "reason": "menu_unavailable", "ready_selector": None}
+    click_frame_element = cast(Callable[[str, str], Awaitable[bool]], click)
+    if not await click_frame_element(frame_id, HCAPTCHA_MENU_OPEN_SELECTOR):
+        return {"opened": False, "reason": "menu_unavailable", "ready_selector": None}
+    available = await _wait_for_frame_selector(
+        driver,
+        frame_id,
+        (HCAPTCHA_ACCESSIBILITY_MENU_SELECTOR,),
+        timeout=timeout,
+        poll=poll,
+    )
+    if available is None:
+        return {"opened": False, "reason": "challenge_not_enabled", "ready_selector": None}
+    if not await click_frame_element(frame_id, HCAPTCHA_ACCESSIBILITY_MENU_SELECTOR):
+        return {"opened": False, "reason": "challenge_click_failed", "ready_selector": None}
+    ready = await _wait_for_frame_selector(
+        driver,
+        frame_id,
+        HCAPTCHA_ACCESSIBILITY_READY_SELECTORS,
+        timeout=timeout,
+        poll=poll,
+    )
+    if ready is None:
+        return {"opened": False, "reason": "challenge_not_ready", "ready_selector": None}
+    return {"opened": True, "reason": None, "ready_selector": ready}
+
+
 async def _challenge_frame_present(browser_session: Any, provider: str, driver: Any) -> bool:
     """Return whether a provider challenge frame is present after the click."""
     selectors = CHALLENGE_SELECTORS.get(provider, ())
@@ -332,9 +429,11 @@ async def solve_captcha_interactive(
     ``captcha_interactive_*`` error. It never reports solved without the
     detection callable observing a response token.
 
-    With ``audio_fallback=True``, an opened visual challenge runs one bounded
+    With ``audio_fallback=True``, a reCAPTCHA visual challenge runs one bounded
     audio attempt through the reCAPTCHA audio solver (the local Whisper backend
     by default) and returns its result with ``fallback_from="interactive"``.
+    An hCaptcha visual challenge opens the site-enabled Accessibility Challenge
+    for the user and returns the typed manual handoff without solving it.
     When the audio backend is not configured, the original
     ``captcha_interactive_challenge`` error is preserved and the audio code is
     reported in ``audio_fallback_error``.
@@ -405,18 +504,44 @@ async def solve_captcha_interactive(
         )
 
     async def challenge_result(state: dict[str, Any]) -> dict[str, Any]:
-        if not audio_fallback or provider != "recaptcha":
-            message = (
-                "the checkbox opened an hCaptcha visual challenge; its menu exposes the Accessibility Cookie, "
-                "which requires a user, so hand off to the user or use a configured provider"
-                if provider == "hcaptcha"
-                else "the checkbox opened a visual challenge; use the audio or provider route"
+        if provider == "hcaptcha":
+            if not audio_fallback:
+                return _error_result(
+                    state,
+                    "captcha_interactive_challenge",
+                    "the checkbox opened an hCaptcha visual challenge; its menu exposes the Accessibility Cookie, "
+                    "which requires a user, so hand off to the user or use a configured provider",
+                    manual_required=True,
+                )
+            challenge_frame = await _resolve_challenge_frame_id(session, provider, driver, frame_id)
+            opened = await _open_hcaptcha_accessibility_challenge(driver, challenge_frame)
+            if opened["opened"]:
+                result = _error_result(
+                    state,
+                    "captcha_interactive_challenge",
+                    "the hCaptcha Accessibility Challenge is open; "
+                    "complete it in the browser or use a configured provider",
+                    manual_required=True,
+                )
+                result["accessibility_challenge_opened"] = True
+                result["accessibility_ready_selector"] = opened["ready_selector"]
+                return result
+            result = _error_result(
+                state,
+                "captcha_interactive_challenge",
+                "the checkbox opened an hCaptcha visual challenge; the Accessibility Challenge "
+                "is not enabled on this site, and the Accessibility Cookie requires a user, "
+                "so hand off to the user or use a configured provider",
+                manual_required=True,
             )
+            result["accessibility_challenge_opened"] = False
+            result["accessibility_unavailable_reason"] = opened["reason"]
+            return result
+        if not audio_fallback or provider != "recaptcha":
             return _error_result(
                 state,
                 "captcha_interactive_challenge",
-                message,
-                manual_required=provider == "hcaptcha",
+                "the checkbox opened a visual challenge; use the audio or provider route",
             )
         solver = audio_solver or _default_audio_solver()
         return await _run_audio_fallback(
