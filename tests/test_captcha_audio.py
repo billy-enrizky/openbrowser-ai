@@ -24,6 +24,7 @@ from openbrowser.browser.captcha_audio import (
     _wait_for_audio,
     _wait_for_frame_ready,
     _with_query_language,
+    audio_unsupported_provider,
     confidence_is_low,
     create_audio_transcriber,
     empty_primary_decision,
@@ -645,6 +646,61 @@ async def test_already_absent_returns_uniform_fields():
     assert result["provider"] == "audio"
     assert result["rounds"] == 0
     assert result["phase"] == "already_absent"
+
+
+@pytest.mark.asyncio
+async def test_hcaptcha_only_audio_request_returns_typed_unsupported():
+    result = await solve_recaptcha_audio(
+        detect_sequence([{"state": "needs_human", "details": [{"provider": "hcaptcha", "kind": "checkbox"}]}]),
+    )
+
+    assert result["state"] == "needs_human"
+    assert result["phase"] == "failed"
+    assert result["rounds"] == 0
+    assert result["error"]["code"] == "captcha_audio_provider_unsupported"
+    assert "hcaptcha" in result["error"]["message"].lower()
+    assert "reCAPTCHA frame" not in result["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_supplied_driver_keeps_audio_route_for_hcaptcha_only_scan():
+    driver = FakeDriver(one_round_responses())
+    transcriber = FakeTranscriber("12345")
+
+    result = await solve_recaptcha_audio(
+        detect_sequence(
+            [
+                {"state": "needs_human", "details": [{"provider": "hcaptcha", "kind": "checkbox"}]},
+                SOLVED,
+            ]
+        ),
+        driver=driver,
+        transcriber=transcriber,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=5.0,
+    )
+
+    assert result.get("error") is None
+    assert result["state"] == "solved"
+    assert result["provider"] == "audio"
+    assert result["rounds"] == 1
+    assert transcriber.calls == 1
+
+
+def test_audio_unsupported_provider_prefers_recaptcha_when_both_exist():
+    assert (
+        audio_unsupported_provider(
+            [
+                {"provider": "hcaptcha", "kind": "checkbox"},
+                {"provider": "recaptcha", "kind": "v2_checkbox"},
+            ]
+        )
+        is None
+    )
+    assert audio_unsupported_provider([{"provider": "hcaptcha", "kind": "checkbox"}]) == "hcaptcha"
+    assert audio_unsupported_provider([{"provider": "turnstile", "kind": "managed"}]) is None
+    assert audio_unsupported_provider(None) is None
 
 
 @pytest.mark.asyncio

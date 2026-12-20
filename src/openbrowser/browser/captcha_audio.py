@@ -1,5 +1,12 @@
 """Authorized reCAPTCHA v2 audio challenge solver with a pluggable transcriber.
 
+hCaptcha does not expose a current audio challenge. For a self-discovered
+hCaptcha-only detection (no supplied challenge driver), this module returns a
+typed ``captcha_audio_provider_unsupported`` result so the caller can use the
+interactive checkbox, the accessibility challenge, or a configured provider
+without waiting for a reCAPTCHA frame. A supplied driver is the interactive
+solver's handoff of a selected reCAPTCHA challenge, so it keeps the audio route.
+
 The solver attaches to the reCAPTCHA challenge frame through cross-origin frame
 discovery, opens the audio challenge, fetches the audio bytes from inside that
 frame, transcribes them with a local backend by default, writes the answer, and
@@ -1630,6 +1637,24 @@ def is_audio_provider(provider: str | None = None) -> bool:
     return str(raw).strip().lower() in AUDIO_PROVIDER_ALIASES
 
 
+def audio_unsupported_provider(details: Any) -> str | None:
+    """Return the provider that cannot use the local audio path, if any.
+
+    A page can contain more than one widget. reCAPTCHA remains the supported
+    audio path, so its presence keeps the solver on its existing route. An
+    hCaptcha-only detection returns ``hcaptcha`` and a typed error instead of
+    spending the frame timeout looking for a reCAPTCHA bframe.
+    """
+    if not isinstance(details, list):
+        return None
+    providers = {str(detail.get("provider") or "").strip().lower() for detail in details if isinstance(detail, dict)}
+    if "recaptcha" in providers:
+        return None
+    if "hcaptcha" in providers:
+        return "hcaptcha"
+    return None
+
+
 def create_audio_transcriber(provider: str | None = None) -> AudioTranscriber:
     """Create the configured audio transcriber. The default stays local and sends no challenge audio remotely."""
     raw = str(provider if provider is not None else os.environ.get(ASR_PROVIDER_ENV, DEFAULT_ASR_PROVIDER))
@@ -2406,8 +2431,26 @@ async def solve_recaptcha_audio(
                 asr=last_asr,
             )
 
-        sitekey = None
         details = detected.get("details")
+        # A supplied driver is the interactive solver's handoff of a selected
+        # reCAPTCHA challenge. A fresh page-wide scan can omit that frame, so
+        # the hCaptcha veto applies only when this solver discovers the
+        # challenge itself.
+        unsupported = audio_unsupported_provider(details) if driver is None else None
+        if unsupported is not None:
+            return _error_result(
+                detected,
+                "captcha_audio_provider_unsupported",
+                (
+                    f"{unsupported} does not expose a current audio challenge; "
+                    "use provider=interactive, the accessibility challenge, or a configured provider"
+                ),
+                language=forced_language,
+                mute_state=mute_state,
+                asr=last_asr,
+            )
+
+        sitekey = None
         if isinstance(details, list):
             for detail in details:
                 if (
