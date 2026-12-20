@@ -40,13 +40,9 @@ def registry(monkeypatch, tmp_path, isolated_config_path):
 
 def test_close_result_rejects_invalid_combinations():
     with pytest.raises(ValueError):
-        module.CloseResult(
-            context_id="ctx", status="closed", error_code="bad", retryable=False
-        )
+        module.CloseResult(context_id="ctx", status="closed", error_code="bad", retryable=False)
     with pytest.raises(ValueError):
-        module.CloseResult(
-            context_id="ctx", status="close_failed", error_code=None, retryable=True
-        )
+        module.CloseResult(context_id="ctx", status="close_failed", error_code=None, retryable=True)
     with pytest.raises(ValueError):
         module.CloseResult(context_id="ctx", status="unknown")
 
@@ -124,9 +120,7 @@ async def test_capacity_counts_contexts_and_retry_keeps_failed_handle(registry):
     assert context_id in contexts._entries
 
     second = await contexts.close(context_id)
-    assert second == module.CloseResult(
-        context_id=context_id, status="closed", error_code=None, retryable=False
-    )
+    assert second == module.CloseResult(context_id=context_id, status="closed", error_code=None, retryable=False)
     assert context_id not in contexts._entries
     assert attempts == 2
 
@@ -404,16 +398,12 @@ async def test_process_output_lock_is_shared_between_servers(registry):
 
     first_server._execute_code_locked = MethodType(fake_execute, first_server)
     second_server._execute_code_locked = MethodType(fake_execute, second_server)
-    await asyncio.gather(
-        first_server._execute_code("a"), second_server._execute_code("b")
-    )
+    await asyncio.gather(first_server._execute_code("a"), second_server._execute_code("b"))
     assert first_server._output_lock is second_server._output_lock
 
 
 @pytest.mark.asyncio
-async def test_execution_times_out_waiting_for_the_shared_output_lock(
-    registry, monkeypatch
-):
+async def test_execution_times_out_waiting_for_the_shared_output_lock(registry, monkeypatch):
     _, contexts = registry
     context_id = await contexts.create()
     owner = contexts._entries[context_id].owner
@@ -469,9 +459,7 @@ async def test_shutdown_retries_a_failed_modern_context(registry):
 
 
 @pytest.mark.asyncio
-async def test_explicit_profile_path_is_shared_by_explicit_opt_in(
-    monkeypatch, tmp_path
-):
+async def test_explicit_profile_path_is_shared_by_explicit_opt_in(monkeypatch, tmp_path):
     shared = tmp_path / "shared-profile"
     monkeypatch.setattr(module, "TELEMETRY_AVAILABLE", False)
     with startup_config({"browser_profile": {"user_data_dir": str(shared)}}):
@@ -502,9 +490,7 @@ async def test_expired_deadline_does_not_start_user_code(registry):
     _, contexts = registry
     context_id = await contexts.create()
     owner = contexts._entries[context_id].owner
-    result = await owner._execute_code_locked(
-        "started = True", deadline=time.monotonic() - 1
-    )
+    result = await owner._execute_code_locked("started = True", deadline=time.monotonic() - 1)
     assert "timed out" in result.lower()
     assert owner._namespace is None
 
@@ -547,8 +533,27 @@ async def test_expired_health_budget_does_not_trigger_recovery(registry):
 
     owner._is_cdp_alive = slow_dead
     owner._recover_browser_session = forbid_recovery
-    result = await owner._execute_code_locked(
-        "x = 1", deadline=time.monotonic() + 0.01
-    )
+    result = await owner._execute_code_locked("x = 1", deadline=time.monotonic() + 0.01)
     assert "health check" in result
     assert "timed out" in result.lower()
+
+
+@pytest.mark.asyncio
+async def test_close_context_payload_includes_cleanup_category() -> None:
+    class Contexts:
+        async def close(self, context_id: str):
+            return module.CloseResult(
+                context_id=context_id,
+                status="close_failed",
+                error_code="cleanup_failed",
+                retryable=True,
+            )
+
+    server = module.OpenBrowserServer.__new__(module.OpenBrowserServer)
+    server._contexts = Contexts()
+    outcome = await module.OpenBrowserServer._close_context_result(server, "ctx")
+
+    assert outcome.structured_content is not None
+    assert outcome.structured_content["error_category"] == "cleanup_unverified"
+    assert outcome.structured_content["retryable"] is True
+    assert outcome.is_error is True

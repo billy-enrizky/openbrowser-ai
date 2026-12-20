@@ -12,7 +12,7 @@ EXECUTE_CODE_DESCRIPTION_COMPACT = """Execute Python code with browser automatio
 download_outcomes() and download_failures() are synchronous. Use print() to return output.
 Variables and browser login state persist between calls.
 After a browser error, use MCP `get_status` or CLI `openbrowser-ai daemon status`; `health` is not page readiness.
-A failed action ends with `[code=... retryable=...]`; user-code exceptions do not.
+A failed action ends with `[code=... retryable=... category=...]`; user-code exceptions do not. The category is `retryable`, `fatal`, `cleanup_unverified`, or `user_action_required`.
 
 
 ## Start here
@@ -254,7 +254,7 @@ For an `<a>` with `target="_blank"` or a `download` attribute, `click_selector()
 
 ## Recovery
 
-If a call fails with a browser connection error, do not replay a page-changing action blindly. A failed action ends with `[code=... retryable=...]`; user-code exceptions do not.
+If a call fails with a browser connection error, do not replay a page-changing action blindly. A failed action ends with `[code=... retryable=... category=...]`; user-code exceptions do not. The category is `retryable`, `fatal`, `cleanup_unverified`, or `user_action_required`.
 Check `browser.lifecycle_snapshot()` for the current state.
 Read the `health` key from that snapshot.
 `health.phase` is `unknown`, `healthy`, `degraded`, `crashed`, `stopped`, or `failed`.
