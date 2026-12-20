@@ -448,3 +448,83 @@ def test_hcaptcha_challenge_frame_returns_typed_challenge():
     assert "Accessibility Cookie" in message
     assert "audio" not in message
     assert driver.calls[-1] == ("checkbox-frame", "[role=checkbox]")
+
+
+def test_hcaptcha_accessibility_challenge_opens_when_enabled(monkeypatch):
+    monkeypatch.setattr(interactive, "HCAPTCHA_ACCESSIBILITY_MENU_TIMEOUT", 0.05)
+    monkeypatch.setattr(interactive, "HCAPTCHA_ACCESSIBILITY_MENU_POLL", 0.01)
+    driver = FakeDriver(
+        [False, True, True, True],
+        contains={
+            "checkbox-frame": {"[role=checkbox]"},
+            "challenge-frame": {"#menu-info", "#text_challenge", "input.input-field"},
+        },
+    )
+    frames = FakeFrames(
+        {
+            "checkbox-frame": {
+                "id": "checkbox-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html?kind=checkbox&sitekey=site-key",
+            },
+            "challenge-frame": {
+                "id": "challenge-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html?kind=challenge&sitekey=site-key",
+            },
+        }
+    )
+    result = run(
+        constant(detection(provider="hcaptcha", kind="checkbox")),
+        browser_session=frames,
+        driver=driver,
+        timeout=0.5,
+        poll=0.02,
+        audio_fallback=True,
+    )
+
+    assert result["error"]["code"] == "captcha_interactive_challenge"
+    assert result["manual_required"] is True
+    assert result["accessibility_challenge_opened"] is True
+    assert result["accessibility_ready_selector"] == "input.input-field"
+    assert "Accessibility Challenge is open" in result["error"]["message"]
+    assert ("challenge-frame", "#menu-info") in driver.calls
+    assert ("challenge-frame", "#text_challenge") in driver.calls
+    assert "audio_fallback_attempted" not in result
+
+
+def test_hcaptcha_accessibility_challenge_reports_when_disabled(monkeypatch):
+    monkeypatch.setattr(interactive, "HCAPTCHA_ACCESSIBILITY_MENU_TIMEOUT", 0.05)
+    monkeypatch.setattr(interactive, "HCAPTCHA_ACCESSIBILITY_MENU_POLL", 0.01)
+    driver = FakeDriver(
+        [False, True, True],
+        contains={
+            "checkbox-frame": {"[role=checkbox]"},
+            "challenge-frame": {"#menu-info"},
+        },
+    )
+    frames = FakeFrames(
+        {
+            "checkbox-frame": {
+                "id": "checkbox-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html?kind=checkbox&sitekey=site-key",
+            },
+            "challenge-frame": {
+                "id": "challenge-frame",
+                "url": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html?kind=challenge&sitekey=site-key",
+            },
+        }
+    )
+    result = run(
+        constant(detection(provider="hcaptcha", kind="checkbox")),
+        browser_session=frames,
+        driver=driver,
+        timeout=0.5,
+        poll=0.02,
+        audio_fallback=True,
+    )
+
+    assert result["error"]["code"] == "captcha_interactive_challenge"
+    assert result["manual_required"] is True
+    assert result["accessibility_challenge_opened"] is False
+    assert result["accessibility_unavailable_reason"] == "challenge_not_enabled"
+    assert "Accessibility Cookie" in result["error"]["message"]
+    assert "audio_fallback_attempted" not in result
