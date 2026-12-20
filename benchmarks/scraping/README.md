@@ -39,15 +39,16 @@ Cohort last updated: December 17, 2026.
 
 The current cohort is OpenBrowser `0.1.209`. Sections 2.1 and 2.2 are the retained 0.1.154 cohort. Sections 2.10 through 2.12 are the retained 0.1.185 cohort. Sections 2.13 and 2.14 are the retained 0.1.189 cohort. The current 0.1.209 eight-arm latency and resource results are the `results-scraping-latency-eight-arm-ob209-2026-12-17` and `results-scraping-resources-eight-arm-ob209-2026-12-17` files, and the comparison page renders them. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and ego lite `0.6.5.36`. The render path uses QuickJS `0.15.0`.
 
-Setup refresh checked on 2026-12-19: Lightpanda `1.0.10` is installed at `~/.cache/openbrowser-interactive-bench/lightpanda-1.0.10/lightpanda` (sha256 `b9d5c9ed8473f46e76e86fabe8fcb5d8b4e16311cfc300b455e39d20849ddb2e`) and Firecrawl Local remains `0.1.1`. The measured 0.1.209 tables above and below remain the Lightpanda `1.0.9` cohort until a new cohort is measured. Run the comparator preflight before the next scraping lane:
+Setup refresh checked on 2026-12-20: Lightpanda `1.0.10` is installed at `~/.cache/openbrowser-interactive-bench/lightpanda-1.0.10/lightpanda` (sha256 `b9d5c9ed8473f46e76e86fabe8fcb5d8b4e16311cfc300b455e39d20849ddb2e`), Firecrawl Local remains `0.1.1`, ego lite `0.6.5.39` is installed and now pinned exactly, and Chrome for Testing `159.0.8154.112` is installed for the next cohort. The measured 0.1.209 tables above and below remain the Lightpanda `1.0.9`, ego lite `0.6.5.36`, and Chrome `159.0.8154.59` cohort until a new cohort is measured. Run the comparator preflight before the next scraping lane:
 
 ```sh
+CHROME_BIN="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
 uv run --no-project python -m benchmarks.interactive.comparator_pins \
-  --arms firecrawl-local lightpanda playwright-cli playwright-mcp chrome \
+  --arms firecrawl-local lightpanda playwright-cli playwright-mcp ego-lite chrome \
   --output /tmp/scraping-pins.json
 ```
 
-Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.59`, revision 1739869. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
+Every Chromium-based latency arm in the measured 0.1.209 cohort uses Chrome for Testing `159.0.8154.59`, revision 1739869. The next-cohort run below uses `159.0.8154.112` and its matching headless shell. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
 The benchmark runs the published `0.1.209` native wheel for resources and the byte-identical source package for latency. Both share one application digest. Raw artifacts preserve the measured version strings and the pinned release commit `7b256677`.
 
@@ -581,7 +582,7 @@ This cohort uses OpenBrowser `0.1.209`, Firecrawl Local `0.1.1`, Lightpanda `1.0
 
 ## 5. Run
 
-Run every command from the repository root. Install Firecrawl Local 0.1.1 as shown in section 7.1. Install Lightpanda 1.0.9, Playwright CLI 0.1.27, Playwright MCP 0.0.88, and Chrome for Testing revision 1739869 before the resource run.
+Run every command from the repository root. Install Firecrawl Local 0.1.1 as shown in section 7.1. Install Lightpanda 1.0.10 at `~/.cache/openbrowser-interactive-bench/lightpanda-1.0.10/lightpanda`, Playwright CLI 0.1.27, Playwright MCP 0.0.88, and Chrome for Testing 159.0.8154.112 with the matching headless shell before the resource run. The measured 0.1.209 tables remain the Lightpanda 1.0.9 and Chrome 159.0.8154.59 cohort until a new cohort is measured.
 
 ```sh
 uv run --locked python -m benchmarks.scraping.scrape_compare \
@@ -599,19 +600,21 @@ Run all seven resource arms with the native wheel entry:
 
 ```sh
 OPENBROWSER_BUILD_NATIVE=1 uv build --wheel --out-dir /tmp/ob-native-wheel-dist
-CHROME="$HOME/Library/Caches/ms-playwright/chrome-for-testing-1739869/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-HEADLESS_SHELL="$HOME/Library/Caches/ms-playwright/chrome-for-testing-1739869/chrome-headless-shell-mac-arm64/chrome-headless-shell"
+CHROME="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+HEADLESS_SHELL="$HOME/.cache/openbrowser-interactive-bench/chrome-headless-shell-159.0.8154.112/chrome-headless-shell-mac-arm64/chrome-headless-shell"
 uv venv /tmp/ob-native-venv --python 3.12
 uv pip install --python /tmp/ob-native-venv/bin/python /tmp/ob-native-wheel-dist/*.whl
 ```
 
-Run the next block in the same shell because it uses `CHROME` and `HEADLESS_SHELL`.
+Run the next block in the same shell because it uses `CHROME`, `HEADLESS_SHELL`, and the source commit. Build the native wheel from the same `HEAD` commit that the block records.
 
 ```sh
 export CHROME_BIN="$CHROME"
 export PLAYWRIGHT_BENCH_BROWSER_VERSION="$("$CHROME" --version)"
 export PWTEST_SOCKETS_DIR=/tmp/pw-sockets-native
-export OPENBROWSER_SOURCE_COMMIT=3e46ee7ed52527c0b8ba444be4bc6215608758a3
+export OPENBROWSER_SOURCE_COMMIT="$(git rev-parse HEAD)"
+export LIGHTPANDA="$HOME/.cache/openbrowser-interactive-bench/lightpanda-1.0.10/lightpanda"
+OUTDIR=$(mktemp -d /tmp/openbrowser-scraping-resources.XXXXXX)
 PYTHONPATH=. /tmp/ob-native-venv/bin/python -m benchmarks.scraping.resource_compare \
   --samples 5 --warmups 1 \
   --tasks static_article pagination table js_list asset_heavy \
@@ -621,28 +624,30 @@ PYTHONPATH=. /tmp/ob-native-venv/bin/python -m benchmarks.scraping.resource_comp
   --ob-native-bin /tmp/ob-native-venv/bin/openbrowser-ai \
   --ob-native-browser "$HEADLESS_SHELL" \
   --firecrawl-bin "$HOME/.local/firecrawl-tools/bin/firecrawl-local" \
-  --lightpanda-bin "$HOME/.cache/openbrowser-lightpanda-bench/lightpanda" \
-  --output benchmarks/scraping/results/results-scraping-resources-seven-arm-ob154-2026-12-13.json \
-  --raw-jsonl benchmarks/scraping/results/results-scraping-resources-seven-arm-ob154-2026-12-13.jsonl
+  --lightpanda-bin "$LIGHTPANDA" \
+  --output "$OUTDIR/resources-seven-arm.json" \
+  --raw-jsonl "$OUTDIR/resources-seven-arm.json"l
 ```
 
 Build the scoreboards:
 
 ```sh
 uv run --locked python scripts/build_scraping_resource_scoreboard.py \
-  --input benchmarks/scraping/results/results-scraping-resources-seven-arm-ob154-2026-12-13.json \
-  --output benchmarks/scraping/results/results-scraping-resources-all-arms-scoreboard-ob154-2026-12-13.json
+  --input "$OUTDIR/resources-seven-arm.json" \
+  --output "$OUTDIR/resources-scoreboard.json"
 
 PYTHONPATH=. uv run --locked python -m benchmarks.scraping.lightpanda_strict_resource \
   --samples 5 --warmups 1 \
-  --lightpanda-bin "$HOME/.cache/openbrowser-lightpanda-bench/lightpanda" \
-  --output benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-ob154-2026-12-13-n5.json
+  --lightpanda-bin "$LIGHTPANDA" \
+  --output "$OUTDIR/resources-lightpanda-strict-n5.json"
 
 uv run --locked python scripts/build_scraping_resource_scoreboard.py \
-  --input benchmarks/scraping/results/results-scraping-resources-seven-arm-ob154-2026-12-13.json \
-  --strict-lightpanda benchmarks/scraping/results/results-scraping-resources-lightpanda-strict-ob154-2026-12-13-n5.json \
-  --output benchmarks/scraping/results/results-scraping-resources-all-arms-strict-scoreboard-ob154-2026-12-13.json
+  --input "$OUTDIR/resources-seven-arm.json" \
+  --strict-lightpanda "$OUTDIR/resources-lightpanda-strict-n5.json" \
+  --output "$OUTDIR/resources-scoreboard-strict.json"
 ```
+
+The `results/` files linked in the published sections are immutable evidence. Write every next-cohort run to a fresh `$OUTDIR`, inspect the JSONL, raw JSON, and scoreboard together, and publish only a complete set whose meta records the cohort and versions. Run the resource and scoreboard blocks in the same shell so `$OUTDIR` and `$LIGHTPANDA` remain set.
 
 ## 6. Batch harness
 

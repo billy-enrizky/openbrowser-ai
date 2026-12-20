@@ -20,20 +20,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+try:
+    from benchmarks.interactive.chrome_resolver import matched_chrome
+except ModuleNotFoundError:  # direct script execution from benchmarks/interactive
+    from chrome_resolver import matched_chrome
+
 SCHEMA = "openbrowser-comparator-pins-v1"
 CACHE = Path.home() / ".cache" / "openbrowser-interactive-bench"
-DEFAULT_CHROME = (
-    Path.home()
-    / "Library"
-    / "Caches"
-    / "ms-playwright"
-    / "chromium-1255"
-    / "chrome-mac-arm64"
-    / "Google Chrome for Testing.app"
-    / "Contents"
-    / "MacOS"
-    / "Google Chrome for Testing"
-)
 OPENBROWSER_PREFIX = "openbrowser"
 
 VersionRunner = Callable[[Sequence[str], float], str]
@@ -53,6 +46,17 @@ class Pin:
 
 def default_pins() -> dict[str, Pin]:
     """Return the current interactive comparator and Chrome pins."""
+    ego_override = os.environ.get("EGO_BROWSER_BIN")
+    if ego_override is not None:
+        if not ego_override.strip():
+            raise ValueError("EGO_BROWSER_BIN must name an executable")
+        ego_binary = Path(ego_override)
+    else:
+        ego_binary = Path.home() / ".local" / "bin" / "ego-browser"
+    try:
+        chrome_binary = Path(matched_chrome())
+    except ValueError:
+        chrome_binary = Path("/nonexistent/CHROME_BIN")
     return {
         "agent-browser": Pin(
             "agent-browser",
@@ -78,7 +82,7 @@ def default_pins() -> dict[str, Pin]:
             CACHE / "playwright-native-0.0.88-0.1.27" / "node_modules" / ".bin" / "playwright-mcp",
             "Version 0.0.88",
         ),
-        "ego-lite": Pin("ego-lite", Path.home() / ".local" / "bin" / "ego-browser", None),
+        "ego-lite": Pin("ego-lite", ego_binary, "ego-browser 0.6.5.39"),
         "firecrawl-local": Pin(
             "firecrawl-local",
             Path.home() / ".local" / "firecrawl-tools" / "bin" / "firecrawl-local",
@@ -92,8 +96,8 @@ def default_pins() -> dict[str, Pin]:
         ),
         "chrome": Pin(
             "chrome",
-            Path(os.environ.get("CHROME_BIN", DEFAULT_CHROME)),
-            "Google Chrome for Testing 159.0.8154.59",
+            chrome_binary,
+            "Google Chrome for Testing 159.0.8154.112",
         ),
     }
 
