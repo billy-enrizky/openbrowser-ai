@@ -27,6 +27,12 @@ def test_state_mapping():
     assert captcha_state(False, True) == "solved"
 
 
+def test_merge_frame_results_includes_typed_state():
+    assert _merge_frame_results([])["state"] == "absent"
+    assert _merge_frame_results([{"present": True, "solved": False}])["state"] == "needs_human"
+    assert _merge_frame_results([{"present": True, "solved": True}])["state"] == "solved"
+
+
 def test_normalize_shapes():
     assert normalize_captcha_result({"present": True, "solved": False, "providers": ["turnstile"]}) == {
         "state": "needs_human",
@@ -267,6 +273,7 @@ async def test_detect_captcha_in_frames_merges_cross_origin_details():
 
     result = await detect_captcha_in_frames(Session())
 
+    assert result["state"] == "needs_human"
     assert result["present"] is True
     assert result["solved"] is False
     assert result["providers"] == ["turnstile"]
