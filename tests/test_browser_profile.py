@@ -833,3 +833,10 @@ def test_browser_launch_args_downloads_path_uses_tempdir(monkeypatch, tmp_path):
     monkeypatch.setattr(profile_module.tempfile, "gettempdir", lambda: str(tmp_path))
     args = BrowserLaunchArgs()
     assert Path(args.downloads_path).parent == tmp_path
+
+
+def test_default_args_keep_the_automationcontrolled_blink_feature():
+    # A controlled SEEK bisect on 2026-12-20: system Chrome with this flag got
+    # Cloudflare's hard "check your connection" block page, while the same launch
+    # without it got the solvable checkbox. Keep the flag out of the defaults.
+    assert "--disable-blink-features=AutomationControlled" not in CHROME_DEFAULT_ARGS
