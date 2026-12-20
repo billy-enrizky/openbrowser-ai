@@ -923,9 +923,12 @@ class CdpChallengeDriver:
                 return None
             width, height = size
             # The checkbox sits near the left edge at a near-fixed pixel
-            # offset, so clamp the fraction for compact widgets.
+            # offset, so clamp the fraction for compact widgets. The vertical
+            # center is capped to the widget bar: a compact owner box can
+            # include the test banner below it, and half of that box lands
+            # outside the checkbox row.
             offset_x = min(max(width * x_fraction, 24.0), max(4.0, width - 4.0))
-            offset_y = min(max(height * y_fraction, 4.0), max(4.0, height - 4.0))
+            offset_y = min(max(height * y_fraction, 4.0), 32.5, max(4.0, height - 4.0))
             point = {
                 "x": round(x + offset_x, 2),
                 "y": round(y + offset_y, 2),
