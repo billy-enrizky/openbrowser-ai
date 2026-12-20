@@ -20,6 +20,7 @@ from openbrowser.browser.captcha_audio import (
     GroqWhisperTranscriber,
     TranscriptConfidence,
     _answer_expression,
+    _answer_key_event_params,
     _select_reset_target,
     _wait_for_audio,
     _wait_for_frame_ready,
@@ -2236,6 +2237,193 @@ async def test_submit_answer_falls_back_when_trusted_typing_does_not_match():
         session_id="frame-session",
     )
     assert any('input.value = "hello"' in expression for expression in expressions)
+
+
+@pytest.mark.asyncio
+async def test_submit_answer_types_each_character_with_trusted_cdp_keys(monkeypatch):
+    monkeypatch.delenv(captcha_audio.CAPTCHA_TYPING_MODE_ENV, raising=False)
+    dispatch_key_event = AsyncMock()
+    insert_text = AsyncMock()
+    session = SimpleNamespace(
+        session_id="frame-session",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Input=SimpleNamespace(dispatchKeyEvent=dispatch_key_event, insertText=insert_text),
+            )
+        ),
+    )
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self._session = session
+
+        async def evaluate(self, expression):
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+    driver = Driver()
+    uniform_calls = []
+
+    def fake_uniform(low, high):
+        uniform_calls.append((low, high))
+        return low
+
+    monkeypatch.setattr(captcha_audio.random, "uniform", fake_uniform)
+
+    assert await driver.submit_answer("hi") is True
+    insert_text.assert_not_awaited()
+    assert uniform_calls == [(0.002, 0.008)]
+    calls = dispatch_key_event.await_args_list
+    assert len(calls) == 4
+    assert calls[0].kwargs["params"] == {
+        "type": "keyDown",
+        "text": "h",
+        "unmodifiedText": "h",
+        "key": "h",
+        "code": "KeyH",
+        "windowsVirtualKeyCode": 72,
+        "nativeVirtualKeyCode": 72,
+    }
+    assert calls[1].kwargs["params"] == {
+        "type": "keyUp",
+        "key": "h",
+        "code": "KeyH",
+        "windowsVirtualKeyCode": 72,
+        "nativeVirtualKeyCode": 72,
+    }
+    assert calls[2].kwargs["params"]["text"] == "i"
+    assert calls[3].kwargs["params"]["type"] == "keyUp"
+    assert all(call.kwargs["session_id"] == "frame-session" for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_trusted_key_typing_falls_back_when_dispatch_raises(monkeypatch):
+    monkeypatch.delenv(captcha_audio.CAPTCHA_TYPING_MODE_ENV, raising=False)
+    dispatch_key_event = AsyncMock(side_effect=RuntimeError("dispatch failed"))
+    insert_text = AsyncMock()
+    session = SimpleNamespace(
+        session_id="frame-session",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Input=SimpleNamespace(dispatchKeyEvent=dispatch_key_event, insertText=insert_text),
+            )
+        ),
+    )
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self._session = session
+
+        async def evaluate(self, expression):
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+    driver = Driver()
+
+    assert await driver.submit_answer("hi") is True
+    insert_text.assert_awaited_once_with(params={"text": "hi"}, session_id="frame-session")
+
+
+@pytest.mark.asyncio
+async def test_trusted_key_typing_falls_back_for_unsupported_characters(monkeypatch):
+    monkeypatch.delenv(captcha_audio.CAPTCHA_TYPING_MODE_ENV, raising=False)
+    dispatch_key_event = AsyncMock()
+    insert_text = AsyncMock()
+    session = SimpleNamespace(
+        session_id="frame-session",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Input=SimpleNamespace(dispatchKeyEvent=dispatch_key_event, insertText=insert_text),
+            )
+        ),
+    )
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self._session = session
+
+        async def evaluate(self, expression):
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+    driver = Driver()
+
+    assert await driver.submit_answer("a-b") is True
+    dispatch_key_event.assert_not_awaited()
+    insert_text.assert_awaited_once_with(params={"text": "a-b"}, session_id="frame-session")
+
+
+@pytest.mark.asyncio
+async def test_typing_mode_insert_skips_key_events(monkeypatch):
+    monkeypatch.setenv(captcha_audio.CAPTCHA_TYPING_MODE_ENV, "insert")
+    dispatch_key_event = AsyncMock()
+    insert_text = AsyncMock()
+    session = SimpleNamespace(
+        session_id="frame-session",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(
+                Input=SimpleNamespace(dispatchKeyEvent=dispatch_key_event, insertText=insert_text),
+            )
+        ),
+    )
+
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self._session = session
+
+        async def evaluate(self, expression):
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+    driver = Driver()
+
+    assert await driver.submit_answer("hello") is True
+    dispatch_key_event.assert_not_awaited()
+    insert_text.assert_awaited_once_with(params={"text": "hello"}, session_id="frame-session")
+
+
+def test_answer_key_event_params_maps_supported_characters():
+    assert _answer_key_event_params("a") == {
+        "key": "a",
+        "code": "KeyA",
+        "windowsVirtualKeyCode": 65,
+        "nativeVirtualKeyCode": 65,
+    }
+    assert _answer_key_event_params("z") == {
+        "key": "z",
+        "code": "KeyZ",
+        "windowsVirtualKeyCode": 90,
+        "nativeVirtualKeyCode": 90,
+    }
+    assert _answer_key_event_params("7") == {
+        "key": "7",
+        "code": "Digit7",
+        "windowsVirtualKeyCode": 55,
+        "nativeVirtualKeyCode": 55,
+    }
+    assert _answer_key_event_params(" ") == {
+        "key": " ",
+        "code": "Space",
+        "windowsVirtualKeyCode": 32,
+        "nativeVirtualKeyCode": 32,
+    }
+
+
+@pytest.mark.parametrize("character", ["A", "-", "", "ab"])
+def test_answer_key_event_params_rejects_unsupported_characters(character):
+    assert _answer_key_event_params(character) is None
 
 
 @pytest.mark.asyncio

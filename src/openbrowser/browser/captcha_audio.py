@@ -14,9 +14,11 @@ submits it. It retries a bounded number of rounds and returns a typed result.
 
 Buster is the behavioral reference for the challenge sequence, including
 simulated user input for the answer. No Buster source is copied. The answer is
-typed through trusted CDP input and falls back to a JavaScript value setter only
-when trusted input is unavailable. The local backend is faster-whisper, which is
-MIT licensed.
+typed as trusted per-character CDP key events with a small bounded jitter, verified
+against the exact value, and falls back to a single trusted `Input.insertText`, then to
+a JavaScript value setter when a trusted path is unavailable. Set
+``OPENBROWSER_CAPTCHA_TYPING_MODE=insert`` to force the legacy single-insertion mode.
+The local backend is faster-whisper, which is MIT licensed.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import inspect
 import json
 import logging
 import os
+import random
 import re
 import tempfile
 import time
@@ -58,6 +61,9 @@ CHALLENGE_STALE_GRACE = 0.5
 CHALLENGE_OPEN_POLL = 0.2
 RECAPTCHA_FRAME_HOSTS = frozenset({"www.google.com", "recaptcha.google.com", "www.recaptcha.net", "recaptcha.net"})
 DEFAULT_MAX_ROUNDS = 3
+CAPTCHA_TYPING_MODE_ENV = "OPENBROWSER_CAPTCHA_TYPING_MODE"
+CAPTCHA_TYPE_JITTER_SECONDS = (0.002, 0.008)
+CAPTCHA_TYPE_MAX_CHARS = 32
 DEFAULT_TIMEOUT = 90.0
 DEFAULT_VERIFY_TIMEOUT = 10.0
 DEFAULT_AUDIO_SOURCE_TIMEOUT = 20.0
@@ -576,6 +582,30 @@ class AudioTranscriber(Protocol):
     async def transcribe(self, audio: bytes, *, language: str | None = None) -> str: ...
 
 
+def _answer_key_event_params(character: str) -> dict[str, Any] | None:
+    """Map one CAPTCHA answer character to CDP key event fields."""
+    if len(character) != 1:
+        return None
+    if character == " ":
+        return {"key": " ", "code": "Space", "windowsVirtualKeyCode": 32, "nativeVirtualKeyCode": 32}
+    if "a" <= character <= "z":
+        upper = character.upper()
+        return {
+            "key": character,
+            "code": f"Key{upper}",
+            "windowsVirtualKeyCode": ord(upper),
+            "nativeVirtualKeyCode": ord(upper),
+        }
+    if "0" <= character <= "9":
+        return {
+            "key": character,
+            "code": f"Digit{character}",
+            "windowsVirtualKeyCode": ord(character),
+            "nativeVirtualKeyCode": ord(character),
+        }
+    return None
+
+
 class CdpChallengeDriver:
     """Attach to the challenge frame and evaluate in its isolated world."""
 
@@ -928,23 +958,69 @@ class CdpChallengeDriver:
             await self.click_play_if_available()
         return clicked
 
+    async def _insert_answer_text(self, answer: str) -> bool:
+        """Insert the whole answer in one trusted CDP call."""
+        if self._session is None:
+            return False
+        await self._session.cdp_client.send.Input.insertText(
+            params={"text": answer},
+            session_id=self._session.session_id,
+        )
+        return True
+
+    async def _type_answer_with_keys(self, answer: str) -> bool:
+        """Type the answer as trusted per-character key events with bounded jitter."""
+        if self._session is None or not answer or len(answer) > CAPTCHA_TYPE_MAX_CHARS:
+            return False
+        params = [_answer_key_event_params(character) for character in answer]
+        if any(entry is None for entry in params):
+            return False
+        key_params = [entry for entry in params if entry is not None]
+        try:
+            for index, (character, entry) in enumerate(zip(answer, key_params, strict=True)):
+                await self._session.cdp_client.send.Input.dispatchKeyEvent(
+                    params={
+                        "type": "keyDown",
+                        "text": character,
+                        "unmodifiedText": character,
+                        **entry,
+                    },
+                    session_id=self._session.session_id,
+                )
+                await self._session.cdp_client.send.Input.dispatchKeyEvent(
+                    params={"type": "keyUp", **entry},
+                    session_id=self._session.session_id,
+                )
+                if index + 1 < len(key_params):
+                    await asyncio.sleep(random.uniform(*CAPTCHA_TYPE_JITTER_SECONDS))
+        except Exception:
+            LOGGER.debug("trusted captcha key typing failed", exc_info=True)
+            return False
+        return True
+
     async def _trusted_fill_answer(self, answer: str) -> bool:
         """Type the answer through trusted CDP input, then verify the exact value."""
         if self._session is None:
             return False
-        try:
-            focused = await self.evaluate(_FOCUS_ANSWER_JS)
-            if focused is not True:
-                return False
-            await self._session.cdp_client.send.Input.insertText(
-                params={"text": answer},
-                session_id=self._session.session_id,
-            )
-            verified = await self.evaluate(_VERIFY_ANSWER_JS.replace("__ANSWER__", json.dumps(answer)))
-            return verified is True
-        except Exception:
-            LOGGER.debug("trusted captcha answer entry failed", exc_info=True)
-            return False
+        mode = os.environ.get(CAPTCHA_TYPING_MODE_ENV, "keys").strip().lower()
+        attempts = ("insert",) if mode == "insert" else ("keys", "insert")
+        for attempt in attempts:
+            try:
+                focused = await self.evaluate(_FOCUS_ANSWER_JS)
+                if focused is not True:
+                    return False
+                if attempt == "keys":
+                    typed = await self._type_answer_with_keys(answer)
+                else:
+                    typed = await self._insert_answer_text(answer)
+                if not typed:
+                    continue
+                verified = await self.evaluate(_VERIFY_ANSWER_JS.replace("__ANSWER__", json.dumps(answer)))
+                if verified is True:
+                    return True
+            except Exception:
+                LOGGER.debug("trusted captcha answer entry failed", exc_info=True)
+        return False
 
     async def _response_token(self) -> str | None:
         """Read the top-page reCAPTCHA response, or None when it is unreadable."""
