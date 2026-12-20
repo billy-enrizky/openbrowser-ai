@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, NoReturn
 
-from openbrowser.cli_modes import CliMode, daemon_help_text, select_cli_mode
+from openbrowser.cli_modes import CliMode, daemon_help_text, mcp_command_hint, select_cli_mode
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -747,6 +747,10 @@ def cli() -> None:
             sys.argv[0] = prefix + "openbrowser-ai" + suffix
     if _version_fast_path(sys.argv):
         return
+    mcp_hint = mcp_command_hint(sys.argv[1:])
+    if mcp_hint is not None:
+        sys.stderr.write(mcp_hint)
+        raise SystemExit(2)
     if _execute_web_search_fast_path(sys.argv):
         return
     if _mcp_fast_path(sys.argv):

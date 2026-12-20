@@ -132,3 +132,23 @@ def select_cli_mode(args: list[str]) -> CliMode | None:
     if has_flag("--help") or has_flag("-h"):
         return CliMode.HELP
     return None
+
+
+_MCP_COMMAND_HINT = (
+    "Error: `openbrowser-ai mcp` is not a command. "
+    "Start the MCP server with `openbrowser-ai --mcp`. "
+    "Run `openbrowser-ai --mcp --help` for the transport options.\n"
+)
+
+
+def mcp_command_hint(args: list[str]) -> str | None:
+    """Return the hint for a bare ``mcp`` token, or None.
+
+    ``openbrowser-ai mcp`` is the first thing a new MCP user types, but the
+    supported surface is the ``--mcp`` flag. Click would answer with
+    ``No such command 'mcp'. Did you mean 'map'?``, which is worse than a
+    direct hint.
+    """
+    if args and args[0] == "mcp":
+        return _MCP_COMMAND_HINT
+    return None

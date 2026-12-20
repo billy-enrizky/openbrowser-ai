@@ -7,7 +7,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, cast
 
-from openbrowser.cli_modes import CliMode, classify_warm_args, daemon_help_text, select_cli_mode
+from openbrowser.cli_modes import CliMode, classify_warm_args, daemon_help_text, mcp_command_hint, select_cli_mode
 
 
 def parse_daemon_reset_prewarm(args: list[str]) -> bool:
@@ -133,6 +133,12 @@ async def _warm_daemon(*, force_restart: bool = False) -> None:
 _RUN_FAST_PATHS = __name__ in {'__main__', '__test__'}
 _mode = select_cli_mode(sys.argv[1:]) if _RUN_FAST_PATHS else None
 
+if _mode is None and _RUN_FAST_PATHS:
+	_mcp_hint = mcp_command_hint(sys.argv[1:])
+	if _mcp_hint is not None:
+		sys.stderr.write(_mcp_hint)
+		sys.exit(2)
+
 if _mode is CliMode.MCP:
 	import asyncio
 	import logging
@@ -195,7 +201,7 @@ if _mode is CliMode.EXECUTE_CODE:
 
 	c_idx = sys.argv.index('-c')
 	code = sys.argv[c_idx + 1] if c_idx + 1 < len(sys.argv) else None
-	from openbrowser.cli_arguments import wants_execute_code_reference
+	from openbrowser.cli_arguments import execute_code_trailing_error, wants_execute_code_reference
 
 	if wants_execute_code_reference(code):
 		# `-c --help` asks for the execute-code reference, not a Python expression.
@@ -213,9 +219,7 @@ if _mode is CliMode.EXECUTE_CODE:
 		)
 		sys.exit(2)
 	if trailing not in ([], ['--reset-before']):
-		sys.stderr.write(
-			"Error: unexpected arguments after -c CODE: " + ' '.join(trailing) + "\n"
-		)
+		sys.stderr.write(execute_code_trailing_error(trailing))
 		sys.exit(2)
 	reset_before = trailing == ['--reset-before']
 	if code == '-':
