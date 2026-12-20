@@ -23,11 +23,8 @@ from pathlib import Path
 SCHEMA = "openbrowser-comparator-pins-v1"
 CACHE = Path.home() / ".cache" / "openbrowser-interactive-bench"
 DEFAULT_CHROME = (
-    Path.home()
-    / "Library"
-    / "Caches"
-    / "ms-playwright"
-    / "chromium-1255"
+    CACHE
+    / "chrome-159.0.8154.112"
     / "chrome-mac-arm64"
     / "Google Chrome for Testing.app"
     / "Contents"
@@ -78,7 +75,7 @@ def default_pins() -> dict[str, Pin]:
             CACHE / "playwright-native-0.0.88-0.1.27" / "node_modules" / ".bin" / "playwright-mcp",
             "Version 0.0.88",
         ),
-        "ego-lite": Pin("ego-lite", Path.home() / ".local" / "bin" / "ego-browser", None),
+        "ego-lite": Pin("ego-lite", Path.home() / ".local" / "bin" / "ego-browser", "ego-browser 0.6.5.39"),
         "firecrawl-local": Pin(
             "firecrawl-local",
             Path.home() / ".local" / "firecrawl-tools" / "bin" / "firecrawl-local",
@@ -93,7 +90,7 @@ def default_pins() -> dict[str, Pin]:
         "chrome": Pin(
             "chrome",
             Path(os.environ.get("CHROME_BIN", DEFAULT_CHROME)),
-            "Google Chrome for Testing 159.0.8154.59",
+            "Google Chrome for Testing 159.0.8154.112",
         ),
     }
 

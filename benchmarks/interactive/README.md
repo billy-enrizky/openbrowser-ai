@@ -54,6 +54,8 @@ The benchmark runs the published `0.1.209` native wheel. The wheel and the sourc
 
 Verified on 2026-12-17 against ego lite `0.6.5.36`: `ego-browser --help` exposes no headless flag, and the public `citrolabs/ego-lite` repository at HEAD contains no `headless` option. ego lite is a visible desktop browser, so it ran visible in every lane.
 
+Next cohort setup refresh checked on 2026-12-20: ego lite `0.6.5.39` is installed and now pinned exactly, and Chrome for Testing `159.0.8154.112` is installed at `~/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112`. The measured 0.1.209 tables remain the ego lite `0.6.5.36` and Chrome `159.0.8154.59` cohort until a new cohort is measured.
+
 The official `@playwright/cli` `0.1.26` and `@playwright/mcp` `0.0.87` packages declare `playwright-core` `1.66.0-alpha-2026-12-10`. A paired stable `1.66.0` override passed every task but added a median `19.6 ms` on `wizard`, `44.9 ms` on `modal`, and `23.9 ms` on `tabs` for the CLI arm, with MCP neutral. The cohort keeps the official alpha dependency. The crossed N=6 evidence is in the `results-playwright-stable-ab-*-2026-12-12` result files.
 
 **External anti-bot evidence.** A separate 2026-12-13 external sweep passed all six detector pages on the 0.1.154 native wheel at 390x844, 768x1024, and 1280x800 with Chrome for Testing. An earlier 0.1.152 sweep also passed at 1280x800 with the system Chrome default. This is dated detector evidence scoped to these six pages.
@@ -1093,7 +1095,7 @@ Select the Python environment from the setup step. Read the Chrome version befor
 ```sh
 BENCH_PYTHON="$HOME/.cache/openbrowser-interactive-bench/openbrowser-env/bin/python"
 export OPENBROWSER_BIN="$HOME/.cache/openbrowser-interactive-bench/native-venv-20261206/bin/openbrowser-ai"
-export CHROME_BIN="$HOME/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+export CHROME_BIN="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
 export PLAYWRIGHT_BENCH_BROWSER_VERSION="$("$CHROME_BIN" --version)"
 ```
 

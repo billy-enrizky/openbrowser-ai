@@ -39,7 +39,7 @@ Cohort last updated: December 17, 2026.
 
 The current cohort is OpenBrowser `0.1.209`. Sections 2.1 and 2.2 are the retained 0.1.154 cohort. Sections 2.10 through 2.12 are the retained 0.1.185 cohort. Sections 2.13 and 2.14 are the retained 0.1.189 cohort. The current 0.1.209 eight-arm latency and resource results are the `results-scraping-latency-eight-arm-ob209-2026-12-17` and `results-scraping-resources-eight-arm-ob209-2026-12-17` files, and the comparison page renders them. The latency lane runs the Python `scrape_page` source path. The resource lane runs the native wheel built from that source. Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.9`, Playwright CLI `0.1.26`, Playwright MCP `0.0.87`, and ego lite `0.6.5.36`. The render path uses QuickJS `0.15.0`.
 
-Setup refresh checked on 2026-12-19: Lightpanda `1.0.10` is installed at `~/.cache/openbrowser-interactive-bench/lightpanda-1.0.10/lightpanda` (sha256 `b9d5c9ed8473f46e76e86fabe8fcb5d8b4e16311cfc300b455e39d20849ddb2e`) and Firecrawl Local remains `0.1.1`. The measured 0.1.209 tables above and below remain the Lightpanda `1.0.9` cohort until a new cohort is measured. Run the comparator preflight before the next scraping lane:
+Setup refresh checked on 2026-12-20: Lightpanda `1.0.10` is installed at `~/.cache/openbrowser-interactive-bench/lightpanda-1.0.10/lightpanda` (sha256 `b9d5c9ed8473f46e76e86fabe8fcb5d8b4e16311cfc300b455e39d20849ddb2e`), Firecrawl Local remains `0.1.1`, ego lite `0.6.5.39` is installed and now pinned exactly, and Chrome for Testing `159.0.8154.112` is installed for the next cohort. The measured 0.1.209 tables above and below remain the Lightpanda `1.0.9`, ego lite `0.6.5.36`, and Chrome `159.0.8154.59` cohort until a new cohort is measured. Run the comparator preflight before the next scraping lane:
 
 ```sh
 uv run --no-project python -m benchmarks.interactive.comparator_pins \
@@ -599,8 +599,8 @@ Run all seven resource arms with the native wheel entry:
 
 ```sh
 OPENBROWSER_BUILD_NATIVE=1 uv build --wheel --out-dir /tmp/ob-native-wheel-dist
-CHROME="$HOME/Library/Caches/ms-playwright/chrome-for-testing-1739869/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-HEADLESS_SHELL="$HOME/Library/Caches/ms-playwright/chrome-for-testing-1739869/chrome-headless-shell-mac-arm64/chrome-headless-shell"
+CHROME="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+HEADLESS_SHELL="$HOME/.cache/openbrowser-interactive-bench/chrome-headless-shell-159.0.8154.112/chrome-headless-shell-mac-arm64/chrome-headless-shell"
 uv venv /tmp/ob-native-venv --python 3.12
 uv pip install --python /tmp/ob-native-venv/bin/python /tmp/ob-native-wheel-dist/*.whl
 ```
