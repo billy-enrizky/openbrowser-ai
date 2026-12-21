@@ -58,7 +58,7 @@ from openbrowser.agent.views import (
 	BrowserStateHistory,
 	StepMetadata,
 )
-from openbrowser.browser.session import DEFAULT_BROWSER_PROFILE
+from openbrowser.browser.session import get_default_browser_profile
 from openbrowser.browser.views import BrowserStateSummary
 from openbrowser.config import CONFIG
 from openbrowser.dom.views import DOMInteractedElement
@@ -260,7 +260,7 @@ class Agent(Generic[Context, AgentStructuredOutput]):
 		self.task_id: str = self.id
 		self.session_id: str = uuid7str()
 
-		browser_profile = browser_profile or DEFAULT_BROWSER_PROFILE
+		browser_profile = browser_profile or get_default_browser_profile()
 
 		# Handle browser vs browser_session parameter (browser takes precedence)
 		if browser and browser_session:

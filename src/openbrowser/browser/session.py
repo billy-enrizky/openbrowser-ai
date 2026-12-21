@@ -9,6 +9,7 @@ import math
 import os
 import platform as platform_module
 import re
+import threading
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
@@ -143,7 +144,39 @@ def _ensure_dir_exists(path: str | Path) -> None:
 
 _install_asyncio_del_guard()
 
-DEFAULT_BROWSER_PROFILE = BrowserProfile()
+_DEFAULT_BROWSER_PROFILE: BrowserProfile | None = None
+_DEFAULT_BROWSER_PROFILE_LOCK = threading.Lock()
+
+
+def get_default_browser_profile() -> BrowserProfile:
+	"""Return the shared default profile, constructing it on first use.
+
+	``BrowserProfile()`` detects the display size, which imports AppKit on macOS.
+	Deferring it keeps that cost off every startup path that supplies its own
+	profile. Explicit access to ``DEFAULT_BROWSER_PROFILE`` still returns this
+	same object through the module ``__getattr__`` below.
+	"""
+	global _DEFAULT_BROWSER_PROFILE
+	profile = _DEFAULT_BROWSER_PROFILE
+	if profile is None:
+		with _DEFAULT_BROWSER_PROFILE_LOCK:
+			profile = _DEFAULT_BROWSER_PROFILE
+			if profile is None:
+				profile = BrowserProfile()
+				_DEFAULT_BROWSER_PROFILE = profile
+	return profile
+
+
+def __getattr__(name: str) -> Any:
+	if name == 'DEFAULT_BROWSER_PROFILE':
+		return get_default_browser_profile()
+	raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
+if TYPE_CHECKING:
+	DEFAULT_BROWSER_PROFILE: BrowserProfile
+
+
 NAVIGATION_CONTAINMENT_GRACE = 1.0
 MAX_RETAINED_PROBES = 8
 MAX_RETAINED_FETCH_DECISIONS = 4096
@@ -525,7 +558,7 @@ class BrowserSession(BaseModel):
 
 	# Browser configuration (reusable profile)
 	browser_profile: BrowserProfile = Field(
-		default_factory=lambda: DEFAULT_BROWSER_PROFILE,
+		default_factory=get_default_browser_profile,
 		description='BrowserProfile() options to use for the session, otherwise a default profile will be used',
 	)
 
