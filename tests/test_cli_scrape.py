@@ -231,6 +231,14 @@ def test_scrape_writes_output_file(tmp_path):
     assert target.read_text(encoding="utf-8") == "# Example"
 
 
+def test_scrape_accepts_force_for_existing_output(tmp_path):
+    target = tmp_path / "page.md"
+    target.write_text("old", encoding="utf-8")
+    outcome, _, _, _ = _invoke(["https://example.com", "--output", str(target), "--force"])
+    assert outcome.exit_code == 0
+    assert target.read_text(encoding="utf-8") == "# Example"
+
+
 def _batch_items():
     return [
         {

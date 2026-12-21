@@ -429,10 +429,97 @@ async def test_detect_captcha_in_frames_falls_back_to_focused_document():
 
     result = await detect_captcha_in_frames(Session())
 
+    assert result["state"] == "needs_human"
     assert result["present"] is True
     assert result["providers"] == ["hcaptcha"]
     assert result["details"][0]["sitekey"] == "hc"
     assert contexts == [None]
+
+
+@pytest.mark.asyncio
+async def test_detect_captcha_in_frames_empty_frame_tree_returns_typed_state():
+    contexts: list[int | None] = []
+    top = _frame_session(
+        "top",
+        {
+            "present": True,
+            "providers": ["turnstile"],
+            "details": [{"provider": "turnstile", "kind": "managed", "sitekey": "empty-tree"}],
+        },
+        contexts,
+    )
+
+    class Session:
+        async def get_all_frames(self):
+            return ({}, {})
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            return top
+
+    result = await detect_captcha_in_frames(Session())
+
+    assert result["state"] == "needs_human"
+    assert result["present"] is True
+    assert result["providers"] == ["turnstile"]
+    assert result["details"][0]["sitekey"] == "empty-tree"
+    assert contexts == [None]
+
+
+@pytest.mark.asyncio
+async def test_detect_captcha_in_frames_total_probe_failure_returns_absent_state():
+    class Session:
+        async def get_all_frames(self):
+            raise RuntimeError("frame tree unavailable")
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            raise RuntimeError("top session unavailable")
+
+    result = await detect_captcha_in_frames(Session())
+
+    assert result == {
+        "state": "absent",
+        "present": False,
+        "solved": False,
+        "providers": [],
+        "details": [],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frame_mode", ["empty", "raise"])
+@pytest.mark.parametrize(
+    ("probe", "expected"),
+    [
+        (None, "absent"),
+        ({"present": False, "solved": False}, "absent"),
+        ({"present": True, "solved": False, "providers": ["recaptcha"]}, "needs_human"),
+        ({"present": True, "solved": True, "providers": ["recaptcha"]}, "solved"),
+        ("raise", "absent"),
+    ],
+)
+async def test_detect_captcha_in_frames_fallback_always_returns_typed_state(monkeypatch, frame_mode, probe, expected):
+    from openbrowser.browser import captcha as captcha_module
+
+    async def fake_probe(session, context_id):
+        if probe == "raise":
+            raise RuntimeError("probe failed")
+        return dict(probe) if isinstance(probe, dict) else probe
+
+    monkeypatch.setattr(captcha_module, "_evaluate_captcha_probe", fake_probe)
+
+    class Session:
+        async def get_all_frames(self):
+            if frame_mode == "raise":
+                raise RuntimeError("frame tree unavailable")
+            return ({}, {})
+
+        async def get_or_create_cdp_session(self, target_id=None, focus=True):
+            return object()
+
+    result = await detect_captcha_in_frames(Session())
+
+    assert result["state"] == expected
+    assert set(result) == {"state", "present", "solved", "providers", "details"}
 
 
 @pytest.mark.asyncio

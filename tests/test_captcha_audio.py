@@ -3185,6 +3185,33 @@ def test_faster_whisper_set_round_respects_a_larger_configured_model():
     assert small.preferred_model_size is None
 
 
+def test_faster_whisper_set_round_caps_hindi_at_base():
+    transcriber = captcha_audio.FasterWhisperTranscriber(model_size="tiny")
+    transcriber.set_language("hi")
+    transcriber.set_round(3)
+    assert transcriber.preferred_model_size == "base"
+    transcriber.set_round(4)
+    assert transcriber.preferred_model_size == "base"
+    transcriber.set_language("ko")
+    transcriber.set_round(3)
+    assert transcriber.preferred_model_size == "small"
+    transcriber.set_language(None)
+    transcriber.set_round(3)
+    assert transcriber.preferred_model_size == "small"
+
+
+def test_faster_whisper_set_round_hindi_respects_a_larger_configured_model():
+    base = captcha_audio.FasterWhisperTranscriber(model_size="base")
+    base.set_language("hi")
+    base.set_round(3)
+    assert base.preferred_model_size is None
+
+    small = captcha_audio.FasterWhisperTranscriber(model_size="small")
+    small.set_language("hi")
+    small.set_round(3)
+    assert small.preferred_model_size is None
+
+
 def test_asr_metadata_reports_the_round_model():
     transcriber = captcha_audio.FasterWhisperTranscriber(model_size="tiny")
     transcriber.last_model_size = "base"
@@ -3222,6 +3249,48 @@ async def test_solver_sets_the_round_on_the_transcriber():
 
     assert result["state"] == "solved"
     assert transcriber.rounds[:2] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_solver_sets_the_language_before_the_round_on_the_transcriber():
+    class HindiDriver(ResettableDriver):
+        def resolve_audio_language(self):
+            return "hi"
+
+    class LanguageRoundsTranscriber(FakeTranscriber):
+        def __init__(self, text):
+            super().__init__(text)
+            self.events = []
+
+        def set_language(self, language):
+            self.events.append(("language", language))
+
+        def set_round(self, round_number):
+            self.events.append(("round", round_number))
+
+    driver = HindiDriver([*one_round_responses(), False, *one_round_responses()])
+    transcriber = LanguageRoundsTranscriber("answer")
+
+    async def detect():
+        return NEEDS_HUMAN if driver.round == 0 else SOLVED
+
+    result = await solve_recaptcha_audio(
+        detect,
+        driver=driver,
+        transcriber=transcriber,
+        max_rounds=2,
+        sleep=no_sleep,
+        clock=advancing_clock(),
+        verify_timeout=2.0,
+    )
+
+    assert result["state"] == "solved"
+    assert transcriber.events[:4] == [
+        ("language", "hi"),
+        ("round", 1),
+        ("language", "hi"),
+        ("round", 2),
+    ]
 
 
 @pytest.mark.asyncio

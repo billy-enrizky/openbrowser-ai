@@ -1505,6 +1505,11 @@ class ScrapeBatchOutputFormat(click.Choice):
 )
 @click.option('--output', '-o', type=click.Path(), help='Write the result to a file.')
 @click.option(
+	'--force',
+	is_flag=True,
+	help='Accepted for compatibility. Scrape output files are overwritten by default.',
+)
+@click.option(
 	'--output-format',
 	'batch_output_format',
 	type=ScrapeBatchOutputFormat(['json', 'jsonl']),
@@ -1543,6 +1548,7 @@ def scrape(
 	block_media: bool | None,
 	concurrency: int,
 	output: str | None,
+	force: bool,
 	batch_output_format: str | None,
 	jsonl: bool,
 	as_json: bool,
@@ -1571,6 +1577,11 @@ def scrape(
 	# Name the URL with a flag instead of a positional argument
 	openbrowser-ai scrape --url https://example.com
 	"""
+	if force and output:
+		click.echo(
+			'Note: scrape output files are overwritten by default; --force is accepted for compatibility.',
+			err=True,
+		)
 	url_list = [url.strip() for url in (*urls, *url_options) if url.strip()]
 	if urls_file is not None:
 		try:
