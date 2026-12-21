@@ -38,7 +38,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger("openbrowser.bu_bench_codex")
 
 DEFAULT_BENCHMARK = "BU_Bench_V2"
-DEFAULT_MODEL = os.environ.get("OPENBROWSER_CODEX_MODEL", "")
+# Resolve the model at parse time, not import time, so a long-lived process
+# honors the current environment and tests can clear it deterministically.
+DEFAULT_MODEL = ""
 DEFAULT_JUDGE_MODEL = os.environ.get("OPENBROWSER_CODEX_JUDGE_MODEL", "gpt-6-luna")
 DEFAULT_TIMEOUT = 60
 MAX_TEXT_CHARS = 200_000
