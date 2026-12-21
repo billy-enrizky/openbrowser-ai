@@ -136,6 +136,7 @@ def _fake_size_models(monkeypatch, calls, *, texts, confidence=-0.25):
 
         def transcribe(self, audio, **kwargs):
             calls.setdefault("transcribe", []).append(self.text)
+            calls.setdefault("kwargs", []).append(kwargs)
             return (
                 [SimpleNamespace(text=self.text, avg_logprob=confidence, no_speech_prob=0.1)],
                 None,
@@ -167,6 +168,42 @@ def test_default_korean_and_vietnamese_use_small_primary(monkeypatch):
         assert calls["loaded"] == ["small"]
         assert transcriber.last_model_size == "small"
         assert transcriber.last_escalation is None
+
+
+def test_faster_whisper_uses_recorded_language_when_omitted(monkeypatch):
+    calls = {}
+    factory = _fake_size_models(
+        monkeypatch,
+        calls,
+        texts={"tiny": "mot hai ba", "base": "mot hai ba", "small": "42719"},
+    )
+
+    transcriber = factory()
+    transcriber.set_language("vi-VN")
+    text = asyncio.run(transcriber.transcribe(b"mp3"))
+
+    assert normalize_transcript(text) == "42719"
+    assert calls["loaded"] == ["small"]
+    assert calls["kwargs"][0]["language"] == "vi"
+    assert transcriber.last_model_size == "small"
+
+
+def test_faster_whisper_explicit_language_overrides_recorded_language(monkeypatch):
+    calls = {}
+    factory = _fake_size_models(
+        monkeypatch,
+        calls,
+        texts={"tiny": "5", "base": "8", "small": "42719"},
+    )
+
+    transcriber = factory()
+    transcriber.set_language("vi")
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="en"))
+
+    assert normalize_transcript(text) == "5"
+    assert calls["loaded"] == ["tiny"]
+    assert calls["kwargs"][0]["language"] == "en"
+    assert transcriber.last_model_size == "tiny"
 
 
 def test_default_hindi_and_spanish_keep_tiny_primary(monkeypatch):
