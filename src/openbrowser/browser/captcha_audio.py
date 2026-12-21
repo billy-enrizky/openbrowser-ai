@@ -1510,7 +1510,7 @@ class FasterWhisperTranscriber:
         self.language: str | None = None
 
     def set_language(self, language: str | None) -> None:
-        """Record the resolved challenge language for round model selection."""
+        """Record the language for round model selection and default transcription."""
         self.language = normalize_language(language) if language else None
 
     def _effective_primary(self, language: str | None) -> str:
@@ -1716,8 +1716,9 @@ class FasterWhisperTranscriber:
             path.unlink(missing_ok=True)
 
     async def transcribe(self, audio: bytes, *, language: str | None = None) -> str:
+        resolved_language = _resolve_language(self.language, language)
         try:
-            text, confidence = await asyncio.to_thread(self._transcribe_sync, audio, language)
+            text, confidence = await asyncio.to_thread(self._transcribe_sync, audio, resolved_language)
             self.last_confidence = confidence
             return text
         except ImportError as error:
@@ -1972,6 +1973,11 @@ def normalize_language(value: str | None) -> str:
     raw = str(value or "").strip().lower().replace("_", "-")
     primary = raw.split("-")[0]
     return primary if re.fullmatch(r"[a-z]{2,3}", primary) else DEFAULT_AUDIO_LANGUAGE
+
+
+def _resolve_language(recorded: str | None, requested: str | None) -> str:
+    """Resolve a transcription language, with an explicit argument over stored state."""
+    return normalize_language(requested if requested is not None else recorded)
 
 
 def _query_language(url: str) -> str:
