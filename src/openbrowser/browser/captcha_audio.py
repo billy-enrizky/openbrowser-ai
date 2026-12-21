@@ -76,6 +76,8 @@ CONFIDENCE_GATE_ENV = "OPENBROWSER_CAPTCHA_AUDIO_CONFIDENCE_GATE"
 AUDIO_SOURCE_TIMEOUT_ENV = "OPENBROWSER_CAPTCHA_AUDIO_SOURCE_TIMEOUT"
 ESCALATION_MODEL_ENV = "OPENBROWSER_CAPTCHA_WHISPER_ESCALATION_MODEL"
 DEFAULT_ESCALATION_MODEL = "base"
+EARLY_SMALL_MODEL = "small"
+EARLY_SMALL_LANGUAGES = frozenset({"ko", "vi"})
 RETRY_MODEL_SIZES = {2: "base", 3: "small"}
 MODEL_SIZE_ORDER = ("tiny", "base", "small", "medium", "large-v1", "large-v2", "large-v3")
 ENGLISH_FALLBACK_ENV = "OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK"
@@ -1445,6 +1447,13 @@ class CdpChallengeDriver:
 _MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
 
 
+def _model_rank(size: str) -> int:
+    try:
+        return MODEL_SIZE_ORDER.index(size)
+    except ValueError:
+        return -1
+
+
 class FasterWhisperTranscriber:
     """Lazy local Whisper backend with one bounded non-English escalation."""
 
@@ -1458,6 +1467,7 @@ class FasterWhisperTranscriber:
         escalation_model_size: str | None = None,
     ) -> None:
         explicit_model = model_size is not None or bool(os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_MODEL", "").strip())
+        self.explicit_model = explicit_model
         self.model_size = model_size or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_MODEL", "tiny")
         self.device = device or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_DEVICE", "cpu")
         self.compute_type = compute_type or os.environ.get("OPENBROWSER_CAPTCHA_WHISPER_COMPUTE_TYPE", "int8")
@@ -1479,6 +1489,22 @@ class FasterWhisperTranscriber:
     def set_language(self, language: str | None) -> None:
         """Record the resolved challenge language for round model selection."""
         self.language = normalize_language(language) if language else None
+
+    def _effective_primary(self, language: str | None) -> str:
+        """Return the primary model, with early small routing for ko and vi."""
+        primary = self.model_size
+        if self.preferred_model_size:
+            primary = max((primary, self.preferred_model_size), key=_model_rank)
+        if not self.explicit_model and normalize_language(language) in EARLY_SMALL_LANGUAGES:
+            primary = max((primary, EARLY_SMALL_MODEL), key=_model_rank)
+        return primary
+
+    def _effective_escalation(self, primary: str) -> str:
+        """Return the escalation model only when it is strictly larger than the primary."""
+        escalation = "" if self.escalation_model_size == primary else self.escalation_model_size
+        if escalation and _model_rank(escalation) <= _model_rank(primary):
+            return ""
+        return escalation
 
     def set_round(self, round_number: int) -> None:
         """Escalate the primary model on retries while keeping round one fast."""
@@ -1553,12 +1579,12 @@ class FasterWhisperTranscriber:
         self.last_escalation = None
         self.last_primary_text = None
         source, path = self._prepare_source(audio)
-        primary = self.preferred_model_size or self.model_size
+        primary = self._effective_primary(language)
         self.last_model_size = primary
         try:
             text, confidence = self._transcribe_source(primary, source, language)
             self.last_primary_text = text
-            escalation_model = "" if self.escalation_model_size == primary else self.escalation_model_size
+            escalation_model = self._effective_escalation(primary)
             numeric_reason = escalation_decision(
                 model_size=primary,
                 escalation_model_size=escalation_model,
@@ -1598,7 +1624,7 @@ class FasterWhisperTranscriber:
                 use_escalated = escalated_word_is_better(confidence, escalated_text, escalated_confidence)
                 reason = "low_confidence_word"
             self.last_escalation = {
-                "from": self.model_size,
+                "from": primary,
                 "to": self.escalation_model_size,
                 "reason": reason,
                 "primary_answer": normalize_transcript(text),
