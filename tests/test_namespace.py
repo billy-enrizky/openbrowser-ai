@@ -5,7 +5,12 @@ import os
 import platform
 from unittest.mock import patch
 
-from openbrowser.code_use.namespace import _is_iife, _strip_js_comments
+from openbrowser.code_use.namespace import (
+    _is_expression_source,
+    _is_iife,
+    _prepare_evaluate_code,
+    _strip_js_comments,
+)
 from openbrowser.daemon import IS_WINDOWS, get_pid_path, get_socket_path
 
 logger = logging.getLogger(__name__)
@@ -219,3 +224,38 @@ class TestLineTerminators:
         result = _strip_js_comments("// remove\u2028const x = 1;")
         assert "remove" not in result
         assert "const x = 1;" in result
+
+
+class TestEvaluateExpressionContinuations:
+    def test_not_equal_operators_survive_line_breaks(self):
+        for source in ("a\n!= b", "a\n!== b"):
+            assert _is_expression_source(source)
+            assert "return a" in _prepare_evaluate_code(source)
+
+    def test_member_return_and_throw_are_property_names(self):
+        for source in ("obj.return", "obj.throw", "obj.return + 1", "x => x.return"):
+            assert _is_expression_source(source)
+            assert "return " in _prepare_evaluate_code(source)
+
+    def test_async_expression_continuations_are_not_rejected(self):
+        for source in (
+            "async\n(1)",
+            "async\n+ 1",
+            "async\n[0]",
+            "async\n.b",
+            "async\n? 1 : 2",
+            "async\n`tpl`",
+            "async\ninstanceof b",
+        ):
+            assert _is_expression_source(source)
+
+    def test_async_arrow_with_line_break_remains_two_statements(self):
+        assert not _is_expression_source("async\nx => x")
+
+    def test_non_function_callables_are_iifes(self):
+        assert _is_iife("(obj.method)()")
+        assert _is_iife("(functionVar)()")
+
+    def test_comment_prefixed_iifes_are_iifes(self):
+        assert _is_iife("/* c */ (function(){ return 1; })()")
+        assert _is_iife("// c\n(function(){ return 1; })()")

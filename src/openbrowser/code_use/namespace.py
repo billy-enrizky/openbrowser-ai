@@ -19,6 +19,7 @@ import sys as _sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -481,7 +482,15 @@ def _lex_javascript(
             index = end
             continue
 
-        punct = source[index : index + 2] if source.startswith(("=>", "++", "--"), index) else char
+        punct = char
+        for candidate in (
+            "!==", "===", ">>>", "...", "=>", "++", "--", "!=", "==", "<=", ">=",
+            "&&", "||", "??", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+            "**", "<<", ">>", "?.",
+        ):
+            if source.startswith(candidate, index):
+                punct = candidate
+                break
         end = index + len(punct)
         token = _JsToken("punct", punct, index, end)
         tokens.append(token)
@@ -553,13 +562,14 @@ def _significant_js_tokens(source: str) -> list[_JsToken]:
     return [token for token in _lex_javascript(source)[0] if token.kind != "comment"]
 
 
+@lru_cache(maxsize=64)
 def _strip_js_comments(source: str) -> str:
     """Remove JavaScript comments without changing literals or token boundaries.
 
     Comment text is replaced by whitespace. Newlines inside block comments are
     retained because they can trigger automatic semicolon insertion.
     """
-    if "/" not in source:
+    if "//" not in source and "/*" not in source:
         return source
     comments = [token for token in _lex_javascript(source)[0] if token.kind == "comment"]
     if not comments:
@@ -590,8 +600,12 @@ def _matching_js_token(tokens: list[_JsToken], start: int) -> int | None:
     return None
 
 
+@lru_cache(maxsize=64)
 def _is_iife(source: str) -> bool:
     """Return whether source is one parenthesized callable followed by a call."""
+    stripped = source.strip()
+    if "(" not in stripped or ")" not in stripped:
+        return False
     tokens = _significant_js_tokens(source)
     while tokens and tokens[-1].value == ";":
         tokens.pop()
@@ -640,6 +654,7 @@ def _continues_js_expression(token: _JsToken) -> bool:
     return token.value not in {"!", "~", "++", "--", "{", "}"}
 
 
+@lru_cache(maxsize=64)
 def _is_expression_source(source: str) -> bool:
     """Return whether source is one expression with optional trailing semicolons."""
     tokens = _significant_js_tokens(source)
@@ -659,7 +674,11 @@ def _is_expression_source(source: str) -> bool:
             continue
         if depth != 0:
             continue
-        if value == ";" or value in {"return", "throw"}:
+        if value == ";":
+            return False
+        if value in {"return", "throw"} and not (
+            index > 0 and tokens[index - 1].value in {".", "?."}
+        ):
             return False
         if (
             index
@@ -674,8 +693,6 @@ def _is_expression_source(source: str) -> bool:
         if len(tokens) > 1 and tokens[1].kind == "word":
             return False
         return not (len(tokens) > 2 and tokens[1].value == "*" and tokens[2].kind == "word")
-    if first == "async" and len(tokens) > 1 and _has_js_line_break(source, tokens[0], tokens[1]):
-        return False
     if first == "async" and len(tokens) > 1 and tokens[1].value == "function":
         index = 2
         if index < len(tokens) and tokens[index].value == "*":
@@ -727,6 +744,7 @@ def _is_single_expression_tokens(tokens: list[_JsToken]) -> bool:
     return depth == 0
 
 
+@lru_cache(maxsize=64)
 def _is_parameterized_function(source: str) -> bool:
     """Return whether source is one function or arrow expression taking one parameter."""
     if not _is_expression_source(source):
@@ -773,6 +791,7 @@ def _is_parameterized_function(source: str) -> bool:
     return _is_single_expression_tokens(body)
 
 
+@lru_cache(maxsize=64)
 def _iife_injection_offset(source: str) -> int | None:
     """Return the body offset for a zero-parameter IIFE that can receive params."""
     if not _is_iife(source):
