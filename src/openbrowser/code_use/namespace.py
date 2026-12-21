@@ -833,7 +833,7 @@ def _prepare_evaluate_code(source: str, variables: dict[str, Any] | None = None)
     """
     source = _strip_js_comments(source)
     stripped = source.strip()
-    if not variables:
+    if variables is None:
         if _is_iife(stripped):
             return source
         if _is_expression_source(stripped):

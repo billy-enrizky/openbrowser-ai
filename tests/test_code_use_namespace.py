@@ -2308,3 +2308,41 @@ class TestAsyncArrowParameter:
         call_args = mock_cdp.cdp_client.send.Runtime.evaluate.call_args
         sent = call_args.kwargs["params"]["expression"]
         assert "(async => async)(params)" in sent
+
+
+class TestEmptyVariables:
+    @pytest.mark.asyncio
+    async def test_empty_variables_still_define_params(self):
+        mock_session = MagicMock()
+        mock_cdp = AsyncMock()
+        mock_cdp.cdp_client.send.Runtime.evaluate = AsyncMock(
+            return_value={"result": {"value": "ok"}}
+        )
+        mock_session.get_or_create_cdp_session = AsyncMock(return_value=mock_cdp)
+        mock_tools = MagicMock()
+        mock_tools.registry.registry.actions = {}
+        ns = create_namespace(mock_session, tools=mock_tools)
+
+        await ns["evaluate"]("params.x", variables={})
+
+        sent = mock_cdp.cdp_client.send.Runtime.evaluate.call_args.kwargs["params"]["expression"]
+        assert "const params = {};" in sent
+        assert "return params.x" in sent
+
+    @pytest.mark.asyncio
+    async def test_empty_variables_parameterized_function_receives_params(self):
+        mock_session = MagicMock()
+        mock_cdp = AsyncMock()
+        mock_cdp.cdp_client.send.Runtime.evaluate = AsyncMock(
+            return_value={"result": {"value": "ok"}}
+        )
+        mock_session.get_or_create_cdp_session = AsyncMock(return_value=mock_cdp)
+        mock_tools = MagicMock()
+        mock_tools.registry.registry.actions = {}
+        ns = create_namespace(mock_session, tools=mock_tools)
+
+        await ns["evaluate"]("params => 1", variables={})
+
+        sent = mock_cdp.cdp_client.send.Runtime.evaluate.call_args.kwargs["params"]["expression"]
+        assert "const params = {};" in sent
+        assert "(params => 1)(params)" in sent
