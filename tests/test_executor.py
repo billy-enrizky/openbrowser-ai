@@ -339,3 +339,31 @@ async def test_clear_namespace_during_execution_does_not_break_cleanup(mock_name
     assert result.success is True
     assert '__ob_exec__' not in namespace
     assert executor.namespace is None
+
+
+@pytest.mark.asyncio
+async def test_asyncio_run_inside_execute_code_returns_a_hint(mock_namespace):
+    from openbrowser.code_use.executor import CodeExecutor
+
+    executor = CodeExecutor()
+    executor.set_namespace(dict(mock_namespace))
+
+    result = await executor.execute("import asyncio\nasyncio.run(asyncio.sleep(0))")
+
+    assert result.success is False
+    assert "asyncio.run() cannot be called from a running event loop" in result.output
+    assert "execute_code already runs in an async context" in result.output
+    assert "await main()" in result.output
+
+
+@pytest.mark.asyncio
+async def test_other_runtime_errors_do_not_get_the_asyncio_hint(mock_namespace):
+    from openbrowser.code_use.executor import CodeExecutor
+
+    executor = CodeExecutor()
+    executor.set_namespace(dict(mock_namespace))
+
+    result = await executor.execute("raise RuntimeError('boom')")
+
+    assert result.success is False
+    assert "async context" not in result.output

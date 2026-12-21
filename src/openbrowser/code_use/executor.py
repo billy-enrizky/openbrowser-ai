@@ -117,6 +117,20 @@ _CORE_HELPERS = (
 )
 
 
+_ASYNCIO_RUN_IN_LOOP = "asyncio.run() cannot be called from a running event loop"
+
+
+def runtime_error_hint(exc: BaseException, code: str) -> str | None:
+    """Return an actionable hint for common async execution mistakes."""
+    if isinstance(exc, RuntimeError) and _ASYNCIO_RUN_IN_LOOP in str(exc):
+        return (
+            "Hint: execute_code already runs in an async context. "
+            "Await the coroutine directly, for example `await main()`, "
+            "instead of calling `asyncio.run(main())`."
+        )
+    return None
+
+
 def missing_name_hint(exc: BaseException, namespace: dict[str, Any]) -> str | None:
     """Return an actionable hint for a NameError from executed code."""
     if not isinstance(exc, NameError):
@@ -247,7 +261,7 @@ class CodeExecutor:
                 captured = stdout_capture.getvalue()
                 raw_error = f"{type(e).__name__}: {e}{action_error_suffix(str(e))}"
                 tb = traceback.format_exc().replace(execute_filename, _EXECUTE_CODE_DISPLAY)
-                hint = missing_name_hint(e, namespace)
+                hint = missing_name_hint(e, namespace) or runtime_error_hint(e, code)
                 source = offending_source_line(code, e, execute_filename)
                 parts = [f"Error: {raw_error}"]
                 if hint:

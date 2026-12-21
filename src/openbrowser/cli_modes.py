@@ -98,6 +98,10 @@ def _is_explicit_http_scrape(args: list[str]) -> bool:
 
 def select_cli_mode(args: list[str]) -> CliMode | None:
     """Return the explicit fast-path mode for argv, or None for Click."""
+    if args and args[0] == "attach":
+        # `attach` owns its -c code option and runs in-process against an
+        # existing CDP browser. Do not route it through the daemon fast path.
+        return None
     prompt_values = {i + 1 for i, arg in enumerate(args[:-1]) if arg in ("-p", "--prompt")}
 
     def has_flag(flag: str) -> bool:
