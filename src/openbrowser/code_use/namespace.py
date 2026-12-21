@@ -18,6 +18,8 @@ import re
 import sys as _sys
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import lru_cache
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -241,41 +243,616 @@ TABULATE_AVAILABLE = _optional_module_available("tabulate")
 tabulate = _LazyOptionalBinding("tabulate", "tabulate") if TABULATE_AVAILABLE else None
 
 
-_IIFE_END = re.compile(r"\)\s*\([^;]*\)\s*;?$")
+@dataclass(frozen=True)
+class _JsToken:
+    """One JavaScript lexical token with source offsets."""
+
+    kind: str
+    value: str
+    start: int
+    end: int
 
 
-def _is_iife(js_code: str) -> bool:
-    """Return whether code is already a parenthesized IIFE call.
+_REGEX_PREFIX_WORDS = frozenset(
+    {
+        "await",
+        "case",
+        "delete",
+        "do",
+        "else",
+        "in",
+        "instanceof",
+        "new",
+        "of",
+        "return",
+        "throw",
+        "typeof",
+        "void",
+        "yield",
+    }
+)
+_CONTROL_PAREN_WORDS = frozenset({"catch", "for", "if", "switch", "while", "with"})
+_BLOCK_BRACE_WORDS = frozenset({"do", "else", "finally", "try"})
+_STATEMENT_START_WORDS = frozenset(
+    {
+        "break",
+        "class",
+        "const",
+        "continue",
+        "debugger",
+        "do",
+        "export",
+        "for",
+        "function",
+        "if",
+        "import",
+        "let",
+        "return",
+        "switch",
+        "throw",
+        "try",
+        "var",
+        "while",
+        "with",
+    }
+)
+_OPEN_TO_CLOSE = {"(": ")", "[": "]", "{": "}"}
+_CLOSE_TO_OPEN = {")": "(", "]": "[", "}": "{"}
 
-    Allows whitespace between ``function`` and its parameter list, and between
-    the closing parenthesis and the call, so naturally formatted async IIFEs
-    are not wrapped a second time and silently lose their promise.
+
+def _is_identifier_start(char: str) -> bool:
+    return char in "_$" or char.isalpha() or ord(char) > 127
+
+
+def _is_identifier_part(char: str) -> bool:
+    return _is_identifier_start(char) or char.isdigit()
+
+
+def _consume_string(source: str, index: int) -> int:
+    quote = source[index]
+    index += 1
+    while index < len(source):
+        char = source[index]
+        if char == "\\":
+            if source.startswith("\r\n", index + 1):
+                index += 3
+            else:
+                index += 2
+        elif char == quote:
+            return index + 1
+        elif char in "\r\n\u2028\u2029":
+            return index
+        else:
+            index += 1
+    return len(source)
+
+
+def _consume_line_comment(source: str, index: int) -> int:
+    index += 2
+    while index < len(source) and source[index] not in "\r\n\u2028\u2029":
+        index += 1
+    return index
+
+
+def _consume_block_comment(source: str, index: int) -> int:
+    end = source.find("*/", index + 2)
+    return len(source) if end == -1 else end + 2
+
+
+def _consume_regex(source: str, index: int) -> int:
+    index += 1
+    in_character_class = False
+    while index < len(source):
+        char = source[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char in "\r\n\u2028\u2029":
+            return index
+        if char == "[":
+            in_character_class = True
+        elif char == "]":
+            in_character_class = False
+        elif char == "/" and not in_character_class:
+            index += 1
+            while index < len(source) and _is_identifier_part(source[index]):
+                index += 1
+            return index
+        index += 1
+    return len(source)
+
+
+def _consume_template(source: str, index: int) -> tuple[int, list[_JsToken]]:
+    comments: list[_JsToken] = []
+    index += 1
+    while index < len(source):
+        char = source[index]
+        if char == "\\":
+            index += 2
+        elif char == "`":
+            return index + 1, comments
+        elif char == "$" and index + 1 < len(source) and source[index + 1] == "{":
+            inner, index = _lex_javascript(source, index + 2, stop_on_brace=True)
+            comments.extend(token for token in inner if token.kind == "comment")
+        else:
+            index += 1
+    return len(source), comments
+
+
+def _is_declaration_context(history: list[_JsToken]) -> bool:
+    if history and history[-1].value == "async":
+        history = history[:-1]
+    if not history:
+        return True
+    before = history[-1]
+    if before.value in {";", "{", "}", ")"}:
+        return True
+    return bool(before.kind == "word" and before.value in {"default", "do", "else", "export"})
+
+
+def _lex_javascript(
+    source: str, index: int = 0, stop_on_brace: bool = False
+) -> tuple[list[_JsToken], int]:
+    """Tokenize JavaScript, optionally stopping after one template expression."""
+    tokens: list[_JsToken] = []
+    history: list[_JsToken] = []
+    regex_allowed = True
+    pending_control = False
+    paren_stack: list[tuple[str, bool]] = []
+    brace_stack: list[tuple[bool, bool]] = []
+    bracket_depth = 0
+    class_pending: list[tuple[int, bool]] = []
+    function_pending: list[tuple[int, bool]] = []
+    function_brace_pending: bool | None = None
+
+    while index < len(source):
+        char = source[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char == "/" and index + 1 < len(source) and source[index + 1] == "/":
+            end = _consume_line_comment(source, index)
+            tokens.append(_JsToken("comment", source[index:end], index, end))
+            index = end
+            continue
+        if char == "/" and index + 1 < len(source) and source[index + 1] == "*":
+            end = _consume_block_comment(source, index)
+            value = source[index:end]
+            terminated = end - index >= 4 and source[end - 2 : end] == "*/"
+            kind = "comment" if terminated else "invalid"
+            tokens.append(_JsToken(kind, value, index, end))
+            index = end
+            continue
+        if function_brace_pending is not None and char != "{":
+            function_brace_pending = None
+        if char in "'\"":
+            end = _consume_string(source, index)
+            token = _JsToken("string", source[index:end], index, end)
+            tokens.append(token)
+            history.append(token)
+            index = end
+            regex_allowed = False
+            continue
+        if char == "`":
+            end, inner_comments = _consume_template(source, index)
+            token = _JsToken("template", source[index:end], index, end)
+            tokens.append(token)
+            tokens.extend(inner_comments)
+            history.append(token)
+            index = end
+            regex_allowed = False
+            continue
+        if char == "/" and regex_allowed:
+            end = _consume_regex(source, index)
+            token = _JsToken("regex", source[index:end], index, end)
+            tokens.append(token)
+            history.append(token)
+            index = end
+            regex_allowed = False
+            continue
+        if _is_identifier_start(char):
+            end = index + 1
+            while end < len(source) and _is_identifier_part(source[end]):
+                end += 1
+            value = source[index:end]
+            token = _JsToken("word", value, index, end)
+            tokens.append(token)
+            depth = len(paren_stack) + bracket_depth + len(brace_stack)
+            if value == "class":
+                class_pending.append((depth, _is_declaration_context(history)))
+            elif value == "function":
+                function_pending.append((depth, _is_declaration_context(history)))
+            history.append(token)
+            if value in _CONTROL_PAREN_WORDS:
+                pending_control = True
+            elif not (pending_control and value == "await"):
+                pending_control = False
+            regex_allowed = value in _REGEX_PREFIX_WORDS
+            index = end
+            continue
+        if char.isdigit() or (char == "." and index + 1 < len(source) and source[index + 1].isdigit()):
+            end = index + 1
+            while end < len(source) and (source[end].isalnum() or source[end] in "._"):
+                end += 1
+            token = _JsToken("number", source[index:end], index, end)
+            tokens.append(token)
+            history.append(token)
+            regex_allowed = False
+            pending_control = False
+            index = end
+            continue
+
+        punct = char
+        for candidate in (
+            "!==", "===", ">>>", "...", "=>", "++", "--", "!=", "==", "<=", ">=",
+            "&&", "||", "??", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+            "**", "<<", ">>", "?.",
+        ):
+            if source.startswith(candidate, index):
+                punct = candidate
+                break
+        end = index + len(punct)
+        token = _JsToken("punct", punct, index, end)
+        tokens.append(token)
+        history.append(token)
+        index = end
+        depth = len(paren_stack) + bracket_depth + len(brace_stack)
+
+        if punct == "(":
+            if function_pending and function_pending[-1][0] == depth:
+                _, declaration = function_pending.pop()
+                paren_stack.append(("function", declaration))
+            else:
+                paren_stack.append(("control" if pending_control else "normal", False))
+            pending_control = False
+            regex_allowed = True
+        elif punct == ")":
+            context, declaration = paren_stack.pop() if paren_stack else ("normal", False)
+            pending_control = False
+            regex_allowed = context == "control"
+            if context == "function":
+                function_brace_pending = declaration
+        elif punct == "[":
+            bracket_depth += 1
+            pending_control = False
+            regex_allowed = True
+        elif punct == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            pending_control = False
+            regex_allowed = False
+        elif punct == "{":
+            if class_pending and class_pending[-1][0] == depth:
+                _, declaration = class_pending.pop()
+                context = (True, declaration)
+            elif function_brace_pending is not None:
+                context = (True, function_brace_pending)
+                function_brace_pending = None
+            elif not history[:-1]:
+                context = (True, True)
+            else:
+                previous = history[-2]
+                if previous.value == "{":
+                    parent = brace_stack[-1] if brace_stack else (True, True)
+                    context = (parent[0], parent[0])
+                elif previous.value in {"}", ")", ";"}:
+                    context = (True, True)
+                elif previous.value == "=>":
+                    context = (True, False)
+                elif previous.kind == "word" and previous.value in _BLOCK_BRACE_WORDS | {"static"}:
+                    context = (True, True)
+                else:
+                    context = (False, False)
+            brace_stack.append(context)
+            pending_control = False
+            regex_allowed = True
+        elif punct == "}":
+            if stop_on_brace and not brace_stack:
+                return tokens, index
+            _, regex_after = brace_stack.pop() if brace_stack else (True, True)
+            pending_control = False
+            regex_allowed = regex_after
+        else:
+            pending_control = False
+            regex_allowed = punct not in {".", "++", "--"}
+
+    return tokens, index
+
+
+def _significant_js_tokens(source: str) -> list[_JsToken]:
+    return [token for token in _lex_javascript(source)[0] if token.kind != "comment"]
+
+
+@lru_cache(maxsize=64)
+def _strip_js_comments(source: str) -> str:
+    """Remove JavaScript comments without changing literals or token boundaries.
+
+    Comment text is replaced by whitespace. Newlines inside block comments are
+    retained because they can trigger automatic semicolon insertion.
     """
-    stripped = js_code.strip()
-    if not stripped.startswith("("):
+    if "//" not in source and "/*" not in source:
+        return source
+    comments = [token for token in _lex_javascript(source)[0] if token.kind == "comment"]
+    if not comments:
+        return source
+    pieces: list[str] = []
+    previous_end = 0
+    for comment in comments:
+        pieces.append(source[previous_end : comment.start])
+        newlines = "".join(char for char in comment.value if char in "\r\n\u2028\u2029")
+        pieces.append(" " + newlines)
+        previous_end = comment.end
+    pieces.append(source[previous_end:])
+    return "".join(pieces)
+
+
+def _matching_js_token(tokens: list[_JsToken], start: int) -> int | None:
+    opening = tokens[start].value
+    closing = _OPEN_TO_CLOSE[opening]
+    depth = 0
+    for index in range(start, len(tokens)):
+        value = tokens[index].value
+        if value == opening:
+            depth += 1
+        elif value == closing:
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+@lru_cache(maxsize=64)
+def _is_iife(source: str) -> bool:
+    """Return whether source is one parenthesized callable followed by a call."""
+    stripped = source.strip()
+    if "(" not in stripped or ")" not in stripped:
         return False
-    return bool(_IIFE_END.search(stripped))
+    tokens = _significant_js_tokens(source)
+    while tokens and tokens[-1].value == ";":
+        tokens.pop()
+    if len(tokens) < 4 or tokens[0].value != "(":
+        return False
+    callee_end = _matching_js_token(tokens, 0)
+    if callee_end is None or callee_end + 1 >= len(tokens) or tokens[callee_end + 1].value != "(":
+        return False
+    call_end = _matching_js_token(tokens, callee_end + 1)
+    return call_end == len(tokens) - 1
 
 
-def _strip_js_comments(js_code: str) -> str:
+def _has_js_line_break(source: str, left: _JsToken, right: _JsToken) -> bool:
+    between = source[left.end : right.start]
+    return any(char in between for char in "\r\n\u2028\u2029")
+
+
+def _can_end_js_expression(token: _JsToken) -> bool:
+    if token.kind in {"number", "string", "template", "regex"}:
+        return True
+    if token.kind == "word":
+        return token.value not in _REGEX_PREFIX_WORDS and token.value not in {
+            "class",
+            "const",
+            "else",
+            "function",
+            "if",
+            "let",
+            "return",
+            "switch",
+            "throw",
+            "try",
+            "var",
+            "while",
+        }
+    return token.value in {")", "]", "}", "++", "--"}
+
+
+def _continues_js_expression(token: _JsToken) -> bool:
+    if token.kind == "template":
+        return True
+    if token.kind == "word":
+        return token.value in {"in", "instanceof"}
+    if token.kind != "punct":
+        return False
+    return token.value not in {"!", "~", "++", "--", "{", "}"}
+
+
+@lru_cache(maxsize=64)
+def _is_expression_source(source: str) -> bool:
+    """Return whether source is one expression with optional trailing semicolons."""
+    tokens = _significant_js_tokens(source)
+    while tokens and tokens[-1].value == ";":
+        tokens.pop()
+    if not tokens:
+        return False
+
+    depth = 0
+    for index, token in enumerate(tokens):
+        value = token.value
+        if value in _OPEN_TO_CLOSE:
+            depth += 1
+            continue
+        if value in _CLOSE_TO_OPEN:
+            depth = max(0, depth - 1)
+            continue
+        if depth != 0:
+            continue
+        if value == ";":
+            return False
+        if value in {"return", "throw"} and not (
+            index > 0 and tokens[index - 1].value in {".", "?."}
+        ):
+            return False
+        if (
+            index
+            and _has_js_line_break(source, tokens[index - 1], token)
+            and _can_end_js_expression(tokens[index - 1])
+            and not _continues_js_expression(token)
+        ):
+            return False
+
+    first = tokens[0].value
+    if first == "function":
+        if len(tokens) > 1 and tokens[1].kind == "word":
+            return False
+        return not (len(tokens) > 2 and tokens[1].value == "*" and tokens[2].kind == "word")
+    if first == "async" and len(tokens) > 1 and tokens[1].value == "function":
+        index = 2
+        if index < len(tokens) and tokens[index].value == "*":
+            index += 1
+        return not (index < len(tokens) and tokens[index].kind == "word")
+    if first == "class":
+        return len(tokens) == 1 or tokens[1].kind != "word" or tokens[1].value == "extends"
+    if first == "import" and len(tokens) > 1 and tokens[1].value in {".", "("}:
+        return True
+    if first in _STATEMENT_START_WORDS:
+        return False
+    if first == "{":
+        if len(tokens) > 2 and tokens[1].value == "async" and tokens[2].value == "function":
+            return False
+        return len(tokens) == 1 or tokens[1].value not in _STATEMENT_START_WORDS
+    return True
+
+
+def _without_enclosing_parentheses(tokens: list[_JsToken]) -> list[_JsToken]:
+    while len(tokens) >= 2 and tokens[0].value == "(":
+        end = _matching_js_token(tokens, 0)
+        if end != len(tokens) - 1:
+            break
+        tokens = tokens[1:-1]
+    return tokens
+
+
+def _strip_trailing_semicolons(source: str) -> str:
+    tokens = _significant_js_tokens(source)
+    end = len(source)
+    while tokens and tokens[-1].value == ";":
+        end = tokens[-1].start
+        tokens.pop()
+    return source[:end].rstrip()
+
+
+def _is_single_expression_tokens(tokens: list[_JsToken]) -> bool:
+    depth = 0
+    for token in tokens:
+        value = token.value
+        if value in _OPEN_TO_CLOSE:
+            depth += 1
+        elif value in _CLOSE_TO_OPEN:
+            if depth == 0:
+                return False
+            depth -= 1
+        elif depth == 0 and value in {",", ";"}:
+            return False
+    return depth == 0
+
+
+@lru_cache(maxsize=64)
+def _is_parameterized_function(source: str) -> bool:
+    """Return whether source is one function or arrow expression taking one parameter."""
+    if not _is_expression_source(source):
+        return False
+    source = _strip_trailing_semicolons(source)
+    tokens = _without_enclosing_parentheses(_significant_js_tokens(source))
+    if not tokens:
+        return False
+    if tokens[0].value == "async" and len(tokens) > 1:
+        is_async_form = tokens[1].value in {"function", "("} or (
+            tokens[1].kind == "word" and len(tokens) > 2 and tokens[2].value == "=>"
+        )
+        if is_async_form:
+            tokens = tokens[1:]
+            if not tokens:
+                return False
+    if tokens[0].value == "function":
+        index = 1
+        if index < len(tokens) and tokens[index].value == "*":
+            index += 1
+        if index < len(tokens) and tokens[index].kind == "word":
+            index += 1
+        if index + 3 >= len(tokens) or tokens[index].value != "(":
+            return False
+        if tokens[index + 1].kind != "word" or tokens[index + 2].value != ")" or tokens[index + 3].value != "{":
+            return False
+        return _matching_js_token(tokens, index + 3) == len(tokens) - 1
+    if tokens[0].kind == "word" and len(tokens) >= 3 and tokens[1].value == "=>":
+        body = tokens[2:]
+    elif (
+        len(tokens) >= 5
+        and tokens[0].value == "("
+        and tokens[1].kind == "word"
+        and tokens[2].value == ")"
+        and tokens[3].value == "=>"
+    ):
+        body = tokens[4:]
+    else:
+        return False
+    if not body:
+        return False
+    if body[0].value == "{":
+        return _matching_js_token(body, 0) == len(body) - 1
+    return _is_single_expression_tokens(body)
+
+
+@lru_cache(maxsize=64)
+def _iife_injection_offset(source: str) -> int | None:
+    """Return the body offset for a zero-parameter IIFE that can receive params."""
+    if not _is_iife(source):
+        return None
+    tokens = _significant_js_tokens(source)
+    index = 1
+    if index < len(tokens) and tokens[index].value == "async":
+        index += 1
+    if index < len(tokens) and tokens[index].value == "function":
+        index += 1
+        if index < len(tokens) and tokens[index].value == "*":
+            index += 1
+        if index < len(tokens) and tokens[index].kind == "word":
+            index += 1
+        if (
+            index + 2 < len(tokens)
+            and tokens[index].value == "("
+            and tokens[index + 1].value == ")"
+            and tokens[index + 2].value == "{"
+        ):
+            return tokens[index + 2].end
+        return None
+    if (
+        index + 3 < len(tokens)
+        and tokens[index].value == "("
+        and tokens[index + 1].value == ")"
+        and tokens[index + 2].value == "=>"
+        and tokens[index + 3].value == "{"
+    ):
+        return tokens[index + 3].end
+    return None
+
+
+def _prepare_evaluate_code(source: str, variables: dict[str, Any] | None = None) -> str:
+    """Wrap JavaScript for evaluate() while preserving expression results.
+
+    Single expressions are returned from the wrapper. Statement blocks keep
+    their explicit return controls. Variables are exposed as ``params``.
     """
-    Remove JavaScript comments before CDP evaluation.
-    CDP's Runtime.evaluate doesn't handle comments in all contexts.
+    source = _strip_js_comments(source)
+    stripped = source.strip()
+    if variables is None:
+        if _is_iife(stripped):
+            return source
+        if _is_expression_source(stripped):
+            return f"(function(){{return {stripped}}})()"
+        return f"(function(){{{source}}})()"
 
-    Args:
-            js_code: JavaScript code potentially containing comments
-
-    Returns:
-            JavaScript code with comments stripped
-    """
-    # Remove multi-line comments (/* ... */)
-    js_code = re.sub(r"/\*.*?\*/", "", js_code, flags=re.DOTALL)
-
-    # Remove single-line comments - only lines that START with // (after whitespace)
-    # This avoids breaking XPath strings, URLs, regex patterns, etc.
-    js_code = re.sub(r"^\s*//.*$", "", js_code, flags=re.MULTILINE)
-
-    return js_code
+    variables_json = json.dumps(variables)
+    expression_source = _strip_trailing_semicolons(stripped)
+    if _is_parameterized_function(expression_source):
+        callee = expression_source if expression_source.startswith("(") else f"({expression_source})"
+        return f"(function(){{ const params = {variables_json}; return {callee}(params); }})()"
+    if _is_iife(stripped):
+        offset = _iife_injection_offset(stripped)
+        if offset is not None:
+            return f"{stripped[:offset]} const params = {variables_json};{stripped[offset:]}"
+        return f"(function(){{ const params = {variables_json}; return {stripped}; }})()"
+    if _is_expression_source(stripped):
+        return f"(function(){{ const params = {variables_json}; return {stripped}; }})()"
+    return f"(function(){{ const params = {variables_json}; {source} }})()"
 
 
 class EvaluateError(Exception):
@@ -662,80 +1239,9 @@ def create_namespace(
         if not code:
             raise ValueError("No JavaScript code provided to evaluate()")
 
-        # Inject variables if provided
-        if variables:
-            vars_json = json.dumps(variables)
-            stripped = code.strip()
-
-            # Check if code is already a function expression expecting params
-            # Pattern: (function(params) { ... }) or (async function(params) { ... })
-            if re.match(r"\(\s*(?:async\s+)?function\s*\(\s*\w+\s*\)", stripped):
-                # Already expects params, wrap to call it with our variables
-                code = f"(function(){{ const params = {vars_json}; return {stripped}(params); }})()"
-            else:
-                # Not a parameterized function, inject params in scope
-                # Check if already wrapped in IIFE (including arrow function IIFEs)
-                is_wrapped = _is_iife(stripped)
-                if is_wrapped:
-                    # Already wrapped, inject params at the start
-                    # Try to match regular function IIFE
-                    match = re.match(r"(\(\s*(?:async\s+)?function\s*\(\s*\)\s*\{)", stripped)
-                    if match:
-                        prefix = match.group(1)
-                        rest = stripped[len(prefix) :]
-                        code = f"{prefix} const params = {vars_json}; {rest}"
-                    else:
-                        # Try to match arrow function IIFE
-                        # Patterns: (() => expr)() or (() => { ... })() or (async () => ...)()
-                        arrow_match = re.match(r"(\(\s*(?:async\s+)?\(\s*\)\s*=>\s*\{)", stripped)
-                        if arrow_match:
-                            # Arrow function with block body: (() => { ... })()
-                            prefix = arrow_match.group(1)
-                            rest = stripped[len(prefix) :]
-                            code = f"{prefix} const params = {vars_json}; {rest}"
-                        else:
-                            # Arrow function with expression body or fallback: wrap in outer function
-                            code = f"(function(){{ const params = {vars_json}; return {stripped}; }})()"
-                else:
-                    # Not wrapped, wrap with params
-                    code = f"(function(){{ const params = {vars_json}; {code} }})()"
-                    # Skip auto-wrap below
-                    return await evaluate(code, browser_session)
-
-        # Auto-wrap in IIFE if not already wrapped (and no variables were injected)
-        if not variables:
-            stripped = code.strip()
-            # Check for regular function IIFEs, async function IIFEs, and arrow function IIFEs
-            is_wrapped = _is_iife(stripped)
-            if not is_wrapped:
-                # For simple single-expression code (no newlines, no semicolons,
-                # not a statement keyword), wrap with return so the value is
-                # returned from the IIFE.  Multi-statement code gets wrapped
-                # without return (caller should include explicit return).
-                _statement_prefixes = (
-                    "var ",
-                    "let ",
-                    "const ",
-                    "if ",
-                    "if(",
-                    "for ",
-                    "for(",
-                    "while ",
-                    "while(",
-                    "switch ",
-                    "switch(",
-                    "try ",
-                    "try{",
-                    "class ",
-                    "function ",
-                    "async function",
-                    "throw ",
-                    "return ",
-                )
-                is_single_expr = (
-                    "\n" not in stripped and ";" not in stripped and not stripped.startswith(_statement_prefixes)
-                )
-                code = f"(function(){{return {stripped}}})()" if is_single_expr else f"(function(){{{stripped}}})()"
+        # Wrap the submitted code with the same JavaScript lexical rules used
+        # by evaluate(), so comments and literals cannot change the wrapper.
+        code = _prepare_evaluate_code(code, variables)
 
         # Execute and track failures
         try:

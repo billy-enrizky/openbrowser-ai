@@ -5,7 +5,12 @@ import os
 import platform
 from unittest.mock import patch
 
-from openbrowser.code_use.namespace import _is_iife, _strip_js_comments
+from openbrowser.code_use.namespace import (
+    _is_expression_source,
+    _is_iife,
+    _prepare_evaluate_code,
+    _strip_js_comments,
+)
 from openbrowser.daemon import IS_WINDOWS, get_pid_path, get_socket_path
 
 logger = logging.getLogger(__name__)
@@ -146,3 +151,111 @@ class TestDaemonInit:
     def test_is_windows_constant(self):
         """IS_WINDOWS is a boolean reflecting current platform."""
         assert IS_WINDOWS == (platform.system() == "Windows")
+
+
+class TestJavaScriptAwareRegression:
+    """Regression coverage for JavaScript lexical boundaries."""
+
+    def test_iife_detector_rejects_compound_expression(self):
+        code = "(function(){ return 1; })() + (function(){ return 2; })()"
+        assert not _is_iife(code)
+
+    def test_strip_preserves_comment_markers_in_string_literals(self):
+        code = """const single = '/* keep single */';
+const double = "// keep double";
+const escaped = 'it\\'s /* keep escaped */';"""
+        assert _strip_js_comments(code) == code
+
+    def test_strip_preserves_comment_markers_in_template_literals(self):
+        code = "const template = `outer /* keep */ ${`inner /* keep */ ${value}`}`;"
+        assert _strip_js_comments(code) == code
+
+    def test_strip_preserves_comment_markers_in_regex_literals(self):
+        code = "const pattern = /[/* keep regex */]/;"
+        assert _strip_js_comments(code) == code
+
+    def test_strip_removes_real_inline_line_comments(self):
+        code = "const x = 1; // remove this comment\nconst y = 2;"
+        result = _strip_js_comments(code)
+        assert "remove this comment" not in result
+        assert "const x = 1;" in result
+        assert "const y = 2;" in result
+
+    def test_strip_replaces_block_comment_with_token_separator(self):
+        assert _strip_js_comments("left/* remove */right") == "left right"
+
+
+class TestJavaScriptLexerAdditional:
+    def test_block_comment_newlines_are_preserved(self):
+        assert _strip_js_comments("left/* one\ntwo */right") == "left \nright"
+
+    def test_regex_after_class_declaration_is_preserved(self):
+        code = 'class A {}\n/[/* keep */]/.test("/*");'
+        assert _strip_js_comments(code) == code
+
+    def test_comment_after_function_expression_division_is_removed(self):
+        result = _strip_js_comments("const f = function() {} / 2; /* remove */")
+        assert "remove" not in result
+        assert "const f = function() {} / 2;" in result
+
+
+class TestTemplateCommentBoundaries:
+    def test_comments_inside_template_substitutions_are_removed(self):
+        code = "const t = `value ${1 /* remove */}/* keep raw */`;"
+        result = _strip_js_comments(code)
+        assert "remove" not in result
+        assert "/* keep raw */" in result
+        assert "const t = `value ${1" in result
+
+
+class TestUnterminatedComment:
+    def test_unterminated_block_comment_is_not_silently_removed(self):
+        code = "1 + 2 /* unterminated"
+        assert _strip_js_comments(code) == code
+
+
+class TestLineTerminators:
+    def test_line_comment_stops_at_carriage_return(self):
+        result = _strip_js_comments("// remove\rconst x = 1;")
+        assert "remove" not in result
+        assert "const x = 1;" in result
+
+    def test_line_comment_stops_at_unicode_line_separator(self):
+        result = _strip_js_comments("// remove\u2028const x = 1;")
+        assert "remove" not in result
+        assert "const x = 1;" in result
+
+
+class TestEvaluateExpressionContinuations:
+    def test_not_equal_operators_survive_line_breaks(self):
+        for source in ("a\n!= b", "a\n!== b"):
+            assert _is_expression_source(source)
+            assert "return a" in _prepare_evaluate_code(source)
+
+    def test_member_return_and_throw_are_property_names(self):
+        for source in ("obj.return", "obj.throw", "obj.return + 1", "x => x.return"):
+            assert _is_expression_source(source)
+            assert "return " in _prepare_evaluate_code(source)
+
+    def test_async_expression_continuations_are_not_rejected(self):
+        for source in (
+            "async\n(1)",
+            "async\n+ 1",
+            "async\n[0]",
+            "async\n.b",
+            "async\n? 1 : 2",
+            "async\n`tpl`",
+            "async\ninstanceof b",
+        ):
+            assert _is_expression_source(source)
+
+    def test_async_arrow_with_line_break_remains_two_statements(self):
+        assert not _is_expression_source("async\nx => x")
+
+    def test_non_function_callables_are_iifes(self):
+        assert _is_iife("(obj.method)()")
+        assert _is_iife("(functionVar)()")
+
+    def test_comment_prefixed_iifes_are_iifes(self):
+        assert _is_iife("/* c */ (function(){ return 1; })()")
+        assert _is_iife("// c\n(function(){ return 1; })()")
