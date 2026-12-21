@@ -25,9 +25,10 @@ def _invoke(
     http_batch_result=None,
     batch_result=None,
     batch_error=None,
+    start_error=None,
 ):
     session = MagicMock()
-    session.start = AsyncMock()
+    session.start = AsyncMock(side_effect=start_error)
     session.kill = AsyncMock()
     namespace = {
         "scrape_page": AsyncMock(
@@ -120,6 +121,22 @@ def test_scrape_failure_exits_one():
     )
     assert outcome.exit_code == 1
     assert "Scrape failed" in outcome.output
+    session.kill.assert_awaited_once()
+
+
+def test_scrape_profile_in_use_adds_recovery_hint():
+    from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError
+
+    outcome, session, _, _ = _invoke(
+        ["https://example.com", "--engine", "browser"],
+        start_error=ProfileInUseError("/tmp/openbrowser-profile"),
+    )
+
+    assert outcome.exit_code == 1
+    assert "ProfileInUseError" in outcome.output
+    assert "Wait for it to finish" in outcome.output
+    assert "run browser scrapes sequentially" in outcome.output
+    assert "--user-data-dir" in outcome.output
     session.kill.assert_awaited_once()
 
 

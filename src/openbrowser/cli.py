@@ -1839,7 +1839,15 @@ def scrape(
 		else:
 			payload: dict[str, Any] = asyncio.run(_run_single_scrape(url_list[0]))
 	except Exception as error:
+		from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError
+
 		click.echo(f'Scrape failed: {type(error).__name__}: {error}', err=True)
+		if isinstance(error, ProfileInUseError):
+			click.echo(
+				'Hint: another OpenBrowser browser process is using this profile. Wait for it to finish, '
+				'run browser scrapes sequentially, or pass --user-data-dir <unique-path> for an isolated profile.',
+				err=True,
+			)
 		sys.exit(1)
 
 	emit_scrape_payload(
