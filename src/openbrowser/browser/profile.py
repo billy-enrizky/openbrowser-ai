@@ -1325,13 +1325,22 @@ async function initialize(checkInitialized, magic) {{
 		on the right half of the screen for a split-screen view with the user's current interface.
 		"""
 
-		display_size = get_display_size()
-		has_screen_available = bool(display_size)
-		self.screen = self.screen or display_size or ViewportSize(width=1920, height=1080)
-
 		# if no headless preference specified, default to headless
 		if self.headless is None:
 			self.headless = True
+
+		# A headless profile with a viewport or window size never reads the display: headless
+		# mode uses the viewport for content size control. Skipping the probe keeps the macOS
+		# AppKit import off the CLI, MCP, and agent startup path. The fallback screen matches
+		# the value already used when no display is available.
+		needs_display = (not self.headless) or (self.viewport is None and self.window_size is None)
+		if needs_display:
+			display_size = get_display_size()
+			has_screen_available = bool(display_size)
+			self.screen = self.screen or display_size or ViewportSize(width=1920, height=1080)
+		else:
+			has_screen_available = False
+			self.screen = self.screen or ViewportSize(width=1920, height=1080)
 
 		# Determine viewport behavior based on mode and user preferences
 		user_provided_viewport = self.viewport is not None
