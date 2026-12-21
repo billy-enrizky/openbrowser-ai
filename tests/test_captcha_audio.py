@@ -109,6 +109,166 @@ def _fake_two_models(
     return captcha_audio.FasterWhisperTranscriber()
 
 
+def _explicit_tiny_base(monkeypatch, calls, **kwargs):
+    """Keep tiny-to-base decision tests independent of the early small route."""
+    transcriber = _fake_two_models(monkeypatch, calls, **kwargs)
+    transcriber.model_size = "tiny"
+    transcriber.explicit_model = True
+    transcriber.escalation_model_size = "base"
+    return transcriber
+
+
+def _fake_size_models(monkeypatch, calls, *, texts, confidence=-0.25):
+    from types import SimpleNamespace
+
+    from openbrowser.browser import captcha_audio
+
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_WHISPER_MODEL", raising=False)
+    monkeypatch.delenv("OPENBROWSER_CAPTCHA_WHISPER_ESCALATION_MODEL", raising=False)
+
+    def decode_audio(path, sampling_rate=16000):
+        calls["sampling_rate"] = sampling_rate
+        return [0.0] * 16000
+
+    class Model:
+        def __init__(self, text):
+            self.text = text
+
+        def transcribe(self, audio, **kwargs):
+            calls.setdefault("transcribe", []).append(self.text)
+            return (
+                [SimpleNamespace(text=self.text, avg_logprob=confidence, no_speech_prob=0.1)],
+                None,
+            )
+
+    def factory(size, **kwargs):
+        calls.setdefault("loaded", []).append(size)
+        return Model(texts.get(size, ""))
+
+    module = SimpleNamespace(decode_audio=decode_audio, WhisperModel=factory)
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    captcha_audio._MODEL_CACHE.clear()
+    return captcha_audio.FasterWhisperTranscriber
+
+
+def test_default_korean_and_vietnamese_use_small_primary(monkeypatch):
+    for language in ("ko", "vi"):
+        calls = {}
+        factory = _fake_size_models(
+            monkeypatch,
+            calls,
+            texts={"tiny": "mot hai ba", "base": "mot hai ba", "small": "42719"},
+        )
+
+        transcriber = factory()
+        text = asyncio.run(transcriber.transcribe(b"mp3", language=language))
+
+        assert normalize_transcript(text) == "42719"
+        assert calls["loaded"] == ["small"]
+        assert transcriber.last_model_size == "small"
+        assert transcriber.last_escalation is None
+
+
+def test_default_hindi_and_spanish_keep_tiny_primary(monkeypatch):
+    for language in ("hi", "es"):
+        calls = {}
+        factory = _fake_size_models(
+            monkeypatch,
+            calls,
+            texts={"tiny": "8", "base": "9", "small": "10"},
+        )
+
+        transcriber = factory()
+        text = asyncio.run(transcriber.transcribe(b"mp3", language=language))
+
+        assert normalize_transcript(text) == "8"
+        assert calls["loaded"] == ["tiny"]
+        assert transcriber.last_model_size == "tiny"
+        assert transcriber.last_escalation is None
+
+
+def test_effective_escalation_never_downgrades():
+    transcriber = captcha_audio.FasterWhisperTranscriber()
+
+    transcriber.escalation_model_size = "base"
+    assert transcriber._effective_escalation("small") == ""
+    assert transcriber._effective_escalation("tiny") == "base"
+
+    transcriber.escalation_model_size = ""
+    assert transcriber._effective_escalation("tiny") == ""
+
+    transcriber.escalation_model_size = "large-v3"
+    assert transcriber._effective_escalation("small") == "large-v3"
+
+
+def test_default_english_keeps_tiny_primary(monkeypatch):
+    calls = {}
+    factory = _fake_size_models(
+        monkeypatch,
+        calls,
+        texts={"tiny": "5", "base": "8", "small": "9"},
+    )
+
+    transcriber = factory()
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="en"))
+
+    assert normalize_transcript(text) == "5"
+    assert calls["loaded"] == ["tiny"]
+    assert transcriber.last_model_size == "tiny"
+    assert transcriber.last_escalation is None
+
+
+def test_explicit_tiny_korean_is_respected(monkeypatch):
+    calls = {}
+    factory = _fake_size_models(
+        monkeypatch,
+        calls,
+        texts={"tiny": "", "base": "123", "small": "456"},
+    )
+
+    transcriber = factory(model_size="tiny")
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="ko"))
+
+    assert text == ""
+    assert calls["loaded"] == ["tiny"]
+    assert transcriber.last_model_size == "tiny"
+    assert transcriber.last_escalation is None
+
+
+def test_early_small_primary_never_downgrades_to_base(monkeypatch):
+    calls = {}
+    factory = _fake_size_models(
+        monkeypatch,
+        calls,
+        texts={"small": "42719", "base": "wrong"},
+    )
+
+    transcriber = factory(model_size="small", escalation_model_size="base")
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="vi"))
+
+    assert normalize_transcript(text) == "42719"
+    assert calls["loaded"] == ["small"]
+    assert transcriber.last_model_size == "small"
+    assert transcriber.last_escalation is None
+
+
+def test_early_small_round_two_does_not_downgrade(monkeypatch):
+    calls = {}
+    factory = _fake_size_models(
+        monkeypatch,
+        calls,
+        texts={"small": "42719", "base": "wrong"},
+    )
+
+    transcriber = factory()
+    transcriber.set_round(2)
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="vi"))
+
+    assert normalize_transcript(text) == "42719"
+    assert calls["loaded"] == ["small"]
+    assert transcriber.last_model_size == "small"
+
+
 def test_faster_whisper_default_model_is_multilingual(monkeypatch):
     from openbrowser.browser import captcha_audio
 
@@ -191,7 +351,7 @@ def test_faster_whisper_transcriber_falls_back_to_the_file(monkeypatch):
 
 def test_faster_whisper_escalates_non_english_partial_numeric(monkeypatch):
     calls = {}
-    transcriber = _fake_two_models(
+    transcriber = _explicit_tiny_base(
         monkeypatch,
         calls,
         primary_text="0.9m",
@@ -238,7 +398,7 @@ def test_faster_whisper_does_not_escalate_english(monkeypatch):
 def test_faster_whisper_does_not_escalate_word_or_all_digit_transcripts(monkeypatch):
     for text in ("hola mundo", "42719", "零五九"):
         calls = {}
-        transcriber = _fake_two_models(
+        transcriber = _explicit_tiny_base(
             monkeypatch,
             calls,
             primary_text=text,
@@ -254,7 +414,7 @@ def test_faster_whisper_does_not_escalate_word_or_all_digit_transcripts(monkeypa
 
 def test_faster_whisper_keeps_primary_when_escalated_is_not_better(monkeypatch):
     calls = {}
-    transcriber = _fake_two_models(
+    transcriber = _explicit_tiny_base(
         monkeypatch,
         calls,
         primary_text="4 2 7 x",
@@ -286,21 +446,21 @@ def test_faster_whisper_explicit_model_disables_escalation(monkeypatch):
 
 def test_faster_whisper_escalation_env_can_disable(monkeypatch):
     calls = {}
-    _fake_two_models(monkeypatch, calls, primary_text="0.9m", escalated_text="0 5 9")
+    _fake_two_models(monkeypatch, calls, primary_text="", escalated_text="8")
     from openbrowser.browser import captcha_audio
 
     monkeypatch.setenv("OPENBROWSER_CAPTCHA_WHISPER_ESCALATION_MODEL", "")
     transcriber = captcha_audio.FasterWhisperTranscriber()
-    text = asyncio.run(transcriber.transcribe(b"mp3", language="es"))
+    text = asyncio.run(transcriber.transcribe(b"mp3", language="en"))
 
-    assert text == "0.9m"
+    assert text == ""
     assert calls["loaded"] == ["tiny"]
     assert transcriber.last_escalation is None
 
 
 def test_faster_whisper_escalates_low_confidence_non_english_word(monkeypatch):
     calls = {}
-    transcriber = _fake_two_models(
+    transcriber = _explicit_tiny_base(
         monkeypatch,
         calls,
         primary_text="hola mondo",
@@ -322,7 +482,7 @@ def test_faster_whisper_escalates_low_confidence_non_english_word(monkeypatch):
 
 def test_faster_whisper_keeps_primary_when_word_escalation_confidence_is_lower(monkeypatch):
     calls = {}
-    transcriber = _fake_two_models(
+    transcriber = _explicit_tiny_base(
         monkeypatch,
         calls,
         primary_text="hola mundo",
@@ -343,7 +503,7 @@ def test_faster_whisper_keeps_primary_when_word_escalation_confidence_is_lower(m
 def test_faster_whisper_does_not_word_escalate_english_or_high_confidence(monkeypatch):
     for language, primary_confidence in (("en", -0.90), ("es", -0.50)):
         calls = {}
-        transcriber = _fake_two_models(
+        transcriber = _explicit_tiny_base(
             monkeypatch,
             calls,
             primary_text="hola mondo",

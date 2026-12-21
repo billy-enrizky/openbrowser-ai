@@ -217,6 +217,14 @@ def test_main_requires_a_model_id(monkeypatch):
     assert "OPENBROWSER_CODEX_MODEL" in str(excinfo.value)
 
 
+def test_model_env_is_read_at_parse_time(monkeypatch):
+    runner = _load_runner()
+    monkeypatch.setenv("OPENBROWSER_CODEX_MODEL", "provider/vendor/Model-X")
+    assert runner.parse_args(["--transport", "mcp"]).model == "provider/vendor/Model-X"
+    monkeypatch.delenv("OPENBROWSER_CODEX_MODEL")
+    assert runner.parse_args(["--transport", "mcp"]).model == ""
+
+
 def test_generated_config_does_not_embed_the_model_id(tmp_path):
     runner = _load_runner()
     args = runner.parse_args(["--transport", "mcp", "--model", "provider/vendor/Model-X"])
