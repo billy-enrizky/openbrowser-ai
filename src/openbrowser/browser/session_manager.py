@@ -38,6 +38,21 @@ def should_skip_browser_ui(target_info: Mapping[str, Any]) -> bool:
     return isinstance(url, str) and url.startswith(_SKIP_BROWSER_UI_URL_PREFIX)
 
 
+def should_emulate_headless_focus(headless: bool | None, target_type: str, stealth_enabled: bool) -> bool:
+    """Return True only for a stealth headless page target.
+
+    Headless Chrome reports ``document.hasFocus() == false`` because no window
+    owns focus. ``Emulation.setFocusEmulationEnabled`` makes the page report a
+    focused, active document without changing visible-window behavior.
+    """
+    return headless is True and target_type == "page" and stealth_enabled
+
+
+async def apply_headless_focus_emulation(root: Any, session_id: SessionID) -> None:
+    """Enable CDP focus emulation on one page session."""
+    await root.send("Emulation.setFocusEmulationEnabled", {"enabled": True}, session_id=session_id)
+
+
 @dataclass(frozen=True, slots=True)
 class _AttachContext:
 	"""Immutable registration identity for target-attach callbacks."""
@@ -695,6 +710,19 @@ class SessionManager:
 
 		if context is not None and not self._event_context_is_current(context):
 			return []
+		if target_type == "page":
+			focus_root = context.root if context is not None else self.browser_session._cdp_client_root
+			stealth_getter = getattr(self.browser_session, "_stealth_enabled", None)
+			stealth_enabled = bool(stealth_getter()) if callable(stealth_getter) else True
+			headless = getattr(self.browser_session.browser_profile, "headless", None)
+			if focus_root is not None and should_emulate_headless_focus(headless, target_type, stealth_enabled):
+				try:
+					await apply_headless_focus_emulation(focus_root, session_id)
+				except Exception as error:
+					self.logger.debug(
+						f"[SessionManager] Focus emulation failed for target {target_id[:8]}...: "
+						f"{type(error).__name__}: {error}"
+					)
 		dispatched: list[tuple[str, asyncio.Task[Any], str | None]] = []
 		paused = bool(waiting_for_debugger)
 		if paused and target_type in ('page', 'iframe', 'worker', 'service_worker', 'shared_worker'):

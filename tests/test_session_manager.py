@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1597,3 +1598,102 @@ class TestScopedTargetAttachedObserver:
         with pytest.raises(TypeError, match="synchronous"), sm.observe_target_attached("wake", observer):
             pass
         assert sm._target_attached_observers == {}
+
+
+def _target_event(target_type: str = "page", session_id: str = "session-focus", target_id: str = "target-focus"):
+    return {
+        "sessionId": session_id,
+        "targetInfo": {
+            "targetId": target_id,
+            "type": target_type,
+            "title": "Focus Page",
+            "url": "about:blank",
+        },
+        "waitingForDebugger": False,
+    }
+
+
+@pytest.mark.asyncio
+class TestSessionManagerHeadlessFocusEmulation:
+    async def test_headless_page_enables_focus_emulation(self):
+        session = _make_mock_browser_session()
+        session.browser_profile = SimpleNamespace(headless=True)
+        session._stealth_enabled = lambda: True
+        sm = SessionManager(session)
+
+        with patch(
+            "openbrowser.browser.session_manager.apply_headless_focus_emulation",
+            new_callable=AsyncMock,
+        ) as apply_focus:
+            await sm._handle_target_attached(_target_event())
+
+        apply_focus.assert_awaited_once_with(session._cdp_client_root, "session-focus")
+
+    async def test_visible_page_does_not_enable_focus_emulation(self):
+        session = _make_mock_browser_session()
+        session.browser_profile = SimpleNamespace(headless=False)
+        session._stealth_enabled = lambda: True
+        sm = SessionManager(session)
+
+        with patch(
+            "openbrowser.browser.session_manager.apply_headless_focus_emulation",
+            new_callable=AsyncMock,
+        ) as apply_focus:
+            await sm._handle_target_attached(_target_event())
+
+        apply_focus.assert_not_awaited()
+
+    async def test_non_page_target_does_not_enable_focus_emulation(self):
+        session = _make_mock_browser_session()
+        session.browser_profile = SimpleNamespace(headless=True)
+        session._stealth_enabled = lambda: True
+        sm = SessionManager(session)
+
+        with patch(
+            "openbrowser.browser.session_manager.apply_headless_focus_emulation",
+            new_callable=AsyncMock,
+        ) as apply_focus:
+            await sm._handle_target_attached(_target_event(target_type="iframe"))
+
+        apply_focus.assert_not_awaited()
+
+    async def test_stealth_disabled_does_not_enable_focus_emulation(self):
+        session = _make_mock_browser_session()
+        session.browser_profile = SimpleNamespace(headless=True)
+        session._stealth_enabled = lambda: False
+        sm = SessionManager(session)
+
+        with patch(
+            "openbrowser.browser.session_manager.apply_headless_focus_emulation",
+            new_callable=AsyncMock,
+        ) as apply_focus:
+            await sm._handle_target_attached(_target_event())
+
+        apply_focus.assert_not_awaited()
+
+    async def test_focus_emulation_failure_does_not_break_attach(self):
+        session = _make_mock_browser_session()
+        session.browser_profile = SimpleNamespace(headless=True)
+        session._stealth_enabled = lambda: True
+        sm = SessionManager(session)
+
+        with patch(
+            "openbrowser.browser.session_manager.apply_headless_focus_emulation",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("cdp unavailable"),
+        ):
+            await sm._handle_target_attached(_target_event())
+
+        assert "target-focus" in sm._target_sessions
+        assert sm._target_types["target-focus"] == "page"
+
+
+def test_should_emulate_headless_focus_matrix():
+    from openbrowser.browser.session_manager import should_emulate_headless_focus
+
+    assert should_emulate_headless_focus(True, "page", True) is True
+    assert should_emulate_headless_focus(True, "page", False) is False
+    assert should_emulate_headless_focus(False, "page", True) is False
+    assert should_emulate_headless_focus(None, "page", True) is False
+    assert should_emulate_headless_focus(True, "iframe", True) is False
+    assert should_emulate_headless_focus(True, "worker", True) is False
