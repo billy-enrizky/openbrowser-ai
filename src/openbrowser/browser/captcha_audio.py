@@ -1057,24 +1057,81 @@ class CdpChallengeDriver:
             return None
         return value if isinstance(value, dict) else None
 
-    async def click_audio(self) -> bool:
-        """Open the audio challenge with a top-page trusted click, falling back to JS."""
-        if await self._trusted_click_cross_origin("#recaptcha-audio-button"):
-            with contextlib.suppress(CaptchaAudioError):
-                state = await self.evaluate(
-                    "(() => {"
-                    " const button = document.querySelector('#recaptcha-audio-button');"
-                    " const audio = document.querySelector('audio#audio-source');"
-                    " return Boolean(button && button.disabled) || Boolean(audio && audio.src);"
-                    "})()"
+    async def _audio_challenge_ready(self) -> bool:
+        """Return True when the audio challenge has opened."""
+        try:
+            state = await self.evaluate(
+                "(() => {"
+                " const button = document.querySelector('#recaptcha-audio-button');"
+                " const audio = document.querySelector('audio#audio-source');"
+                " const play = document.querySelector('.rc-audiochallenge-play-button > button');"
+                " return Boolean(button && button.disabled) || Boolean(audio && audio.src) || Boolean(play);"
+                "})()"
+            )
+        except CaptchaAudioError:
+            return False
+        return state is True
+
+    async def _press_enter_on_audio_button(self) -> bool:
+        """Focus the audio button and activate it with a trusted Enter key event."""
+        found = await self._matching_frame(CHALLENGE_URL_MARKERS)
+        if found is None:
+            return False
+        _, frame_id = found
+        try:
+            chain = await self._frame_chain(frame_id)
+            if not chain:
+                return False
+            target = chain[-1]
+            target_id = target.get("frameTargetId")
+            if not isinstance(target_id, str) or not target_id:
+                return False
+            target_session = await self.browser_session.get_or_create_cdp_session(target_id, focus=False)
+            target_context = await self._frame_context(
+                target_session,
+                target,
+                "openbrowser-captcha-frame-target",
+            )
+            focused = await self._evaluate_in_session(
+                target_session,
+                target_context,
+                "(() => {"
+                " const button = document.querySelector('#recaptcha-audio-button');"
+                " if (!button) return false;"
+                " button.focus();"
+                " return document.activeElement === button;"
+                "})()",
+            )
+            if focused is not True:
+                return False
+            for event_type in ("keyDown", "keyUp"):
+                await target_session.cdp_client.send.Input.dispatchKeyEvent(
+                    params={
+                        "type": event_type,
+                        "key": "Enter",
+                        "code": "Enter",
+                        "windowsVirtualKeyCode": 13,
+                        "nativeVirtualKeyCode": 13,
+                    },
+                    session_id=target_session.session_id,
                 )
-                if state is True:
-                    await self.click_play_if_available()
-                    return True
-        clicked = await self.evaluate(_CLICK_AUDIO_JS) is True
-        if clicked:
+            return True
+        except Exception:
+            LOGGER.debug("keyboard audio-button fallback failed", exc_info=True)
+            return False
+
+    async def click_audio(self) -> bool:
+        """Open the audio challenge with trusted, JS, then keyboard activation."""
+        if await self._trusted_click_cross_origin("#recaptcha-audio-button") and await self._audio_challenge_ready():
             await self.click_play_if_available()
-        return clicked
+            return True
+        if await self.evaluate(_CLICK_AUDIO_JS) is True and await self._audio_challenge_ready():
+            await self.click_play_if_available()
+            return True
+        if await self._press_enter_on_audio_button() and await self._audio_challenge_ready():
+            await self.click_play_if_available()
+            return True
+        return False
 
     async def _insert_answer_text(self, answer: str) -> bool:
         """Insert the whole answer in one trusted CDP call."""

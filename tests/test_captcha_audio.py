@@ -4147,3 +4147,100 @@ def test_vietnamese_rescue_does_not_override_an_escalation(monkeypatch, tmp_path
     assert ("small", captcha_audio.VIETNAMESE_DIGIT_PROMPT) not in calls
     assert transcriber.last_rescue is None
     assert transcriber.last_escalation is not None
+
+
+@pytest.mark.asyncio
+async def test_click_audio_falls_back_to_keyboard_when_clicks_do_not_switch():
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self.play_calls = 0
+            self.keyboard_calls = 0
+            self.ready = [False, False, True]
+
+        async def evaluate(self, expression):
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+        async def _audio_challenge_ready(self):
+            return self.ready.pop(0)
+
+        async def _press_enter_on_audio_button(self):
+            self.keyboard_calls += 1
+            return True
+
+        async def click_play_if_available(self):
+            self.play_calls += 1
+            return True
+
+    driver = Driver()
+
+    assert await driver.click_audio() is True
+    assert driver.keyboard_calls == 1
+    assert driver.play_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_click_audio_returns_false_when_no_path_switches():
+    class Driver(CdpChallengeDriver):
+        def __init__(self):
+            super().__init__(object())
+            self.play_calls = 0
+
+        async def evaluate(self, expression):
+            return True
+
+        async def _trusted_click_cross_origin(self, selector):
+            return True
+
+        async def _audio_challenge_ready(self):
+            return False
+
+        async def _press_enter_on_audio_button(self):
+            return False
+
+        async def click_play_if_available(self):
+            self.play_calls += 1
+            return True
+
+    driver = Driver()
+
+    assert await driver.click_audio() is False
+    assert driver.play_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_press_enter_on_audio_button_dispatches_trusted_enter():
+    dispatch = AsyncMock()
+    session = SimpleNamespace(
+        session_id="frame-session",
+        cdp_client=SimpleNamespace(send=SimpleNamespace(Input=SimpleNamespace(dispatchKeyEvent=dispatch))),
+    )
+    browser_session = SimpleNamespace(get_or_create_cdp_session=AsyncMock(return_value=session))
+
+    class Driver(CdpChallengeDriver):
+        async def _matching_frame(self, markers):
+            return ("target-1", "frame-1")
+
+        async def _frame_chain(self, frame_id):
+            assert frame_id == "frame-1"
+            return [{"frameTargetId": "target-1", "id": "frame-1"}]
+
+        async def _frame_context(self, target_session, frame, world_name):
+            return 7
+
+        async def _evaluate_in_session(self, target_session, context, expression):
+            return True
+
+    driver = Driver(browser_session)
+
+    assert await driver._press_enter_on_audio_button() is True
+    assert dispatch.await_count == 2
+    first = dispatch.await_args_list[0].kwargs
+    second = dispatch.await_args_list[1].kwargs
+    assert first["params"]["type"] == "keyDown"
+    assert second["params"]["type"] == "keyUp"
+    assert first["params"]["key"] == "Enter"
+    assert first["session_id"] == "frame-session"
