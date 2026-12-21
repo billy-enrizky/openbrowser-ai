@@ -2097,3 +2097,214 @@ def test_scraping_descriptions_cover_single_and_batch():
         assert "auto" in description
         assert "HTTP first" in description
         assert "browser" in description
+
+
+class TestEvaluateExpressionFidelity:
+    """Regression tests for expression wrapping and lexical preservation."""
+
+    def _make_ns(self):
+        mock_session = MagicMock()
+        mock_cdp = AsyncMock()
+        mock_cdp.cdp_client.send.Runtime.evaluate = AsyncMock(
+            return_value={"result": {"value": "ok"}}
+        )
+        mock_session.get_or_create_cdp_session = AsyncMock(return_value=mock_cdp)
+        mock_tools = MagicMock()
+        mock_tools.registry.registry.actions = {}
+        return create_namespace(mock_session, tools=mock_tools), mock_cdp
+
+    async def _sent_expression(self, code, variables=None):
+        ns, mock_cdp = self._make_ns()
+        if variables is None:
+            await ns["evaluate"](code)
+        else:
+            await ns["evaluate"](code, variables=variables)
+        call_args = mock_cdp.cdp_client.send.Runtime.evaluate.call_args
+        return call_args.kwargs["params"]["expression"]
+
+    @pytest.mark.asyncio
+    async def test_trailing_semicolon_expression_is_returned(self):
+        sent = await self._sent_expression("document.title;\n")
+        assert "return document.title" in sent
+
+    @pytest.mark.asyncio
+    async def test_multiline_expression_is_returned(self):
+        sent = await self._sent_expression("document\n  .title")
+        assert "return document\n  .title" in sent
+
+    @pytest.mark.asyncio
+    async def test_arrow_function_expression_with_semicolons_is_returned(self):
+        sent = await self._sent_expression("() => {\n  const value = 1;\n  return value;\n}")
+        assert "return () => {" in sent
+
+    @pytest.mark.asyncio
+    async def test_variables_non_iife_expression_is_returned(self):
+        sent = await self._sent_expression("params.x + 1", variables={"x": 5})
+        assert "return params.x + 1" in sent
+
+    @pytest.mark.asyncio
+    async def test_variables_non_iife_expression_with_semicolon_is_returned(self):
+        sent = await self._sent_expression("params.x + 1;\n", variables={"x": 5})
+        assert "return params.x + 1" in sent
+
+    @pytest.mark.asyncio
+    async def test_variables_parameterized_arrow_expression_is_called(self):
+        sent = await self._sent_expression("params => params.x + 1", variables={"x": 5})
+        assert "(params => params.x + 1)(params)" in sent
+
+    @pytest.mark.asyncio
+    async def test_explicit_return_statement_control_is_preserved(self):
+        sent = await self._sent_expression("const x = 1;\nreturn x;")
+        assert "const x = 1;\nreturn x;" in sent
+        assert "return const" not in sent
+
+    @pytest.mark.asyncio
+    async def test_comment_markers_in_literals_survive_evaluate(self):
+        sent = await self._sent_expression('({text: "/* keep */", pattern: /[/* keep */]/})')
+        assert '"/* keep */"' in sent
+        assert "/[/* keep */]/" in sent
+
+    @pytest.mark.asyncio
+    async def test_inline_comment_does_not_comment_out_wrapper(self):
+        sent = await self._sent_expression("document.title // read title")
+        assert "read title" not in sent
+        assert "return document.title" in sent
+
+
+class TestEvaluateLexicalAdditional:
+    def _make_ns(self):
+        mock_session = MagicMock()
+        mock_cdp = AsyncMock()
+        mock_cdp.cdp_client.send.Runtime.evaluate = AsyncMock(
+            return_value={"result": {"value": "ok"}}
+        )
+        mock_session.get_or_create_cdp_session = AsyncMock(return_value=mock_cdp)
+        mock_tools = MagicMock()
+        mock_tools.registry.registry.actions = {}
+        return create_namespace(mock_session, tools=mock_tools), mock_cdp
+
+    async def _sent_expression(self, code, variables=None):
+        ns, mock_cdp = self._make_ns()
+        if variables is None:
+            await ns["evaluate"](code)
+        else:
+            await ns["evaluate"](code, variables=variables)
+        call_args = mock_cdp.cdp_client.send.Runtime.evaluate.call_args
+        return call_args.kwargs["params"]["expression"]
+
+    @pytest.mark.asyncio
+    async def test_variables_multiline_expression_is_returned(self):
+        sent = await self._sent_expression("params.x +\n1", variables={"x": 5})
+        assert "return params.x +\n1" in sent
+
+    @pytest.mark.asyncio
+    async def test_variables_string_comment_markers_survive_evaluate(self):
+        sent = await self._sent_expression("params.text", variables={"text": "/* keep */"})
+        assert '"/* keep */"' in sent
+
+    @pytest.mark.asyncio
+    async def test_parameterized_arrow_statement_list_is_not_called(self):
+        sent = await self._sent_expression("params => params.x; sideEffect()", variables={"x": 5})
+        assert "return (params =>" not in sent
+        assert "sideEffect()" in sent
+
+    @pytest.mark.asyncio
+    async def test_regex_after_class_declaration_survives_evaluate(self):
+        sent = await self._sent_expression('class A {}\n/[/* keep */]/.test("/*");')
+        assert "/[/* keep */]/" in sent
+
+
+class TestEvaluateAsyncFunctionForms:
+    def _make_ns(self):
+        mock_session = MagicMock()
+        mock_cdp = AsyncMock()
+        mock_cdp.cdp_client.send.Runtime.evaluate = AsyncMock(
+            return_value={"result": {"value": "ok"}}
+        )
+        mock_session.get_or_create_cdp_session = AsyncMock(return_value=mock_cdp)
+        mock_tools = MagicMock()
+        mock_tools.registry.registry.actions = {}
+        return create_namespace(mock_session, tools=mock_tools), mock_cdp
+
+    async def _sent_expression(self, code):
+        ns, mock_cdp = self._make_ns()
+        await ns["evaluate"](code)
+        call_args = mock_cdp.cdp_client.send.Runtime.evaluate.call_args
+        return call_args.kwargs["params"]["expression"]
+
+    @pytest.mark.asyncio
+    async def test_async_generator_declaration_is_a_statement(self):
+        sent = await self._sent_expression("async function* foo() {}")
+        assert "return async function" not in sent
+
+    @pytest.mark.asyncio
+    async def test_async_generator_expression_is_returned(self):
+        sent = await self._sent_expression("async function* () {}")
+        assert "return async function* () {}" in sent
+
+
+class TestParameterizedExpressionBoundaries:
+    def _make_ns(self):
+        mock_session = MagicMock()
+        mock_cdp = AsyncMock()
+        mock_cdp.cdp_client.send.Runtime.evaluate = AsyncMock(
+            return_value={"result": {"value": "ok"}}
+        )
+        mock_session.get_or_create_cdp_session = AsyncMock(return_value=mock_cdp)
+        mock_tools = MagicMock()
+        mock_tools.registry.registry.actions = {}
+        return create_namespace(mock_session, tools=mock_tools), mock_cdp
+
+    async def _sent_expression(self, code, variables):
+        ns, mock_cdp = self._make_ns()
+        await ns["evaluate"](code, variables=variables)
+        call_args = mock_cdp.cdp_client.send.Runtime.evaluate.call_args
+        return call_args.kwargs["params"]["expression"]
+
+    @pytest.mark.asyncio
+    async def test_parameterized_arrow_trailing_semicolon_is_called(self):
+        sent = await self._sent_expression("params => params.x + 1;", {"x": 5})
+        assert "(params => params.x + 1)(params)" in sent
+        assert "params.x + 1;)(params)" not in sent
+
+    @pytest.mark.asyncio
+    async def test_parameterized_function_trailing_semicolon_is_called(self):
+        sent = await self._sent_expression("(function(params){ return params.x; });", {"x": 5})
+        assert "(function(params){ return params.x; })(params)" in sent
+        assert ";(params)" not in sent
+
+    @pytest.mark.asyncio
+    async def test_parameterized_arrow_sequence_is_not_called(self):
+        sent = await self._sent_expression("params => params.x, 42", {"x": 5})
+        assert "return params => params.x, 42" in sent
+        assert "(params => params.x)(params)" not in sent
+
+    @pytest.mark.asyncio
+    async def test_parameterized_arrow_in_typeof_is_not_called(self):
+        sent = await self._sent_expression("typeof (params => params.x)", {"x": 5})
+        assert "return typeof (params => params.x)" in sent
+
+    @pytest.mark.asyncio
+    async def test_parameterized_arrow_comma_body_is_called(self):
+        sent = await self._sent_expression("params => (params.x, 42)", {"x": 5})
+        assert "(params => (params.x, 42))(params)" in sent
+
+
+class TestAsyncArrowParameter:
+    @pytest.mark.asyncio
+    async def test_async_parameter_name_is_not_mistaken_for_async_modifier(self):
+        mock_session = MagicMock()
+        mock_cdp = AsyncMock()
+        mock_cdp.cdp_client.send.Runtime.evaluate = AsyncMock(
+            return_value={"result": {"value": "ok"}}
+        )
+        mock_session.get_or_create_cdp_session = AsyncMock(return_value=mock_cdp)
+        mock_tools = MagicMock()
+        mock_tools.registry.registry.actions = {}
+        ns = create_namespace(mock_session, tools=mock_tools)
+
+        await ns["evaluate"]("async => async", variables={"x": 5})
+
+        call_args = mock_cdp.cdp_client.send.Runtime.evaluate.call_args
+        sent = call_args.kwargs["params"]["expression"]
+        assert "(async => async)(params)" in sent

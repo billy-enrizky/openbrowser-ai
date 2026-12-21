@@ -146,3 +146,76 @@ class TestDaemonInit:
     def test_is_windows_constant(self):
         """IS_WINDOWS is a boolean reflecting current platform."""
         assert IS_WINDOWS == (platform.system() == "Windows")
+
+
+class TestJavaScriptAwareRegression:
+    """Regression coverage for JavaScript lexical boundaries."""
+
+    def test_iife_detector_rejects_compound_expression(self):
+        code = "(function(){ return 1; })() + (function(){ return 2; })()"
+        assert not _is_iife(code)
+
+    def test_strip_preserves_comment_markers_in_string_literals(self):
+        code = """const single = '/* keep single */';
+const double = "// keep double";
+const escaped = 'it\\'s /* keep escaped */';"""
+        assert _strip_js_comments(code) == code
+
+    def test_strip_preserves_comment_markers_in_template_literals(self):
+        code = "const template = `outer /* keep */ ${`inner /* keep */ ${value}`}`;"
+        assert _strip_js_comments(code) == code
+
+    def test_strip_preserves_comment_markers_in_regex_literals(self):
+        code = "const pattern = /[/* keep regex */]/;"
+        assert _strip_js_comments(code) == code
+
+    def test_strip_removes_real_inline_line_comments(self):
+        code = "const x = 1; // remove this comment\nconst y = 2;"
+        result = _strip_js_comments(code)
+        assert "remove this comment" not in result
+        assert "const x = 1;" in result
+        assert "const y = 2;" in result
+
+    def test_strip_replaces_block_comment_with_token_separator(self):
+        assert _strip_js_comments("left/* remove */right") == "left right"
+
+
+class TestJavaScriptLexerAdditional:
+    def test_block_comment_newlines_are_preserved(self):
+        assert _strip_js_comments("left/* one\ntwo */right") == "left \nright"
+
+    def test_regex_after_class_declaration_is_preserved(self):
+        code = 'class A {}\n/[/* keep */]/.test("/*");'
+        assert _strip_js_comments(code) == code
+
+    def test_comment_after_function_expression_division_is_removed(self):
+        result = _strip_js_comments("const f = function() {} / 2; /* remove */")
+        assert "remove" not in result
+        assert "const f = function() {} / 2;" in result
+
+
+class TestTemplateCommentBoundaries:
+    def test_comments_inside_template_substitutions_are_removed(self):
+        code = "const t = `value ${1 /* remove */}/* keep raw */`;"
+        result = _strip_js_comments(code)
+        assert "remove" not in result
+        assert "/* keep raw */" in result
+        assert "const t = `value ${1" in result
+
+
+class TestUnterminatedComment:
+    def test_unterminated_block_comment_is_not_silently_removed(self):
+        code = "1 + 2 /* unterminated"
+        assert _strip_js_comments(code) == code
+
+
+class TestLineTerminators:
+    def test_line_comment_stops_at_carriage_return(self):
+        result = _strip_js_comments("// remove\rconst x = 1;")
+        assert "remove" not in result
+        assert "const x = 1;" in result
+
+    def test_line_comment_stops_at_unicode_line_separator(self):
+        result = _strip_js_comments("// remove\u2028const x = 1;")
+        assert "remove" not in result
+        assert "const x = 1;" in result
