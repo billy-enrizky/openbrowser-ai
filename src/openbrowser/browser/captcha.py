@@ -737,7 +737,7 @@ async def detect_captcha_in_frames(browser_session: Any, *, max_frames: int = _D
         except Exception:
             _LOGGER.debug("captcha top-document probe failed", exc_info=True)
             top = None
-        return top or {"present": False, "solved": False, "providers": [], "details": []}
+        return normalize_captcha_result(top)
 
     sessions: dict[str, Any] = {}
     results: list[dict[str, Any]] = []

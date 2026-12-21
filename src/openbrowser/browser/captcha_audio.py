@@ -1474,6 +1474,11 @@ class FasterWhisperTranscriber:
         self.last_primary_text: str | None = None
         self.preferred_model_size: str | None = None
         self.last_model_size: str | None = None
+        self.language: str | None = None
+
+    def set_language(self, language: str | None) -> None:
+        """Record the resolved challenge language for round model selection."""
+        self.language = normalize_language(language) if language else None
 
     def set_round(self, round_number: int) -> None:
         """Escalate the primary model on retries while keeping round one fast."""
@@ -1481,6 +1486,8 @@ class FasterWhisperTranscriber:
         if target is None:
             self.preferred_model_size = None
             return
+        if target == "small" and self.language == "hi":
+            target = "base"
         ranks = {name: index for index, name in enumerate(MODEL_SIZE_ORDER)}
         configured = ranks.get(self.model_size, 0)
         self.preferred_model_size = target if ranks.get(target, 0) > configured else None
@@ -2790,6 +2797,9 @@ async def solve_recaptcha_audio(
                     if callable(resolver)
                     else normalize_language(os.environ.get(AUDIO_LANGUAGE_ENV))
                 )
+            set_language = getattr(transcriber, "set_language", None)
+            if callable(set_language):
+                set_language(language)
             set_round = getattr(transcriber, "set_round", None)
             if callable(set_round):
                 set_round(rounds)
