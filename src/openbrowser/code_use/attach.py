@@ -119,17 +119,27 @@ async def run_attach_code(
         session = BrowserSession(browser_profile=profile)
         executor = CodeExecutor()
 
+        timeout_cm = asyncio.timeout(deadline)
         try:
-            async with asyncio.timeout(deadline):
+            async with timeout_cm:
                 await session.start()
                 namespace = create_namespace(browser_session=session, tools=CodeAgentTools())
                 executor.set_namespace(namespace)
                 result = await executor.execute(code)
-        except TimeoutError:
-            failure = AttachResult(
-                1,
-                stderr=_typed_error(ERROR_TIMEOUT, f"attach did not finish within {deadline:g}s"),
-            )
+        except TimeoutError as error:
+            if timeout_cm.expired():
+                failure = AttachResult(
+                    1,
+                    stderr=_typed_error(ERROR_TIMEOUT, f"attach did not finish within {deadline:g}s"),
+                )
+            else:
+                failure = AttachResult(
+                    1,
+                    stderr=_typed_error(
+                        ERROR_EXECUTION_FAILED,
+                        f"{type(error).__name__}: {error}",
+                    ),
+                )
         except Exception as error:
             failure = AttachResult(
                 1,

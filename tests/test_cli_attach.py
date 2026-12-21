@@ -14,6 +14,7 @@ from openbrowser.cli_modes import select_cli_mode
 from openbrowser.code_use.attach import (
     ERROR_CLEANUP_FAILED,
     ERROR_CONNECT_FAILED,
+    ERROR_EXECUTION_FAILED,
     ERROR_INVALID_REQUEST,
     ERROR_TIMEOUT,
     AttachResult,
@@ -174,6 +175,32 @@ def test_run_attach_code_timeout_is_typed_and_stops():
     assert ERROR_TIMEOUT in result.stderr
     assert session.stopped is True
     assert session.killed is False
+
+
+def test_run_attach_code_user_timeout_is_an_execution_failure():
+    class InnerTimeoutExecutor(FakeExecutor):
+        async def execute(self, code):
+            raise TimeoutError("inner timeout")
+
+    FakeSession.instances.clear()
+    p1, p2, p3, p4, p5, p6, namespace = _patched(fake_executor_cls=InnerTimeoutExecutor)
+    with p1, p2, p3, p4, p5, p6:
+        result = asyncio.run(
+            run_attach_code(
+                "http://localhost:9222",
+                "raise TimeoutError('inner timeout')",
+                deadline=5,
+            )
+        )
+
+    session = FakeSession.instances[-1]
+    assert result.exit_code == 1
+    assert ERROR_EXECUTION_FAILED in result.stderr
+    assert ERROR_TIMEOUT not in result.stderr
+    assert "inner timeout" in result.stderr
+    assert session.stopped is True
+    assert session.killed is False
+    assert namespace.closed is True
 
 
 def test_run_attach_code_execution_failure_is_typed_and_stops():
