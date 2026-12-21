@@ -310,6 +310,26 @@ class _PendingEventBusRetirement:
 	runloop_tasks: list[asyncio.Future] = field(default_factory=list)
 
 
+def _select_initial_page_target(page_targets: list[TargetInfo]) -> TargetInfo | None:
+    """Prefer an existing real page over a blank or new-tab page.
+
+    A CDP client can see several page targets: the caller's page, an
+    about:blank tab created during startup, and chrome://newtab surfaces.
+    Focus the caller's page when one exists so code does not run against a
+    blank DOM.
+    """
+    from openbrowser.utils import is_new_tab_page
+
+    pages = [page for page in page_targets if page.get('type') == 'page']
+    if not pages:
+        return None
+    for page in pages:
+        url = page.get('url') or ''
+        if url and url != 'about:blank' and not is_new_tab_page(url):
+            return page
+    return pages[0]
+
+
 class BrowserSession(BaseModel):
 	"""Event-driven browser session with backwards compatibility.
 
@@ -6677,8 +6697,12 @@ class BrowserSession(BaseModel):
 				target_id = new_target['targetId']
 				self.logger.debug(f'📄 Created new blank page: {target_id}')
 			else:
-				target_id = [page for page in page_targets if page.get('type') == 'page'][0]['targetId']
-				self.logger.debug(f'📄 Using existing page: {target_id}')
+				selected_target = _select_initial_page_target(page_targets)
+				assert selected_target is not None
+				target_id = selected_target['targetId']
+				self.logger.debug(
+					f'📄 Using existing page: {target_id} ({(selected_target.get("url") or "")[:80]})'
+				)
 
 			budget = FocusTransitionBudget.start()
 			result = await self._focus_transition_to_target(

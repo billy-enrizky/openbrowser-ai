@@ -1088,6 +1088,30 @@ async def run_prompt_mode(prompt: str, ctx: click.Context, debug: bool = False):
 
 
 
+PROMPT_REFERENCE = """Usage: openbrowser-ai -p "PROMPT" [OPTIONS]
+
+Run one agent task in a real browser and print the result.
+
+Examples:
+  openbrowser-ai -p "Search for the latest AI news"
+  openbrowser-ai -p "Open example.com and return the title" --model gpt-5-mini
+  openbrowser-ai -p "..." --headless --cdp-url http://localhost:9222
+
+Model and browser options:
+  --model, --headless, --window-width, --window-height, --user-data-dir,
+  --profile-directory, --cdp-url, --render-mode, --no-render, --text-only,
+  --no-css/--css, --no-images/--images, --no-fonts/--fonts,
+  --no-media/--media, --no-scripts/--scripts, --proxy-url, --no-proxy,
+  --proxy-username, --proxy-password
+
+Agent support:
+  Prompt mode needs the agent extra and a provider key:
+  pip install "openbrowser-ai[agent]" and the matching provider extra.
+
+Run `openbrowser-ai --help` for every option.
+"""
+
+
 @click.group(invoke_without_command=True)
 @click.option('--version', is_flag=True, help='Print version and exit')
 @click.option(
@@ -1198,6 +1222,11 @@ def run_main_interface(ctx: click.Context, debug: bool = False, **kwargs):
 
 	# Check if prompt mode is activated
 	if kwargs.get('prompt'):
+		from openbrowser.cli_arguments import wants_prompt_reference
+
+		if wants_prompt_reference(kwargs['prompt']):
+			click.echo(PROMPT_REFERENCE)
+			return
 		try:
 			_load_agent_dependencies()
 		except ImportError as error:
@@ -1212,6 +1241,36 @@ def run_main_interface(ctx: click.Context, debug: bool = False, **kwargs):
 
 	# No specific mode requested -- show help
 	click.echo(ctx.get_help())
+
+
+@main.command(name='attach')
+@click.option(
+	'--cdp-url',
+	required=True,
+	type=str,
+	help='CDP endpoint of an existing Chrome, for example http://localhost:9222',
+)
+@click.option('-c', '--code', 'code', required=True, type=str, help='Python code to run with await support')
+@click.option(
+	'--timeout',
+	type=float,
+	default=110.0,
+	show_default=True,
+	help='Deadline in seconds for attach and execution',
+)
+def attach_command(cdp_url: str, code: str, timeout: float) -> None:
+	"""Run one Python code block against an existing CDP browser.
+
+	The command attaches to the first real HTTP(S) page, runs the code
+	in-process, and disconnects without killing the external browser or
+	closing its page.
+	"""
+	import asyncio
+
+	from openbrowser.code_use.attach import run_attach_code, write_result
+
+	result = asyncio.run(run_attach_code(cdp_url, code, deadline=timeout))
+	raise SystemExit(write_result(result))
 
 
 @main.command('warm')

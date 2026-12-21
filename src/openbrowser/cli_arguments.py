@@ -14,6 +14,14 @@ def wants_execute_code_reference(token: str | None) -> bool:
     return token in EXECUTE_CODE_HELP_FLAGS
 
 
+PROMPT_HELP_FLAGS = EXECUTE_CODE_HELP_FLAGS
+
+
+def wants_prompt_reference(token: str | None) -> bool:
+    """Return True when the token after ``-p`` asks for the reference."""
+    return token in PROMPT_HELP_FLAGS
+
+
 def execute_code_trailing_error(trailing: list[str]) -> str:
     """Return the guidance for options placed after ``-c CODE``."""
     lines = [

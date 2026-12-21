@@ -10,6 +10,7 @@ mode: "wide"
 
 - [1. Overview](#1-overview)
 - [2. Quick Start](#2-quick-start)
+  - [2.1. Attach to an existing Chrome over CDP](#2-1-attach-to-an-existing-chrome-over-cdp)
 - [3. Native web search](#3-native-web-search)
 - [4. One-shot scraping](#4-one-shot-scraping)
   - [4.1. Site discovery: map and crawl](#4-1-site-discovery-map-and-crawl)
@@ -34,7 +35,7 @@ The daemon starts automatically on first use, persists variables across calls, a
 
 ## 2. Quick Start
 
-Before a sequence of `-c` calls, run `openbrowser-ai warm` once to start the daemon and browser. Global options before `warm`, such as `--proxy-url`, `--headless`, and `--user-data-dir`, use the Python backend and apply to the daemon environment. OpenBrowser 0.1.248 compatible wheels use the native frontend for the exact form `openbrowser-ai -c CODE`. Source and editable installs use the Python thin client. Cold startup and the remaining CLI commands use the Python backend. The [CLI frontend reference](/customize/integrations/native-cli) describes platform tags and output limits.
+Before a sequence of `-c` calls, run `openbrowser-ai warm` once to start the daemon and browser. Global options before `warm`, such as `--proxy-url`, `--headless`, and `--user-data-dir`, use the Python backend and apply to the daemon environment. OpenBrowser 0.1.249 compatible wheels use the native frontend for the exact form `openbrowser-ai -c CODE`. Source and editable installs use the Python thin client. Cold startup and the remaining CLI commands use the Python backend. The [CLI frontend reference](/customize/integrations/native-cli) describes platform tags and output limits.
 
 ```bash
 # Navigate to a page
@@ -54,12 +55,26 @@ print(f'{len(state.dom_state.selector_map)} interactive elements')
 
 When executed code raises, the Python backend reports the typed error, the submitted source line such as `Source line 2: raise ValueError(...)`, and a traceback with the displayed source text. Obvious secret literals assigned to `token`, `api_key`, `password`, `authorization`, or `cookie`, and `Bearer` credentials, are redacted from that display. A failing `-c` call exits 1.
 
+### 2.1. Attach to an existing Chrome over CDP
+
+Use `attach` when Chrome is already running with a debugging port and you want one code block against the visible, logged-in page. The command runs in-process, uses the first real HTTP(S) page and skips blank pages, and disconnects without launching or killing a browser.
+
+```bash
+# Start Chrome with a debugging port, then run one code block against its page
+openbrowser-ai attach --cdp-url http://localhost:9222 -c "print(await evaluate('document.title'))"
+```
+
+- The external browser and its page stay open after the command.
+- HTTP and HTTPS endpoints are preflighted through `/json/version`; an unreachable endpoint fails fast with `attach_connect_failed`.
+- Execution errors exit 1 with `attach_execution_failed`; a deadline exits with `attach_timeout`; cleanup failures exit with `attach_cleanup_failed`.
+- The command is for explicit, user-authorized CDP endpoints. It never falls back to a managed browser.
+
 ## 3. Native web search
 
 Use `openbrowser-ai web-search` to find source URLs without starting Chromium. The command prints a compact table by default.
 
 <Note>
-Use `openbrowser-ai web-search` for CLI source discovery, `openbrowser.web_search` in Python, and `web_search` in MCP or CodeAgent. These are the canonical names in OpenBrowser 0.1.248.
+Use `openbrowser-ai web-search` for CLI source discovery, `openbrowser.web_search` in Python, and `web_search` in MCP or CodeAgent. These are the canonical names in OpenBrowser 0.1.249.
 </Note>
 
 ```bash
