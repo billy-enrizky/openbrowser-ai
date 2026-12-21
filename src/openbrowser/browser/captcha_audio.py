@@ -78,6 +78,11 @@ ESCALATION_MODEL_ENV = "OPENBROWSER_CAPTCHA_WHISPER_ESCALATION_MODEL"
 DEFAULT_ESCALATION_MODEL = "base"
 EARLY_SMALL_MODEL = "small"
 EARLY_SMALL_LANGUAGES = frozenset({"ko", "vi"})
+VIETNAMESE_DIGIT_PROMPT = "không một hai ba bốn năm sáu bảy tám chín"
+VIETNAMESE_DIGIT_WORDS = frozenset(
+    {"không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín", "tư", "lăm", "mốt"}
+)
+VIETNAMESE_DIGIT_HOMOPHONES = frozenset({"hài", "thái", "mà", "bà"})
 RETRY_MODEL_SIZES = {2: "base", 3: "small"}
 MODEL_SIZE_ORDER = ("tiny", "base", "small", "medium", "large-v1", "large-v2", "large-v3")
 ENGLISH_FALLBACK_ENV = "OPENBROWSER_CAPTCHA_AUDIO_ENGLISH_FALLBACK"
@@ -1454,6 +1459,23 @@ def _model_rank(size: str) -> int:
         return -1
 
 
+def _word_tokens(text: str) -> list[str]:
+    normalized = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    return re.findall(r"[^\W\d_]+", normalized, flags=re.UNICODE)
+
+
+def _vietnamese_digit_like(text: str) -> bool:
+    """Return True for a short mixed exact-word and homophone digit transcript."""
+    tokens = _word_tokens(text)
+    if len(tokens) < 2:
+        return False
+    if not all(token in VIETNAMESE_DIGIT_WORDS or token in VIETNAMESE_DIGIT_HOMOPHONES for token in tokens):
+        return False
+    has_exact = any(token in VIETNAMESE_DIGIT_WORDS for token in tokens)
+    has_homophone = any(token in VIETNAMESE_DIGIT_HOMOPHONES for token in tokens)
+    return has_exact and has_homophone
+
+
 class FasterWhisperTranscriber:
     """Lazy local Whisper backend with one bounded non-English escalation."""
 
@@ -1481,6 +1503,7 @@ class FasterWhisperTranscriber:
             self.escalation_model_size = DEFAULT_ESCALATION_MODEL
         self.last_confidence: TranscriptConfidence | None = None
         self.last_escalation: dict[str, Any] | None = None
+        self.last_rescue: dict[str, Any] | None = None
         self.last_primary_text: str | None = None
         self.preferred_model_size: str | None = None
         self.last_model_size: str | None = None
@@ -1555,12 +1578,15 @@ class FasterWhisperTranscriber:
         model_size: str,
         source: Any,
         language: str | None,
+        *,
+        initial_prompt: str | None = None,
     ) -> tuple[str, TranscriptConfidence]:
         segments, _ = self._model(model_size).transcribe(
             source,
             language=language or "en",
             vad_filter=True,
             beam_size=1,
+            initial_prompt=initial_prompt,
         )
         collected = list(segments)
         text = " ".join(segment.text for segment in collected)
@@ -1575,15 +1601,54 @@ class FasterWhisperTranscriber:
         )
         return text, confidence
 
+    def _maybe_vietnamese_digit_rescue(
+        self,
+        source: Any,
+        language: str | None,
+        text: str,
+        confidence: TranscriptConfidence,
+        primary: str,
+    ) -> tuple[str, TranscriptConfidence]:
+        """Retry a digit-like Vietnamese word transcript with a digit prompt."""
+        if self.explicit_model or normalize_language(language) != "vi":
+            return text, confidence
+        if any(char.isdigit() for char in normalize_transcript(text)):
+            return text, confidence
+        if not _vietnamese_digit_like(text):
+            return text, confidence
+        expected_digits = len(_word_tokens(text))
+        if not 2 <= expected_digits <= 8:
+            return text, confidence
+        rescue_text, rescue_confidence = self._transcribe_source(
+            primary,
+            source,
+            "vi",
+            initial_prompt=VIETNAMESE_DIGIT_PROMPT,
+        )
+        rescue_answer = normalize_transcript(rescue_text)
+        accepted = rescue_answer.isdigit() and len(rescue_answer) == expected_digits
+        self.last_rescue = {
+            "model": primary,
+            "prompt": VIETNAMESE_DIGIT_PROMPT,
+            "primary_answer": normalize_transcript(text),
+            "rescue_answer": rescue_answer,
+            "accepted": accepted,
+        }
+        if accepted:
+            return rescue_text, rescue_confidence
+        return text, confidence
+
     def _transcribe_sync(self, audio: bytes, language: str | None) -> tuple[str, TranscriptConfidence]:
         self.last_escalation = None
         self.last_primary_text = None
+        self.last_rescue = None
         source, path = self._prepare_source(audio)
         primary = self._effective_primary(language)
         self.last_model_size = primary
         try:
             text, confidence = self._transcribe_source(primary, source, language)
             self.last_primary_text = text
+            chosen_text, chosen_confidence = text, confidence
             escalation_model = self._effective_escalation(primary)
             numeric_reason = escalation_decision(
                 model_size=primary,
@@ -1607,37 +1672,46 @@ class FasterWhisperTranscriber:
                     confidence=confidence,
                 )
             )
-            if not numeric_reason and not word_reason and not empty_reason:
-                return text, confidence
-            escalated_text, escalated_confidence = self._transcribe_source(
-                escalation_model,
-                source,
-                language,
-            )
-            if numeric_reason:
-                use_escalated = escalated_transcript_is_better(text, escalated_text)
-                reason = "partial_numeric"
-            elif empty_reason:
-                use_escalated = bool(normalize_transcript(escalated_text))
-                reason = "empty_primary"
-            else:
-                use_escalated = escalated_word_is_better(confidence, escalated_text, escalated_confidence)
-                reason = "low_confidence_word"
-            self.last_escalation = {
-                "from": primary,
-                "to": self.escalation_model_size,
-                "reason": reason,
-                "primary_answer": normalize_transcript(text),
-                "escalated_answer": normalize_transcript(escalated_text),
-                "primary_digits": _numeric_content_score(text),
-                "escalated_digits": _numeric_content_score(escalated_text),
-                "primary_logprob": _confidence_logprob(confidence),
-                "escalated_logprob": _confidence_logprob(escalated_confidence),
-                "chosen": "escalated" if use_escalated else "primary",
-            }
-            if use_escalated:
-                return escalated_text, escalated_confidence
-            return text, confidence
+            escalated_used = False
+            if numeric_reason or word_reason or empty_reason:
+                escalated_text, escalated_confidence = self._transcribe_source(
+                    escalation_model,
+                    source,
+                    language,
+                )
+                if numeric_reason:
+                    use_escalated = escalated_transcript_is_better(text, escalated_text)
+                    reason = "partial_numeric"
+                elif empty_reason:
+                    use_escalated = bool(normalize_transcript(escalated_text))
+                    reason = "empty_primary"
+                else:
+                    use_escalated = escalated_word_is_better(confidence, escalated_text, escalated_confidence)
+                    reason = "low_confidence_word"
+                self.last_escalation = {
+                    "from": primary,
+                    "to": self.escalation_model_size,
+                    "reason": reason,
+                    "primary_answer": normalize_transcript(text),
+                    "escalated_answer": normalize_transcript(escalated_text),
+                    "primary_digits": _numeric_content_score(text),
+                    "escalated_digits": _numeric_content_score(escalated_text),
+                    "primary_logprob": _confidence_logprob(confidence),
+                    "escalated_logprob": _confidence_logprob(escalated_confidence),
+                    "chosen": "escalated" if use_escalated else "primary",
+                }
+                if use_escalated:
+                    chosen_text, chosen_confidence = escalated_text, escalated_confidence
+                    escalated_used = True
+            if not escalated_used:
+                chosen_text, chosen_confidence = self._maybe_vietnamese_digit_rescue(
+                    source,
+                    language,
+                    chosen_text,
+                    chosen_confidence,
+                    primary,
+                )
+            return chosen_text, chosen_confidence
         finally:
             path.unlink(missing_ok=True)
 
@@ -2353,6 +2427,9 @@ def _asr_metadata(transcriber: AudioTranscriber | None) -> dict[str, Any] | None
     status = getattr(transcriber, "last_status", None)
     if isinstance(status, int):
         metadata["http_status"] = status
+    rescue = getattr(transcriber, "last_rescue", None)
+    if isinstance(rescue, dict) and rescue:
+        metadata["rescue"] = rescue
     return metadata
 
 

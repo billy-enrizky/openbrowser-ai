@@ -3970,3 +3970,143 @@ async def test_groq_transcriber_second_attempt_failure_is_typed():
     assert error.value.code == "captcha_audio_asr_failed"
     assert len(requests) == 2
     assert transcriber.last_attempts == 2
+
+
+def test_vietnamese_digit_like_gate():
+    assert captcha_audio._vietnamese_digit_like("một hài mà")
+    assert captcha_audio._vietnamese_digit_like("một thái bà")
+    assert captcha_audio._vietnamese_digit_like("hai mà")
+    assert not captcha_audio._vietnamese_digit_like("cảm ơn")
+    assert not captcha_audio._vietnamese_digit_like("con mèo")
+    assert not captcha_audio._vietnamese_digit_like("một người")
+    assert not captcha_audio._vietnamese_digit_like("hài")
+    assert not captcha_audio._vietnamese_digit_like("một hai ba")
+    assert not captcha_audio._vietnamese_digit_like("")
+
+
+def _rescue_transcriber(monkeypatch, calls, primary_text, rescue_text, *, explicit=False):
+    transcriber = captcha_audio.FasterWhisperTranscriber()
+    transcriber.explicit_model = explicit
+
+    def fake(model_size, source, language, *, initial_prompt=None):
+        calls.append({"model": model_size, "prompt": initial_prompt})
+        text = rescue_text if initial_prompt else primary_text
+        return text, TranscriptConfidence(avg_logprob=-0.2, no_speech_prob=0.1, segments=1)
+
+    monkeypatch.setattr(transcriber, "_transcribe_source", fake)
+    return transcriber
+
+
+def test_vietnamese_rescue_accepts_equal_length_digits(monkeypatch):
+    calls = []
+    transcriber = _rescue_transcriber(monkeypatch, calls, "một hài mà", "một hai ba")
+
+    text, _ = transcriber._maybe_vietnamese_digit_rescue(
+        b"source", "vi", "một hài mà", TranscriptConfidence(avg_logprob=-0.2, no_speech_prob=0.1, segments=1), "small"
+    )
+
+    assert normalize_transcript(text) == "123"
+    assert calls == [{"model": "small", "prompt": captcha_audio.VIETNAMESE_DIGIT_PROMPT}]
+    assert transcriber.last_rescue is not None
+    assert transcriber.last_rescue["accepted"] is True
+    assert transcriber.last_rescue["rescue_answer"] == "123"
+
+
+def test_vietnamese_rescue_rejects_length_mismatch(monkeypatch):
+    calls = []
+    transcriber = _rescue_transcriber(monkeypatch, calls, "một hài mà", "1 2 3 4")
+
+    text, _ = transcriber._maybe_vietnamese_digit_rescue(
+        b"source", "vi", "một hài mà", TranscriptConfidence(avg_logprob=-0.2, no_speech_prob=0.1, segments=1), "small"
+    )
+
+    assert text == "một hài mà"
+    assert transcriber.last_rescue is not None
+    assert transcriber.last_rescue["accepted"] is False
+
+
+def test_vietnamese_rescue_skips_a_numeric_primary(monkeypatch):
+    calls = []
+    transcriber = _rescue_transcriber(monkeypatch, calls, "123", "một hai ba")
+
+    text, _ = transcriber._maybe_vietnamese_digit_rescue(
+        b"source", "vi", "123", TranscriptConfidence(avg_logprob=-0.2, no_speech_prob=0.1, segments=1), "small"
+    )
+
+    assert text == "123"
+    assert calls == []
+    assert transcriber.last_rescue is None
+
+
+def test_vietnamese_rescue_skips_a_word_answer(monkeypatch):
+    calls = []
+    transcriber = _rescue_transcriber(monkeypatch, calls, "cảm ơn", "một hai ba")
+
+    text, _ = transcriber._maybe_vietnamese_digit_rescue(
+        b"source", "vi", "cảm ơn", TranscriptConfidence(avg_logprob=-0.2, no_speech_prob=0.1, segments=1), "small"
+    )
+
+    assert text == "cảm ơn"
+    assert calls == []
+    assert transcriber.last_rescue is None
+
+
+def test_vietnamese_rescue_skips_an_explicit_model(monkeypatch):
+    calls = []
+    transcriber = _rescue_transcriber(monkeypatch, calls, "một hài mà", "một hai ba", explicit=True)
+
+    text, _ = transcriber._maybe_vietnamese_digit_rescue(
+        b"source", "vi", "một hài mà", TranscriptConfidence(avg_logprob=-0.2, no_speech_prob=0.1, segments=1), "small"
+    )
+
+    assert text == "một hài mà"
+    assert calls == []
+    assert transcriber.last_rescue is None
+
+
+def test_vietnamese_rescue_skips_other_languages(monkeypatch):
+    calls = []
+    transcriber = _rescue_transcriber(monkeypatch, calls, "một hài mà", "một hai ba")
+
+    text, _ = transcriber._maybe_vietnamese_digit_rescue(
+        b"source", "ko", "một hài mà", TranscriptConfidence(avg_logprob=-0.2, no_speech_prob=0.1, segments=1), "small"
+    )
+
+    assert text == "một hài mà"
+    assert calls == []
+    assert transcriber.last_rescue is None
+
+
+def test_transcribe_sync_applies_the_vietnamese_rescue(monkeypatch, tmp_path):
+    calls = []
+    transcriber = _rescue_transcriber(monkeypatch, calls, "một hài mà", "một hai ba")
+    monkeypatch.setattr(transcriber, "_prepare_source", lambda audio: (b"source", tmp_path / "missing.mp3"))
+
+    text, _ = transcriber._transcribe_sync(b"mp3", "vi")
+
+    assert normalize_transcript(text) == "123"
+    assert [call["prompt"] for call in calls if call["prompt"]] == [captcha_audio.VIETNAMESE_DIGIT_PROMPT]
+    assert transcriber.last_rescue is not None
+    assert transcriber.last_rescue["accepted"] is True
+
+
+def test_vietnamese_rescue_does_not_override_an_escalation(monkeypatch, tmp_path):
+    calls = []
+    transcriber = captcha_audio.FasterWhisperTranscriber()
+    transcriber.escalation_model_size = "large-v3"
+
+    def fake(model_size, source, language, *, initial_prompt=None):
+        calls.append((model_size, initial_prompt))
+        if model_size == "large-v3":
+            return "một hai ba", TranscriptConfidence(avg_logprob=-0.3, no_speech_prob=0.1, segments=1)
+        return "một hài mà", TranscriptConfidence(avg_logprob=-0.9, no_speech_prob=0.1, segments=1)
+
+    monkeypatch.setattr(transcriber, "_transcribe_source", fake)
+    monkeypatch.setattr(transcriber, "_prepare_source", lambda audio: (b"source", tmp_path / "missing.mp3"))
+
+    text, _ = transcriber._transcribe_sync(b"mp3", "vi")
+
+    assert normalize_transcript(text) == "123"
+    assert ("small", captcha_audio.VIETNAMESE_DIGIT_PROMPT) not in calls
+    assert transcriber.last_rescue is None
+    assert transcriber.last_escalation is not None
