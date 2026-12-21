@@ -182,9 +182,15 @@ async def test_dynamic_send_hints_missing_session_for_page_domain() -> None:
     with pytest.raises(RuntimeError, match="page-target scoped"):
         await send.Network.setUserAgentOverride({"userAgent": "x"})
     assert await send.Network.setUserAgentOverride({"userAgent": "x"}, session_id="SID") == {"ok": True}
+    with pytest.raises(RuntimeError, match="page-target scoped"):
+        await send("Network.setUserAgentOverride", {"userAgent": "x"})
+    assert await send("Network.setUserAgentOverride", {"userAgent": "x"}, session_id="SID") == {"ok": True}
     with pytest.raises(RuntimeError) as browser_error:
         await send.Browser.getVersion()
     assert "page-target scoped" not in str(browser_error.value)
+    with pytest.raises(RuntimeError) as browser_raw_error:
+        await send("Browser.getVersion")
+    assert "page-target scoped" not in str(browser_raw_error.value)
 
 
 @pytest.mark.asyncio
