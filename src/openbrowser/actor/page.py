@@ -319,7 +319,11 @@ class Page:
 		return js_code
 
 	async def screenshot(
-		self, format: str = 'jpeg', quality: int | None = None, path: str | Path | None = None
+		self,
+		format: str = 'jpeg',
+		quality: int | None = None,
+		path: str | Path | None = None,
+		full_page: bool = False,
 	) -> str:
 		"""Take a screenshot and return base64 encoded image.
 
@@ -327,13 +331,17 @@ class Page:
 			format: Image format ('jpeg', 'png', 'webp')
 			quality: Quality 0-100 for JPEG format
 			path: Optional file path; the decoded image is written there
+			full_page: Capture the entire scrollable page beyond the viewport
 
 		Returns:
 			Base64-encoded image data
 		"""
 		session_id = await self._ensure_session()
 
-		params: 'CaptureScreenshotParameters' = {'format': format}
+		params: 'CaptureScreenshotParameters' = {
+			'format': format,
+			'captureBeyondViewport': full_page,
+		}
 
 		if quality is not None and format.lower() == 'jpeg':
 			params['quality'] = quality
@@ -410,13 +418,30 @@ class Page:
 				key_up_params['windowsVirtualKeyCode'] = vk_code
 			await self._client.send.Input.dispatchKeyEvent(key_up_params, session_id=session_id)
 
-	async def set_viewport_size(self, width: int, height: int) -> None:
-		"""Set the viewport size."""
+	async def set_viewport_size(self, width: int | dict[str, int], height: int | None = None) -> None:
+		"""Set the viewport size.
+
+		Accepts either ``(width, height)`` or a Playwright-style
+		``{"width": ..., "height": ...}`` mapping.
+		"""
+		if isinstance(width, dict):
+			if height is not None:
+				raise TypeError('set_viewport_size() accepts a viewport dict or width and height, not both')
+			try:
+				viewport_width = int(width['width'])
+				viewport_height = int(width['height'])
+			except KeyError as error:
+				raise ValueError("set_viewport_size() dict requires 'width' and 'height'") from error
+		else:
+			if height is None:
+				raise TypeError("set_viewport_size() missing required argument: 'height'")
+			viewport_width = int(width)
+			viewport_height = int(height)
 		session_id = await self._ensure_session()
 
 		params: 'SetDeviceMetricsOverrideParameters' = {
-			'width': width,
-			'height': height,
+			'width': viewport_width,
+			'height': viewport_height,
 			'deviceScaleFactor': 1.0,
 			'mobile': False,
 		}
