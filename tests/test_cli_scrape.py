@@ -124,9 +124,10 @@ def test_scrape_failure_exits_one():
     session.kill.assert_awaited_once()
 
 
-def test_scrape_profile_in_use_adds_recovery_hint():
+def test_scrape_profile_in_use_adds_recovery_hint(monkeypatch):
     from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError
 
+    monkeypatch.setenv("OPENBROWSER_PROFILE_WAIT_SECONDS", "0")
     outcome, session, _, _ = _invoke(
         ["https://example.com", "--engine", "browser"],
         start_error=ProfileInUseError("/tmp/openbrowser-profile"),
