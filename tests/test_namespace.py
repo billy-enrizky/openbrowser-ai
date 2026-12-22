@@ -6,8 +6,11 @@ import platform
 from unittest.mock import patch
 
 from openbrowser.code_use.namespace import (
+    _JsToken,
+    _is_declaration_context,
     _is_expression_source,
     _is_iife,
+    _lex_javascript,
     _prepare_evaluate_code,
     _strip_js_comments,
 )
@@ -259,3 +262,33 @@ class TestEvaluateExpressionContinuations:
     def test_comment_prefixed_iifes_are_iifes(self):
         assert _is_iife("/* c */ (function(){ return 1; })()")
         assert _is_iife("// c\n(function(){ return 1; })()")
+
+
+class _NoSliceList(list):
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            raise AssertionError("history was copied with a slice")
+        return super().__getitem__(key)
+
+
+class TestLexerScaling:
+    def test_declaration_context_uses_constant_time_lookback(self):
+        async_token = _JsToken("word", "async", 0, 5)
+        semicolon = _JsToken("punct", ";", 0, 1)
+        word = _JsToken("word", "value", 0, 5)
+        assert _is_declaration_context(_NoSliceList([semicolon, async_token]))
+        assert _is_declaration_context(_NoSliceList([async_token]))
+        assert not _is_declaration_context(_NoSliceList([word, async_token]))
+
+    def test_repeated_async_declarations_lex_without_history_copies(self):
+        source = "async function f(){} " * 2000
+        tokens, _ = _lex_javascript(source)
+        assert sum(1 for token in tokens if token.value == "function") == 2000
+
+    def test_large_sources_bypass_the_bounded_cache(self):
+        _strip_js_comments.cache_clear()
+        _strip_js_comments("/*" + "x" * 5000 + "*/")
+        assert _strip_js_comments.cache_info().currsize == 0
+        _strip_js_comments("/* small */")
+        assert _strip_js_comments.cache_info().currsize == 1
+        _strip_js_comments.cache_clear()
