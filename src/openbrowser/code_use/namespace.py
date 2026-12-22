@@ -19,7 +19,7 @@ import sys as _sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, wraps
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -379,12 +379,34 @@ def _consume_template(source: str, index: int) -> tuple[int, list[_JsToken]]:
     return len(source), comments
 
 
+_MAX_CACHE_SOURCE_CHARS = 4096
+
+
+def _bounded_source_cache(func):
+    """Cache small sources only, so retained memory is bounded by bytes and entries."""
+    cached = lru_cache(maxsize=64)(func)
+
+    @wraps(func)
+    def wrapper(source, *args, **kwargs):
+        if isinstance(source, str) and len(source) > _MAX_CACHE_SOURCE_CHARS:
+            return func(source, *args, **kwargs)
+        return cached(source, *args, **kwargs)
+
+    wrapper_any = cast(Any, wrapper)
+    wrapper_any.cache_clear = cached.cache_clear
+    wrapper_any.cache_info = cached.cache_info
+    return wrapper
+
+
 def _is_declaration_context(history: list[_JsToken]) -> bool:
     if history and history[-1].value == "async":
-        history = history[:-1]
-    if not history:
+        if len(history) == 1:
+            return True
+        before = history[-2]
+    elif history:
+        before = history[-1]
+    else:
         return True
-    before = history[-1]
     if before.value in {";", "{", "}", ")"}:
         return True
     return bool(before.kind == "word" and before.value in {"default", "do", "else", "export"})
@@ -527,7 +549,7 @@ def _lex_javascript(
             elif function_brace_pending is not None:
                 context = (True, function_brace_pending)
                 function_brace_pending = None
-            elif not history[:-1]:
+            elif len(history) <= 1:
                 context = (True, True)
             else:
                 previous = history[-2]
@@ -562,7 +584,7 @@ def _significant_js_tokens(source: str) -> list[_JsToken]:
     return [token for token in _lex_javascript(source)[0] if token.kind != "comment"]
 
 
-@lru_cache(maxsize=64)
+@_bounded_source_cache
 def _strip_js_comments(source: str) -> str:
     """Remove JavaScript comments without changing literals or token boundaries.
 
@@ -600,7 +622,7 @@ def _matching_js_token(tokens: list[_JsToken], start: int) -> int | None:
     return None
 
 
-@lru_cache(maxsize=64)
+@_bounded_source_cache
 def _is_iife(source: str) -> bool:
     """Return whether source is one parenthesized callable followed by a call."""
     stripped = source.strip()
@@ -654,7 +676,7 @@ def _continues_js_expression(token: _JsToken) -> bool:
     return token.value not in {"!", "~", "++", "--", "{", "}"}
 
 
-@lru_cache(maxsize=64)
+@_bounded_source_cache
 def _is_expression_source(source: str) -> bool:
     """Return whether source is one expression with optional trailing semicolons."""
     tokens = _significant_js_tokens(source)
@@ -744,7 +766,7 @@ def _is_single_expression_tokens(tokens: list[_JsToken]) -> bool:
     return depth == 0
 
 
-@lru_cache(maxsize=64)
+@_bounded_source_cache
 def _is_parameterized_function(source: str) -> bool:
     """Return whether source is one function or arrow expression taking one parameter."""
     if not _is_expression_source(source):
@@ -791,7 +813,7 @@ def _is_parameterized_function(source: str) -> bool:
     return _is_single_expression_tokens(body)
 
 
-@lru_cache(maxsize=64)
+@_bounded_source_cache
 def _iife_injection_offset(source: str) -> int | None:
     """Return the body offset for a zero-parameter IIFE that can receive params."""
     if not _is_iife(source):
