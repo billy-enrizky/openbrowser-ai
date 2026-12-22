@@ -528,3 +528,43 @@ def test_build_stealth_metadata_rebuilds_brands_from_the_full_list_on_mismatch()
         {"brand": "Not/A)Brand", "version": "8"},
         {"brand": "Chromium", "version": "159"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_apply_stealth_enables_focus_emulation_headless(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_HEADLESS", raising=False)
+    session = _session(headless=True)
+    root = MagicMock()
+    root.send.Runtime.evaluate = AsyncMock(
+        return_value={"result": {"value": "Mozilla/5.0 HeadlessChrome/158.0.8127.108 Safari/537.36"}}
+    )
+    root.send.Browser.getWindowForTarget = AsyncMock(return_value={"windowId": 7})
+    root.send.Browser.setWindowBounds = AsyncMock()
+    root.send.Emulation.setUserAgentOverride = AsyncMock()
+    root.send.Emulation.setDeviceMetricsOverride = AsyncMock()
+    root.send.Emulation.setFocusEmulationEnabled = AsyncMock()
+
+    await session._apply_stealth(root, "session-id", "target-id")
+
+    call = root.send.Emulation.setFocusEmulationEnabled.await_args
+    assert call.kwargs["params"] == {"enabled": True}
+    assert call.kwargs["session_id"] == "session-id"
+
+
+@pytest.mark.asyncio
+async def test_apply_stealth_skips_focus_emulation_headed(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_HEADLESS", raising=False)
+    session = _session(headless=False, stealth_mode=True)
+    root = MagicMock()
+    root.send.Runtime.evaluate = AsyncMock(
+        return_value={"result": {"value": "Mozilla/5.0 Chrome/158.0.8127.108 Safari/537.36"}}
+    )
+    root.send.Browser.getWindowForTarget = AsyncMock(return_value={"windowId": 7})
+    root.send.Browser.setWindowBounds = AsyncMock()
+    root.send.Emulation.setUserAgentOverride = AsyncMock()
+    root.send.Emulation.setDeviceMetricsOverride = AsyncMock()
+    root.send.Emulation.setFocusEmulationEnabled = AsyncMock()
+
+    await session._apply_stealth(root, "session-id", "target-id")
+
+    root.send.Emulation.setFocusEmulationEnabled.assert_not_awaited()

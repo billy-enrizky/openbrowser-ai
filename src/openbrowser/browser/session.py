@@ -5445,6 +5445,13 @@ class BrowserSession(BaseModel):
 					},
 					session_id=session_id,
 				)
+			if self.browser_profile.headless:
+				try:
+					await root.send.Emulation.setFocusEmulationEnabled(
+						params={'enabled': True}, session_id=session_id
+					)
+				except Exception as error:
+					self.logger.debug(f'Stealth focus emulation skipped: {type(error).__name__}: {error}')
 			await self._normalize_notification_permission(root, session_id)
 		except Exception as error:
 			self.logger.debug(f'Stealth normalization skipped: {type(error).__name__}: {error}')
