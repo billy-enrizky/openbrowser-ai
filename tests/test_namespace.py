@@ -6,10 +6,10 @@ import platform
 from unittest.mock import patch
 
 from openbrowser.code_use.namespace import (
-    _JsToken,
     _is_declaration_context,
     _is_expression_source,
     _is_iife,
+    _JsToken,
     _lex_javascript,
     _prepare_evaluate_code,
     _strip_js_comments,

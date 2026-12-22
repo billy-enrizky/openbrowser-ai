@@ -392,8 +392,9 @@ def _bounded_source_cache(func):
             return func(source, *args, **kwargs)
         return cached(source, *args, **kwargs)
 
-    setattr(wrapper, "cache_clear", cached.cache_clear)
-    setattr(wrapper, "cache_info", cached.cache_info)
+    wrapper_any = cast(Any, wrapper)
+    wrapper_any.cache_clear = cached.cache_clear
+    wrapper_any.cache_info = cached.cache_info
     return wrapper
 
 
