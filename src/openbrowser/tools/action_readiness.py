@@ -30,6 +30,12 @@ REFRESH_HINT = (
 	'(in MCP, run it inside execute_code; get_status does not refresh indexes), '
 	'then retry with an [i_N] index from the current state.'
 )
+CLICK_LABEL_HINT = (
+	'Pass an integer index from the current state. '
+	'For visible text, use `click_text("visible text")`; '
+	'for a CSS selector, use `click_selector("css selector")`. '
+	'Numeric strings such as "3" still work as indexes.'
+)
 _AVAILABLE_SAMPLE = 10
 _INDEX_LABEL = re.compile(r'^\[?i_(\d+)\]?$')
 _INT_INDEX = TypeAdapter(int)
@@ -81,11 +87,12 @@ def _bounded_repr(value: Any, limit: int = 120) -> str:
 	return f'{text[:limit]}... ({len(text)} chars)'
 
 
-def _invalid(index: Any, detail: str, *, action: str | None) -> ActionReadinessError:
+def _invalid(index: Any, detail: str, *, action: str | None, hint: str = REFRESH_HINT) -> ActionReadinessError:
 	return ActionReadinessError(
 		ActionReadinessCode.INVALID,
 		f'{detail} Got {type(index).__name__} ({_bounded_repr(index)}).',
 		action=action,
+		hint=hint,
 	)
 
 
@@ -111,7 +118,8 @@ def _coerce_index_value(index: Any, *, action: str | None) -> int:
 	except ValidationError:
 		if isinstance(index, float) and not index.is_integer():
 			raise _invalid(index, 'index must be a whole number.', action=action) from None
-		raise _invalid(index, 'index must be an integer.', action=action) from None
+		hint = CLICK_LABEL_HINT if action == 'click' and isinstance(index, str) else REFRESH_HINT
+		raise _invalid(index, 'index must be an integer.', action=action, hint=hint) from None
 
 
 def normalize_optional_index(index: Any, *, action: str | None = None, sentinel: int = 0) -> int | None:
