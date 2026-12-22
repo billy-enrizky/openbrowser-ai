@@ -40,6 +40,19 @@ def _session_id_for_method(method: str, session_id: str) -> str | None:
     return None if domain in _BROWSER_LEVEL_DOMAINS else session_id
 
 
+def _page_scope_hint(error: RuntimeError, method: str, session_id: str | None) -> RuntimeError | None:
+    """Wrap a missing page-session error with the route that supplies one."""
+    if session_id is not None or "wasn't found" not in str(error):
+        return None
+    domain = method.split(".", 1)[0]
+    if domain in _BROWSER_LEVEL_DOMAINS:
+        return None
+    return RuntimeError(
+        f"{error}. The {domain} domain is page-target scoped; pass "
+        "session_id=<CDPSession.session_id> or call it through CDPSession.send."
+    )
+
+
 class _RawSender(Protocol):
     """The send_raw surface shared by FastCDPClient and cdp_use.CDPClient."""
 
@@ -303,15 +316,9 @@ class _DynamicSendDomain:
                 try:
                     return await client.send_raw(full_method, params, session_id=session_id)
                 except RuntimeError as error:
-                    if (
-                        session_id is None
-                        and self._domain not in _BROWSER_LEVEL_DOMAINS
-                        and "wasn't found" in str(error)
-                    ):
-                        raise RuntimeError(
-                            f"{error}. The {self._domain} domain is page-target scoped; pass "
-                            "session_id=<CDPSession.session_id> or call it through CDPSession.send."
-                        ) from error
+                    hint = _page_scope_hint(error, full_method, session_id)
+                    if hint is not None:
+                        raise hint from error
                     raise
 
             _call.__name__ = method
@@ -336,7 +343,13 @@ class _DynamicSendLibrary:
         """Send a raw CDP command through the callable client.send(method, params) form."""
         if not isinstance(method, str) or not method:
             raise TypeError("send() requires a non-empty CDP method string")
-        return await self._client.send_raw(method, params, session_id=session_id)
+        try:
+            return await self._client.send_raw(method, params, session_id=session_id)
+        except RuntimeError as error:
+            hint = _page_scope_hint(error, method, session_id)
+            if hint is not None:
+                raise hint from error
+            raise
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name.startswith("_"):

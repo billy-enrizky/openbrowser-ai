@@ -99,6 +99,27 @@ def test_boolean_indexes_are_rejected_explicitly(index):
 	assert 'boolean' in str(exc_info.value)
 
 
+def test_click_string_label_gets_the_route_specific_hint():
+	with pytest.raises(ActionReadinessError) as exc_info:
+		validate_index_value('regular issue entry form', action='click')
+
+	error = exc_info.value
+	assert error.code is ActionReadinessCode.INVALID
+	message = str(error)
+	assert 'click_text' in message
+	assert 'click_selector' in message
+	assert 'get_browser_state_summary' not in message
+
+
+def test_other_actions_keep_the_refresh_hint_for_string_labels():
+	with pytest.raises(ActionReadinessError) as exc_info:
+		validate_index_value('regular issue entry form', action='input_text')
+
+	message = str(exc_info.value)
+	assert 'get_browser_state_summary' in message
+	assert 'click_text' not in message
+
+
 def test_rejected_values_are_not_echoed_in_full():
 	with pytest.raises(ActionReadinessError) as exc_info:
 		validate_index_value('x' * 5000, action='click')

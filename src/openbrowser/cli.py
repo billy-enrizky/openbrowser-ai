@@ -70,6 +70,61 @@ _WARM_ENV_OPTIONS = {
 }
 _WARM_IGNORED_OPTIONS = {'template', 'output', 'force'}
 
+_PROFILE_WAIT_ENV = 'OPENBROWSER_PROFILE_WAIT_SECONDS'
+_PROFILE_WAIT_DEFAULT = 30.0
+_PROFILE_WAIT_MAX = 300.0
+
+
+def _profile_wait_seconds() -> float:
+	import os
+
+	raw = os.environ.get(_PROFILE_WAIT_ENV)
+	if raw is None:
+		return _PROFILE_WAIT_DEFAULT
+	try:
+		value = float(raw)
+	except (TypeError, ValueError):
+		return _PROFILE_WAIT_DEFAULT
+	if value != value or value < 0:
+		return 0.0
+	return min(value, _PROFILE_WAIT_MAX)
+
+
+async def _start_session_with_profile_wait(
+	create_session: Callable[[], Any],
+	*,
+	wait_seconds: float,
+	clock: Callable[[], float] | None = None,
+	sleep: Callable[[float], Awaitable[None]] | None = None,
+) -> Any:
+	"""Start a scrape session, waiting out a held shared-profile lease."""
+	import asyncio
+	import time
+
+	from openbrowser.browser.watchdogs.profile_lease import ProfileInUseError
+
+	now = clock or time.monotonic
+	sleeper = sleep or asyncio.sleep
+	deadline = now() + max(0.0, float(wait_seconds))
+	delay = 0.25
+	while True:
+		session = create_session()
+		try:
+			await session.start()
+			return session
+		except ProfileInUseError:
+			with contextlib.suppress(Exception):
+				await session.kill()
+			remaining = deadline - now()
+			if remaining <= 0:
+				raise
+			await sleeper(min(delay, remaining))
+			delay = min(delay * 2, 2.0)
+		except Exception:
+			with contextlib.suppress(Exception):
+				await session.kill()
+			raise
+
 
 def _warm_env_overrides(params: dict[str, Any]) -> dict[str, str]:
 	overrides = {}
@@ -1765,10 +1820,12 @@ def scrape(
 		from openbrowser.code_use.namespace import create_namespace
 		from openbrowser.tools.service import CodeAgentTools
 
-		session = BrowserSession(browser_profile=BrowserProfile(**browser_config))
+		session = await _start_session_with_profile_wait(
+			lambda: BrowserSession(browser_profile=BrowserProfile(**browser_config)),
+			wait_seconds=_profile_wait_seconds(),
+		)
 		namespace = None
 		try:
-			await session.start()
 			_quiet_stderr_logging()
 			namespace = create_namespace(browser_session=session, tools=CodeAgentTools())
 			return await namespace['scrape_page'](

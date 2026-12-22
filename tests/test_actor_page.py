@@ -367,6 +367,26 @@ class TestPageScreenshot:
         assert calls == ['write_screenshot_data']
         assert destination.read_bytes() == b'jpeg-bytes'
 
+    async def test_screenshot_full_page_sets_capture_beyond_viewport(self):
+        session, client = _make_mock_browser_session()
+        client.send.Page.captureScreenshot.return_value = {'data': 'imgdata'}
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        await page.screenshot(full_page=True)
+
+        call_args = client.send.Page.captureScreenshot.call_args[0][0]
+        assert call_args['captureBeyondViewport'] is True
+
+    async def test_screenshot_defaults_to_viewport_only(self):
+        session, client = _make_mock_browser_session()
+        client.send.Page.captureScreenshot.return_value = {'data': 'imgdata'}
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        await page.screenshot()
+
+        call_args = client.send.Page.captureScreenshot.call_args[0][0]
+        assert call_args['captureBeyondViewport'] is False
+
     async def test_screenshot_jpeg_with_quality(self):
         session, client = _make_mock_browser_session()
         client.send.Page.captureScreenshot.return_value = {'data': 'imgdata'}
@@ -445,6 +465,32 @@ class TestPageSetViewportSize:
 @pytest.mark.asyncio
 class TestPageGetTargetInfo:
     """Tests for Page.get_target_info, get_url, get_title."""
+
+    async def test_set_viewport_from_playwright_mapping(self):
+        session, client = _make_mock_browser_session()
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        await page.set_viewport_size({'width': 1440, 'height': 1200})
+
+        call_args = client.send.Emulation.setDeviceMetricsOverride.call_args[0][0]
+        assert call_args['width'] == 1440
+        assert call_args['height'] == 1200
+        session.clear_dom_layout_metrics.assert_called_once_with()
+
+    async def test_set_viewport_mapping_requires_both_dimensions(self):
+        session, _ = _make_mock_browser_session()
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        with pytest.raises(ValueError, match=r'width.*height'):
+            await page.set_viewport_size({'width': 1440})
+
+    async def test_set_viewport_requires_height_with_positional_form(self):
+        session, _ = _make_mock_browser_session()
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        with pytest.raises(TypeError, match='height'):
+            await page.set_viewport_size(1440)
+
 
     async def test_get_target_info(self):
         session, client = _make_mock_browser_session()
