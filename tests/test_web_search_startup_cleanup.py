@@ -165,24 +165,38 @@ def test_public_wrapper_collapses_cleanup_failure_to_empty(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cleanup_failure_logs_type_only_warning_and_preserves_exception(monkeypatch, caplog):
-    cleanup_error = RuntimeError(
-        "exception=EXC_SENTINEL query=QUERY_SENTINEL url=URL_SENTINEL page=PAGE_SENTINEL"
-    )
+    cleanup_error = RuntimeError("exception=EXC_SENTINEL")
+
+    class PrivacyPage:
+        async def evaluate(self, expression):
+            return "PAGE_SENTINEL"
 
     class CleanupFailureSession(_FakeSession):
+        async def start(self) -> None:
+            self.start_calls += 1
+
+        async def get_current_page(self):
+            return PrivacyPage()
+
         async def kill(self) -> None:
             self.kill_calls += 1
             raise cleanup_error
 
+    request = module._WebSearchRequest(
+        query="QUERY_SENTINEL",
+        max_results=5,
+        backend="auto",
+        region="us-URL_SENTINEL",
+        safe_search="moderate",
+        timelimit=None,
+    )
     monkeypatch.setattr(openbrowser, "BrowserSession", CleanupFailureSession)
     monkeypatch.setattr(openbrowser, "BrowserProfile", lambda *args, **kwargs: object())
-    _FakeSession.start_mode = "raise"
-
     module_logger = logging.getLogger(module.__name__)
     module_logger.addHandler(caplog.handler)
     try:
         with caplog.at_level(logging.WARNING, logger=module.__name__), pytest.raises(RuntimeError) as caught:
-            await module._browser_search_async(_request(), 0.5)
+            await module._browser_search_async(request, 0.5)
     finally:
         module_logger.removeHandler(caplog.handler)
 
@@ -203,8 +217,14 @@ async def test_cleanup_failure_logs_type_only_warning_and_preserves_exception(mo
 
 
 def test_public_cleanup_failure_logs_warning_and_stays_empty(monkeypatch, caplog):
-    cleanup_error = RuntimeError(
-        "exception=EXC_SENTINEL query=QUERY_SENTINEL url=URL_SENTINEL page=PAGE_SENTINEL"
+    cleanup_error = RuntimeError("exception=EXC_SENTINEL")
+    request = module._WebSearchRequest(
+        query="QUERY_SENTINEL",
+        max_results=5,
+        backend="auto",
+        region="us-en",
+        safe_search="moderate",
+        timelimit=None,
     )
 
     class CleanupFailureSession(_FakeSession):
@@ -220,7 +240,7 @@ def test_public_cleanup_failure_logs_warning_and_stays_empty(monkeypatch, caplog
     module_logger.addHandler(caplog.handler)
     try:
         with caplog.at_level(logging.WARNING, logger=module.__name__):
-            assert module._browser_search_once(_request(), 0.5) == []
+            assert module._browser_search_once(request, 0.5) == []
     finally:
         module_logger.removeHandler(caplog.handler)
 
@@ -229,7 +249,7 @@ def test_public_cleanup_failure_logs_warning_and_stays_empty(monkeypatch, caplog
     assert records[0].name == module.__name__
     assert records[0].levelno == logging.WARNING
     assert "RuntimeError" in records[0].getMessage()
-    for sentinel in ("EXC_SENTINEL", "QUERY_SENTINEL", "URL_SENTINEL", "PAGE_SENTINEL"):
+    for sentinel in ("EXC_SENTINEL", "QUERY_SENTINEL"):
         assert sentinel not in records[0].getMessage()
 
 
@@ -250,13 +270,18 @@ async def test_successful_cleanup_does_not_log_warning(monkeypatch, caplog):
 
 @pytest.mark.asyncio
 async def test_body_failure_with_successful_cleanup_does_not_log_warning(monkeypatch, caplog):
-    _install_fake(monkeypatch, "raise")
+    class BodyFailureSession(_FakeSession):
+        async def navigate_to(self, *args, **kwargs) -> None:
+            raise RuntimeError("body failed")
+
+    _install_fake(monkeypatch, "ok")
+    monkeypatch.setattr(openbrowser, "BrowserSession", BodyFailureSession)
 
     module_logger = logging.getLogger(module.__name__)
     module_logger.addHandler(caplog.handler)
     try:
         with caplog.at_level(logging.WARNING, logger=module.__name__), pytest.raises(
-            RuntimeError, match="connect failed"
+            RuntimeError, match="body failed"
         ):
             await module._browser_search_async(_request(), 0.5)
     finally:
@@ -275,7 +300,12 @@ async def test_logging_handler_failure_does_not_replace_cleanup_exception(monkey
             raise cleanup_error
 
     class RaisingHandler(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
         def emit(self, record) -> None:
+            self.calls += 1
             raise RuntimeError("logging handler failure")
 
     monkeypatch.setattr(openbrowser, "BrowserSession", CleanupFailureSession)
@@ -283,11 +313,59 @@ async def test_logging_handler_failure_does_not_replace_cleanup_exception(monkey
     _FakeSession.start_mode = "raise"
     module_logger = logging.getLogger(module.__name__)
     handler = RaisingHandler()
+    old_level = module_logger.level
+    old_disable = logging.root.manager.disable
     module_logger.addHandler(handler)
+    module_logger.setLevel(logging.WARNING)
+    logging.disable(logging.NOTSET)
     try:
         with pytest.raises(RuntimeError) as caught:
             await module._browser_search_async(_request(), 0.5)
     finally:
         module_logger.removeHandler(handler)
+        module_logger.setLevel(old_level)
+        logging.disable(old_disable)
 
     assert caught.value is cleanup_error
+    assert handler.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cleanup_cancellation_does_not_log_warning(monkeypatch, caplog):
+    class CancellingCleanupSession(_FakeSession):
+        async def kill(self) -> None:
+            self.kill_calls += 1
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(openbrowser, "BrowserSession", CancellingCleanupSession)
+    monkeypatch.setattr(openbrowser, "BrowserProfile", lambda *args, **kwargs: object())
+    _FakeSession.start_mode = "raise"
+    module_logger = logging.getLogger(module.__name__)
+    module_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.WARNING, logger=module.__name__), pytest.raises(asyncio.CancelledError):
+            await module._browser_search_async(_request(), 0.5)
+    finally:
+        module_logger.removeHandler(caplog.handler)
+
+    assert [record for record in caplog.records if record.name == module.__name__] == []
+
+
+def test_public_cleanup_cancellation_escapes_without_warning(monkeypatch, caplog):
+    class CancellingCleanupSession(_FakeSession):
+        async def kill(self) -> None:
+            self.kill_calls += 1
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(openbrowser, "BrowserSession", CancellingCleanupSession)
+    monkeypatch.setattr(openbrowser, "BrowserProfile", lambda *args, **kwargs: object())
+    _FakeSession.start_mode = "raise"
+    module_logger = logging.getLogger(module.__name__)
+    module_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.WARNING, logger=module.__name__), pytest.raises(asyncio.CancelledError):
+            module._browser_search_once(_request(), 0.5)
+    finally:
+        module_logger.removeHandler(caplog.handler)
+
+    assert [record for record in caplog.records if record.name == module.__name__] == []
