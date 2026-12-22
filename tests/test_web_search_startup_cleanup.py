@@ -205,9 +205,7 @@ async def test_cleanup_failure_logs_type_only_warning_and_preserves_exception(mo
     assert len(records) == 1
     assert records[0].name == module.__name__
     assert records[0].levelno == logging.WARNING
-    assert records[0].getMessage() == (
-        "Browser search cleanup failed (RuntimeError); browser resources may remain"
-    )
+    assert records[0].getMessage() == ("Browser search cleanup failed (RuntimeError); browser resources may remain")
     assert records[0].exc_info is None
     assert records[0].stack_info is None
     message = records[0].getMessage()
@@ -280,9 +278,7 @@ async def test_body_failure_with_successful_cleanup_does_not_log_warning(monkeyp
     module_logger = logging.getLogger(module.__name__)
     module_logger.addHandler(caplog.handler)
     try:
-        with caplog.at_level(logging.WARNING, logger=module.__name__), pytest.raises(
-            RuntimeError, match="body failed"
-        ):
+        with caplog.at_level(logging.WARNING, logger=module.__name__), pytest.raises(RuntimeError, match="body failed"):
             await module._browser_search_async(_request(), 0.5)
     finally:
         module_logger.removeHandler(caplog.handler)
