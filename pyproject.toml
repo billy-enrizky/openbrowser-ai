@@ -1,6 +1,7 @@
 [project]
 name = "openbrowser-ai"
-dynamic = ["version", "scripts"]
+version = "0.1.259"
+dynamic = ["scripts"]
 description = "Agentic browser automation for AI agents using raw CDP"
 readme = "README.md"
 requires-python = ">=3.12"

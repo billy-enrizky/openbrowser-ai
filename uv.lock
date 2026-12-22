@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -1678,6 +1678,7 @@ wheels = [
 
 [[package]]
 name = "openbrowser-ai"
+version = "0.1.259"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
@@ -1851,7 +1852,7 @@ requires-dist = [
     { name = "typesafe-sdk", marker = "extra == 'jev'", specifier = ">=0.7.0,<1.0.0" },
     { name = "websockets", specifier = ">=15.0.1" },
 ]
-provides-extras = ["agent", "all", "anthropic", "aws", "azure", "captcha-audio", "captcha-audio-onnx", "cli", "dev", "groq", "jev", "mcp", "ollama", "pdf", "telemetry", "video"]
+provides-extras = ["agent", "cli", "video", "anthropic", "groq", "ollama", "jev", "aws", "azure", "mcp", "telemetry", "pdf", "captcha-audio", "captcha-audio-onnx", "dev", "all"]
 
 [[package]]
 name = "opentelemetry-api"
