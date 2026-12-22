@@ -152,8 +152,10 @@ async def _browser_search_async(request: _WebSearchRequest, budget_seconds: floa
     try:
         # start() can launch Chromium and then fail or hang in connect(). Keep
         # it inside the guarded region so the session is always killed, and
-        # bound it by the caller's remaining budget. Cleanup in finally is not
-        # wrapped in a short timeout: a slow kill must finish.
+        # request cancellation at the caller's remaining budget. wait_for waits
+        # for cancellation to finish, so completion can exceed that budget.
+        # Cleanup in finally is not wrapped in a short timeout: a slow kill
+        # must finish.
         await asyncio.wait_for(session.start(), timeout=max(0.1, budget_seconds))
         language = request.region.partition("-")[2] or "en"
         url = _BING_SEARCH_URL + "&".join(

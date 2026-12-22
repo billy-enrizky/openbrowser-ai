@@ -34,6 +34,7 @@ class _FakeSession:
     instances: ClassVar[list[_FakeSession]] = []
     start_mode = "raise"
     cleanup_seconds = 0.0
+    cleanup_raises = False
 
     def __init__(self, *args, **kwargs):
         self.start_calls = 0
@@ -53,6 +54,8 @@ class _FakeSession:
         self.kill_calls += 1
         if type(self).cleanup_seconds:
             await asyncio.sleep(type(self).cleanup_seconds)
+        if type(self).cleanup_raises:
+            raise RuntimeError("injected cleanup failure")
         self.kill_completed = True
 
 
@@ -61,12 +64,14 @@ def _reset_fake_session():
     _FakeSession.instances = []
     _FakeSession.start_mode = "raise"
     _FakeSession.cleanup_seconds = 0.0
+    _FakeSession.cleanup_raises = False
     yield
 
 
-def _install_fake(monkeypatch, mode: str, cleanup_seconds: float = 0.0) -> None:
+def _install_fake(monkeypatch, mode: str, cleanup_seconds: float = 0.0, cleanup_raises: bool = False) -> None:
     _FakeSession.start_mode = mode
     _FakeSession.cleanup_seconds = cleanup_seconds
+    _FakeSession.cleanup_raises = cleanup_raises
     monkeypatch.setattr(openbrowser, "BrowserSession", _FakeSession)
     monkeypatch.setattr(openbrowser, "BrowserProfile", lambda *args, **kwargs: object())
 
@@ -127,3 +132,25 @@ def test_public_wrapper_returns_empty_and_cleans_up(monkeypatch):
     session = _only_session()
     assert session.kill_calls == 1
     assert session.kill_completed is True
+
+
+@pytest.mark.asyncio
+async def test_cleanup_failure_is_visible_to_direct_caller(monkeypatch):
+    _install_fake(monkeypatch, "raise", cleanup_raises=True)
+
+    with pytest.raises(RuntimeError, match="injected cleanup failure"):
+        await module._browser_search_async(_request(), 0.5)
+
+    session = _only_session()
+    assert session.kill_calls == 1
+    assert session.kill_completed is False
+
+
+def test_public_wrapper_collapses_cleanup_failure_to_empty(monkeypatch):
+    _install_fake(monkeypatch, "raise", cleanup_raises=True)
+
+    assert module._browser_search_once(_request(), 0.5) == []
+
+    session = _only_session()
+    assert session.kill_calls == 1
+    assert session.kill_completed is False
