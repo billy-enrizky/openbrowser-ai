@@ -6,13 +6,14 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import os
 import queue
 import re
 import threading
 import time
 from collections.abc import Mapping
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from dataclasses import dataclass
 from typing import Literal, cast
 from urllib.parse import parse_qs, quote_plus, urlsplit, urlunsplit
@@ -24,6 +25,8 @@ __all__ = ["MAX_WEB_SEARCH_RESULTS", "SafeSearch", "WebSearchError", "WebSearchR
 
 SafeSearch = Literal["on", "moderate", "off"]
 MAX_WEB_SEARCH_RESULTS = 20
+logger = logging.getLogger(__name__)
+
 MAX_QUERY_LENGTH = 2048
 _MAX_OPTION_LENGTH = 256
 _RETRY_BACKOFF_SECONDS = (0.2, 0.4)
@@ -200,7 +203,16 @@ async def _browser_search_async(request: _WebSearchRequest, budget_seconds: floa
             )
         return _relevant_results(request.query, results)[:limit]
     finally:
-        await session.kill()
+        try:
+            await session.kill()
+        except Exception as exc:
+            # Logging must never replace the cleanup exception.
+            with suppress(Exception):
+                logger.warning(
+                    "Browser search cleanup failed (%s); browser resources may remain",
+                    type(exc).__name__,
+                )
+            raise
 
 
 def _browser_search_once(request: _WebSearchRequest, timeout: float) -> list[WebSearchResult]:
