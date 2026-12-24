@@ -170,6 +170,11 @@ def test_public_surfaces_use_the_current_version_and_date() -> None:
             assert stale_cohort not in text, path.relative_to(ROOT)
 
 
+def test_install_guides_do_not_claim_a_stale_version() -> None:
+    for name in (".codex/INSTALL.md", ".opencode/INSTALL.md"):
+        assert "OpenBrowser `0.1.71`" not in (ROOT / name).read_text(encoding="utf-8"), name
+
+
 def test_old_win_claims_are_gone() -> None:
     for path in PUBLIC_SURFACES:
         text = path.read_text(encoding="utf-8")
