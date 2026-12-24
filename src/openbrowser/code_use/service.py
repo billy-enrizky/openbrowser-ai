@@ -1364,11 +1364,11 @@ __code_exec_coro__ = __code_exec__()
 			if isinstance(e, NameError):
 				error_msg = str(e)
 				cell.status = ExecutionStatus.ERROR
-				cell.error = error
+				cell.error = error_msg
 
 				# Browser state will be fetched before next LLM call
 				await asyncio.sleep(0.5)
-				return output, error, None
+				return output, error_msg, None
 
 			# For syntax errors and common parsing errors, show just the error message
 			# without the full traceback to keep output clean

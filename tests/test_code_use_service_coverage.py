@@ -596,12 +596,11 @@ class TestExecuteCode:
         agent.session.increment_execution_count = MagicMock(return_value=1)
         agent.namespace = {"asyncio": asyncio}
 
-        # NameError path sets cell.status but the outer error variable stays None
-        # because the branch only sets a local error_msg, not the error return variable.
-        # We verify the NameError branch was exercised by checking cell.status.
         from openbrowser.code_use.views import ExecutionStatus
         output, error, state = await agent._execute_code("print(undefined_variable)")
         assert mock_cell.status == ExecutionStatus.ERROR
+        assert error is not None and "undefined_variable" in error
+        assert mock_cell.error == error
 
     @pytest.mark.asyncio
     async def test_runtime_error(self):
