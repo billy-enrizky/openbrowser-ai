@@ -776,7 +776,12 @@ async def test_stop_reaps_observed_setsid_escape(tmp_path):
 
     manager = _terminal_manager(tmp_path)
     pid_path = tmp_path / "escaped.pid"
-    child_code = f"import os, time; os.setsid(); open({str(pid_path)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+    tmp_pid = f"{pid_path}.tmp"
+    child_code = (
+        f"import os, time; os.setsid(); "
+        f"f = open({tmp_pid!r}, 'w'); f.write(str(os.getpid())); f.close(); "
+        f"os.replace({tmp_pid!r}, {str(pid_path)!r}); time.sleep(30)"
+    )
     script = f"{shlex.quote(sys.executable)} -c {shlex.quote(child_code)} & wait"
     request = manager.request(_request_payload(["/bin/sh", "-c", script], tmp_path))
     request.decision = "approved"
@@ -785,8 +790,10 @@ async def test_stop_reaps_observed_setsid_escape(tmp_path):
     try:
         for _ in range(300):
             if pid_path.exists():
-                child_pid = int(pid_path.read_text())
-                break
+                text = pid_path.read_text().strip()
+                if text.isdigit():
+                    child_pid = int(text)
+                    break
             await asyncio.sleep(0.01)
         assert child_pid is not None
         for _ in range(300):
@@ -872,7 +879,12 @@ async def test_reconcile_reaps_observed_setsid_escape_after_restart(tmp_path):
 
     manager = _terminal_manager(tmp_path)
     pid_path = tmp_path / "reconciled-escape.pid"
-    child_code = f"import os, time; os.setsid(); open({str(pid_path)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+    tmp_pid = f"{pid_path}.tmp"
+    child_code = (
+        f"import os, time; os.setsid(); "
+        f"f = open({tmp_pid!r}, 'w'); f.write(str(os.getpid())); f.close(); "
+        f"os.replace({tmp_pid!r}, {str(pid_path)!r}); time.sleep(30)"
+    )
     script = f"{shlex.quote(sys.executable)} -c {shlex.quote(child_code)} & wait"
     request = manager.request(_request_payload(["/bin/sh", "-c", script], tmp_path))
     request.decision = "approved"
@@ -881,8 +893,10 @@ async def test_reconcile_reaps_observed_setsid_escape_after_restart(tmp_path):
     try:
         for _ in range(300):
             if pid_path.exists():
-                child_pid = int(pid_path.read_text())
-                break
+                text = pid_path.read_text().strip()
+                if text.isdigit():
+                    child_pid = int(text)
+                    break
             await asyncio.sleep(0.01)
         assert child_pid is not None
         for _ in range(300):
@@ -980,7 +994,12 @@ async def test_natural_leader_exit_reaps_observed_setsid_child(tmp_path):
 
     manager = _terminal_manager(tmp_path)
     pid_path = tmp_path / "natural-escape.pid"
-    child_code = f"import os, time; os.setsid(); open({str(pid_path)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+    tmp_pid = f"{pid_path}.tmp"
+    child_code = (
+        f"import os, time; os.setsid(); "
+        f"f = open({tmp_pid!r}, 'w'); f.write(str(os.getpid())); f.close(); "
+        f"os.replace({tmp_pid!r}, {str(pid_path)!r}); time.sleep(30)"
+    )
     script = f"{shlex.quote(sys.executable)} -c {shlex.quote(child_code)} >/dev/null 2>&1 & sleep 1"
     request = manager.request(_request_payload(["/bin/sh", "-c", script], tmp_path))
     request.decision = "approved"
@@ -989,8 +1008,10 @@ async def test_natural_leader_exit_reaps_observed_setsid_child(tmp_path):
     try:
         for _ in range(300):
             if pid_path.exists():
-                child_pid = int(pid_path.read_text())
-                break
+                text = pid_path.read_text().strip()
+                if text.isdigit():
+                    child_pid = int(text)
+                    break
             await asyncio.sleep(0.01)
         assert child_pid is not None
         for _ in range(300):

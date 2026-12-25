@@ -473,6 +473,13 @@ fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value,
             });
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+    }
 
     let _child = cmd
         .spawn()
@@ -630,6 +637,24 @@ fn main() {
                 let target = dir.join(format!("{NATIVE_HOST_NAME}.json"));
                 if fs::write(&target, &text).is_ok() {
                     installed_paths.push(target.to_string_lossy().to_string());
+                }
+            }
+            #[cfg(windows)]
+            if let Some(first_manifest) = installed_paths.first() {
+                for (name, key) in [
+                    ("chrome", format!(r"HKCU\Software\Google\Chrome\NativeMessagingHosts\{NATIVE_HOST_NAME}")),
+                    ("chromium", format!(r"HKCU\Software\Chromium\NativeMessagingHosts\{NATIVE_HOST_NAME}")),
+                    ("brave", format!(r"HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\{NATIVE_HOST_NAME}")),
+                    ("edge", format!(r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\{NATIVE_HOST_NAME}")),
+                ] {
+                    if args.browser == "all" || args.browser.eq_ignore_ascii_case(name) {
+                        let _ = Command::new("reg")
+                            .args(["add", &key, "/ve", "/t", "REG_SZ", "/d", first_manifest, "/f"])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
                 }
             }
         }

@@ -927,6 +927,54 @@ impl ShellEnvLoader {
         }
     }
 
+    pub fn parse_reg_query_output(stdout: &str) -> BTreeMap<String, String> {
+        let mut entries = BTreeMap::new();
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("HKEY_") || trimmed.starts_with("End of search") {
+                continue;
+            }
+            for reg_type in ["REG_EXPAND_SZ", "REG_SZ"] {
+                if let Some(pos) = trimmed.find(reg_type) {
+                    let key = trimmed[..pos].trim();
+                    let val = trimmed[pos + reg_type.len()..].trim();
+                    if !key.is_empty() && key != "(Default)" {
+                        entries.insert(key.to_string(), val.to_string());
+                    }
+                    break;
+                }
+            }
+        }
+        entries
+    }
+
+    #[cfg(windows)]
+    fn read_live_windows_registry() -> BTreeMap<String, BTreeMap<String, String>> {
+        use std::process::{Command, Stdio};
+        let mut out = BTreeMap::new();
+        for (label, key_path) in [
+            (
+                "HKLM\\Environment",
+                r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            ),
+            ("HKCU\\Environment", r"HKCU\Environment"),
+        ] {
+            if let Ok(output) = Command::new("reg")
+                .args(["query", key_path])
+                .stdin(Stdio::null())
+                .output()
+            {
+                if output.status.success() {
+                    let parsed = Self::parse_reg_query_output(&String::from_utf8_lossy(&output.stdout));
+                    if !parsed.is_empty() {
+                        out.insert(label.to_string(), parsed);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn load_windows_registry(
         &self,
         working: &mut BTreeMap<String, String>,
@@ -934,7 +982,21 @@ impl ShellEnvLoader {
         sources: &mut BTreeMap<String, String>,
         sources_loaded: &mut Vec<String>,
     ) {
-        let Some(ref reg_maps) = self.windows_registry_env else {
+        let live_maps: Option<BTreeMap<String, BTreeMap<String, String>>> = {
+            #[cfg(windows)]
+            {
+                if self.windows_registry_env.is_none() {
+                    Some(Self::read_live_windows_registry())
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        };
+        let Some(reg_maps) = self.windows_registry_env.as_ref().or(live_maps.as_ref()) else {
             return;
         };
         let mut order: Vec<(&String, &BTreeMap<String, String>)> = Vec::new();
@@ -1289,5 +1351,14 @@ mod tests {
         );
         let payload = snap.sanitized_payload(50);
         assert!(!payload.to_string().contains("AIzaSyWindowsSecretKey123456"));
+
+        let parsed = ShellEnvLoader::parse_reg_query_output(
+            "HKEY_CURRENT_USER\\Environment\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\bin;C:\\Tools\n    OPENAI_API_KEY    REG_SZ    sk-win-reg-1234567890\n",
+        );
+        assert_eq!(parsed.get("Path").map(String::as_str), Some("%USERPROFILE%\\bin;C:\\Tools"));
+        assert_eq!(
+            parsed.get("OPENAI_API_KEY").map(String::as_str),
+            Some("sk-win-reg-1234567890")
+        );
     }
 }
