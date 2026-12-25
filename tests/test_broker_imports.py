@@ -25,6 +25,10 @@ from openbrowser.broker.threads import ThreadStore
 SECRET = "sk-abcdefghijklmnop1234"
 
 
+def _file_key(harness: str, path: Path) -> str:
+    return f"{harness}:{imports_module._bounded_id(str(path))}"
+
+
 def write_jsonl(path: Path, records: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(record) + "\n" for record in records))
@@ -782,8 +786,8 @@ async def test_archive_first_then_active_dedupes(tmp_path):
     assert len(threads) == 1
     assert threads[0]["thread_id"] == original_thread_id
     assert len(second.thread_store.messages[threads[0]["thread_id"]]) == 1
-    active_record = second.state["files"][f"codex:{active}"]
-    archive_record = second.state["files"][f"codex:{archive}"]
+    active_record = second.state["files"][_file_key("codex", active)]
+    archive_record = second.state["files"][_file_key("codex", archive)]
     assert active_record["session_id"] == original_session_id
     assert archive_record["session_id"] == original_session_id
     assert active_record["thread_id"] == original_thread_id
@@ -808,7 +812,7 @@ async def test_active_first_then_archive_reuses_active_identity(tmp_path):
     os.utime(active, (2_000_000_000, 2_000_000_000))
     first = make_manager(tmp_path, home)
     await first.run()
-    active_key = f"codex:{active}"
+    active_key = _file_key("codex", active)
     original_session_id = first.state["files"][active_key]["session_id"]
     original_thread_id = first.state["files"][active_key]["thread_id"]
     assert original_session_id == "active-first:sessions/2026/01/01/rollout-active-first"
@@ -824,7 +828,7 @@ async def test_active_first_then_archive_reuses_active_identity(tmp_path):
     assert len(threads) == 1
     assert threads[0]["thread_id"] == original_thread_id
     assert len(second.thread_store.messages[threads[0]["thread_id"]]) == 1
-    archive_record = second.state["files"][f"codex:{archive}"]
+    archive_record = second.state["files"][_file_key("codex", archive)]
     assert archive_record["session_id"] == original_session_id
     assert archive_record["thread_id"] == original_thread_id
     assert second.state["files"][active_key]["session_id"] == original_session_id
@@ -3530,8 +3534,8 @@ async def test_archive_alias_diverges_after_same_size_rewrite(tmp_path):
     await manager.run()
     await manager.run()
 
-    active_record = manager.state["files"][f"codex:{active}"]
-    archive_record = manager.state["files"][f"codex:{archive}"]
+    active_record = manager.state["files"][_file_key("codex", active)]
+    archive_record = manager.state["files"][_file_key("codex", archive)]
     assert active_record["session_id"] != archive_record["session_id"]
     assert active_record["thread_id"] != archive_record["thread_id"]
     active_contents = [message["content"] for message in manager.thread_store.messages[active_record["thread_id"]]]
@@ -3604,7 +3608,7 @@ async def test_archive_alias_breaks_when_changed_file_has_no_record(tmp_path):
     await manager.run()
     original_stat = active.stat()
     active.unlink()
-    manager.state["files"].pop(f"codex:{active}")
+    manager.state["files"].pop(_file_key("codex", active))
     manager._save_state()
 
     await asyncio.sleep(0.02)
@@ -3616,8 +3620,8 @@ async def test_archive_alias_breaks_when_changed_file_has_no_record(tmp_path):
     await manager.run()
     await manager.run()
 
-    active_record = manager.state["files"][f"codex:{active}"]
-    archive_record = manager.state["files"][f"codex:{archive}"]
+    active_record = manager.state["files"][_file_key("codex", active)]
+    archive_record = manager.state["files"][_file_key("codex", archive)]
     assert active_record["thread_id"] != archive_record["thread_id"]
     active_contents = [message["content"] for message in manager.thread_store.messages[active_record["thread_id"]]]
     archive_contents = [message["content"] for message in manager.thread_store.messages[archive_record["thread_id"]]]
@@ -3703,8 +3707,8 @@ async def test_archive_side_same_size_rewrite_splits_alias_thread(tmp_path):
     await manager.run()
     await manager.run()
 
-    active_record = manager.state["files"][f"codex:{active}"]
-    archive_record = manager.state["files"][f"codex:{archive}"]
+    active_record = manager.state["files"][_file_key("codex", active)]
+    archive_record = manager.state["files"][_file_key("codex", archive)]
     assert active_record["thread_id"] != archive_record["thread_id"]
     active_contents = [message["content"] for message in manager.thread_store.messages[active_record["thread_id"]]]
     archive_contents = [message["content"] for message in manager.thread_store.messages[archive_record["thread_id"]]]
@@ -3755,8 +3759,8 @@ async def test_first_import_archive_pair_defers_before_metadata(tmp_path):
     assert len(threads) == 1
     assert [message["content"] for message in manager.thread_store.messages[threads[0]["thread_id"]]] == ["hello"]
     canonical_session_id = "budget-pair:sessions/2026/01/01/rollout-budget-pair"
-    active_record = manager.state["files"][f"codex:{active}"]
-    archive_record = manager.state["files"][f"codex:{archive}"]
+    active_record = manager.state["files"][_file_key("codex", active)]
+    archive_record = manager.state["files"][_file_key("codex", archive)]
     assert active_record["session_id"] == canonical_session_id
     assert archive_record["session_id"] == canonical_session_id
     assert active_record["thread_id"] == threads[0]["thread_id"]
@@ -4321,8 +4325,8 @@ async def test_archive_append_divergence_splits_alias_thread(tmp_path):
     await manager.run()
     await manager.run()
 
-    active_record = manager.state["files"][f"codex:{active}"]
-    archive_record = manager.state["files"][f"codex:{archive}"]
+    active_record = manager.state["files"][_file_key("codex", active)]
+    archive_record = manager.state["files"][_file_key("codex", archive)]
     assert active_record["session_id"] != archive_record["session_id"]
     assert active_record["thread_id"] != archive_record["thread_id"]
     active_contents = [message["content"] for message in manager.thread_store.messages[active_record["thread_id"]]]

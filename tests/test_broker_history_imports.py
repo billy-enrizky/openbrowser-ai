@@ -262,7 +262,7 @@ async def test_antigravity_ide_root_multi_batch_skip_and_metadata_refresh(tmp_pa
         await pair(ws, secret)
         first = await rpc(ws, "imports.run", {"harnesses": ["antigravity"], "sessions": True, "configs": False})
         assert first["payload"]["has_more"] is True, first
-        big_key = next(key for key in server.imports.state["files"] if "big-1" in key)
+        big_key = f"antigravity:{imports_module._bounded_id(str(big_transcript))}"
         big_state = server.imports.state["files"][big_key]
         assert big_state["skip_dispatch"] is True, big_state
         assert big_state["complete"] is False
