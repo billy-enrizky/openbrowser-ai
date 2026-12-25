@@ -732,16 +732,10 @@ async def test_stop_refuses_to_signal_live_leader_with_mismatched_identity(tmp_p
     from openbrowser.broker.terminal import process_alive, process_group_alive
 
     manager = _terminal_manager(tmp_path)
-    request = manager.request(
-        _request_payload(
-            [
-                sys.executable,
-                "-c",
-                "import signal, time; signal.signal(signal.SIGHUP, signal.SIG_IGN); print('ready', flush=True); time.sleep(30)",
-            ],
-            tmp_path,
-        )
+    script = (
+        "import signal, time; signal.signal(signal.SIGHUP, signal.SIG_IGN); print('ready', flush=True); time.sleep(30)"
     )
+    request = manager.request(_request_payload([sys.executable, "-c", script], tmp_path))
     request.decision = "approved"
     terminal = await manager.start(request.request_id)
     try:
