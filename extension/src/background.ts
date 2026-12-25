@@ -5,11 +5,78 @@ interface DebuggerGrant extends BrowserScopeGrant {
 }
 
 const DEBUGGER_CAPTURE_TTL_MS = 30_000;
+const NATIVE_HOST_NAME = "com.openbrowser.broker";
+const NATIVE_BOOTSTRAP_TIMEOUT_MS = 10_000;
 const grants = new Map<number, DebuggerGrant>();
 const captureTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const attaching = new Set<number>();
 const attachCancelled = new Set<number>();
 let debuggerQueue: Promise<void> = Promise.resolve();
+let inFlightNativeBootstrap: Promise<Record<string, unknown>> | null = null;
+
+function ensureRuntimeViaNativeHost(preferredUrl?: string): Promise<Record<string, unknown>> {
+  if (inFlightNativeBootstrap) return inFlightNativeBootstrap;
+  const run = new Promise<Record<string, unknown>>((resolve) => {
+    if (typeof chrome === "undefined" || typeof chrome.runtime?.sendNativeMessage !== "function") {
+      resolve({ ok: false, error: "Chrome native messaging API is unavailable." });
+      return;
+    }
+    let settled = false;
+    const finish = (result: Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      finish({ ok: false, error: "Timed out waiting for com.openbrowser.broker native host." });
+    }, NATIVE_BOOTSTRAP_TIMEOUT_MS);
+
+    const requestPayload: Record<string, unknown> = {
+      extension_id: chrome.runtime.id,
+    };
+    if (typeof preferredUrl === "string" && preferredUrl.trim()) {
+      requestPayload.url = preferredUrl.trim();
+    }
+    try {
+      chrome.runtime.sendNativeMessage(
+        NATIVE_HOST_NAME,
+        {
+          v: 1,
+          type: "native.ensure_runtime",
+          id: crypto.randomUUID(),
+          payload: requestPayload,
+        },
+        (reply: any) => {
+          const lastError = chrome.runtime.lastError;
+          if (lastError) {
+            finish({ ok: false, error: lastError.message || "Native messaging host unavailable." });
+            return;
+          }
+          if (!reply || typeof reply !== "object") {
+            finish({ ok: false, error: "Native host returned an empty response." });
+            return;
+          }
+          if (reply.type === "native.ensure_runtime.ok" && reply.payload && typeof reply.payload === "object") {
+            finish({ ok: true, ...reply.payload });
+            return;
+          }
+          if (reply.ok === true && typeof reply.url === "string" && typeof reply.pairing_code === "string") {
+            finish(reply as Record<string, unknown>);
+            return;
+          }
+          finish({ ok: false, error: String(reply.error || "Native host could not start the runtime.") });
+        },
+      );
+    } catch (error) {
+      finish({ ok: false, error: error instanceof Error ? error.message : "Native messaging call failed." });
+    }
+  }).finally(() => {
+    if (inFlightNativeBootstrap === run) inFlightNativeBootstrap = null;
+  });
+  inFlightNativeBootstrap = run;
+  return run;
+}
 
 function serializeDebugger<T>(operation: () => Promise<T>): Promise<T> {
   const result = debuggerQueue.then(operation, operation);
@@ -41,11 +108,12 @@ function workspaceUrl() {
 
 async function openWorkspace() {
   const url = workspaceUrl();
-  const existing = await chrome.tabs.query({ url });
+  const existing = await chrome.tabs.query({ url: `${url}*` });
   const tab = existing[0];
   if (tab?.id !== undefined) {
     await chrome.tabs.update(tab.id, { active: true });
     if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
+    void chrome.runtime.sendMessage({ type: "workspace.autoconnect" }).catch(() => undefined);
     return;
   }
   await chrome.tabs.create({ url, active: true });
@@ -113,6 +181,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!trustedExtensionPage(sender)) return false;
   if (message?.type === "open-workspace") {
     void openWorkspace().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (message?.type === "native.ensure_runtime") {
+    const preferredUrl = typeof message.url === "string" ? message.url : undefined;
+    void ensureRuntimeViaNativeHost(preferredUrl).then((result) => sendResponse(result));
     return true;
   }
   if (message?.type === "debugger.attach") {

@@ -24,6 +24,28 @@ pub const SAFE_RUN_ENV_KEYS: &[&str] = &[
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CURSOR_CONFIG_DIR",
+    "OPENCODE_CONFIG_DIR",
+    "HOMEBREW_PREFIX",
+    "NVM_DIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "GOPATH",
+    "PYENV_ROOT",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +314,8 @@ impl TerminalManager {
         manager: Arc<Mutex<Self>>,
         req: ApprovalRequest,
         redactor: Redactor,
+        shell_env: Option<openbrowser_broker_core::shell_env::ShellEnvSnapshot>,
+        extra_env: Option<BTreeMap<String, String>>,
         on_chunk: Arc<dyn Fn(String, String) + Send + Sync>,
         on_exit: Arc<dyn Fn(TerminalRecord) + Send + Sync>,
     ) -> Result<TerminalRecord, String> {
@@ -303,10 +327,27 @@ impl TerminalManager {
         cmd.current_dir(&req.cwd);
         cmd.env_clear();
         for key in &req.env_keys {
-            if let Ok(val) = std::env::var(key) {
+            if let Some(val) = shell_env
+                .as_ref()
+                .and_then(|s| s.get(key).map(str::to_string))
+                .or_else(|| std::env::var(key).ok())
+            {
                 cmd.env(key, val);
             }
         }
+        if let Some(extra) = extra_env {
+            for (k, v) in extra {
+                cmd.env(k, v);
+            }
+        }
+        let resolved_path = shell_env
+            .as_ref()
+            .map(|s| s.resolved_path())
+            .or_else(|| std::env::var("PATH").ok())
+            .unwrap_or_else(|| "/usr/bin:/bin".into());
+        cmd.env("PATH", resolved_path);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("NO_COLOR", "1");
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());

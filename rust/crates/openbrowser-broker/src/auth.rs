@@ -447,11 +447,54 @@ impl AuthManager {
         }
     }
 
-    pub fn api_key_status(&self, provider: &str, secrets: &dyn SecretStore) -> Value {
+    pub fn api_key_status(
+        &self,
+        provider: &str,
+        secrets: &dyn SecretStore,
+        shell_env: Option<&openbrowser_broker_core::shell_env::ShellEnvSnapshot>,
+    ) -> Value {
+        let stored = secrets.has(&Self::api_key_account(provider));
+        let detected = shell_env.and_then(|s| s.provider_api_key(provider));
+        if stored {
+            return match detected {
+                Some((env_var, _, source)) => json!({
+                    "provider": provider,
+                    "authenticated": true,
+                    "stored": true,
+                    "method": "api_key",
+                    "source": "os-keychain",
+                    "env_detected": true,
+                    "env_var": env_var,
+                    "env_source": source,
+                }),
+                None => json!({
+                    "provider": provider,
+                    "authenticated": true,
+                    "stored": true,
+                    "method": "api_key",
+                    "source": "os-keychain",
+                    "env_detected": false,
+                }),
+            };
+        }
+        if let Some((env_var, _, source)) = detected {
+            return json!({
+                "provider": provider,
+                "authenticated": true,
+                "stored": false,
+                "method": "env",
+                "env_detected": true,
+                "env_var": env_var,
+                "source": source,
+                "env_source": source,
+            });
+        }
         json!({
             "provider": provider,
-            "authenticated": secrets.has(&Self::api_key_account(provider)),
+            "authenticated": false,
+            "stored": false,
             "method": "api_key",
+            "env_detected": false,
         })
     }
 

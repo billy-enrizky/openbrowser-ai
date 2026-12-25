@@ -22,6 +22,7 @@ use openbrowser_broker_core::protocol::{
 };
 use openbrowser_broker_core::queue::ThreadDraft;
 use openbrowser_broker_core::redaction::Redactor;
+use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
 use openbrowser_broker_core::tab_audit::TabAuditValidationError;
 use openbrowser_broker_core::workspace_stores::{BoardMoveCommand, BoardState, PluginManifest};
 use serde_json::{json, Value};
@@ -89,6 +90,8 @@ pub struct BrokerState {
     pub outbox: OutboxStore,
     pub sessions: SessionStore,
     pub secrets: Box<dyn SecretStore>,
+    pub shell_env: ShellEnvSnapshot,
+    pub is_real_home: bool,
     pub registry: HarnessRegistry,
     pub auth: AuthManager,
     pub tab_audits: TabActionAuditLedger,
@@ -126,11 +129,17 @@ impl BrokerState {
         let tab_audits = TabActionAuditLedger::rebuild(&events);
         let sessions = SessionStore::open(config.data_dir.join("sessions.json"))?;
         let secrets = default_secret_store(&config.data_dir)?;
-        let registry = HarnessRegistry::new(
+        let is_real_home = dirs::home_dir()
+            .map(|h| h == config.harness_home)
+            .unwrap_or(false);
+        let shell_env = ShellEnvLoader::for_home(config.harness_home.clone(), is_real_home).load();
+        shell_env.register_secrets(&mut redactor);
+        let mut registry = HarnessRegistry::new(
             config.provider_config.clone(),
             config.harness_home.clone(),
             config.discover_local_harnesses,
         );
+        registry.set_shell_path(Some(shell_env.resolved_path()));
 
         // Preload stored secrets into redactor before any event append.
         for provider in ["google", "openai", "anthropic"] {
@@ -230,6 +239,8 @@ impl BrokerState {
             outbox,
             sessions,
             secrets,
+            shell_env,
+            is_real_home,
             registry,
             auth: AuthManager::new(),
             tab_audits,
@@ -333,9 +344,18 @@ impl BrokerState {
         json!({
             "protocol": PROTOCOL_VERSION,
             "host": self.host_payload(),
+            "environment": self.shell_env.sanitized_summary(),
             "harnesses": harnesses,
             "providers": providers,
         })
+    }
+
+    pub fn refresh_shell_env(&mut self) -> Value {
+        let next = ShellEnvLoader::for_home(self.config.harness_home.clone(), self.is_real_home).load();
+        next.register_secrets(&mut self.redactor);
+        self.registry.set_shell_path(Some(next.resolved_path()));
+        self.shell_env = next;
+        self.shell_env.sanitized_payload(200)
     }
 
     fn record_auth_failure(&mut self, key: &str) -> bool {
@@ -371,16 +391,37 @@ pub async fn run_server(
     terminals: Arc<Mutex<TerminalManager>>,
     ready_file: Option<PathBuf>,
 ) -> Result<(), String> {
-    let (bind_addr, host_id, url) = {
+    let (bind_addr, host_id, url, data_dir, extension_id) = {
         let s = state.lock().await;
         let addr = format!("{}:{}", s.config.host, s.config.port);
         let url = format!("ws://{}:{}", s.config.host, s.config.port);
-        (addr, s.host_id.clone(), url)
+        (
+            addr,
+            s.host_id.clone(),
+            url,
+            s.config.data_dir.clone(),
+            s.config.extension_id.clone(),
+        )
     };
     let listener = TcpListener::bind(&bind_addr)
         .await
         .map_err(|e| format!("bind {bind_addr}: {e}"))?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let actual_url = format!("ws://{}:{}", local_addr.ip(), local_addr.port());
+    let runtime_path = data_dir.join("runtime.json");
+    let _ = write_versioned(
+        &runtime_path,
+        &json!({
+            "pid": std::process::id(),
+            "host": local_addr.ip().to_string(),
+            "port": local_addr.port(),
+            "url": actual_url,
+            "extension_id": extension_id,
+            "host_id": host_id,
+            "engine": "openbrowser-broker-rust",
+            "started_at_ms": now_ms(),
+        }),
+    );
 
     // Auto-import on startup if configured (local-only, secret-redacted).
     {
@@ -392,7 +433,6 @@ pub async fn run_server(
     }
 
     if let Some(rf) = ready_file {
-        let actual_url = format!("ws://{}:{}", local_addr.ip(), local_addr.port());
         let body = serde_json::to_string(&json!({
             "url": actual_url,
             "host_id": host_id,
@@ -424,6 +464,7 @@ pub async fn run_server(
             }
         }
     }
+    let _ = std::fs::remove_file(&runtime_path);
     Ok(())
 }
 
@@ -792,6 +833,19 @@ async fn dispatch_rpc(
             Ok(s.capabilities_payload())
         }
 
+        "env.get" => {
+            let s = state.lock().await;
+            Ok(s.shell_env.sanitized_payload(200))
+        }
+
+        "env.refresh" => {
+            let mut s = state.lock().await;
+            let payload = s.refresh_shell_env();
+            let summary = s.shell_env.sanitized_summary();
+            let _ = s.emit_event("env.refreshed", summary);
+            Ok(payload)
+        }
+
         "selection.resolve" => {
             let s = state.lock().await;
             let res = s
@@ -849,7 +903,7 @@ async fn dispatch_rpc(
             let provider = payload["provider"].as_str().unwrap_or("");
             Ok(json!({
                 "oauth": s.auth.oauth_status(provider, s.secrets.as_ref()),
-                "api_key": s.auth.api_key_status(provider, s.secrets.as_ref()),
+                "api_key": s.auth.api_key_status(provider, s.secrets.as_ref(), Some(&s.shell_env)),
             }))
         }
         "auth.api_key.validate" => {
@@ -1012,7 +1066,10 @@ async fn dispatch_rpc(
                 let mut tm = terminals.lock().await;
                 tm.consume_approved(request_id, hash).map_err(map_err)?
             };
-            let redactor = state.lock().await.redactor.clone();
+            let (redactor, shell_env) = {
+                let s = state.lock().await;
+                (s.redactor.clone(), s.shell_env.clone())
+            };
             let st_chunk = state.clone();
             let st_exit = state.clone();
             let on_chunk = Arc::new(move |terminal_id: String, chunk: String| {
@@ -1029,7 +1086,15 @@ async fn dispatch_rpc(
                     let _ = s.emit_event("terminal.exited", serde_json::to_value(&rec).unwrap());
                 });
             });
-            let rec = TerminalManager::spawn_terminal(terminals, approved, redactor, on_chunk, on_exit)
+            let rec = TerminalManager::spawn_terminal(
+                terminals,
+                approved,
+                redactor,
+                Some(shell_env),
+                None,
+                on_chunk,
+                on_exit,
+            )
                 .await
                 .map_err(map_err)?;
             let mut s = state.lock().await;
@@ -1360,7 +1425,11 @@ async fn dispatch_rpc(
                 r.status = "consumed".into();
                 r
             };
-            let redactor = state.lock().await.redactor.clone();
+            let (redactor, shell_env) = {
+                let s = state.lock().await;
+                (s.redactor.clone(), s.shell_env.clone())
+            };
+            let extra_env = shell_env.user_vars.clone();
             let rid_c = run_id.clone();
             let tid_c = tid.clone();
             let st_c = state.clone();
@@ -1400,7 +1469,15 @@ async fn dispatch_rpc(
                     let _ = s.emit_event("run.completed", final_rec);
                 });
             });
-            let term = TerminalManager::spawn_terminal(terminals, req, redactor, on_chunk, on_exit)
+            let term = TerminalManager::spawn_terminal(
+                terminals,
+                req,
+                redactor,
+                Some(shell_env),
+                Some(extra_env),
+                on_chunk,
+                on_exit,
+            )
                 .await
                 .map_err(map_err)?;
             Ok(json!({"run_id": run_id, "terminal_id": term.terminal_id, "status": "running"}))
@@ -2077,27 +2154,136 @@ async fn dispatch_rpc(
         }
         "automation.list" => {
             let s = state.lock().await;
-            Ok(json!({"automations": s.domain.automations.values().cloned().collect::<Vec<_>>()}))
+            let mut automations: Vec<Value> = s.domain.automations.values().cloned().collect();
+            automations.sort_by_key(|item| {
+                item.get("next_run_at_ms")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+            });
+            Ok(json!({"automations": automations}))
         }
         "automation.create" => {
             let mut s = state.lock().await;
-            let id = new_id();
-            let mut rec = payload;
-            if let Some(obj) = rec.as_object_mut() {
-                obj.insert("id".into(), json!(id));
-                obj.insert("created_at_ms".into(), json!(now_ms()));
-                obj.insert("state".into(), json!("idle"));
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(120)
+                .collect::<String>();
+            if name.is_empty() {
+                return Err(map_err("automation name is required".into()));
             }
-            s.domain.automations.insert(id, rec.clone());
+            let interval = payload
+                .get("interval_seconds")
+                .and_then(Value::as_i64)
+                .unwrap_or(3600);
+            if !(5..=31_536_000).contains(&interval) {
+                return Err(map_err(
+                    "interval_seconds must be between 5 and 31536000".into(),
+                ));
+            }
+            let argv = payload.get("argv").cloned().unwrap_or(Value::Null);
+            if !argv.is_null() {
+                let valid = argv
+                    .as_array()
+                    .map(|items| {
+                        items.iter().all(|item| {
+                            item.as_str().map(|s| !s.is_empty()).unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+                if !valid {
+                    return Err(map_err("argv must be a string array".into()));
+                }
+            }
+            let id = new_id();
+            let now = now_ms();
+            let rec = json!({
+                "automation_id": id,
+                "name": name,
+                "prompt": payload
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(10_000)
+                    .collect::<String>(),
+                "argv": argv,
+                "cwd": payload.get("cwd").and_then(Value::as_str).unwrap_or(""),
+                "interval_seconds": interval,
+                "enabled": payload.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                "created_at_ms": now,
+                "last_run_at_ms": Value::Null,
+                "next_run_at_ms": now + interval * 1000,
+            });
+            s.domain.automations.insert(id.clone(), rec.clone());
             s.domain.save_automations().map_err(map_err)?;
+            let _ = s.emit_event("automation.created", json!({"automation": rec}));
             Ok(json!({"automation": rec}))
+        }
+        "automation.update" => {
+            let mut s = state.lock().await;
+            let id = payload
+                .get("automation_id")
+                .or_else(|| payload.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let patch = payload
+                .get("patch")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let Some(rec) = s.domain.automations.get(id).cloned() else {
+                return Err(map_err("unknown automation".into()));
+            };
+            let Some(obj) = rec.as_object() else {
+                return Err(map_err("unknown automation".into()));
+            };
+            let mut next = obj.clone();
+            if let Some(enabled) = patch.get("enabled") {
+                let Some(flag) = enabled.as_bool() else {
+                    return Err(map_err("enabled must be a boolean".into()));
+                };
+                next.insert("enabled".into(), Value::Bool(flag));
+            }
+            if let Some(interval) = patch.get("interval_seconds") {
+                let Some(secs) = interval.as_i64() else {
+                    return Err(map_err("invalid interval_seconds".into()));
+                };
+                if !(5..=31_536_000).contains(&secs) {
+                    return Err(map_err("invalid interval_seconds".into()));
+                }
+                next.insert("interval_seconds".into(), json!(secs));
+                next.insert("next_run_at_ms".into(), json!(now_ms() + secs * 1000));
+            }
+            if let Some(name) = patch.get("name").and_then(Value::as_str) {
+                let clean: String = name.trim().chars().take(120).collect();
+                if clean.is_empty() {
+                    return Err(map_err("automation name is required".into()));
+                }
+                next.insert("name".into(), json!(clean));
+            }
+            let updated = Value::Object(next);
+            s.domain.automations.insert(id.to_string(), updated.clone());
+            s.domain.save_automations().map_err(map_err)?;
+            let _ = s.emit_event("automation.updated", json!({"automation": updated}));
+            Ok(json!({"automation": updated}))
         }
         "automation.delete" => {
             let mut s = state.lock().await;
-            let id = payload["id"].as_str().unwrap_or("");
-            let removed = s.domain.automations.remove(id).is_some();
+            let id = payload
+                .get("automation_id")
+                .or_else(|| payload.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if s.domain.automations.remove(id).is_none() {
+                return Err(map_err("unknown automation".into()));
+            }
             s.domain.save_automations().map_err(map_err)?;
-            Ok(json!({"deleted": removed}))
+            let _ = s.emit_event("automation.deleted", json!({"automation_id": id}));
+            Ok(json!({"automation_id": id, "deleted": true}))
         }
         "connector.list" => {
             let s = state.lock().await;

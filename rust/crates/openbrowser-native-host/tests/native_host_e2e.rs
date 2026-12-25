@@ -92,3 +92,42 @@ fn stdio_4byte_le_framing_handles_ping_capabilities_and_errors() {
     let status = child.wait().unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn stdio_env_info_loads_zshrc_and_redacts_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = "sk-proj-native-host-secret-999999";
+    std::fs::write(
+        dir.path().join(".zshrc"),
+        format!("export OPENAI_API_KEY=\"{secret}\"\nexport ZSH_NATIVE_TEST=\"loaded-ok\"\n"),
+    )
+    .unwrap();
+
+    let mut child = Command::new(bin_path())
+        .env("OPENBROWSER_BROKER_HOME", dir.path())
+        .env("OPENBROWSER_BROKER_SHELL_PROBE", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    stdin
+        .write_all(&frame_encode(&json!({"v": 1, "id": "e1", "type": "native.env_info"})))
+        .unwrap();
+    stdin.flush().unwrap();
+    drop(stdin);
+
+    let resp = frame_decode(&mut stdout);
+    assert_eq!(resp["type"], "native.env_info.ok");
+    let raw_str = resp.to_string();
+    assert!(!raw_str.contains(secret));
+    assert_eq!(resp["payload"]["provider_keys_detected"]["openai"]["detected"], true);
+    let vars = resp["payload"]["variables"].as_array().unwrap();
+    assert!(vars
+        .iter()
+        .any(|v| v["key"] == "ZSH_NATIVE_TEST" && v["value_preview"] == "loaded-ok"));
+    assert!(child.wait().unwrap().success());
+}

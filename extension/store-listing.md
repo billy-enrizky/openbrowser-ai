@@ -1,22 +1,38 @@
 # Chrome Web Store listing source
 
-## Name
+<!-- toc:start -->
+## Contents
+
+- [1. Name](#1-name)
+- [2. Summary](#2-summary)
+- [3. Category](#3-category)
+- [4. Language](#4-language)
+- [5. Detailed description](#5-detailed-description)
+- [6. Privacy policy](#6-privacy-policy)
+- [7. Permission justifications](#7-permission-justifications)
+- [8. Screenshots](#8-screenshots)
+- [9. Promo images](#9-promo-images)
+- [10. Support](#10-support)
+
+<!-- toc:end -->
+
+## 1. Name
 
 OpenBrowser Agent Workspace
 
-## Summary
+## 2. Summary
 
 Full-tab agent IDE for OpenBrowser with local harness runs, streaming threads, scoped browser control, terminal approvals, worktrees, and skills.
 
-## Category
+## 3. Category
 
 Developer Tools
 
-## Language
+## 4. Language
 
 English
 
-## Detailed description
+## 5. Detailed description
 
 OpenBrowser Agent Workspace turns the browser into a supervised agent IDE. Open a full-tab workspace or side panel, pair with your local OpenBrowser broker, and run agents with explicit control over browser tabs, terminal commands, worktrees, and provider credentials.
 
@@ -39,23 +55,23 @@ Key capabilities:
 
 The extension does not sell data, run advertising, or include third-party analytics. It does not ship remote executable code.
 
-## Privacy policy
+## 6. Privacy policy
 
 `extension/privacy.html`
 
-## Permission justifications
+## 7. Permission justifications
 
 `extension/permission-justifications.md`
 
-## Screenshots
+## 8. Screenshots
 
 - `extension/store/screenshot-1280x800-dark.png`
 - `extension/store/screenshot-1280x800-light.png`
 
-## Promo images
+## 9. Promo images
 
 - `extension/store/promo-440x280.png`
 
-## Support
+## 10. Support
 
 `https://github.com/billy-enrizky/openbrowser-ai/issues`

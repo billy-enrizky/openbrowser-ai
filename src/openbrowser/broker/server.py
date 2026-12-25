@@ -45,6 +45,7 @@ from .protocol import (
 )
 from .redaction import Redactor
 from .secrets import SecretStore, default_secret_store
+from .shell_env import ShellEnvLoader
 from .skills import SkillInstaller
 from .store import (
     SCHEMA_VERSION,
@@ -222,21 +223,27 @@ class BrokerServer:
         env_import_home = os.environ.get("OPENBROWSER_BROKER_IMPORT_HOME")
         resolved_import_home = import_home or (Path(env_import_home) if env_import_home else Path.home())
         resolved_harness_home = harness_home or resolved_import_home
+        explicit_home = harness_home is not None or import_home is not None or env_import_home is not None
+        self.shell_env_loader = ShellEnvLoader(home=resolved_harness_home if explicit_home else None)
+        self.shell_env = self.shell_env_loader.load()
+        self.shell_env.register_secrets(self.redactor)
         self.registry = HarnessRegistry(
             provider_config,
             home=resolved_harness_home,
             discover_local=discover_local_harnesses,
             executables=harness_executables,
+            shell_env=self.shell_env,
         )
         self._preload_secret_redactor()
         self.outbox = OutboxStore(self.events, emit=self.emit_event)
         self.oauth = OAuthManager(self.secret_store, self.redactor)
-        self.api_keys = ApiKeyManager(self.secret_store, self.redactor)
+        self.api_keys = ApiKeyManager(self.secret_store, self.redactor, shell_env=self.shell_env)
         self.terminals = TerminalManager(
             self.emit_event,
             self.redactor,
             state_path=data_dir / "terminals.json",
             notify=self._notify_terminal_event,
+            shell_env=self.shell_env,
         )
         for record in self.terminals.reconcile():
             self.events.append("terminal.reconciled", self.redactor.value({"terminal": record}))
@@ -599,8 +606,17 @@ class BrokerServer:
     def capabilities(self) -> dict[str, Any]:
         payload = self.registry.capabilities()
         payload["host"] = self.host_payload()
+        payload["environment"] = self.shell_env.sanitized_summary()
         payload["protocol"] = PROTOCOL_VERSION
         return payload
+
+    def refresh_shell_env(self) -> dict[str, Any]:
+        self.shell_env = self.shell_env_loader.load()
+        self.shell_env.register_secrets(self.redactor)
+        self.registry.set_shell_env(self.shell_env)
+        self.api_keys.set_shell_env(self.shell_env)
+        self.terminals.set_shell_env(self.shell_env)
+        return self.shell_env.sanitized_payload()
 
     async def run_effect(
         self,
@@ -785,7 +801,7 @@ class BrokerServer:
                 selection["permission_mode"],
                 prompt,
             )
-            env_keys = [key for key in SAFE_RUN_ENV_KEYS if os.environ.get(key)]
+            env_keys = [key for key in SAFE_RUN_ENV_KEYS if self.shell_env.get(key) or os.environ.get(key)]
             raw_timeout = payload.get("timeout_seconds", 900)
             if (
                 isinstance(raw_timeout, bool)
@@ -850,6 +866,7 @@ class BrokerServer:
                         "thread_id": thread_id,
                     },
                     reason="agent_run",
+                    extra_env=self.shell_env.user_config_env(),
                 )
             except Exception as error:
                 await self.runs.fail_before_start(run["run_id"], str(error))
@@ -868,6 +885,12 @@ class BrokerServer:
             return {"pong": True, "ts": now_ms()}
         if message_type == "capabilities.get":
             return self.capabilities()
+        if message_type == "env.get":
+            return self.shell_env.sanitized_payload()
+        if message_type == "env.refresh":
+            result = self.refresh_shell_env()
+            await self.emit_event("env.refreshed", self.shell_env.sanitized_summary())
+            return result
         if message_type == "selection.resolve":
             return self.registry.resolve(
                 str(payload.get("harness_id")),
@@ -1746,6 +1769,20 @@ class BrokerServer:
             ping_interval=20,
             ping_timeout=20,
         )
+        runtime_path = self.data_dir / "runtime.json"
+        write_versioned(
+            runtime_path,
+            {
+                "pid": os.getpid(),
+                "host": self.host,
+                "port": self.port,
+                "url": f"ws://{self.host}:{self.port}",
+                "extension_id": self.extension_id,
+                "host_id": self.host_identity.host_id,
+                "engine": "openbrowser-broker-python",
+                "started_at_ms": self.started_at_ms,
+            },
+        )
         if ready_file:
             ready_file.parent.mkdir(parents=True, exist_ok=True)
             temporary = ready_file.with_suffix(".tmp")
@@ -1759,8 +1796,16 @@ class BrokerServer:
         await self.shutdown_event.wait()
         await self.shutdown()
 
+    def _remove_runtime_metadata(self) -> None:
+        runtime_path = self.data_dir / "runtime.json"
+        with contextlib.suppress(OSError, ValueError):
+            _, data = read_versioned(runtime_path)
+            if isinstance(data, dict) and data.get("pid") == os.getpid():
+                runtime_path.unlink(missing_ok=True)
+
     async def shutdown(self) -> None:
         try:
+            self._remove_runtime_metadata()
             await self.imports.stop()
             if self.server is not None:
                 self.server.close()

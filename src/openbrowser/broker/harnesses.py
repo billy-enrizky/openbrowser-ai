@@ -75,10 +75,12 @@ class HarnessRegistry:
         home: Path | None = None,
         discover_local: bool = True,
         executables: dict[str, str] | None = None,
+        shell_env: Any | None = None,
     ) -> None:
         self.config_path = config_path
         self.home = Path(home).expanduser() if home is not None else Path.home()
         self.discover_local = discover_local
+        self.shell_env = shell_env
         self.executable_overrides = {
             str(key): "" if value is None else str(value)
             for key, value in (executables or {}).items()
@@ -94,6 +96,10 @@ class HarnessRegistry:
                 self.provider_config = {}
         self._discovery_cache: tuple[float, list[dict[str, Any]], dict[str, str]] | None = None
         self._discovery_ttl_seconds = 5.0
+
+    def set_shell_env(self, shell_env: Any | None) -> None:
+        self.shell_env = shell_env
+        self._discovery_cache = None
 
     def _oauth(self, provider: str) -> dict[str, Any]:
         config = (
@@ -261,7 +267,12 @@ class HarnessRegistry:
             located = shutil.which(override)
             return located if located else None
         home_local = str(self.home / ".local" / "bin")
-        path_segments = [item for item in os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep) if item.strip()]
+        raw_path = (
+            self.shell_env.resolved_path(dict(os.environ))
+            if self.shell_env is not None and callable(getattr(self.shell_env, "resolved_path", None))
+            else os.environ.get("PATH", "/usr/bin:/bin")
+        )
+        path_segments = [item for item in raw_path.split(os.pathsep) if item.strip()]
         search_override = os.environ.get("OPENBROWSER_BROKER_HARNESS_SEARCH_PATH")
         if search_override is not None:
             segments = [item for item in search_override.split(os.pathsep) if item.strip()]

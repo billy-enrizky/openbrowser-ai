@@ -843,6 +843,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "url",
 ]
 
@@ -850,10 +851,17 @@ dependencies = [
 name = "openbrowser-native-host"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
+ "dirs",
+ "libc",
  "openbrowser-broker-core",
+ "rand 0.8.8",
  "serde",
  "serde_json",
+ "tempfile",
+ "url",
+ "uuid",
 ]
 
 [[package]]

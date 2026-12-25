@@ -316,8 +316,8 @@ export function WorkspaceShell() {
         if (typeof stored["openbrowser.inspectorWidth"] === "number") {
           setInspectorWidth(clampInspectorWidth(stored["openbrowser.inspectorWidth"]));
         }
-        const restored = await broker.restore();
-        if (restored) {
+        const result = await broker.autoConnect();
+        if (result.connected) {
           await loadCapabilities();
           await refreshThreads();
         }
@@ -327,6 +327,22 @@ export function WorkspaceShell() {
         setRestoring(false);
       }
     })();
+  }, [broker, loadCapabilities, refreshThreads]);
+
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) return;
+    const onMessage = (message: any) => {
+      if (message?.type !== "workspace.autoconnect") return;
+      if (broker.status === "connected" || broker.status === "connecting") return;
+      void broker.autoConnect().then(async (result) => {
+        if (result.connected) {
+          await loadCapabilities();
+          await refreshThreads();
+        }
+      });
+    };
+    chrome.runtime.onMessage.addListener(onMessage);
+    return () => chrome.runtime.onMessage.removeListener(onMessage);
   }, [broker, loadCapabilities, refreshThreads]);
 
   useEffect(() => {

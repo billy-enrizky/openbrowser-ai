@@ -584,7 +584,7 @@ async def main():
         permissions_before_oauth = await page.evaluate("(async () => await chrome.permissions.getAll())()")
         check(
             'chrome_permissions_least_privilege_before_oauth',
-            sorted(permissions_before_oauth.get('permissions', [])) == ['debugger', 'sidePanel', 'storage', 'tabs']
+            sorted(permissions_before_oauth.get('permissions', [])) == ['debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabs']
             and permissions_before_oauth.get('origins', []) == [],
             permissions_before_oauth,
         )
@@ -630,7 +630,7 @@ async def main():
         permissions_after_oauth = await page.evaluate("(async () => await chrome.permissions.getAll())()")
         check(
             'chrome_permissions_after_oauth_only_identity_added',
-            sorted(permissions_after_oauth.get('permissions', [])) == ['debugger', 'identity', 'sidePanel', 'storage', 'tabs']
+            sorted(permissions_after_oauth.get('permissions', [])) == ['debugger', 'identity', 'nativeMessaging', 'sidePanel', 'storage', 'tabs']
             and permissions_after_oauth.get('origins', []) == [],
             permissions_after_oauth,
         )
@@ -1250,7 +1250,7 @@ async def main():
         check('debugger_permission_declared_required', 'debugger' in permissions.get('permissions', []), permissions)
         check(
             'chrome_permissions_least_privilege',
-            sorted(permissions.get('permissions', [])) == ['debugger', 'identity', 'sidePanel', 'storage', 'tabs']
+            sorted(permissions.get('permissions', [])) == ['debugger', 'identity', 'nativeMessaging', 'sidePanel', 'storage', 'tabs']
             and permissions.get('origins', []) == [],
             permissions,
         )

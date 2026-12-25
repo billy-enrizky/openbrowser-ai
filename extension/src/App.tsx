@@ -243,15 +243,37 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
     }
     void (async () => {
       try {
-        const restored = await broker.restore();
-        if (restored) {
+        const result = await broker.autoConnect();
+        if (result.connected) {
           await loadCapabilities();
-          appendLog("Restored the paired runtime session");
+          appendLog(
+            result.method === "native"
+              ? result.started
+                ? "Started and connected to the local runtime automatically"
+                : "Connected to the running local runtime automatically"
+              : "Restored the paired runtime session",
+          );
         }
       } finally {
         setInternalRestoring(false);
       }
     })();
+  }, [appendLog, broker, loadCapabilities, manageConnection]);
+
+  useEffect(() => {
+    if (!manageConnection || typeof chrome === "undefined" || !chrome.runtime?.onMessage) return;
+    const onMessage = (message: any) => {
+      if (message?.type !== "workspace.autoconnect") return;
+      if (broker.status === "connected" || broker.status === "connecting") return;
+      void broker.autoConnect().then(async (result) => {
+        if (result.connected) {
+          await loadCapabilities();
+          appendLog("Connected to the local runtime automatically");
+        }
+      });
+    };
+    chrome.runtime.onMessage.addListener(onMessage);
+    return () => chrome.runtime.onMessage.removeListener(onMessage);
   }, [appendLog, broker, loadCapabilities, manageConnection]);
 
   useEffect(() => {
@@ -298,6 +320,24 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
       toast.success("Runtime connected");
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not connect to runtime"));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const autoConnectNow = async () => {
+    setBusy("autoconnect");
+    try {
+      const result = await broker.autoConnect(brokerUrl);
+      if (result.connected) {
+        if (result.url) setBrokerUrl(result.url);
+        await loadCapabilities();
+        toast.success(result.started ? "Runtime started and connected automatically" : "Runtime connected automatically");
+      } else {
+        toast.error(result.reason || "Native host com.openbrowser.broker is not registered yet.");
+      }
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Automatic runtime connection failed"));
     } finally {
       setBusy(null);
     }
@@ -778,10 +818,19 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
                 <Button data-testid="connect-button" variant={connected ? "secondary" : "primary"} loading={busy === "connect"} onClick={connect} disabled={!pairingCode || connected}>
                   Connect
                 </Button>
+                <Button data-testid="auto-connect-button" variant="secondary" loading={busy === "autoconnect"} onClick={autoConnectNow} disabled={connected}>
+                  Auto-connect
+                </Button>
                 <Button variant="secondary" onClick={disconnect} disabled={store.status === "disconnected"}>
                   Disconnect
                 </Button>
               </div>
+              {!connected && typeof chrome !== "undefined" && chrome.runtime?.id ? (
+                <p className="status-detail" data-testid="native-host-setup-hint">
+                  Zero-click auto-connect uses native host <code>com.openbrowser.broker</code>. Register once with:{" "}
+                  <code>python -m openbrowser.broker --install-native-host --extension-id {chrome.runtime.id}</code>
+                </p>
+              ) : null}
               {store.statusDetail ? <p className="status-detail">{store.statusDetail}</p> : null}
             </Card>
 
@@ -846,7 +895,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
                           <Button data-testid="validate-api-key" variant="secondary" onClick={validateApiKey} loading={busy === "api-key"} disabled={!apiKey}>
                             Validate and store key
                           </Button>
-                          {authStatus?.api_key?.authenticated ? (
+                          {(authStatus?.api_key?.stored ?? (authStatus?.api_key?.authenticated && authStatus?.api_key?.method !== "env")) ? (
                             <Button data-testid="clear-api-key" variant="danger" onClick={clearApiKey} loading={busy === "api-key-clear"}>Clear stored key</Button>
                           ) : null}
                         </div>
@@ -855,7 +904,17 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
                     {!isNativeAuth && authStatus ? (
                       <InlineMeta className="auth-status">
                         <span role="status">OAuth: {authStatus.oauth?.authenticated ? "connected" : "not connected"}</span>
-                        <span>API key: {authStatus.api_key?.authenticated ? "stored" : "not stored"}</span>
+                        <span>
+                          API key:{" "}
+                          {(authStatus.api_key?.stored ?? (authStatus.api_key?.authenticated && authStatus.api_key?.method !== "env"))
+                            ? "stored"
+                            : "not stored"}
+                        </span>
+                        {authStatus.api_key?.env_detected && authStatus.api_key?.env_var ? (
+                          <span data-testid="auth-env-detected">
+                            Shell env: {authStatus.api_key.env_var} ({authStatus.api_key.env_source ?? authStatus.api_key.source ?? "shell"})
+                          </span>
+                        ) : null}
                       </InlineMeta>
                     ) : null}
                   </div>

@@ -1,10 +1,20 @@
 # Local harness imports
 
-## Surface
+<!-- toc:start -->
+## Contents
+
+- [1. Surface](#1-surface)
+- [2. Checks](#2-checks)
+- [3. Oracles](#3-oracles)
+- [4. Limits](#4-limits)
+
+<!-- toc:end -->
+
+## 1. Surface
 
 The Imports view discovers local Codex, Claude Code, Antigravity, Cursor, and OpenCode state through the broker. Automatic import is on by default and can be disabled in the view. Codex, Claude Code, Antigravity, and Cursor JSONL session history and OpenCode SQLite session history are imported incrementally. Antigravity reads `brain/<id>/.system_generated/logs/transcript_full.jsonl` or `transcript.jsonl`, plus its conversation metadata cache. Cursor reads `projects/*/agent-transcripts/**/*.jsonl` and joins optional `chats/*/*/meta.json` title and cwd metadata.
 
-## Checks
+## 2. Checks
 
 - `imports_discover_local_harnesses`: the broker reports installed Codex, Claude Code, Antigravity, Cursor, and OpenCode roots from the isolated import home.
 - `imports_antigravity_transcript_discovered` and `imports_cursor_transcript_discovered`: one supported transcript file is found for each harness.
@@ -42,10 +52,10 @@ The Imports view discovers local Codex, Claude Code, Antigravity, Cursor, and Op
 - `test_archive_first_then_active_dedupes` now forces the archive to sort first and asserts the exact session id and thread id. A later active copy reuses the archive identity without rekeying. `test_active_first_then_archive_reuses_active_identity` proves the symmetric direction. `test_first_import_archive_pair_defers_before_metadata` now forces archive-first discovery and asserts the canonical active-relative session key for a both-new pair. `HarnessImportSource` rejects `alias_rekeys_existing_identity`.
 - `test_fingerprint_cache_uses_windows_change_token_when_available` supplies deterministic NTFS change-token values, proves a cache hit reads zero bytes, and proves a token change re-reads a same-size, same-mtime file. The dead complete-file fingerprint helper was removed so the cache tests exercise the production path only. `test_windows_complete_file_skip_verifies_boundary_fingerprint` drives the run-level Windows branch, proves the boundary fingerprint is checked, proves the changed complete file is re-imported, and proves an unchanged complete file with a matching fingerprint is skipped.
 
-## Oracles
+## 3. Oracles
 
 The runtime uses an isolated import home passed through `OPENBROWSER_BROKER_IMPORT_HOME`. The broker starts with `OPENBROWSER_BROKER_AUTO_IMPORT=0` so the test controls the first run. The test writes a secret into a Codex message and an MCP environment value, then proves the secret is absent from discovery, the journal, and the DOM. It never reads the operator's real harness history.
 
-## Limits
+## 4. Limits
 
 Antigravity chunk-only transcripts are not merged when no monolithic transcript exists. Cursor ACP `store.db` conversations are not imported; Cursor agent-transcript JSONL sessions are. OpenCode import uses the verified local `session`, `message`, `part`, and `session_message` tables and never queries `account`, `credential`, `control_account`, or `session_share`.

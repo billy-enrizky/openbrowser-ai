@@ -8,6 +8,7 @@ import json
 import secrets
 from pathlib import Path
 
+from .native_host import install_native_host
 from .server import BrokerServer, is_loopback_bind, write_pairing_renewal
 
 
@@ -47,8 +48,32 @@ def main() -> None:
         action="store_true",
         help="write a short-lived pairing grant for a running broker, print it, and exit",
     )
+    parser.add_argument(
+        "--install-native-host",
+        action="store_true",
+        help="register the Chrome Native Messaging host (com.openbrowser.broker) for one-click auto-connect and exit",
+    )
+    parser.add_argument(
+        "--browser",
+        default="all",
+        help="browser target for --install-native-host (all, chrome, chrome-for-testing, chromium, brave, edge)",
+    )
+    parser.add_argument("--native-host-bin", help="explicit absolute path to openbrowser-native-host binary")
+    parser.add_argument("--manifest-dir", help="explicit NativeMessagingHosts directory for --install-native-host")
     parser.add_argument("--pairing-ttl-seconds", type=int, default=900)
     args = parser.parse_args()
+
+    if args.install_native_host:
+        if not args.extension_id or not valid_extension_id(args.extension_id):
+            parser.error("--extension-id (32 characters a-p) is required with --install-native-host")
+        result = install_native_host(
+            args.extension_id,
+            binary_path=Path(args.native_host_bin).expanduser() if args.native_host_bin else None,
+            browser=args.browser,
+            manifest_dir=Path(args.manifest_dir).expanduser() if args.manifest_dir else None,
+        )
+        print(json.dumps(result), flush=True)
+        return
 
     data_dir = Path(args.data_dir).expanduser()
     if args.renew_pairing_code:

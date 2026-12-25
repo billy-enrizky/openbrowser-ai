@@ -343,13 +343,14 @@ def test_terminal_executable_validation_rejects_existing_relative_path(tmp_path)
 
 
 def test_process_group_alive_ignores_zombie_only_group():
+    import subprocess
+
     import psutil
 
     from openbrowser.broker.terminal import process_group_alive
 
-    if not hasattr(os, "posix_spawn"):
-        pytest.skip("posix_spawn is not available")
-    pid = os.posix_spawn("/bin/sh", ["sh", "-c", "exit 0"], dict(os.environ), setsid=True)
+    proc = subprocess.Popen(["/bin/sh", "-c", "exit 0"], start_new_session=True)
+    pid = proc.pid
     try:
         deadline = time.monotonic() + 30
         observed_exit = False
@@ -366,8 +367,8 @@ def test_process_group_alive_ignores_zombie_only_group():
         assert observed_exit, "spawned process did not exit"
         assert process_group_alive(pid) is False
     finally:
-        with contextlib.suppress(ChildProcessError):
-            os.waitpid(pid, 0)
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=5)
 
 
 LEADER_DEAD_CHILD_ALIVE = 'trap "" HUP; sleep 30 >/dev/null 2>&1 & exit 0'
@@ -729,7 +730,7 @@ async def test_stop_refuses_to_signal_live_leader_with_mismatched_identity(tmp_p
     from openbrowser.broker.terminal import process_alive, process_group_alive
 
     manager = _terminal_manager(tmp_path)
-    request = manager.request(_request_payload(["/bin/sh", "-c", "sleep 30"], tmp_path))
+    request = manager.request(_request_payload(["/bin/sh", "-c", 'trap "" HUP; sleep 30'], tmp_path))
     request.decision = "approved"
     terminal = await manager.start(request.request_id)
     try:

@@ -8,7 +8,8 @@
       "tabs",
       "storage",
       "sidePanel",
-      "debugger"
+      "debugger",
+      "nativeMessaging"
     ],
     "optional": [
       "identity",

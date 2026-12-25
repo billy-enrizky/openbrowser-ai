@@ -61,6 +61,7 @@ pub struct HarnessRegistry {
     pub home: PathBuf,
     pub discover_local: bool,
     pub provider_config: Value,
+    pub shell_path: Option<String>,
 }
 
 impl HarnessRegistry {
@@ -76,7 +77,12 @@ impl HarnessRegistry {
             home,
             discover_local,
             provider_config,
+            shell_path: None,
         }
+    }
+
+    pub fn set_shell_path(&mut self, path: Option<String>) {
+        self.shell_path = path;
     }
 
     fn oauth_desc(&self, provider: &str) -> Value {
@@ -254,6 +260,13 @@ impl HarnessRegistry {
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
         ];
+        if let Some(ref sp) = self.shell_path {
+            for seg in sp.split(':') {
+                if !seg.trim().is_empty() {
+                    dirs.push(PathBuf::from(seg));
+                }
+            }
+        }
         if let Ok(path_env) = std::env::var("PATH") {
             for seg in path_env.split(':') {
                 if !seg.trim().is_empty() {

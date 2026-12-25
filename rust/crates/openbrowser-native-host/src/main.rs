@@ -2,18 +2,30 @@
 //!
 //! Speaks Chrome's 4-byte little-endian length-prefixed JSON framing over stdin/stdout
 //! (bounded to Chrome's 1 MiB host->extension message cap), validates extension origins,
-//! and bridges typed RPCs to the local Rust OpenBrowser broker.
+//! loads the user's cross-platform shell/OS environment (`~/.zshrc` on macOS, Linux configs,
+//! Windows Registry/PowerShell), auto-starts or attaches to the local OpenBrowser broker,
+//! and returns short-lived pairing bootstrap credentials strictly over the origin-pinned pipe.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use clap::Parser;
 use openbrowser_broker_core::protocol::{
-    canonical_json, error_response, ok_response, valid_extension_id, MAX_MESSAGE_BYTES,
-    PROTOCOL_VERSION,
+    canonical_json, error_response, is_loopback_host, ok_response, valid_extension_id,
+    MAX_MESSAGE_BYTES, PROTOCOL_VERSION, SCHEMA_VERSION,
 };
+use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
+use rand::RngCore;
 use serde_json::{json, Value};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 
 pub const NATIVE_HOST_NAME: &str = "com.openbrowser.broker";
+const PAIRING_RENEWAL_FILENAME: &str = "pairing-renew.json";
 
 #[derive(Parser, Debug)]
 #[command(name = "openbrowser-native-host", about = "Chrome Native Messaging host for OpenBrowser")]
@@ -22,9 +34,21 @@ struct Args {
     #[arg(long)]
     print_manifest: bool,
 
-    /// Write the Chrome Native Messaging host manifest JSON to a file path and exit.
+    /// Write the Chrome Native Messaging host manifest JSON to a specific file path and exit.
     #[arg(long)]
     install_manifest: Option<PathBuf>,
+
+    /// Install the native host manifest into standard browser NativeMessagingHosts locations for this OS.
+    #[arg(long)]
+    install_user: bool,
+
+    /// Browser target for --install-user: all, chrome, chrome-for-testing, chromium, brave, edge.
+    #[arg(long, default_value = "all")]
+    browser: String,
+
+    /// Optional explicit directory where com.openbrowser.broker.json should be written (e.g. test profile).
+    #[arg(long)]
+    manifest_dir: Option<PathBuf>,
 
     /// 32-character Chrome extension ID (characters a-p).
     #[arg(long)]
@@ -33,22 +57,151 @@ struct Args {
     /// Absolute path to this binary written into the generated manifest.
     #[arg(long)]
     binary_path: Option<PathBuf>,
+
+    /// Extra positional args passed by Chrome (e.g. chrome-extension://<id>/).
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    caller_args: Vec<String>,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn token_urlsafe(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    rand::rngs::OsRng.fill_bytes(&mut buf);
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+fn write_atomic_0600(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let tmp = path.with_extension(format!("tmp.{}", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    file.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    drop(file);
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn write_pairing_renewal(data_dir: &Path, ttl_seconds: i64) -> Result<Value, String> {
+    let ttl_ms = ttl_seconds.clamp(30, 900) * 1000;
+    let created = now_ms();
+    let data = json!({
+        "request_id": Uuid::new_v4().to_string(),
+        "pairing_code": token_urlsafe(18),
+        "created_at_ms": created,
+        "expires_at_ms": created + ttl_ms,
+    });
+    let body = serde_json::to_string_pretty(&json!({
+        "schema_version": SCHEMA_VERSION,
+        "data": data,
+    }))
+    .map_err(|e| e.to_string())?;
+    write_atomic_0600(&data_dir.join(PAIRING_RENEWAL_FILENAME), &body)?;
+    Ok(data)
+}
+
+fn extract_extension_id_from_args(args: &[String]) -> Option<String> {
+    for arg in args {
+        if let Some(rest) = arg.strip_prefix("chrome-extension://") {
+            let id = rest.trim_end_matches('/');
+            if valid_extension_id(id) {
+                return Some(id.to_string());
+            }
+        }
+        if valid_extension_id(arg) {
+            return Some(arg.clone());
+        }
+    }
+    None
 }
 
 pub fn build_native_manifest(extension_id: &str, binary_path: &str) -> Result<Value, String> {
     if !valid_extension_id(extension_id) {
         return Err("extension_id must be 32 characters in the range a-p".into());
     }
-    if binary_path.trim().is_empty() || !binary_path.starts_with('/') {
+    let trimmed = binary_path.trim();
+    let is_abs = Path::new(trimmed).is_absolute()
+        || trimmed.starts_with('/')
+        || (trimmed.len() >= 3 && trimmed.as_bytes()[1] == b':');
+    if trimmed.is_empty() || !is_abs {
         return Err("binary_path must be an absolute path".into());
     }
     Ok(json!({
         "name": NATIVE_HOST_NAME,
         "description": "OpenBrowser Rust native messaging bridge for local execution broker",
-        "path": binary_path,
+        "path": trimmed,
         "type": "stdio",
         "allowed_origins": [format!("chrome-extension://{extension_id}/")]
     }))
+}
+
+pub fn native_manifest_dirs(home: &Path, platform: &str, browser: &str) -> Vec<PathBuf> {
+    let want = |name: &str| browser == "all" || browser.eq_ignore_ascii_case(name);
+    let mut dirs = Vec::new();
+    match platform {
+        "darwin" | "macos" => {
+            let base = home.join("Library/Application Support");
+            if want("chrome") {
+                dirs.push(base.join("Google/Chrome/NativeMessagingHosts"));
+            }
+            if want("chrome-for-testing") {
+                dirs.push(base.join("Google/Chrome for Testing/NativeMessagingHosts"));
+            }
+            if want("chromium") {
+                dirs.push(base.join("Chromium/NativeMessagingHosts"));
+            }
+            if want("brave") {
+                dirs.push(base.join("BraveSoftware/Brave-Browser/NativeMessagingHosts"));
+            }
+            if want("edge") {
+                dirs.push(base.join("Microsoft Edge/NativeMessagingHosts"));
+            }
+        }
+        "windows" => {
+            dirs.push(home.join("AppData/Local/OpenBrowser/NativeMessagingHosts"));
+        }
+        _ => {
+            let base = home.join(".config");
+            if want("chrome") {
+                dirs.push(base.join("google-chrome/NativeMessagingHosts"));
+            }
+            if want("chrome-for-testing") {
+                dirs.push(base.join("google-chrome-for-testing/NativeMessagingHosts"));
+            }
+            if want("chromium") {
+                dirs.push(base.join("chromium/NativeMessagingHosts"));
+            }
+            if want("brave") {
+                dirs.push(base.join("BraveSoftware/Brave-Browser/NativeMessagingHosts"));
+            }
+            if want("edge") {
+                dirs.push(base.join("microsoft-edge/NativeMessagingHosts"));
+            }
+        }
+    }
+    dirs
 }
 
 pub fn read_native_message<R: Read>(reader: &mut R) -> io::Result<Option<Value>> {
@@ -87,7 +240,284 @@ pub fn write_native_message<W: Write>(writer: &mut W, value: &Value) -> io::Resu
     writer.flush()
 }
 
-pub fn handle_native_request(msg: &Value) -> Value {
+fn tcp_loopback_listening(host: &str, port: u16) -> bool {
+    let addr_host = if host == "localhost" { "127.0.0.1" } else { host };
+    let Ok(addr) = format!("{addr_host}:{port}").parse::<SocketAddr>() else {
+        return false;
+    };
+    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return meta.permissions().mode() & 0o111 != 0;
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn resolve_broker_command(shell_env: &ShellEnvSnapshot) -> Option<(PathBuf, Vec<String>, &'static str)> {
+    if let Ok(explicit) = std::env::var("OPENBROWSER_BROKER_BIN") {
+        let p = PathBuf::from(explicit.trim());
+        if is_executable_file(&p) {
+            return Some((p, Vec::new(), "openbrowser-broker-rust"));
+        }
+    }
+    let exe_name = if cfg!(windows) {
+        "openbrowser-broker.exe"
+    } else {
+        "openbrowser-broker"
+    };
+    if let Ok(cur) = std::env::current_exe() {
+        if let Some(dir) = cur.parent() {
+            let sibling = dir.join(exe_name);
+            if is_executable_file(&sibling) {
+                return Some((sibling, Vec::new(), "openbrowser-broker-rust"));
+            }
+        }
+    }
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let mut dirs_to_check = vec![
+        home.join(".openbrowser/bin"),
+        home.join(".cargo/bin"),
+        home.join(".local/bin"),
+    ];
+    let sep = shell_env.path_sep();
+    for seg in shell_env.resolved_path().split(sep) {
+        if !seg.trim().is_empty() {
+            dirs_to_check.push(PathBuf::from(seg));
+        }
+    }
+    for dir in &dirs_to_check {
+        let cand = dir.join(exe_name);
+        if is_executable_file(&cand) {
+            return Some((cand, Vec::new(), "openbrowser-broker-rust"));
+        }
+    }
+    for py_name in if cfg!(windows) {
+        &["python.exe", "python3.exe"][..]
+    } else {
+        &["python3", "python"][..]
+    } {
+        for dir in &dirs_to_check {
+            let cand = dir.join(py_name);
+            if is_executable_file(&cand) {
+                return Some((
+                    cand,
+                    vec!["-m".into(), "openbrowser.broker".into()],
+                    "openbrowser-broker-python",
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn read_runtime_json(data_dir: &Path) -> Option<Value> {
+    let raw = fs::read_to_string(data_dir.join("runtime.json")).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    parsed.get("data").cloned().or(Some(parsed))
+}
+
+fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value, String> {
+    let home = std::env::var("OPENBROWSER_BROKER_HOME")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let is_real_home = dirs::home_dir().map(|h| h == home).unwrap_or(false);
+    let shell_env = ShellEnvLoader::for_home(home.clone(), is_real_home).load();
+
+    let requested_ext = payload
+        .get("extension_id")
+        .and_then(Value::as_str)
+        .or(caller_ext_id)
+        .map(str::to_string)
+        .or_else(|| std::env::var("OPENBROWSER_EXTENSION_ID").ok());
+    let Some(ext_id) = requested_ext.filter(|s| valid_extension_id(s)) else {
+        return Err("extension_id must be 32 characters in the range a-p".into());
+    };
+    // If Chrome supplied an extension origin on argv, require the payload to match it.
+    if let Some(caller_id) = caller_ext_id {
+        if caller_id != ext_id {
+            return Err("extension_id does not match the native messaging caller origin".into());
+        }
+    }
+
+    let mut host = payload
+        .get("host")
+        .and_then(Value::as_str)
+        .unwrap_or("127.0.0.1")
+        .to_string();
+    let mut port = payload
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(8765);
+    if let Some(raw_url) = payload.get("url").and_then(Value::as_str) {
+        if let Ok(parsed) = url::Url::parse(raw_url) {
+            if let Some(h) = parsed.host_str() {
+                host = h.to_string();
+            }
+            if let Some(p) = parsed.port() {
+                port = p;
+            }
+        }
+    }
+    if !is_loopback_host(&host) {
+        return Err("only loopback broker hosts are allowed".into());
+    }
+
+    let data_dir = payload
+        .get("data_dir")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("OPENBROWSER_BROKER_DATA_DIR").ok().map(PathBuf::from))
+        .unwrap_or_else(|| home.join(".openbrowser").join("broker"));
+    fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+
+    // Check if an existing broker is already listening for this extension.
+    if let Some(rt) = read_runtime_json(&data_dir) {
+        let rt_port = rt.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok());
+        let rt_host = rt.get("host").and_then(Value::as_str).unwrap_or("127.0.0.1");
+        let rt_ext = rt.get("extension_id").and_then(Value::as_str).unwrap_or("");
+        if let Some(p) = rt_port {
+            if rt_ext == ext_id && is_loopback_host(rt_host) && tcp_loopback_listening(rt_host, p) {
+                let grant = write_pairing_renewal(&data_dir, 120)?;
+                return Ok(json!({
+                    "url": format!("ws://{rt_host}:{p}"),
+                    "pairing_code": grant["pairing_code"],
+                    "host_id": rt.get("host_id").cloned().unwrap_or(Value::Null),
+                    "started": false,
+                    "engine": rt.get("engine").and_then(Value::as_str).unwrap_or("openbrowser-broker"),
+                    "env_summary": shell_env.sanitized_summary(),
+                }));
+            }
+        }
+    }
+
+    if tcp_loopback_listening(&host, port) {
+        let grant = write_pairing_renewal(&data_dir, 120)?;
+        return Ok(json!({
+            "url": format!("ws://{host}:{port}"),
+            "pairing_code": grant["pairing_code"],
+            "host_id": Value::Null,
+            "started": false,
+            "engine": "detected",
+            "env_summary": shell_env.sanitized_summary(),
+        }));
+    }
+
+    // Spawn the local broker detached with the resolved cross-platform shell environment.
+    let (program, prefix_args, engine) = resolve_broker_command(&shell_env)
+        .ok_or_else(|| "could not locate openbrowser-broker or python openbrowser.broker on PATH".to_string())?;
+
+    let ready_file = data_dir.join(format!("ready-{}.json", Uuid::new_v4()));
+    let log_path = data_dir.join("broker-autostart.log");
+    let log_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| format!("failed to open broker log: {e}"))?;
+    let log_err = log_file
+        .try_clone()
+        .map_err(|e| format!("failed to clone broker log handle: {e}"))?;
+
+    let mut cmd = Command::new(&program);
+    cmd.args(&prefix_args)
+        .args([
+            "--host",
+            &host,
+            "--port",
+            &port.to_string(),
+            "--data-dir",
+            &data_dir.to_string_lossy(),
+            "--extension-id",
+            &ext_id,
+            "--ready-file",
+            &ready_file.to_string_lossy(),
+        ]);
+    if !is_real_home {
+        cmd.args(["--harness-home", &home.to_string_lossy()]);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_err));
+
+    // Propagate the resolved shell/OS environment (macOS ~/.zshrc, Linux configs, Windows Registry/PS).
+    cmd.env_clear();
+    for (k, v) in &shell_env.env {
+        cmd.env(k, v);
+    }
+    cmd.env("PATH", shell_env.resolved_path());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+
+    let _child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to launch local broker {}: {e}", program.display()))?;
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut ready_payload: Option<Value> = None;
+    while Instant::now() < deadline {
+        if ready_file.exists() {
+            if let Ok(text) = fs::read_to_string(&ready_file) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                    ready_payload = Some(parsed);
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let _ = fs::remove_file(&ready_file);
+
+    let ready = ready_payload.ok_or_else(|| {
+        format!(
+            "local broker did not become ready within 8s; inspect {}",
+            log_path.display()
+        )
+    })?;
+    let grant = write_pairing_renewal(&data_dir, 120)?;
+    let ready_url = ready
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("ws://{host}:{port}"));
+
+    Ok(json!({
+        "url": ready_url,
+        "pairing_code": grant["pairing_code"],
+        "host_id": ready.get("host_id").cloned().unwrap_or(Value::Null),
+        "pid": ready.get("pid").cloned().unwrap_or(Value::Null),
+        "started": true,
+        "engine": ready.get("engine").and_then(Value::as_str).unwrap_or(engine),
+        "env_summary": shell_env.sanitized_summary(),
+    }))
+}
+
+pub fn handle_native_request_with_caller(msg: &Value, caller_ext_id: Option<&str>) -> Value {
     let id = msg.get("id").and_then(Value::as_str);
     let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
     if msg.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION as u64) {
@@ -99,6 +529,7 @@ pub fn handle_native_request(msg: &Value) -> Value {
             None,
         );
     }
+    let payload = msg.get("payload").cloned().unwrap_or_else(|| json!({}));
     match msg_type {
         "native.ping" | "ping" => ok_response(
             msg_type,
@@ -121,11 +552,27 @@ pub fn handle_native_request(msg: &Value) -> Value {
                 "protocol": PROTOCOL_VERSION,
                 "supports": {
                     "broker_discovery": true,
+                    "broker_autostart": true,
+                    "shell_env_loader": true,
                     "origin_pinned_manifest": true,
                     "terminal_delegation": true,
                 }
             }),
         ),
+        "native.env_info" => {
+            let home = std::env::var("OPENBROWSER_BROKER_HOME")
+                .ok()
+                .map(PathBuf::from)
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let is_real_home = dirs::home_dir().map(|h| h == home).unwrap_or(false);
+            let snap = ShellEnvLoader::for_home(home, is_real_home).load();
+            ok_response(msg_type, id, snap.sanitized_payload(200))
+        }
+        "native.ensure_runtime" => match ensure_runtime(&payload, caller_ext_id) {
+            Ok(result) => ok_response(msg_type, id, result),
+            Err(err) => error_response(msg_type, id, &err, "internal_error", None),
+        },
         _ => error_response(
             msg_type,
             id,
@@ -136,9 +583,13 @@ pub fn handle_native_request(msg: &Value) -> Value {
     }
 }
 
+pub fn handle_native_request(msg: &Value) -> Value {
+    handle_native_request_with_caller(msg, None)
+}
+
 fn main() {
     let args = Args::parse();
-    if args.print_manifest || args.install_manifest.is_some() {
+    if args.print_manifest || args.install_manifest.is_some() || args.install_user || args.manifest_dir.is_some() {
         let ext_id = args.extension_id.unwrap_or_else(|| {
             eprintln!("--extension-id is required to generate a native messaging manifest");
             std::process::exit(2);
@@ -152,21 +603,54 @@ fn main() {
             std::process::exit(2);
         });
         let text = serde_json::to_string_pretty(&manifest).unwrap() + "\n";
+        let mut installed_paths: Vec<String> = Vec::new();
         if let Some(target) = args.install_manifest {
             if let Some(parent) = target.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                let _ = fs::create_dir_all(parent);
             }
-            if let Err(e) = std::fs::write(&target, &text) {
+            if let Err(e) = fs::write(&target, &text) {
                 eprintln!("failed to write manifest to {}: {e}", target.display());
                 std::process::exit(1);
+            }
+            installed_paths.push(target.to_string_lossy().to_string());
+        }
+        if let Some(dir) = args.manifest_dir {
+            let target = dir.join(format!("{NATIVE_HOST_NAME}.json"));
+            let _ = fs::create_dir_all(&dir);
+            if let Err(e) = fs::write(&target, &text) {
+                eprintln!("failed to write manifest to {}: {e}", target.display());
+                std::process::exit(1);
+            }
+            installed_paths.push(target.to_string_lossy().to_string());
+        }
+        if args.install_user {
+            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+            for dir in native_manifest_dirs(&home, std::env::consts::OS, &args.browser) {
+                let _ = fs::create_dir_all(&dir);
+                let target = dir.join(format!("{NATIVE_HOST_NAME}.json"));
+                if fs::write(&target, &text).is_ok() {
+                    installed_paths.push(target.to_string_lossy().to_string());
+                }
             }
         }
         if args.print_manifest {
             print!("{text}");
+        } else if !installed_paths.is_empty() {
+            println!(
+                "{}",
+                json!({
+                    "ok": true,
+                    "host": NATIVE_HOST_NAME,
+                    "extension_id": ext_id,
+                    "binary": bin.to_string_lossy(),
+                    "manifests": installed_paths,
+                })
+            );
         }
         return;
     }
 
+    let caller_ext_id = extract_extension_id_from_args(&args.caller_args);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = stdin.lock();
@@ -174,7 +658,7 @@ fn main() {
     loop {
         match read_native_message(&mut reader) {
             Ok(Some(msg)) => {
-                let resp = handle_native_request(&msg);
+                let resp = handle_native_request_with_caller(&msg, caller_ext_id.as_deref());
                 if write_native_message(&mut writer, &resp).is_err() {
                     break;
                 }
@@ -225,5 +709,16 @@ mod tests {
             "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
         );
         assert!(build_native_manifest("bad-id", "/usr/local/bin/openbrowser-native-host").is_err());
+    }
+
+    #[test]
+    fn resolves_platform_manifest_dirs() {
+        let home = PathBuf::from("/Users/test");
+        let mac = native_manifest_dirs(&home, "macos", "all");
+        assert!(mac.iter().any(|p| p.ends_with("Google/Chrome/NativeMessagingHosts")));
+        let lin = native_manifest_dirs(&home, "linux", "all");
+        assert!(lin.iter().any(|p| p.ends_with("google-chrome/NativeMessagingHosts")));
+        let win = native_manifest_dirs(&home, "windows", "all");
+        assert!(win.iter().any(|p| p.ends_with("OpenBrowser/NativeMessagingHosts")));
     }
 }

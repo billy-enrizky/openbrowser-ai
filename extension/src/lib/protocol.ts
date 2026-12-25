@@ -79,11 +79,31 @@ export interface ProviderCapability {
   auth: ProviderAuth;
 }
 
+export interface EnvironmentSummary {
+  platform: string;
+  shell: string;
+  sources_loaded: string[];
+  probed_shell?: boolean;
+  variable_count: number;
+  path_entries_count: number;
+  provider_keys: string[];
+}
+
 export interface Capabilities {
   protocol: number;
   host: HostInfo;
+  environment?: EnvironmentSummary;
   harnesses: HarnessCapability[];
   providers: Record<string, ProviderCapability>;
+}
+
+export interface AutoConnectResult {
+  connected: boolean;
+  method: "session" | "native" | "none";
+  started?: boolean;
+  engine?: string;
+  url?: string;
+  reason?: string;
 }
 
 export interface BrokerEvent {
@@ -510,6 +530,147 @@ export class BrokerClient {
     await this.restoreCursor();
     await this.resume();
     return true;
+  }
+
+  private async requestNativeBootstrap(preferredUrl?: string): Promise<Record<string, unknown> | null> {
+    if (typeof chrome === "undefined" || !chrome.runtime) return null;
+    if (typeof chrome.runtime.sendMessage === "function") {
+      try {
+        const reply = await new Promise<Record<string, unknown> | null>((resolve) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              resolve(null);
+            }
+          }, 11_000);
+          try {
+            chrome.runtime.sendMessage(
+              { type: "native.ensure_runtime", url: preferredUrl },
+              (response: any) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (chrome.runtime.lastError || !response || typeof response !== "object") {
+                  resolve(null);
+                  return;
+                }
+                resolve(response as Record<string, unknown>);
+              },
+            );
+          } catch {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve(null);
+            }
+          }
+        });
+        if (reply) return reply;
+      } catch {
+        // Fall through to direct native messaging probe if available.
+      }
+    }
+    if (typeof chrome.runtime.sendNativeMessage === "function") {
+      return new Promise<Record<string, unknown> | null>((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve(null);
+          }
+        }, 10_000);
+        try {
+          chrome.runtime.sendNativeMessage(
+            "com.openbrowser.broker",
+            {
+              v: 1,
+              type: "native.ensure_runtime",
+              id: crypto.randomUUID(),
+              payload: {
+                extension_id: chrome.runtime.id,
+                ...(preferredUrl ? { url: preferredUrl } : {}),
+              },
+            },
+            (reply: any) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (chrome.runtime.lastError || !reply || typeof reply !== "object") {
+                resolve(null);
+                return;
+              }
+              if (reply.type === "native.ensure_runtime.ok" && reply.payload && typeof reply.payload === "object") {
+                resolve({ ok: true, ...reply.payload });
+                return;
+              }
+              resolve(reply as Record<string, unknown>);
+            },
+          );
+        } catch {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(null);
+          }
+        }
+      });
+    }
+    return null;
+  }
+
+  async autoConnect(preferredUrl?: string): Promise<AutoConnectResult> {
+    if (this.status === "connected") {
+      return { connected: true, method: "session", url: this.currentUrl ?? undefined };
+    }
+    try {
+      const restored = await this.restore();
+      if (restored) {
+        return { connected: true, method: "session", url: this.currentUrl ?? undefined };
+      }
+    } catch {
+      // Session token expired or broker restarted; continue to native host bootstrap.
+    }
+    let targetUrl = preferredUrl;
+    if (!targetUrl && typeof chrome !== "undefined" && chrome.storage?.local) {
+      try {
+        const local = await chrome.storage.local.get([LOCAL_BROKER_URL]);
+        if (typeof local[LOCAL_BROKER_URL] === "string" && local[LOCAL_BROKER_URL]) {
+          targetUrl = local[LOCAL_BROKER_URL];
+        }
+      } catch {
+        // Ignore storage read failure; native host uses default loopback port.
+      }
+    }
+    const bootstrap = await this.requestNativeBootstrap(targetUrl);
+    if (!bootstrap || bootstrap.ok !== true) {
+      return {
+        connected: false,
+        method: "none",
+        reason: typeof bootstrap?.error === "string" ? bootstrap.error : "Native host not configured.",
+      };
+    }
+    const url = typeof bootstrap.url === "string" ? bootstrap.url : "";
+    const pairingCode = typeof bootstrap.pairing_code === "string" ? bootstrap.pairing_code : "";
+    if (!url || !pairingCode) {
+      return { connected: false, method: "none", reason: "Native host returned incomplete bootstrap credentials." };
+    }
+    try {
+      await this.connect(url, pairingCode);
+      return {
+        connected: true,
+        method: "native",
+        started: bootstrap.started === true,
+        engine: typeof bootstrap.engine === "string" ? bootstrap.engine : undefined,
+        url,
+      };
+    } catch (error) {
+      return {
+        connected: false,
+        method: "none",
+        reason: error instanceof Error ? error.message : "Automatic runtime pairing failed.",
+      };
+    }
   }
 
   async resume(): Promise<void> {

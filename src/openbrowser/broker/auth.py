@@ -266,9 +266,13 @@ class OAuthManager:
 
 
 class ApiKeyManager:
-    def __init__(self, secret_store: SecretStore, redactor) -> None:
+    def __init__(self, secret_store: SecretStore, redactor, *, shell_env: Any | None = None) -> None:
         self.secret_store = secret_store
         self.redactor = redactor
+        self.shell_env = shell_env
+
+    def set_shell_env(self, shell_env: Any | None) -> None:
+        self.shell_env = shell_env
 
     @staticmethod
     def _account(provider: str) -> str:
@@ -317,10 +321,43 @@ class ApiKeyManager:
         }
 
     def status(self, provider: str) -> dict[str, Any]:
+        stored = self.secret_store.has(self._account(provider))
+        detected = (
+            self.shell_env.provider_api_key(provider)
+            if self.shell_env is not None and callable(getattr(self.shell_env, "provider_api_key", None))
+            else None
+        )
+        if stored:
+            result: dict[str, Any] = {
+                "provider": provider,
+                "authenticated": True,
+                "stored": True,
+                "method": "api_key",
+                "source": "os-keychain",
+                "env_detected": detected is not None,
+            }
+            if detected is not None:
+                result["env_var"] = detected[0]
+                result["env_source"] = detected[2]
+            return result
+        if detected is not None:
+            env_var, _, source = detected
+            return {
+                "provider": provider,
+                "authenticated": True,
+                "stored": False,
+                "method": "env",
+                "env_detected": True,
+                "env_var": env_var,
+                "source": source,
+                "env_source": source,
+            }
         return {
             "provider": provider,
-            "authenticated": self.secret_store.has(self._account(provider)),
+            "authenticated": False,
+            "stored": False,
             "method": "api_key",
+            "env_detected": False,
         }
 
     def clear(self, provider: str) -> dict[str, Any]:

@@ -5,13 +5,28 @@ description: Verify the OpenBrowser agent workspace extension, Python and Rust b
 
 # Verify the OpenBrowser agent workspace extension
 
-## What this proves
+<!-- toc:start -->
+## Contents
+
+- [1. What this proves](#1-what-this-proves)
+- [2. Launch](#2-launch)
+  - [2.1. Headful Daytona desktop](#21-headful-daytona-desktop)
+- [3. Doctor](#3-doctor)
+- [4. Drive](#4-drive)
+- [5. Evidence](#5-evidence)
+- [6. Cleanup](#6-cleanup)
+- [7. Helpers](#7-helpers)
+- [8. Maintenance](#8-maintenance)
+
+<!-- toc:end -->
+
+## 1. What this proves
 
 The real unpacked MV3 extension is loaded into pinned Chrome for Testing. The harness opens the full-tab workspace through `Extensions.triggerAction`, pairs with the real broker, drives real DOM and input events over CDP, and checks the exact task oracles. It also proves the run did not disturb the operator: zero owned visible windows, zero new keychain dialogs, and every owned process reaped.
 
 Playwright is not used. The product runtime path is Chrome for Testing over CDP. Set `OPENBROWSER_CHROME_FOR_TESTING` to override the pinned browser executable, `OPENBROWSER_EXTENSION_WORK` to select the working copy, and `OPENBROWSER_EVIDENCE_ROOT` to select the evidence root.
 
-## Launch
+## 2. Launch
 
 Build the extension and start the broker only through the harness. The harness creates a unique temporary profile, an ephemeral CDP port, an isolated HOME, and a broker data directory. It starts the broker with `OPENBROWSER_BROKER_SECRET_BACKEND=file` so the operator keychain is never used.
 
@@ -32,7 +47,7 @@ uv run --with pyobjc-framework-Quartz --project "$repo" python extension_rust_pa
 
 Each script prints one JSON line per check and a final `ok: true` summary. A run is ready only when the receipt exists and `ok` is true.
 
-### Headful Daytona desktop
+### 2.1. Headful Daytona desktop
 
 Headless is not the only proof. Run the same harness headful on a Daytona Linux desktop with the pinned Chrome for Testing Linux build:
 
@@ -47,7 +62,7 @@ Local execution is headless only. All three harnesses fail closed before creatin
 
 Environment overrides for headless local runs: `OPENBROWSER_CHROME_FOR_TESTING`, `OPENBROWSER_BROKER_PYTHON` (for example `/usr/local/bin/python3` with `PYTHONPATH` pointing at a broker-only package), and `OPENBROWSER_EVIDENCE_ROOT`. `OPENBROWSER_CHROME_NO_SANDBOX=1` is for the Daytona container only. `OPENBROWSER_HEADFUL=1` is reserved for `daytona_headful_runtime.py`, which also sets `OPENBROWSER_DAYTONA_SANDBOX=1` inside the sandbox; the harnesses refuse it everywhere else.
 
-## Doctor
+## 3. Doctor
 
 Run these read-only checks before driving an existing instance:
 
@@ -62,7 +77,7 @@ printf 'broker processes: '; pgrep -f 'openbrowser.broker.cli' | wc -l
 
 Do not drive an instance you did not start. The harness refuses shared profiles by creating a new temporary directory for every run.
 
-## Drive
+## 4. Drive
 
 Stable handles used by the harness:
 
@@ -80,7 +95,7 @@ Stable handles used by the harness:
 
 The harness uses real `Input.dispatchMouseEvent` clicks and native value setters with bubbling `input` and `change` events. It does not call product internals. Screenshot capture uses a 60-second CDP timeout with one retry so a loaded shared CI host does not turn a slow frame capture into a false product failure.
 
-## Evidence
+## 5. Evidence
 
 A passing run contains:
 
@@ -94,11 +109,11 @@ A passing run contains:
 
 The non-interference checks are mandatory in headless mode: `no_visible_owned_browser_windows`, `no_keychain_dialog`, `browser_process_tree_exited`, and `broker_process_stopped`. A failure in any of them fails the run. Headful runs record `headful_mode` instead of the two macOS-only window or keychain checks, and still require `browser_process_tree_exited` and `broker_process_stopped`.
 
-## Cleanup
+## 6. Cleanup
 
 Each harness stops its own broker, browser process group, fixture server, and temporary directory in `finally`. It never kills by process name. Evidence remains under `local_docs/verification/` after cleanup. If a run is interrupted, inspect `ps -eo pid,pgid,command` for the exact temporary profile path and terminate only that process group.
 
-## Helpers
+## 7. Helpers
 
 - `scripts/extension_runtime.py`: first vertical slice, 27 checks headless / 26 checks headful, including harness-switch model/effort/permission resolution.
 - `scripts/extension_workspace_runtime.py`: full workspace, 194 checks headless / 193 checks headful, including compiled Rust WASM core load (`openbrowser-wasm-rust`), parity SettingsModal and ProjectSourceSheet checks, real local harness discovery, atomic model switching, streamed runs, timeout and truncation UI with a bounded 16,000-character long-reply preview and `Show more` 8,000-character window, stop proof, Escape-to-stop with hint and toast overlap oracle, parallel worker activity, inspector cards, and live worker screenshots, tab action audit rows for create, group, close, declined close, and duplicate replay, explorer back, filter empty state, refresh against disk changes, read error and retry, automation deletion so the scheduler stops, exact bulk import counts with non-import thread diagnostics, import coverage for five local harnesses, computed inspector collapse, interactive OAuth UI (chrome.identity launch, PKCE S256 challenge, exact chromiumapp.org redirect, token exchange without client_secret, broker state, no token in DOM or URL, revoke), least-privilege Chrome permissions, accurate data-flow notice copy, concurrent single-tab debugger exclusivity, reconnect send hit-testing, uncaught-exception checks, running-thread screenshots, keyboard resize, collapse, mounted-state preservation, bundled Geist font load, Orca-style dark and light surface tokens, the `Worked for` turn status line, compact composer layout and context copy, status-bar fit at every width, and narrow overlay sidebar fit at 375 px.
@@ -107,6 +122,6 @@ Each harness stops its own broker, browser process group, fixture server, and te
 
 All four are executable and self-contained. The harnesses import only the Python standard library plus `psutil`, `Quartz` (optional on Linux), and `websockets`; the Daytona runner uses the `daytona[v0-sdk]==2.18.0` client.
 
-## Maintenance
+## 8. Maintenance
 
 Use `/maintain-verification-skill` after UI or broker changes. The feature map is the coverage contract; a new user-facing surface needs a feature file and a live check before the skill is considered current. Runtime receipts declare `EX01-EX38` across the full extension, Rust broker, WASM core, and parity state-machine suite.

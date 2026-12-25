@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { GitBranch, Laptop, Terminal, ChevronDown } from "lucide-react";
+import { GitBranch, Laptop, RefreshCw, Terminal, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
+
+export interface ShellEnvInfo {
+  platform: string;
+  shell: string;
+  sources_loaded: string[];
+  variable_count: number;
+  path_entries_count: number;
+  provider_keys?: string[];
+  provider_keys_detected?: Record<string, { detected: boolean; env_var: string; source: string | null }>;
+}
 
 export interface EnvironmentInfo {
   project_id: string;
@@ -33,6 +43,8 @@ export function EnvironmentPopover({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<EnvironmentInfo | null>(null);
+  const [shellEnv, setShellEnv] = useState<ShellEnvInfo | null>(null);
+  const [refreshingEnv, setRefreshingEnv] = useState(false);
   const [openingEditor, setOpeningEditor] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -41,11 +53,16 @@ export function EnvironmentPopover({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void broker
-      .request("project.environment", projectId ? { project_id: projectId } : {})
-      .then((res) => {
+    void Promise.all([
+      broker.request("project.environment", projectId ? { project_id: projectId } : {}),
+      broker.request("env.get").catch(() => null),
+    ])
+      .then(([res, envRes]) => {
         if (!cancelled) {
           setInfo(res as EnvironmentInfo);
+          if (envRes && typeof envRes === "object" && Array.isArray((envRes as ShellEnvInfo).sources_loaded)) {
+            setShellEnv(envRes as ShellEnvInfo);
+          }
           setLoading(false);
         }
       })
@@ -59,6 +76,19 @@ export function EnvironmentPopover({
       cancelled = true;
     };
   }, [open, broker, projectId]);
+
+  const reloadShellEnv = async () => {
+    setRefreshingEnv(true);
+    try {
+      const updated = await broker.request("env.refresh");
+      setShellEnv(updated as ShellEnvInfo);
+      toast.success("Reloaded shell and OS environment configuration");
+    } catch (err) {
+      toast.error(userErrorMessage(err, "Could not reload shell environment"));
+    } finally {
+      setRefreshingEnv(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -153,6 +183,36 @@ export function EnvironmentPopover({
                 <span>{info.branch} ({info.worktree_count} worktrees)</span>
               </div>
               <div style={{ opacity: 0.75 }}>Host: {info.host}</div>
+              {shellEnv && (
+                <div
+                  data-testid="shell-env-summary"
+                  style={{ display: "flex", flexDirection: "column", gap: 4, paddingTop: 4, borderTop: "1px solid var(--border)" }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <span style={{ fontWeight: 600 }}>Shell environment ({shellEnv.platform})</span>
+                    <button
+                      type="button"
+                      data-testid="env-refresh-shell"
+                      disabled={refreshingEnv}
+                      onClick={() => void reloadShellEnv()}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 6px", borderRadius: 4, border: "1px solid var(--border)", background: "transparent", color: "inherit", fontSize: 11, cursor: "pointer" }}
+                    >
+                      <RefreshCw size={11} /> {refreshingEnv ? "Reloading..." : "Reload"}
+                    </button>
+                  </div>
+                  <div style={{ opacity: 0.75 }}>
+                    Sources: {shellEnv.sources_loaded?.length ? shellEnv.sources_loaded.join(", ") : "process defaults"}
+                  </div>
+                  <div style={{ opacity: 0.75 }}>
+                    Recognized vars: {shellEnv.variable_count}, PATH entries: {shellEnv.path_entries_count}
+                  </div>
+                  {shellEnv.provider_keys && shellEnv.provider_keys.length > 0 && (
+                    <div style={{ opacity: 0.85 }}>
+                      Provider keys detected: {shellEnv.provider_keys.join(", ")} (redacted)
+                    </div>
+                  )}
+                </div>
+              )}
               <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 4, borderTop: "1px solid var(--border)" }}>
                 {info.editors_available.length > 0 ? (
                   <>

@@ -33,6 +33,8 @@ pub struct BrokerPreferences {
     pub auto_show_preview: bool,
     #[serde(default = "default_search_engine")]
     pub search_engine: String,
+    #[serde(default = "default_open_links_behavior")]
+    pub open_links_behavior: String,
     #[serde(default = "default_max_workers")]
     pub max_parallel_workers: u32,
     #[serde(default)]
@@ -78,6 +80,9 @@ fn default_profile() -> String {
 fn default_search_engine() -> String {
     "DuckDuckGo".into()
 }
+fn default_open_links_behavior() -> String {
+    "new-tab".into()
+}
 fn default_max_workers() -> u32 {
     4
 }
@@ -114,6 +119,7 @@ impl Default for BrokerPreferences {
             browser_profile: default_profile(),
             auto_show_preview: true,
             search_engine: default_search_engine(),
+            open_links_behavior: default_open_links_behavior(),
             max_parallel_workers: default_max_workers(),
             snapshots_enabled: false,
             remote_opt_in: false,
@@ -202,6 +208,12 @@ impl BrokerPreferences {
             }
             self.search_engine = v.trim().into();
         }
+        if let Some(v) = obj.get("open_links_behavior").and_then(Value::as_str) {
+            if !matches!(v, "new-tab" | "same-tab" | "ask") {
+                return Err("open_links_behavior must be new-tab, same-tab, or ask".into());
+            }
+            self.open_links_behavior = v.into();
+        }
         if let Some(v) = obj.get("max_parallel_workers").and_then(Value::as_u64) {
             if !(1..=16).contains(&v) {
                 return Err("max_parallel_workers must be between 1 and 16".into());
@@ -214,19 +226,32 @@ impl BrokerPreferences {
         if let Some(v) = obj.get("remote_opt_in").and_then(Value::as_bool) {
             self.remote_opt_in = v;
         }
-        if let Some(kb) = obj.get("keybindings").and_then(Value::as_object) {
+        if let Some(value) = obj.get("keybindings") {
+            let kb = value
+                .as_object()
+                .ok_or_else(|| "keybindings must be an object".to_string())?;
             if kb.len() > 128 {
                 return Err("keybindings map exceeds limit".into());
             }
             for (action, chord) in kb {
-                if let Some(s) = chord.as_str() {
-                    if action.len() <= 64 && s.len() <= 64 {
-                        self.keybindings.insert(action.clone(), s.to_string());
-                    }
+                if !KEYBINDING_ACTIONS.contains(&action.as_str()) {
+                    return Err(format!("unknown keybinding action '{action}'"));
                 }
+                if chord.is_null() {
+                    self.keybindings.remove(action);
+                    continue;
+                }
+                let raw = chord
+                    .as_str()
+                    .ok_or_else(|| format!("keybinding '{action}' must be a chord string or null"))?;
+                let normalized = normalize_keybinding_chord(raw)?;
+                self.keybindings.insert(action.clone(), normalized);
             }
         }
-        if let Some(diff) = obj.get("diff_defaults").and_then(Value::as_object) {
+        if let Some(value) = obj.get("diff_defaults") {
+            let diff = value
+                .as_object()
+                .ok_or_else(|| "diff_defaults must be an object".to_string())?;
             if diff.len() > 16 {
                 return Err("diff_defaults map exceeds limit".into());
             }
@@ -253,6 +278,100 @@ impl BrokerPreferences {
         }
         Ok(())
     }
+}
+
+/// EX37: Keybinding actions accepted by `settings.patch`. Mirrors extension/src/lib/keybindings.ts.
+pub const KEYBINDING_ACTIONS: [&str; 8] = [
+    "newThread",
+    "newTerminal",
+    "newBrowserTab",
+    "reviewApproval",
+    "stopActive",
+    "searchWorkspace",
+    "openSettings",
+    "commandPalette",
+];
+
+/// EX37: Normalizes a keybinding chord to canonical `Modifiers+Key` form.
+/// Mirrors extension/src/lib/keybindings.ts so server and UI accept the same chords.
+pub fn normalize_keybinding_chord(raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty() || value.len() > 64 || !value.is_ascii() {
+        return Err("keybinding chord must be 1 to 64 ASCII characters".into());
+    }
+    let mut modifiers: Vec<&str> = Vec::new();
+    let mut key: Option<String> = None;
+    let mut count = 0usize;
+    for piece in value.split('+') {
+        let token = piece.trim();
+        if token.is_empty() {
+            return Err("keybinding chord contains an empty token".into());
+        }
+        count += 1;
+        if count > 5 {
+            return Err("keybinding chord has too many tokens".into());
+        }
+        if key.is_some() {
+            return Err("keybinding chord must end with a single key".into());
+        }
+        let lower = token.to_ascii_lowercase();
+        let modifier = match lower.as_str() {
+            "mod" | "commandorcontrol" => Some("Mod"),
+            "ctrl" | "control" => Some("Ctrl"),
+            "meta" | "cmd" | "command" => Some("Meta"),
+            "alt" | "option" => Some("Alt"),
+            "shift" => Some("Shift"),
+            _ => None,
+        };
+        if let Some(m) = modifier {
+            if !modifiers.contains(&m) {
+                modifiers.push(m);
+            }
+            continue;
+        }
+        key = Some(normalize_keybinding_key(token)?);
+    }
+    let key = key.ok_or_else(|| "keybinding chord must include a key".to_string())?;
+    if modifiers.contains(&"Mod") && (modifiers.contains(&"Ctrl") || modifiers.contains(&"Meta")) {
+        return Err("keybinding chord cannot combine Mod with Ctrl or Meta".into());
+    }
+    let order = ["Mod", "Ctrl", "Meta", "Alt", "Shift"];
+    let mut parts: Vec<String> = order
+        .iter()
+        .filter(|m| modifiers.contains(m))
+        .map(|m| (*m).to_string())
+        .collect();
+    parts.push(key);
+    Ok(parts.join("+"))
+}
+
+fn normalize_keybinding_key(token: &str) -> Result<String, String> {
+    let lower = token.to_ascii_lowercase();
+    if (2..=3).contains(&lower.len()) && lower.starts_with('f') {
+        if let Ok(n) = lower[1..].parse::<u8>() {
+            if (1..=12).contains(&n) {
+                return Ok(format!("F{n}"));
+            }
+        }
+    }
+    let named = match lower.as_str() {
+        "space" => Some("Space"),
+        "comma" => Some(","),
+        "period" => Some("."),
+        "slash" => Some("/"),
+        "plus" => Some("+"),
+        "minus" => Some("-"),
+        "equals" => Some("="),
+        "enter" | "return" => Some("Enter"),
+        _ => None,
+    };
+    if let Some(named) = named {
+        return Ok(named.into());
+    }
+    if token.chars().count() == 1 && !token.chars().next().unwrap().is_control() {
+        return Ok(token.to_ascii_uppercase());
+    }
+    Err(format!("unsupported keybinding key '{token}'"))
 }
 
 /// EX37: Allowlisted MCP config targets per harness. Refuses path traversal or unknown targets.
@@ -439,6 +558,61 @@ mod tests {
         assert!(!preview_json.contains("sk-supersecret1234567890"));
         assert!(!preview_json.contains("ghp_123456789012345678901234"));
         assert!(allowlisted_mcp_relative_path("claude-code", "../.ssh/id_rsa").is_err());
+    }
+
+    #[test]
+    fn settings_patch_normalizes_keybindings_and_supports_removal() {
+        let mut prefs = BrokerPreferences::default();
+        prefs
+            .apply_patch(&serde_json::json!({
+                "keybindings": {"newThread": "shift+mod+p", "commandPalette": "Mod+K"},
+                "open_links_behavior": "ask"
+            }))
+            .unwrap();
+        assert_eq!(prefs.keybindings.get("newThread").unwrap(), "Mod+Shift+P");
+        assert_eq!(prefs.keybindings.get("commandPalette").unwrap(), "Mod+K");
+        assert_eq!(prefs.open_links_behavior, "ask");
+
+        prefs
+            .apply_patch(&serde_json::json!({"keybindings": {"newThread": null}}))
+            .unwrap();
+        assert!(prefs.keybindings.get("newThread").is_none());
+        assert!(prefs.keybindings.contains_key("commandPalette"));
+
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"keybindings": {"unknownAction": "Mod+K"}}))
+            .is_err());
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"keybindings": {"newThread": "Mod+Mod"}}))
+            .is_err());
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"keybindings": {"newThread": "Mod+Ctrl+P"}}))
+            .is_err());
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"keybindings": {"newThread": "Escape"}}))
+            .is_err());
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"keybindings": {"newThread": 42}}))
+            .is_err());
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"open_links_behavior": "popup"}))
+            .is_err());
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"diff_defaults": []}))
+            .is_err());
+    }
+
+    #[test]
+    fn keybinding_chord_normalization_matches_ui_rules() {
+        assert_eq!(normalize_keybinding_chord("mod+,").unwrap(), "Mod+,");
+        assert_eq!(normalize_keybinding_chord("Alt+Shift+f5").unwrap(), "Alt+Shift+F5");
+        assert_eq!(normalize_keybinding_chord("space").unwrap(), "Space");
+        assert_eq!(normalize_keybinding_chord("option+enter").unwrap(), "Alt+Enter");
+        assert!(normalize_keybinding_chord("").is_err());
+        assert!(normalize_keybinding_chord("Mod+").is_err());
+        assert!(normalize_keybinding_chord("Mod+A+B").is_err());
+        assert!(normalize_keybinding_chord("Mod+Tab").is_err());
+        assert!(normalize_keybinding_chord("Mod+PageDown").is_err());
     }
 
     #[test]

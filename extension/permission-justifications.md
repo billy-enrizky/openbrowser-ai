@@ -1,8 +1,20 @@
 # Chrome permission justifications
 
+<!-- toc:start -->
+## Contents
+
+- [1. Required permissions](#1-required-permissions)
+- [2. Optional permissions](#2-optional-permissions)
+- [3. Host permissions](#3-host-permissions)
+- [4. Permissions intentionally not requested](#4-permissions-intentionally-not-requested)
+- [5. Content Security Policy](#5-content-security-policy)
+- [6. Data-flow notice](#6-data-flow-notice)
+
+<!-- toc:end -->
+
 Version: 0.2.0
 
-## Required permissions
+## 1. Required permissions
 
 | Permission | Why it is required | User control |
 | --- | --- | --- |
@@ -10,26 +22,26 @@ Version: 0.2.0
 | `storage` | Store non-secret preferences: broker URL, theme, panel state, and star-prompt dismissal. | No provider token or API key is stored here. |
 | `sidePanel` | Offer the optional side-panel surface beside the current page. | The user opens it explicitly. |
 | `debugger` | Capture a screenshot through CDP after explicit per-tab consent. Chrome does not allow `debugger` in `optional_permissions`, so it is declared as a required install-time permission while attachment remains gated per tab and only `Page.captureScreenshot` is allowed. | The user includes an HTTP or HTTPS tab in scope and starts a capture. A visible indicator is shown while attached, only one tab is attached at a time, attach and detach serialize, grants expire after 30 seconds, and the debugger detaches after capture, scope exclusion, cross-origin navigation, reload, tab removal, disconnect, or suspend. |
+| `nativeMessaging` | Automatically discover or start the local OpenBrowser runtime (`com.openbrowser.broker`) and establish an authenticated loopback WebSocket session when the user clicks the extension. | Chrome pins the native host manifest strictly to this exact extension ID via `allowed_origins`. No remote host is contacted, no token is written to `chrome.storage.local`, and manual pairing remains available when no native host is registered. |
 
-## Optional permissions
+## 2. Optional permissions
 
 | Permission | Why it is optional | User control |
 | --- | --- | --- |
 | `identity` | Run OAuth 2.0 Authorization Code with PKCE through `chrome.identity.launchWebAuthFlow`. | Requested only when the user chooses OAuth sign-in. |
 | `tabGroups` | Group agent-created tabs when the browser supports it. | Requested only when grouping is used. |
 
-## Host permissions
+## 3. Host permissions
 
 No host permissions are declared or requested in this build. The extension does not read page text. A future page-text feature would require explicit optional host access and a separate permission review.
 
-## Permissions intentionally not requested
+## 4. Permissions intentionally not requested
 
 - `cookies`: browser sessions stay in Chrome and are never exported by the extension.
 - `history`: browsing history is not needed for the workspace.
 - `webRequest` and `webRequestBlocking`: the extension does not intercept or modify network traffic.
-- `nativeMessaging`: the current Chrome Web Store manifest uses authenticated loopback WebSocket by default and does not request `nativeMessaging`. A standalone Rust native messaging host (`rust/crates/openbrowser-native-host`, host name `com.openbrowser.broker`) with origin-pinned manifests is available for local opt-in stdio bridging.
 
-## Content Security Policy
+## 5. Content Security Policy
 
 `manifest.json` declares `script-src 'self' 'wasm-unsafe-eval'; object-src 'none';` solely to instantiate the locally bundled Rust WebAssembly policy module (`assets/openbrowser_core.wasm`). JavaScript `'unsafe-eval'`, `'unsafe-inline'`, and remote executable scripts are disallowed.
 - `downloads`: the extension does not manage downloads.
@@ -38,7 +50,7 @@ No host permissions are declared or requested in this build. The extension does 
 - `management`: other extensions are not inspected or modified.
 - `privacy`: browser privacy settings are not changed.
 
-## Data-flow notice
+## 6. Data-flow notice
 
 Local harness imports are read by the broker from the user's home directory, not through Chrome permissions. Credential files and token stores are excluded. OpenCode account, credential, and share tables are never queried, and MCP environment and header values are stored as key names only. Imported history stays in the broker journal on this machine.
 

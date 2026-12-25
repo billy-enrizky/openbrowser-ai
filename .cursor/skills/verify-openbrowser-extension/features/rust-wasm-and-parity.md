@@ -1,8 +1,15 @@
 # Rust broker, Rust WASM core, and T3/Orca parity surfaces
 
+<!-- toc:start -->
+## Contents
+
+- [1. What is verified](#1-what-is-verified)
+
+<!-- toc:end -->
+
 Primary harness: `scripts/extension_rust_parity_runtime.py` (29 checks headless), plus `rust_wasm_core_loaded_in_chrome_mv3`, `parity_settings_modal_voice_na`, and `parity_project_source_sheet_complete` inside `scripts/extension_workspace_runtime.py` (both local headless and Daytona Linux headful).
 
-## What is verified
+## 1. What is verified
 
 1. **Compiled Rust WASM MV3 core (`assets/openbrowser_core.wasm`)**:
    - Loaded and instantiated inside real Chrome 158 MV3 under CSP `script-src 'self' 'wasm-unsafe-eval'; object-src 'none';` with zero CSP violations and zero `'unsafe-eval'`.

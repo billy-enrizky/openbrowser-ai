@@ -50,6 +50,25 @@ SAFE_RUN_ENV_KEYS = (
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
     "CURSOR_CONFIG_DIR",
+    "OPENCODE_CONFIG_DIR",
+    "HOMEBREW_PREFIX",
+    "NVM_DIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "GOPATH",
+    "PYENV_ROOT",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
 )
 MAX_KNOWN_PROCESSES = 4096
 REDACTION_OVERLAP = 65536
@@ -184,10 +203,10 @@ def read_pty(fd: int) -> bytes | None:
         return None
 
 
-def validate_executable(executable: str) -> None:
+def validate_executable(executable: str, *, search_path: str | None = None) -> None:
     """Validate argv[0] as an absolute executable path or a PATH command."""
     if "/" not in executable:
-        if shutil.which(executable) is None:
+        if shutil.which(executable, path=search_path) is None:
             raise ValueError("executable was not found on PATH")
         return
     path = Path(executable)
@@ -210,6 +229,7 @@ class TerminalRequest:
     provenance: dict[str, Any]
     timeout_seconds: float
     display_argv: list[str] = field(default_factory=list)
+    extra_env: dict[str, str] = field(default_factory=dict)
     command_hash: str = ""
     decision: str | None = None
     decided_at_ms: int | None = None
@@ -269,10 +289,19 @@ class Terminal:
 
 
 class TerminalManager:
-    def __init__(self, emit: Emit, redactor, state_path: Path | None = None, *, notify: Notify | None = None) -> None:
+    def __init__(
+        self,
+        emit: Emit,
+        redactor,
+        state_path: Path | None = None,
+        *,
+        notify: Notify | None = None,
+        shell_env: Any | None = None,
+    ) -> None:
         self.emit = emit
         self.redactor = redactor
         self.notify = notify
+        self.shell_env = shell_env
         self.state_path = state_path
         self.requests: dict[str, TerminalRequest] = {}
         self.terminals: dict[str, Terminal] = {}
@@ -281,6 +310,14 @@ class TerminalManager:
         if state_path and state_path.exists():
             self.records = self._load_records(state_path)
         self.stop_results = self._load_stop_results()
+
+    def set_shell_env(self, shell_env: Any | None) -> None:
+        self.shell_env = shell_env
+
+    def _resolved_path(self) -> str:
+        if self.shell_env is not None and callable(getattr(self.shell_env, "resolved_path", None)):
+            return str(self.shell_env.resolved_path(dict(os.environ)))
+        return os.environ.get("PATH", "/usr/bin:/bin")
 
     @property
     def results_path(self) -> Path | None:
@@ -718,7 +755,7 @@ class TerminalManager:
         if not cwd.is_dir():
             raise ValueError("cwd must be an existing directory")
         executable = argv[0]
-        validate_executable(executable)
+        validate_executable(executable, search_path=self._resolved_path())
         env_keys = payload.get("env_keys") or []
         if not isinstance(env_keys, list) or not all(isinstance(item, str) for item in env_keys):
             raise ValueError("env_keys must be a string array")
@@ -771,7 +808,9 @@ class TerminalManager:
         self.requests[request.request_id] = request
         return request
 
-    async def start_authorized(self, payload: dict[str, Any], *, reason: str) -> Terminal:
+    async def start_authorized(
+        self, payload: dict[str, Any], *, reason: str, extra_env: dict[str, str] | None = None
+    ) -> Terminal:
         """Start an internal typed intent after the caller has completed policy checks.
 
         This is not an RPC surface. It exists for broker-owned agent runs, which
@@ -781,6 +820,8 @@ class TerminalManager:
         request.decision = "approved"
         request.decided_at_ms = now_ms()
         request.provenance = {**request.provenance, "authorized_by": reason}
+        if extra_env:
+            request.extra_env = {str(k): str(v) for k, v in extra_env.items() if isinstance(k, str) and v is not None}
         return await self.start(request.request_id)
 
     def discard_request(self, request_id: str) -> bool:
@@ -820,8 +861,25 @@ class TerminalManager:
         process = None
         terminal = None
         try:
-            env = {key: os.environ[key] for key in request.env_keys if key in SAFE_RUN_ENV_KEYS and key in os.environ}
-            env.update({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TERM": "xterm-256color", "NO_COLOR": "1"})
+            env: dict[str, str] = {}
+            shell_user_vars = (
+                self.shell_env.user_vars
+                if self.shell_env is not None and isinstance(getattr(self.shell_env, "user_vars", None), dict)
+                else {}
+            )
+            for key in request.env_keys:
+                if key not in SAFE_RUN_ENV_KEYS:
+                    continue
+                val = shell_user_vars.get(key)
+                if val is None:
+                    val = os.environ.get(key)
+                if val is None and self.shell_env is not None:
+                    val = self.shell_env.get(key)
+                if val is not None:
+                    env[key] = val
+            if request.extra_env:
+                env.update(request.extra_env)
+            env.update({"PATH": self._resolved_path(), "TERM": "xterm-256color", "NO_COLOR": "1"})
             process = await asyncio.to_thread(
                 subprocess.Popen,
                 request.argv,
@@ -1407,8 +1465,14 @@ class TerminalManager:
             kill_completed = time.monotonic()
             if not leader_running or leader_owned:
                 with contextlib.suppress(Exception):
-                    await asyncio.wait_for(asyncio.to_thread(terminal.process.wait, 0.5), timeout=1)
+                    code = await asyncio.wait_for(asyncio.to_thread(terminal.process.wait, 0.5), timeout=1)
+                    if terminal.exit_code is None and code is not None:
+                        terminal.exit_code = code
             await self._await_reader(terminal)
+            if terminal.exit_code is None and (not leader_running or leader_owned):
+                polled = terminal.process.poll()
+                if polled is not None:
+                    terminal.exit_code = polled
             if terminal.timeout_task is not None and terminal.timeout_task is not asyncio.current_task():
                 terminal.timeout_task.cancel()
                 with contextlib.suppress(BaseException):
