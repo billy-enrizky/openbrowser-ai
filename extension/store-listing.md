@@ -1,0 +1,61 @@
+# Chrome Web Store listing source
+
+## Name
+
+OpenBrowser Agent Workspace
+
+## Summary
+
+Full-tab agent IDE for OpenBrowser with local harness runs, streaming threads, scoped browser control, terminal approvals, worktrees, and skills.
+
+## Category
+
+Developer Tools
+
+## Language
+
+English
+
+## Detailed description
+
+OpenBrowser Agent Workspace turns the browser into a supervised agent IDE. Open a full-tab workspace or side panel, pair with your local OpenBrowser broker, and run agents with explicit control over browser tabs, terminal commands, worktrees, and provider credentials.
+
+The extension is a client. The broker owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets. The extension owns browser capability grants, tab and window control, page context, and the workspace experience.
+
+Key capabilities:
+
+- Threads, projects, worktrees, search, command palette, searchable Settings sheet (including redacted MCP config diff preview/apply), Add Project source sheet, collapsed-sidebar environment popover, parity workbench (Boards, Workers, Artifacts, Plugins, Notes and Snapshots, Session Vault, Ports), and keyboard navigation.
+- Locally bundled Rust WebAssembly policy core (`assets/openbrowser_core.wasm`) compiled from the Rust workspace and verified under MV3 CSP (`'wasm-unsafe-eval'`), with no `'unsafe-eval'` and no remote executable code.
+- Capability-driven harness, model, effort, and permission-mode pickers. Switching harness replaces the model catalog and resets the selected model, effort, and permission mode together.
+- Broker-owned local Codex, Claude Code, OpenCode, and Cursor runs with streamed assistant output, tool activity, usage when reported, stop, and process-group proof.
+- Codex is fixture-run verified. Claude Code, OpenCode, and Cursor are experimental: their CLI help and stream parser are verified, an authenticated end-to-end run is not yet verified, and the workspace shows that disclosure before you start a run.
+- OAuth Authorization Code with PKCE or API-key sign-in. No client secret and no token in a WebSocket URL.
+- Explicit per-tab browser scope. Focus, read, create, close, group, and screenshot only within the user's grant.
+- Broker-owned terminal execution with exact command, working directory, environment summary, provenance, approval, timeout, and owned process-group proof with escaped-process reporting.
+- Worktree creation, diff, cleanup with dirty-work archive, and pull-request inspection.
+- One-click OpenBrowser CLI and MCP skill installation with a source, version, hash, and symlink receipt.
+- Local harness discovery for Codex, Claude Code, Antigravity, Cursor, and OpenCode, with automatic incremental import of Codex, Claude Code, Antigravity, Cursor, and OpenCode session history. Credentials, account tables, and token stores are excluded. Antigravity chunk-only transcripts and Cursor ACP store databases are not imported. Projection-only OpenCode sessions import user prompts when local assistant rows are empty.
+- Local audit log and a clear data-flow notice before any model sharing. Local harness runs accept user prompts only and reject page and attachment provenance until confinement is verified. Codex and Claude runs pass no-persistence flags; OpenCode and Cursor native session stores remain harness-controlled.
+
+The extension does not sell data, run advertising, or include third-party analytics. It does not ship remote executable code.
+
+## Privacy policy
+
+`extension/privacy.html`
+
+## Permission justifications
+
+`extension/permission-justifications.md`
+
+## Screenshots
+
+- `extension/store/screenshot-1280x800-dark.png`
+- `extension/store/screenshot-1280x800-light.png`
+
+## Promo images
+
+- `extension/store/promo-440x280.png`
+
+## Support
+
+`https://github.com/billy-enrizky/openbrowser-ai/issues`

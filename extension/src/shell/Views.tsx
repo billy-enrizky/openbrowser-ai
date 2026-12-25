@@ -1,0 +1,1433 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import {
+  Activity,
+  ArrowUp,
+  Check,
+  ChevronUp,
+  CircleAlert,
+  Clock3,
+  FileText,
+  FolderGit2,
+  GitBranch,
+  LoaderCircle,
+  Paperclip,
+  Pin,
+  PinOff,
+  Server,
+  Square,
+  Terminal,
+  Users,
+  Wrench,
+} from "lucide-react";
+import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton } from "../components/ui";
+import { defaultSelectionForHarness, MAX_ATTACHMENT_CONTENT_CHARS, usageTotal, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
+import { useWorkspaceStore } from "../state/store";
+import { activeSubagents, isActiveSubagent, mergeSubagent, subagentStatusLabel } from "../lib/subagents";
+import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type RunTool, type SkillInventory, type Thread, type ThreadMessage } from "../lib/workspace-types";
+
+const ACTIVE_RUN_STATUSES = new Set(["starting", "running", "streaming", "stopping"]);
+const MAX_RUN_ASSISTANT_CHARS = 131_072;
+const ASSISTANT_RENDER_CHARS = 16_000;
+const ASSISTANT_RENDER_STEP = 8_000;
+const RUN_STATUS_LABEL: Record<string, string> = {
+  starting: "Starting",
+  running: "Running",
+  streaming: "Working",
+  stopping: "Stopping",
+  completed: "Completed",
+  failed: "Failed",
+  stopped: "Stopped",
+};
+
+function AssistantText({ text }: { text: string }) {
+  const [rendered, setRendered] = useState(ASSISTANT_RENDER_CHARS);
+  const bounded = text.length > ASSISTANT_RENDER_CHARS;
+  const complete = !bounded || rendered >= text.length;
+  const shown = complete ? text : text.slice(0, rendered);
+  return (
+    <>
+      <div className="assistant-text">{shown}</div>
+      {bounded ? (
+        <div className="assistant-expand">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="assistant-expand"
+            aria-expanded={rendered > ASSISTANT_RENDER_CHARS}
+            onClick={() => setRendered((value) => (complete ? ASSISTANT_RENDER_CHARS : value + ASSISTANT_RENDER_STEP))}
+          >
+            {complete ? "Show less" : "Show more"}
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+interface RunDraft {
+  run_id: string;
+  text: string;
+  nextOffset: number;
+  tools: RunTool[];
+  subagents: RunSubagent[];
+  status: AgentRun["status"];
+  error: string | null;
+  usage: Record<string, unknown>;
+  harness_session_id: string | null;
+  output_truncated: boolean;
+  subagents_truncated: boolean;
+  timed_out: boolean;
+  started_at_ms: number | null;
+  finished_at_ms: number | null;
+}
+
+function codePointLength(value: string): number {
+  return Array.from(value).length;
+}
+
+function draftFromRun(run: AgentRun): RunDraft {
+  return {
+    run_id: run.run_id,
+    text: run.assistant_text ?? "",
+    nextOffset: run.assistant_chars ?? codePointLength(run.assistant_text ?? ""),
+    tools: run.tools ?? [],
+    subagents: run.subagents ?? [],
+    status: run.status,
+    error: run.error,
+    usage: run.usage ?? {},
+    harness_session_id: run.harness_session_id ?? null,
+    output_truncated: Boolean(run.output_truncated),
+    subagents_truncated: Boolean(run.subagents_truncated),
+    timed_out: Boolean(run.timed_out),
+    started_at_ms: run.started_at_ms,
+    finished_at_ms: run.finished_at_ms,
+  };
+}
+
+function mergeTool(tools: RunTool[], incoming: RunTool): RunTool[] {
+  const next = [...tools];
+  const at = incoming.call_id ? next.findIndex((item) => item.call_id === incoming.call_id) : -1;
+  if (at >= 0) next[at] = incoming;
+  else if (!next.some((item) => item.name === incoming.name && item.status === incoming.status && item.summary === incoming.summary)) next.push(incoming);
+  return next.slice(-80);
+}
+
+function selectionForThread(thread: Thread, capabilities: Capabilities, fallback: Selection | null): Selection | null {
+  const harness =
+    capabilities.harnesses.find((item) => item.id === thread.harness_id) ??
+    capabilities.harnesses.find((item) => item.id === fallback?.harness_id) ??
+    capabilities.harnesses.find((item) => item.supports.agent_run) ??
+    capabilities.harnesses[0];
+  if (!harness) return fallback;
+  const model =
+    harness.models.find((item) => item.id === thread.model_id) ??
+    harness.models.find((item) => item.id === fallback?.model_id) ??
+    harness.models[0];
+  if (!model) return fallback;
+  const effort = model.efforts.find((item) => item.id === thread.effort_id) ?? model.efforts[0];
+  const mode = harness.permission_modes.find((item) => item.id === thread.permission_mode) ?? harness.permission_modes[0];
+  if (!effort || !mode) return fallback;
+  return {
+    harness_id: harness.id,
+    model_id: model.id,
+    effort_id: effort.id,
+    permission_mode: mode.id,
+    provider_id: model.provider,
+  };
+}
+
+function durationFor(run: AgentRun | RunDraft | null): string {
+  if (!run || !run.started_at_ms) return "";
+  const end = run.finished_at_ms ?? Date.now();
+  const seconds = Math.max(0, Math.round((end - run.started_at_ms) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function usageLabel(usage: Record<string, unknown>): string {
+  const total = usageTotal(usage);
+  return total === undefined ? "" : `${total.toLocaleString()} tokens`;
+}
+
+function turnStatusLabel(run: AgentRun | RunDraft | null): string {
+  if (!run) return "";
+  const duration = durationFor(run);
+  if (run.status === "completed") return duration ? `Worked for ${duration}` : "Worked";
+  if (ACTIVE_RUN_STATUSES.has(run.status)) return duration ? `Working for ${duration}` : "Working";
+  if (run.status === "stopped") return duration ? `Stopped after ${duration}` : "Stopped";
+  if (run.status === "failed") return duration ? `Failed after ${duration}` : "Failed";
+  const label = RUN_STATUS_LABEL[run.status] ?? run.status;
+  return duration ? `${label} for ${duration}` : label;
+}
+
+function ToolActivity({ tools }: { tools: RunTool[] }) {
+  if (tools.length === 0) return null;
+  return (
+    <div className="run-tool-list" aria-label="Run activity">
+      {tools.map((tool, index) => (
+        <div className="run-tool-row" key={`${tool.call_id ?? tool.name}-${index}`}>
+          <span className={`run-tool-state run-tool-${tool.status}`} aria-hidden="true">
+            {tool.status === "failed" ? <CircleAlert size={13} /> : tool.status === "started" ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}
+          </span>
+          <span className="run-tool-name">{tool.name === "shell" ? "Terminal" : tool.name}</span>
+          {tool.summary ? <code className="run-tool-summary">{tool.summary}</code> : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ThreadsView({
+  broker,
+  thread,
+  onRefresh,
+  onRunTerminal,
+  onOpenWorkers,
+}: {
+  broker: BrokerClient;
+  thread: Thread | null;
+  onRefresh: () => void;
+  onRunTerminal: () => void;
+  onOpenWorkers: () => void;
+}) {
+  const store = useWorkspaceStore();
+  const capabilities = store.capabilities;
+  const selection = store.selection;
+  const selectedHarness = useMemo(
+    () => capabilities?.harnesses.find((item) => item.id === selection?.harness_id),
+    [capabilities, selection],
+  );
+  const selectedModel = useMemo(
+    () => selectedHarness?.models.find((item) => item.id === selection?.model_id),
+    [selectedHarness, selection],
+  );
+  const canRun = Boolean(selectedHarness?.supports.agent_run);
+  const [messages, setMessages] = useState<ThreadMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [timeline, setTimeline] = useState<any[]>([]);
+  const [loading, setLoading] = useState(Boolean(thread));
+  const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [runTimeoutSeconds, setRunTimeoutSeconds] = useState(900);
+  const [activeRun, setActiveRun] = useState<AgentRun | null>(null);
+  const [lastRun, setLastRun] = useState<AgentRun | null>(null);
+  const [runRecords, setRunRecords] = useState<AgentRun[]>([]);
+  const [, setClockTick] = useState(0);
+  const [runDraft, setRunDraft] = useState<RunDraft | null>(null);
+  const [timelineLimit, setTimelineLimit] = useState(20);
+  const conversationRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const runDraftRef = useRef<RunDraft | null>(null);
+
+  useEffect(() => {
+    runDraftRef.current = runDraft;
+  }, [runDraft]);
+
+  const refreshRun = useCallback(
+    async (runId: string): Promise<AgentRun | null> => {
+      try {
+        const result = await broker.request("run.get", { run_id: runId });
+        const record = result.run as AgentRun;
+        setLastRun(record);
+        setActiveRun(ACTIVE_RUN_STATUSES.has(record.status) ? record : null);
+        setRunDraft(draftFromRun(record));
+        setRunRecords((previous) => [record, ...previous.filter((item) => item.run_id !== record.run_id)].slice(0, 200));
+        return record;
+      } catch {
+        return null;
+      }
+    },
+    [broker],
+  );
+
+  const load = useCallback(async () => {
+    if (!thread) {
+      setLoading(false);
+      setMessages([]);
+      setTimeline([]);
+      setActiveRun(null);
+      setLastRun(null);
+      setRunDraft(null);
+      setRunRecords([]);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [detail, runs, audit] = await Promise.all([
+        broker.request("thread.get", { thread_id: thread.thread_id }),
+        broker.request("run.list", { thread_id: thread.thread_id, limit: 200 }).catch(() => ({ runs: [] })),
+        broker.request("audit.list", { limit: 300 }).catch(() => ({ events: [] })),
+      ]);
+      const records = (runs.runs ?? []) as AgentRun[];
+      const latest = records[0] ?? null;
+      let latestFull: AgentRun | null = null;
+      if (latest) {
+        try {
+          const result = await broker.request("run.get", { run_id: latest.run_id });
+          latestFull = result.run as AgentRun;
+        } catch {
+          latestFull = null;
+        }
+      }
+      setMessages(detail.messages ?? []);
+      if (latestFull) {
+        const full = latestFull;
+        setRunRecords([full, ...records.filter((record) => record.run_id !== full.run_id)].slice(0, 200));
+        setLastRun(full);
+        setActiveRun(ACTIVE_RUN_STATUSES.has(full.status) ? full : null);
+        setRunDraft(draftFromRun(full));
+      } else {
+        setRunRecords(records);
+        setLastRun(latest);
+        setActiveRun(latest && ACTIVE_RUN_STATUSES.has(latest.status) ? latest : null);
+        if (!latest) setRunDraft(null);
+      }
+      setTimeline(
+        (audit.events ?? []).filter(
+          (event: any) =>
+            event.payload?.thread_id === thread.thread_id ||
+            event.payload?.thread?.thread_id === thread.thread_id ||
+            event.payload?.message?.thread_id === thread.thread_id,
+        ),
+      );
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not load the thread"));
+    } finally {
+      setLoading(false);
+    }
+  }, [broker, thread?.thread_id]);
+
+  useEffect(() => {
+    setMessages([]);
+    setRunDraft(null);
+    setActiveRun(null);
+    setLastRun(null);
+    setRunRecords([]);
+    void load();
+  }, [thread?.thread_id, load]);
+
+  const connected = store.status === "connected";
+
+  useEffect(() => {
+    if (connected && thread) void load();
+  }, [connected, thread?.thread_id, load]);
+
+  useEffect(() => {
+    if (!thread || !capabilities || !connected) return;
+    const next = selectionForThread(thread, capabilities, useWorkspaceStore.getState().selection);
+    if (!next) return;
+    const current = useWorkspaceStore.getState().selection;
+    if (current && current.harness_id === next.harness_id && current.model_id === next.model_id && current.effort_id === next.effort_id && current.permission_mode === next.permission_mode) return;
+    useWorkspaceStore.getState().setSelection(next);
+    void broker.request("selection.set", next).catch(() => undefined);
+  }, [broker, capabilities, store.status, thread?.thread_id]);
+
+  useEffect(() => {
+    if (!thread) return;
+    return broker.onEvent((event) => {
+      const payload = event.payload as Record<string, unknown>;
+      if (String(payload.thread_id ?? "") !== thread.thread_id) return;
+      const runId = String(payload.run_id ?? "");
+      if (!runId) return;
+      if (event.event === "run.started" || event.event === "run.requested") {
+        void refreshRun(runId);
+        return;
+      }
+      if (event.event === "run.delta") {
+        const text = String(payload.text ?? "");
+        const offset = Number(payload.offset ?? 0);
+        const current = runDraftRef.current;
+        if (!current || current.run_id !== runId || offset > current.nextOffset) {
+          void refreshRun(runId);
+          return;
+        }
+        if (offset < current.nextOffset) return;
+        setRunDraft((previous) => {
+          if (!previous || previous.run_id !== runId || previous.nextOffset !== offset) return previous;
+          const remaining = Math.max(0, MAX_RUN_ASSISTANT_CHARS - codePointLength(previous.text));
+          const points = Array.from(text);
+          const accepted = points.slice(0, remaining).join("");
+          return {
+            ...previous,
+            text: previous.text + accepted,
+            nextOffset: previous.nextOffset + codePointLength(accepted),
+            output_truncated: previous.output_truncated || points.length > remaining,
+            status: "streaming",
+          };
+        });
+        return;
+      }
+      if (event.event === "run.session") {
+        const sessionId = typeof payload.session_id === "string" ? payload.session_id : null;
+        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, harness_session_id: sessionId } : previous);
+        return;
+      }
+      if (event.event === "run.tool") {
+        const incoming = payload.tool as RunTool;
+        if (!incoming) return;
+        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, tools: mergeTool(previous.tools, incoming), status: "streaming" } : previous);
+        return;
+      }
+      if (event.event === "run.subagent") {
+        const incoming = payload.subagent as RunSubagent | undefined;
+        if (!incoming) return;
+        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, subagents: mergeSubagent(previous.subagents, incoming), status: ACTIVE_RUN_STATUSES.has(previous.status) ? "streaming" : previous.status } : previous);
+        return;
+      }
+      if (event.event === "run.usage") {
+        const usage = (payload.usage ?? {}) as Record<string, unknown>;
+        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, usage } : previous);
+        return;
+      }
+      if (event.event === "run.error") {
+        const message = String(payload.message ?? "Agent run failed");
+        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, error: message } : previous);
+        return;
+      }
+      if (["run.completed", "run.failed", "run.stopped"].includes(event.event)) {
+        void (async () => {
+          const record = await refreshRun(runId);
+          setActiveRun(null);
+          await load();
+          onRefresh();
+          if (record?.status === "failed") toast.error(record.error || "Agent run failed");
+        })();
+      }
+    });
+  }, [broker, load, onRefresh, refreshRun, thread?.thread_id]);
+
+  useEffect(() => {
+    const element = conversationRef.current;
+    if (!element) return;
+    element.scrollTop = element.scrollHeight;
+  }, [messages.length, runDraft?.text, runDraft?.tools.length, loading]);
+
+  useEffect(() => {
+    if (!store.composerRequest) return;
+    const { id, text } = store.composerRequest;
+    setDraft((previous) => (previous.trim() ? `${previous.trimEnd()} ${text}` : text));
+    useWorkspaceStore.getState().consumeComposerRequest(id);
+    window.requestAnimationFrame(() => {
+      const input = composerRef.current;
+      if (!input) return;
+      input.focus();
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    });
+  }, [store.composerRequest?.id]);
+
+  useEffect(() => {
+    if (!thread) {
+      useWorkspaceStore.getState().setRunSnapshot(null);
+      return;
+    }
+    const source = runDraft ?? (lastRun ? draftFromRun(lastRun) : null);
+    useWorkspaceStore.getState().setRunSnapshot(source ? {
+      run_id: source.run_id,
+      thread_id: thread.thread_id,
+      status: source.status,
+      harness_id: thread.harness_id,
+      model_id: thread.model_id,
+      permission_mode: thread.permission_mode,
+      started_at_ms: source.started_at_ms,
+      finished_at_ms: source.finished_at_ms,
+      subagents: source.subagents,
+      subagents_truncated: source.subagents_truncated,
+    } : null);
+  }, [thread?.thread_id, runDraft?.run_id, runDraft?.status, runDraft?.subagents, runDraft?.subagents_truncated, lastRun?.run_id, lastRun?.status, lastRun?.subagents]);
+
+  useEffect(() => {
+    if (!activeRun) return;
+    const timer = window.setInterval(() => setClockTick((value) => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeRun?.run_id]);
+
+  const applySelection = async (next: Selection) => {
+    if (!thread) return;
+    useWorkspaceStore.getState().setSelection(next);
+    try {
+      await broker.request("selection.set", next);
+      await broker.request("thread.update", {
+        thread_id: thread.thread_id,
+        patch: {
+          harness_id: next.harness_id,
+          model_id: next.model_id,
+          effort_id: next.effort_id,
+          permission_mode: next.permission_mode,
+        },
+      });
+      onRefresh();
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not update the thread execution policy"));
+    }
+  };
+
+  const selectHarness = async (harnessId: string) => {
+    const harness = capabilities?.harnesses.find((item) => item.id === harnessId);
+    if (!harness) return;
+    await applySelection(defaultSelectionForHarness(harness));
+  };
+
+  const selectModel = async (modelId: string) => {
+    if (!selectedHarness || !selection) return;
+    const model = selectedHarness.models.find((item) => item.id === modelId);
+    if (!model) return;
+    await applySelection({ ...selection, model_id: model.id, effort_id: model.efforts[0].id, provider_id: model.provider });
+  };
+
+  const submit = async () => {
+    if (!thread || !draft.trim() || sending || activeRun) return;
+    const prompt = draft.trim();
+    setSending(true);
+    try {
+      if (canRun && selection) {
+        const run = (await broker.request("run.start", {
+          thread_id: thread.thread_id,
+          prompt,
+          ...selection,
+          timeout_seconds: runTimeoutSeconds,
+          provenance: { kind: "user", surface: "thread-composer" },
+        })) as AgentRun;
+        setActiveRun(run);
+        setLastRun(run);
+        setRunDraft(draftFromRun(run));
+        setDraft("");
+        await load();
+      } else {
+        await broker.request("thread.message", { thread_id: thread.thread_id, role: "user", kind: "chat", content: prompt });
+        setDraft("");
+        await load();
+      }
+      onRefresh();
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not start the run"));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const stopRun = async () => {
+    const target = activeRun ?? lastRun;
+    if (!target || stopping) return;
+    setStopping(true);
+    try {
+      const stopped = (await broker.request("run.stop", { run_id: target.run_id })) as AgentRun;
+      setLastRun(stopped);
+      setActiveRun(null);
+      setRunDraft(draftFromRun(stopped));
+      const receipt = stopped.receipt ?? {};
+      if (receipt.process_group_alive || receipt.leader_alive) toast.error("Process tree is still alive");
+      else toast.success("Run stopped and the process group is gone");
+      await load();
+      onRefresh();
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Stop failed"));
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeRun) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || stopping) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[role="dialog"]')) return;
+      event.preventDefault();
+      void stopRun();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeRun?.run_id, stopping, stopRun]);
+
+  const attachFile = async (file: File) => {
+    if (!thread) return;
+    try {
+      if (file.size > 256 * 1024) throw new Error("Attachments are limited to 256 KiB.");
+      const content = `Attachment ${file.name}:\n${await file.text()}`;
+      if (Array.from(content).length > MAX_ATTACHMENT_CONTENT_CHARS) throw new Error(`Attachment content exceeds ${MAX_ATTACHMENT_CONTENT_CHARS} characters.`);
+      await broker.request("thread.message", {
+        thread_id: thread.thread_id,
+        role: "user",
+        kind: "attachment",
+        content,
+        metadata: { filename: file.name, bytes: file.size, type: file.type },
+      });
+      await load();
+      onRefresh();
+      toast.success(`Attached ${file.name}`);
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Attachment failed"));
+    }
+  };
+
+  const update = async (patch: Record<string, unknown>) => {
+    if (!thread) return;
+    await broker.request("thread.update", { thread_id: thread.thread_id, patch });
+    onRefresh();
+  };
+
+  if (!thread) {
+    return (
+      <div className="thread-empty">
+        <EmptyState title="Select a thread to open its conversation" />
+      </div>
+    );
+  }
+
+  const draftRunVisible = Boolean(runDraft && !messages.some((message) => message.role === "assistant" && message.metadata?.run_id === runDraft.run_id));
+  const activeStatus = activeRun
+    ? RUN_STATUS_LABEL[activeRun.status] ?? activeRun.status
+    : lastRun
+      ? RUN_STATUS_LABEL[lastRun.status] ?? lastRun.status
+      : null;
+  const threadStatus = thread.status.charAt(0).toUpperCase() + thread.status.slice(1);
+  const runFootnotes = new Map(runRecords.map((record) => [record.run_id, record]));
+  if (lastRun) runFootnotes.set(lastRun.run_id, lastRun);
+  const visibleWorkers = runDraft?.subagents ?? lastRun?.subagents ?? [];
+  const runningWorkers = activeSubagents(visibleWorkers);
+
+  return (
+    <div className="thread-view thread-workspace" data-testid="thread-workspace">
+      <header className="thread-topline">
+        <div className="thread-breadcrumb">
+          <span>{thread.project || "No project"}</span>
+          <span aria-hidden="true">/</span>
+          <strong title={thread.title}>{thread.title}</strong>
+          {thread.branch ? <span className="thread-branch"><GitBranch size={12} aria-hidden="true" /> {thread.branch}</span> : null}
+          {thread.pr_url ? <a className="thread-pr" href={thread.pr_url} target="_blank" rel="noreferrer">Pull request</a> : null}
+        </div>
+        <div className="thread-actions">
+          <span className={`run-state run-state-${activeRun?.status ?? lastRun?.status ?? thread.status}`} data-testid="run-state" data-status={activeRun?.status ?? lastRun?.status ?? thread.status}>
+            {activeStatus ? <LoaderCircle size={13} className={activeRun ? "spin" : ""} aria-hidden="true" /> : null}
+            {activeStatus ?? threadStatus}
+          </span>
+          <Button size="sm" variant="ghost" onClick={() => void update({ pinned: !thread.pinned })}>
+            {thread.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+            {thread.pinned ? "Unpin" : "Pin"}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={onRunTerminal}><Terminal size={14} /> Terminal</Button>
+        </div>
+      </header>
+
+      <div className="thread-conversation" ref={conversationRef} aria-live="polite" aria-label="Conversation">
+        <div className="thread-conversation-inner">
+          {loading && messages.length === 0 && !runDraft ? <Skeleton rows={5} label="Loading messages" /> : null}
+          {!loading && messages.length === 0 && !runDraft ? (
+            <div className="conversation-empty">
+              <span className="conversation-empty-mark" aria-hidden="true"><Activity size={20} /></span>
+              <h2>Start from this thread</h2>
+              <p>Choose a local harness, model, effort, and permission mode. The broker owns the process, streams the reply, and keeps the receipt.</p>
+            </div>
+          ) : null}
+          {messages.map((message) => {
+            const run = typeof message.metadata?.run_id === "string" ? runFootnotes.get(message.metadata.run_id) : undefined;
+            if (message.kind === "attachment") {
+              return (
+                <article key={message.message_id} className="chat-turn chat-attachment">
+                  <div className="attachment-card"><FileText size={15} /><span>{String(message.metadata?.filename ?? "Attachment")}</span></div>
+                  <details><summary>Show attachment text</summary><pre>{message.content}</pre></details>
+                </article>
+              );
+            }
+            if (message.role === "user") {
+              return (
+                <article key={message.message_id} className="chat-turn chat-user">
+                  <div className="user-bubble">{message.content}</div>
+                </article>
+              );
+            }
+            const assistantName = selectedHarness?.name ?? "OpenBrowser";
+            const assistantModel = message.metadata?.model_id ? String(message.metadata.model_id) : selectedModel?.name ?? "model";
+            return (
+              <article key={message.message_id} className="chat-turn chat-assistant">
+                <div className="assistant-body">
+                  <div className="assistant-meta">
+                    <span className="turn-status">
+                      {run ? <Check size={13} aria-hidden="true" /> : null}
+                      {run ? turnStatusLabel(run) : <strong>{assistantName}</strong>}
+                    </span>
+                    <span className="assistant-identity">{assistantName} / {assistantModel}</span>
+                  </div>
+                  <AssistantText text={message.content} />
+                  {run ? (
+                    <div className="run-footnote">
+                      {usageLabel(run.usage ?? {}) ? <span>{usageLabel(run.usage ?? {})}</span> : null}
+                      {run.timed_out ? <span>Timed out</span> : null}
+                      {run.output_truncated ? <span>Reply truncated</span> : null}
+                      {run.subagents?.length ? <span>{run.subagents.length} {run.subagents.length === 1 ? "worker" : "workers"}</span> : null}
+                      {run.harness_session_id ? <code>{run.harness_session_id}</code> : null}
+                    </div>
+                  ) : null}
+                </div>
+              </article>
+            );
+          })}
+          {draftRunVisible && runDraft ? (
+            <article className="chat-turn chat-assistant chat-live">
+              <div className="assistant-body">
+                <div className="assistant-meta">
+                  <span className="working-label">
+                    {ACTIVE_RUN_STATUSES.has(runDraft.status) ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <Clock3 size={13} aria-hidden="true" />}
+                    {runDraft.timed_out
+                      ? `Timed out${durationFor(runDraft) ? ` after ${durationFor(runDraft)}` : ""}`
+                      : turnStatusLabel(runDraft)}
+                  </span>
+                  {ACTIVE_RUN_STATUSES.has(runDraft.status) ? <span className="working-hint">Esc to stop</span> : null}
+                  <span className="assistant-identity">{[selectedHarness?.name, selectedModel?.name].filter(Boolean).join(" / ")}</span>
+                </div>
+                {runDraft.subagents.length > 0 ? (
+                  <div className="run-worker-list" aria-label="Workers started by this run">
+                    {runDraft.subagents.map((worker) => (
+                      <div className="run-worker-line" key={worker.agent_id} data-testid={`run-worker-${worker.agent_id}`} data-status={worker.status}>
+                        <span className={`run-worker-state run-worker-${worker.status}`} aria-hidden="true">
+                          {isActiveSubagent(worker) ? <LoaderCircle size={13} className="spin" /> : worker.status === "failed" ? <CircleAlert size={13} /> : <Check size={13} />}
+                        </span>
+                        <span className="run-worker-copy">
+                          <strong>{`Started ${worker.name}`}</strong>
+                          <span>{` on ${selectedHarness?.name ?? "harness"}${worker.task ? ` / ${worker.task}` : worker.summary ? ` / ${worker.summary}` : ""}`}</span>
+                        </span>
+                        <span className="run-worker-status">{subagentStatusLabel(worker.status)}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                <ToolActivity tools={runDraft.tools} />
+                {runDraft.text ? <AssistantText text={runDraft.text} /> : ACTIVE_RUN_STATUSES.has(runDraft.status) ? <div className="thinking-line"><span /><span /><span /></div> : null}
+                {runDraft.error ? <p className="run-error" role="alert"><CircleAlert size={14} /> {runDraft.error}</p> : null}
+                {ACTIVE_RUN_STATUSES.has(runDraft.status) ? (
+                  <div className="button-row run-controls">
+                    <Button data-testid="stop-run" size="sm" variant="danger" onClick={() => void stopRun()} loading={stopping}><Square size={13} /> Stop run</Button>
+                  </div>
+                ) : null}
+              </div>
+            </article>
+          ) : null}
+          {timeline.length > 0 ? (
+            <details className="thread-activity">
+              <summary>Activity <span>{timeline.length}</span></summary>
+              <div className="timeline">
+                {timeline.slice(0, timelineLimit).map((event) => <p key={`${event.seq}-${event.event}`}>#{event.seq} {eventLabel(event.event)}</p>)}
+              </div>
+              {timelineLimit < timeline.length ? <ShowMore onClick={() => setTimelineLimit((value) => value + 20)} /> : null}
+            </details>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="composer-dock">
+        {runningWorkers.length > 0 ? (
+          <button className="running-workers-pill" data-testid="running-workers-pill" type="button" onClick={onOpenWorkers} aria-label={`Show ${runningWorkers.length} running ${runningWorkers.length === 1 ? "worker" : "workers"}`}>
+            <Users size={13} aria-hidden="true" />
+            <span>{runningWorkers.length} running</span>
+            <ChevronUp size={13} aria-hidden="true" />
+          </button>
+        ) : null}
+      <div className="composer composer-card">
+        <label className="sr-only" htmlFor="thread-composer">Message</label>
+        <textarea
+          ref={composerRef}
+          id="thread-composer"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              void submit();
+            }
+          }}
+          placeholder="Ask anything, @ to mention files, / for commands"
+          rows={3}
+          disabled={sending}
+        />
+        <div className="composer-footer">
+          <div className="composer-policy">
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="sr-only"
+              aria-label="Attach a file to this thread"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void attachFile(file);
+                event.target.value = "";
+              }}
+            />
+            <Button className="composer-attach" size="icon" variant="ghost" aria-label="Attach file" title="Attach file" onClick={() => fileInputRef.current?.click()}><Paperclip size={15} /></Button>
+            {capabilities ? (
+              <>
+                <Select aria-label="Harness" data-testid="thread-harness-select" value={selection?.harness_id ?? ""} onChange={(event) => void selectHarness(event.target.value)}>
+                  {capabilities.harnesses.map((harness) => <option key={harness.id} value={harness.id}>{harness.name}</option>)}
+                </Select>
+                <Select aria-label="Model" data-testid="thread-model-select" value={selection?.model_id ?? ""} onChange={(event) => void selectModel(event.target.value)}>
+                  {selectedHarness?.models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+                </Select>
+                <Select aria-label="Effort" data-testid="thread-effort-select" value={selection?.effort_id ?? ""} onChange={(event) => selection && void applySelection({ ...selection, effort_id: event.target.value })}>
+                  {selectedModel?.efforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.name}</option>)}
+                </Select>
+                <Select aria-label="Permission mode" data-testid="thread-permission-select" value={selection?.permission_mode ?? ""} onChange={(event) => selection && void applySelection({ ...selection, permission_mode: event.target.value })}>
+                  {selectedHarness?.permission_modes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
+                </Select>
+              </>
+            ) : null}
+          </div>
+          <div className="composer-submit">
+            {capabilities ? (
+              <Select aria-label="Run limit" data-testid="thread-timeout-select" className="composer-timeout" value={String(runTimeoutSeconds)} onChange={(event) => setRunTimeoutSeconds(Number(event.target.value))}>
+                <option value="300">5m</option>
+                <option value="900">15m</option>
+                <option value="1800">30m</option>
+                <option value="3600">1h</option>
+              </Select>
+            ) : null}
+            {usageLabel(runDraft?.usage ?? {}) ? <span className="usage-chip"><Wrench size={13} /> {usageLabel(runDraft?.usage ?? {})}</span> : null}
+            {activeRun && draft.trim() ? (
+              <>
+                <Button
+                  data-testid="queue-followup"
+                  size="sm"
+                  variant="secondary"
+                  onClick={async () => {
+                    try {
+                      await broker.request("thread.queue.add", { thread_id: thread.thread_id, content: draft.trim(), permission_mode: selection?.permission_mode ?? "supervised" });
+                      setDraft("");
+                      toast.success("Follow-up queued (FIFO)");
+                    } catch (err) {
+                      toast.error(userErrorMessage(err, "Could not queue follow-up"));
+                    }
+                  }}
+                >
+                  Queue
+                </Button>
+                <Button
+                  data-testid="steer-run"
+                  size="sm"
+                  variant="secondary"
+                  onClick={async () => {
+                    try {
+                      await broker.request("thread.queue.steer", { thread_id: thread.thread_id, content: draft.trim(), permission_mode: selection?.permission_mode ?? "supervised" });
+                      setDraft("");
+                      toast.success("Steer sent to active run");
+                    } catch (err) {
+                      toast.error(userErrorMessage(err, "Could not steer run"));
+                    }
+                  }}
+                >
+                  Steer
+                </Button>
+              </>
+            ) : null}
+            {activeRun ? <Button data-testid="stop-run-composer" size="sm" variant="danger" onClick={() => void stopRun()} loading={stopping}><Square size={13} /> Stop</Button> : null}
+            <Button
+              data-testid="send-message"
+              size="icon"
+              variant="primary"
+              aria-label={canRun ? "Send message" : "Save note"}
+              title={canRun ? "Send message" : "Save note"}
+              loading={sending}
+              disabled={!draft.trim() || Boolean(activeRun)}
+              onClick={() => void submit()}
+            >
+              <ArrowUp size={17} />
+            </Button>
+          </div>
+        </div>
+        {!canRun ? <p className="composer-note">Notes only. Choose a local harness to run an agent.</p> : null}
+        {canRun && activeRun ? <p className="composer-note">Press Esc to stop the run.</p> : null}
+        {canRun && selectedHarness?.experimental ? <p className="composer-note">Experimental adapter: CLI help and parser are verified; an authenticated end-to-end run is not yet verified.</p> : null}
+        {canRun && !activeRun && !selectedHarness?.experimental ? <p className="composer-note">Page text stays in this browser. Attachments stay in the thread.</p> : null}
+      </div>
+      <div className="composer-context" aria-label="Workspace context">
+        {store.host?.name ? (
+          <>
+            <span title={store.host.name}><Server size={11} aria-hidden="true" /> {store.host.name}</span>
+            <span className="context-sep" aria-hidden="true">/</span>
+          </>
+        ) : null}
+        <span title={thread.project || "No project"}><FolderGit2 size={11} aria-hidden="true" /> {thread.project || "No project"}</span>
+        {thread.branch ? (
+          <>
+            <span className="context-sep" aria-hidden="true">/</span>
+            <span title={thread.branch}><GitBranch size={11} aria-hidden="true" /> {thread.branch}</span>
+          </>
+        ) : null}
+      </div>
+      </div>
+    </div>
+  );
+}
+
+export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; onOpenProject: (project: Project, tab: "files" | "diff") => void }) {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [worktreeName, setWorktreeName] = useState("");
+  const [worktreeBranch, setWorktreeBranch] = useState("");
+  const [worktreeRoot, setWorktreeRoot] = useState("");
+  const load = async () => {
+    setLoading(true);
+    try {
+      const result = await broker.request("project.list");
+      setProjects(result.projects);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not list projects");
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    if (broker.status === "connected") void load();
+    else setLoading(false);
+  }, [broker.status]);
+  return (
+    <div className="view-stack">
+      <header className="view-header"><h1>Projects and worktrees</h1><Button variant="secondary" onClick={load}>Refresh</Button></header>
+      {error ? <p className="error-text">{error}</p> : null}
+      {loading && projects.length === 0 ? <Skeleton rows={4} label="Loading projects" /> : null}
+      {!loading && projects.length === 0 ? <EmptyState title="No projects" /> : null}
+      <Card>
+        <CardHeader title="Create worktree" />
+        <div className="form-grid">
+          <Field label="Project root" htmlFor="worktree-root"><Select id="worktree-root" value={worktreeRoot} onChange={(event) => setWorktreeRoot(event.target.value)}><option value="">Select project</option>{projects.map((project) => <option key={project.path} value={project.path}>{project.name}</option>)}</Select></Field>
+          <Field label="Worktree name" htmlFor="worktree-name"><Input id="worktree-name" value={worktreeName} onChange={(event) => setWorktreeName(event.target.value)} /></Field>
+          <Field label="Branch" htmlFor="worktree-branch"><Input id="worktree-branch" value={worktreeBranch} onChange={(event) => setWorktreeBranch(event.target.value)} placeholder="agent/my-task" /></Field>
+        </div>
+        <div className="button-row"><Button data-testid="create-worktree" variant="primary" disabled={!worktreeRoot || !worktreeName} onClick={async () => {
+          try {
+            await broker.request("worktree.create", { root: worktreeRoot, name: worktreeName, branch: worktreeBranch || undefined, base: "HEAD" });
+            setWorktreeName("");
+            setWorktreeBranch("");
+            await load();
+            toast.success("Worktree created");
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Worktree creation failed");
+          }
+        }}>Create worktree</Button></div>
+      </Card>
+      <div className="card-grid">
+        {projects.map((project) => (
+          <Card key={project.path}>
+            <CardHeader title={project.name} />
+            <p className="project-path">{project.path}</p>
+            <div className="project-meta">
+              {project.dirty ? <Badge tone="warning">{`${project.changed_files} changed`}</Badge> : <span className="status-text status-success">Clean</span>}
+              <span>{project.branch || "Detached"}</span>
+              <span className="machine-text">{project.head.slice(0, 10)}</span>
+            </div>
+            <div className="button-row">
+              <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "files")}>Files</Button>
+              <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "diff")}>Diff</Button>
+              {!project.is_default ? <Button data-testid={`cleanup-${project.name}`} size="sm" variant="danger" onClick={async () => {
+                if (!window.confirm(`Remove worktree ${project.name}? Dirty work is archived first.`)) return;
+                try {
+                  const root = worktreeRoot || projects.find((item) => item.is_default)?.path;
+                  const operationKey = `worktree.cleanup:${root ?? ""}:${project.path}`;
+                  const result = await broker.requestWithOperation("worktree.cleanup", operationKey, { root, path: project.path });
+                  await load();
+                  toast.success(result.archive ? `Archived and removed: ${result.archive}` : "Worktree removed");
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Worktree cleanup failed");
+                }
+              }}>Cleanup</Button> : null}
+            </div>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function AutomationsView({ broker }: { broker: BrokerClient }) {
+  const [automations, setAutomations] = useState<Automation[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [name, setName] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [argv, setArgv] = useState("");
+  const [cwd, setCwd] = useState("");
+  const [interval, setInterval] = useState("3600");
+  const load = async () => {
+    setLoading(true);
+    const result = await broker.request("automation.list");
+    setAutomations(result.automations);
+    setLoading(false);
+  };
+  useEffect(() => {
+    if (broker.status === "connected") void load();
+    else setLoading(false);
+  }, [broker.status]);
+  const create = async () => {
+    await broker.request("automation.create", {
+      name,
+      prompt,
+      argv: argv.trim() ? argv.trim().split(" ") : null,
+      cwd,
+      interval_seconds: Number(interval),
+      enabled: true,
+    });
+    setName("");
+    setPrompt("");
+    setArgv("");
+    await load();
+    toast.success("Automation scheduled. Each run creates a thread and an approval request.");
+  };
+  return (
+    <div className="view-stack">
+      <header className="view-header"><h1>Scheduled work and bots</h1></header>
+      <Card>
+        <CardHeader title="Create automation" />
+        <div className="form-grid">
+          <Field label="Name" htmlFor="automation-name"><Input id="automation-name" value={name} onChange={(event) => setName(event.target.value)} /></Field>
+          <Field label="Interval seconds" htmlFor="automation-interval"><Input id="automation-interval" type="number" min={5} value={interval} onChange={(event) => setInterval(event.target.value)} /></Field>
+          <Field label="Working directory" htmlFor="automation-cwd"><Input id="automation-cwd" value={cwd} onChange={(event) => setCwd(event.target.value)} /></Field>
+          <Field label="Command" htmlFor="automation-argv" help="Space-separated arguments for a simple command. Complex commands should use the terminal composer."><Input id="automation-argv" value={argv} onChange={(event) => setArgv(event.target.value)} /></Field>
+        </div>
+        <Field label="Prompt" htmlFor="automation-prompt"><textarea id="automation-prompt" rows={3} value={prompt} onChange={(event) => setPrompt(event.target.value)} /></Field>
+        <div className="button-row"><Button variant="primary" onClick={create} disabled={!name.trim()}>Create automation</Button></div>
+      </Card>
+      {loading && automations.length === 0 ? <Skeleton rows={4} label="Loading automations" /> : null}
+      {!loading && automations.length === 0 ? <EmptyState title="No automations" /> : null}
+      <div className="card-grid">
+        {automations.map((automation) => (
+          <Card key={automation.automation_id}>
+            <CardHeader title={automation.name} />
+            <InlineMeta className="muted">
+              <span className="status-text">{automation.enabled ? "Enabled" : "Paused"}</span>
+              <span>Every {automation.interval_seconds} seconds</span>
+            </InlineMeta>
+            {automation.prompt ? <p>{automation.prompt}</p> : null}
+            {automation.argv ? <code>{automation.argv.join(" ")}</code> : null}
+            <div className="button-row">
+              <Button size="sm" variant="secondary" onClick={async () => { await broker.request("automation.update", { automation_id: automation.automation_id, patch: { enabled: !automation.enabled } }); await load(); }}>{automation.enabled ? "Pause" : "Resume"}</Button>
+              <Button size="sm" variant="danger" onClick={async () => { await broker.request("automation.delete", { automation_id: automation.automation_id }); await load(); }}>Delete</Button>
+            </div>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function ConnectorsView({ broker }: { broker: BrokerClient }) {
+  const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState<string>("github");
+  const [secret, setSecret] = useState("");
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const load = async () => {
+    setLoading(true);
+    setConnectors((await broker.request("connector.list")).connectors);
+    setLoading(false);
+  };
+  useEffect(() => {
+    if (broker.status === "connected") void load();
+    else setLoading(false);
+  }, [broker.status]);
+  const configure = async () => {
+    try {
+      const payload: Record<string, unknown> = { connector_id: selected };
+      if (selected === "webhooks") {
+        payload.webhook_url = webhookUrl;
+        payload.secret = secret;
+      } else {
+        payload.api_key = secret;
+      }
+      const result = await broker.request("connector.configure", payload);
+      setSecret("");
+      await load();
+      toast.success(result.verified ? "Connector verified" : "Connector saved with the stated verification status");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Connector configuration failed");
+    }
+  };
+  return (
+    <div className="view-stack">
+      <header className="view-header"><h1>Services and webhooks</h1></header>
+      {loading && connectors.length === 0 ? <Skeleton rows={4} label="Loading connectors" /> : null}
+      {!loading && connectors.length === 0 ? <EmptyState title="No connectors" /> : null}
+      <div className="card-grid">
+        {connectors.map((connector) => (
+          <Card key={connector.id}>
+            <CardHeader title={connector.name} />
+            {connector.configured && !connector.verified ? <Badge tone="warning">Configured, not verified</Badge> : null}
+            {connector.verified ? <span className="status-text status-success">Configured and verified</span> : null}
+            {!connector.configured ? <span className="status-text">Not configured</span> : null}
+          </Card>
+        ))}
+      </div>
+      <Card>
+        <CardHeader title="Configure connector" />
+        <div className="form-grid">
+          <Field label="Connector" htmlFor="connector-id"><Select id="connector-id" value={selected} onChange={(event) => setSelected(event.target.value)}>{connectors.map((connector) => <option key={connector.id} value={connector.id}>{connector.name}</option>)}</Select></Field>
+          {selected === "webhooks" ? <Field label="Webhook URL" htmlFor="webhook-url"><Input id="webhook-url" value={webhookUrl} onChange={(event) => setWebhookUrl(event.target.value)} /></Field> : null}
+          <Field label={selected === "webhooks" ? "Shared secret" : "API key or token"} htmlFor="connector-secret"><Input id="connector-secret" type="password" value={secret} onChange={(event) => setSecret(event.target.value)} autoComplete="off" /></Field>
+        </div>
+        <div className="button-row"><Button variant="primary" onClick={configure} disabled={!secret && selected !== "webhooks"}>Save connector</Button>{selected === "webhooks" ? <Button variant="secondary" onClick={async () => {
+              try {
+                const result = await broker.requestWithOperation("connector.test_webhook", "connector.test_webhook:webhooks", {});
+                toast.success(JSON.stringify(result));
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Webhook test failed");
+              }
+            }}>Send test</Button> : null}</div>
+      </Card>
+    </div>
+  );
+}
+
+export function SkillsView({ broker }: { broker: BrokerClient }) {
+  const [inventory, setInventory] = useState<SkillInventory | null>(null);
+  const [receipt, setReceipt] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [skillLimit, setSkillLimit] = useState(20);
+  const load = async () => {
+    setLoading(true);
+    setInventory(await broker.request("skills.inventory"));
+    setLoading(false);
+  };
+  useEffect(() => {
+    if (broker.status === "connected") void load();
+    else setLoading(false);
+  }, [broker.status]);
+  const install = async () => {
+    const result = await broker.request("skills.install");
+    setReceipt(result);
+    await load();
+    toast.success("Skill installation finished. Review target statuses in the receipt.");
+  };
+  return (
+    <div className="view-stack">
+      <header className="view-header"><h1>OpenBrowser CLI and MCP skills</h1><Button variant="primary" onClick={install} disabled={!inventory?.valid}>Install or refresh</Button></header>
+      {loading && !inventory ? <Skeleton rows={5} label="Loading skill inventory" /> : null}
+      {!loading && !inventory ? <EmptyState title="No skill inventory" /> : null}
+      {inventory ? (
+        <>
+          <Card>
+            <CardHeader title="Canonical source" />
+            <InlineMeta>
+              <span>Version {inventory.version}</span>
+              <span className="machine-text">{inventory.source}</span>
+              <span className="machine-text">SHA-256 {inventory.sha256}</span>
+            </InlineMeta>
+            {inventory.valid ? <span className="status-text status-success">Valid</span> : <Badge tone="danger">Invalid skill metadata</Badge>}
+          </Card>
+          <div className="card-grid">
+            {inventory.targets.map((target) => (
+              <Card key={target.root}>
+                <CardHeader title={target.root} />
+                <p className="project-path">{target.target}</p>
+                {target.current ? <span className="status-text status-success">Current</span> : null}
+                {target.conflict ? <Badge tone="danger">{target.conflict}</Badge> : null}
+                {!target.current && !target.conflict && target.exists ? <Badge tone="warning">Stale</Badge> : null}
+                {!target.current && !target.conflict && !target.exists ? <span className="status-text">Not installed</span> : null}
+              </Card>
+            ))}
+          </div>
+          <Card>
+            <CardHeader title="Skill files" />
+            <div className="skill-list">
+              {inventory.skills.slice(0, skillLimit).map((skill) => (
+                <InlineMeta key={skill.path}>
+                  <span className={skill.valid ? "status-success" : "status-text status-danger"}>{skill.valid ? "Valid" : "Invalid"}</span>
+                  <span className="machine-text">{skill.path}</span>
+                </InlineMeta>
+              ))}
+            </div>
+            {skillLimit < inventory.skills.length ? <ShowMore onClick={() => setSkillLimit((value) => value + 20)} /> : null}
+          </Card>
+        </>
+      ) : null}
+      {receipt ? (
+        <Card>
+          <CardHeader title="Install receipt" />
+          {receipt.receipt_path ? <p className="project-path">{receipt.receipt_path}</p> : null}
+          <pre className="receipt-inline">{JSON.stringify(receipt, null, 2)}</pre>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
+
+export function SearchView({ broker, query, onQueryChange, onOpenThread }: { broker: BrokerClient; query: string; onQueryChange: (query: string) => void; onOpenThread: (threadId: string) => void }) {
+  const [results, setResults] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [limits, setLimits] = useState({ threads: 5, projects: 5, skills: 5 });
+  const search = async () => {
+    setLoading(true);
+    try {
+      setResults(await broker.request("search.query", { query }));
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    if (broker.status === "connected" && query.trim()) void search();
+  }, [broker.status]);
+  const empty = results && results.threads.length === 0 && results.projects.length === 0 && results.skills.length === 0;
+  return (
+    <div className="view-stack">
+      <header className="view-header"><h1>Search</h1></header>
+      <div className="search-bar">
+        <Input aria-label="Global search" value={query} onChange={(event) => onQueryChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void search(); }} placeholder="Search threads, projects, and skills" />
+        <Button variant="primary" onClick={search}>Search</Button>
+      </div>
+      {loading ? <Skeleton rows={5} label="Searching" /> : null}
+      {!loading && empty ? <EmptyState title="No results" /> : null}
+      {!loading && results && !empty ? (
+        <div className="view-stack">
+          {results.threads.length ? (
+            <Card>
+              <CardHeader title="Threads" />
+              {results.threads.slice(0, limits.threads).map((thread: Thread) => <button key={thread.thread_id} className="search-result" onClick={() => onOpenThread(thread.thread_id)}>{thread.title}<span>{thread.branch || thread.project}</span></button>)}
+              {limits.threads < results.threads.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, threads: value.threads + 5 }))} /> : null}
+            </Card>
+          ) : null}
+          {results.projects.length ? (
+            <Card>
+              <CardHeader title="Projects" />
+              {results.projects.slice(0, limits.projects).map((project: Project) => <InlineMeta key={project.path}><span>{project.name}</span><span className="machine-text">{project.path}</span></InlineMeta>)}
+              {limits.projects < results.projects.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, projects: value.projects + 5 }))} /> : null}
+            </Card>
+          ) : null}
+          {results.skills.length ? (
+            <Card>
+              <CardHeader title="Skills" />
+              {results.skills.slice(0, limits.skills).map((skill: any) => <p className="machine-text" key={skill.path}>{skill.path}</p>)}
+              {limits.skills < results.skills.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, skills: value.skills + 5 }))} /> : null}
+            </Card>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient; theme: "dark" | "light"; setTheme: (theme: "dark" | "light") => void }) {
+  const [settings, setSettings] = useState<any>(null);
+  const [audit, setAudit] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [auditLimit, setAuditLimit] = useState(50);
+  useEffect(() => {
+    if (broker.status === "connected") {
+      setLoading(true);
+      void broker.request("settings.get").then(setSettings).finally(() => setLoading(false));
+    } else {
+      setLoading(false);
+    }
+  }, [broker.status]);
+  return (
+    <div className="view-stack">
+      <header className="view-header"><h1>Workspace settings</h1></header>
+      <Card>
+        <CardHeader title="Appearance" />
+        <div className="button-row"><Button variant={theme === "dark" ? "primary" : "secondary"} onClick={() => setTheme("dark")}>Dark</Button><Button variant={theme === "light" ? "primary" : "secondary"} onClick={() => setTheme("light")}>Light</Button></div>
+      </Card>
+      <Card>
+        <CardHeader title="Runtime" />
+        {loading ? <Skeleton rows={5} label="Loading runtime settings" /> : <pre className="receipt-inline">{JSON.stringify(settings, null, 2)}</pre>}
+      </Card>
+      <Card>
+        <CardHeader title="Audit log" action={<Button size="sm" variant="secondary" onClick={async () => setAudit((await broker.request("audit.list", { limit: 100 })).events)}>Load audit</Button>} />
+        <div className="log">{audit.slice(0, auditLimit).map((event) => <p key={event.seq}>#{event.seq} {eventLabel(event.event)}</p>)}</div>
+        {auditLimit < audit.length ? <ShowMore onClick={() => setAuditLimit((value) => value + 50)} /> : null}
+      </Card>
+    </div>
+  );
+}
+
+export function ImportsView({ broker, onOpenThread, onRefreshThreads }: { broker: BrokerClient; onOpenThread: (threadId: string) => void; onRefreshThreads: () => void }) {
+  const [harnesses, setHarnesses] = useState<ImportedHarness[]>([]);
+  const [sessions, setSessions] = useState<ImportedSession[]>([]);
+  const [status, setStatus] = useState<ImportStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [sessionLimit, setSessionLimit] = useState(10);
+  const [sessionHasMore, setSessionHasMore] = useState(false);
+  const [sessionNextOffset, setSessionNextOffset] = useState(0);
+  const autoOverride = useRef<boolean | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [inventory, current, imported] = await Promise.all([
+        broker.request("imports.discover"),
+        broker.request("imports.status"),
+        broker.request("imports.sessions", { limit: 100 }),
+      ]);
+      setHarnesses(inventory.harnesses ?? []);
+      setStatus(
+        autoOverride.current === null ? current : { ...current, auto_import: autoOverride.current },
+      );
+      setSessions(imported.sessions ?? []);
+      setSessionHasMore(Boolean(imported.has_more));
+      setSessionNextOffset(Number(imported.next_offset ?? 0));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const showMoreSessions = async () => {
+    if (sessionLimit < sessions.length) {
+      setSessionLimit((value) => value + 10);
+      return;
+    }
+    if (!sessionHasMore) return;
+    const next = await broker.request("imports.sessions", { limit: 100, offset: sessionNextOffset });
+    setSessions((current) => {
+      const seen = new Set(current.map((session) => session.thread_id));
+      return [...current, ...(next.sessions ?? []).filter((session: ImportedSession) => !seen.has(session.thread_id))];
+    });
+    setSessionHasMore(Boolean(next.has_more));
+    setSessionNextOffset(Number(next.next_offset ?? sessionNextOffset));
+    setSessionLimit((value) => value + 10);
+  };
+
+  useEffect(() => {
+    if (broker.status === "connected") void load();
+    else setLoading(false);
+  }, [broker.status]);
+
+  const runImport = async (selected?: string[]) => {
+    setRunning(true);
+    try {
+      const result = await broker.request("imports.run", { ...(selected ? { harnesses: selected } : {}), reimport: true });
+      const count = result.sessions?.messages ?? 0;
+      const notes = [
+        result.sessions?.session_files_truncated ? "Some sessions were not imported." : "",
+        Number(result.sessions?.abandoned_files ?? 0) > 0 ? "Some files could not be read." : "",
+      ].filter(Boolean).join(" ");
+      const suffix = notes ? ` ${notes}` : "";
+      if (result.status === "already_running") toast("Import is already running");
+      else if (result.budget_blocked) toast.error(`Import paused: journal budget reached.${suffix}`);
+      else if (result.has_more) toast.success(`${count ? `Imported ${count} messages. More history remains.` : "More history remains."}${suffix}`);
+      else {
+        const base = count ? `Imported ${count} messages` : notes ? "Import finished" : "Local history is up to date";
+        toast.success(`${base}${suffix}`);
+      }
+      await load();
+      onRefreshThreads();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Import failed");
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const toggleAuto = async (enabled: boolean) => {
+    autoOverride.current = enabled;
+    setStatus((current: ImportStatus | null) => (current ? { ...current, auto_import: enabled } : current));
+    try {
+      await broker.request("imports.auto.set", { enabled });
+    } catch (error) {
+      autoOverride.current = !enabled;
+      setStatus((current: ImportStatus | null) => (current ? { ...current, auto_import: !enabled } : current));
+      toast.error(error instanceof Error ? error.message : "Could not change automatic import");
+    }
+  };
+
+  const toggleHarness = async (harness: ImportedHarness) => {
+    await broker.request("imports.harness.set", { harness_id: harness.id, enabled: !harness.enabled });
+    await load();
+  };
+
+  const purge = async () => {
+    if (!window.confirm("Remove imported threads and skip automatic reimport for these harnesses? Source files are not changed. The journal keeps prior bytes.")) return;
+    const result = await broker.request("imports.purge", {});
+    const pending: string[] = result.pending_tombstones ?? [];
+    if (pending.length) toast.error(`Removed ${result.deleted} imported threads. Deletion is still pending for ${pending.join(", ")} until journal space is available.`);
+    else toast.success(`Removed ${result.deleted} imported threads`);
+    await load();
+    onRefreshThreads();
+  };
+
+  const installed = harnesses.filter((harness) => harness.installed);
+  const lastSessions = status?.last_run?.sessions as
+    | { session_files_truncated?: boolean; session_scan_truncated?: boolean }
+    | undefined;
+  const pendingTotal = status?.pending_files_total ?? status?.pending_files?.length ?? 0;
+  const abandonedTotal = status?.abandoned_files_total ?? status?.abandoned_files?.length ?? 0;
+  return (
+    <div className="view-stack">
+      <header className="view-header">
+        <h1>Imports</h1>
+        <Button data-testid="import-now" variant="primary" loading={running} onClick={() => void runImport()}>Import now</Button>
+      </header>
+      <Card>
+        <label className="toggle-row" title="Reads new local sessions from installed harnesses. Credential files are skipped and known secret shapes are redacted.">
+          <input type="checkbox" checked={status?.auto_import ?? false} onChange={(event) => void toggleAuto(event.target.checked)} />
+          Import local sessions automatically
+        </label>
+        {status?.budget_blocked ? <p className="error-text">Import paused: journal budget reached.</p> : null}
+        {lastSessions?.session_files_truncated ? <p className="muted">Some sessions were not imported because the session file limit was reached.</p> : null}
+        {lastSessions?.session_scan_truncated ? <p className="muted">Some folders were not scanned because the scan limit was reached.</p> : null}
+        {status?.pending_tombstones?.length ? (
+          <p className="error-text">
+            Deletion is still pending for {status.pending_tombstones.join(", ")} until journal space is available.
+          </p>
+        ) : null}
+        {!status?.budget_blocked && status?.has_more && !status?.pending_files?.length ? <p className="muted">More history remains. Run import again to continue.</p> : null}
+        {pendingTotal > 0 ? (
+          <p className="error-text" title={status?.pending_files[0]?.path}>
+            {pendingTotal === 1 ? "1 file could not be read." : `${pendingTotal} files could not be read.`} Retry later.
+          </p>
+        ) : null}
+        {abandonedTotal > 0 ? (
+          <p className="error-text" title={status?.abandoned_files[0]?.path}>
+            {abandonedTotal === 1 ? "1 file was skipped after repeated read failures." : `${abandonedTotal} files were skipped after repeated read failures.`}
+          </p>
+        ) : null}
+        {status?.last_error && !status?.pending_files?.length ? <p className="error-text">{status.last_error}</p> : null}
+        <div className="button-row">
+          <Button size="sm" variant="danger" onClick={() => void purge()}>Remove imported history</Button>
+        </div>
+      </Card>
+      {loading && harnesses.length === 0 ? <Skeleton rows={4} label="Loading imports" /> : null}
+      {!loading && installed.length === 0 ? <EmptyState title="No supported harnesses found" /> : null}
+      <div className="card-grid">
+        {installed.map((harness) => (
+          <Card key={harness.id}>
+            <CardHeader
+              title={harness.name}
+              action={<span className={harness.enabled ? "status-text status-success" : "status-text"}>{harness.suppressed ? "Suppressed" : harness.enabled ? "Detected" : "Disabled"}</span>}
+            />
+            <InlineMeta className="muted">
+              {harness.sessions_supported ? <span>{harness.session_files} sessions</span> : null}
+              {harness.mcp_servers.length ? <span>{harness.mcp_servers.length} MCP servers</span> : null}
+              {harness.skills.length ? <span>{harness.skills.length} skills</span> : null}
+            </InlineMeta>
+            {!harness.sessions_supported ? (
+              <span title={harness.session_note}><Badge tone="warning">No local history</Badge></span>
+            ) : null}
+            <div className="button-row">
+              <Button size="sm" variant="secondary" loading={running} disabled={!harness.enabled} onClick={() => void runImport([harness.id])}>
+                Import
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => void toggleHarness(harness)}>
+                {harness.enabled ? "Disable" : "Enable"}
+              </Button>
+            </div>
+          </Card>
+        ))}
+      </div>
+      <Card>
+        <CardHeader title="Imported sessions" />
+        {!loading && sessions.length === 0 ? <EmptyState title="No imported sessions" /> : null}
+        <div className="timeline">
+          {sessions.slice(0, sessionLimit).map((session) => (
+            <button key={session.thread_id} className="search-result" onClick={() => onOpenThread(session.thread_id)}>
+              {session.title}
+              <span>{session.source}</span>
+              <span>{session.project}</span>
+              <span>{session.messages} messages</span>
+              {session.truncated ? <Badge tone="warning">{session.skipped} skipped</Badge> : null}
+            </button>
+          ))}
+        </div>
+        {sessionLimit < sessions.length || sessionHasMore ? <ShowMore onClick={() => void showMoreSessions()} /> : null}
+      </Card>
+    </div>
+  );
+}

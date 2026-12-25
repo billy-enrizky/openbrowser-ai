@@ -1,0 +1,179 @@
+use crate::store::{ensure_private_dir, write_atomic_0600};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub trait SecretStore: Send + Sync {
+    fn set(&self, account: &str, value: &str) -> Result<(), String>;
+    fn get(&self, account: &str) -> Result<Option<String>, String>;
+    fn delete(&self, account: &str) -> Result<bool, String>;
+    fn has(&self, account: &str) -> bool {
+        self.get(account).ok().flatten().is_some()
+    }
+}
+
+fn reject_control(value: &str, field: &str) -> Result<(), String> {
+    if value.bytes().any(|b| b < 32 || b == 127) {
+        return Err(format!("{field} must not contain control characters"));
+    }
+    Ok(())
+}
+
+fn quote_security(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+/// macOS login keychain via `security -i` stdin channel (keeps secrets out of argv).
+pub struct MacOSKeychainStore {
+    service: String,
+}
+
+impl MacOSKeychainStore {
+    pub fn new(service: &str) -> Self {
+        Self {
+            service: service.to_string(),
+        }
+    }
+}
+
+impl SecretStore for MacOSKeychainStore {
+    fn set(&self, account: &str, value: &str) -> Result<(), String> {
+        reject_control(&self.service, "service")?;
+        reject_control(account, "account")?;
+        reject_control(value, "value")?;
+        let command = format!(
+            "add-generic-password -U -s {} -a {} -w {}\n",
+            quote_security(&self.service),
+            quote_security(account),
+            quote_security(value)
+        );
+        let mut child = Command::new("security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("keychain spawn failed: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(command.as_bytes())
+                .map_err(|e| format!("keychain stdin write failed: {e}"))?;
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err("keychain write failed".into());
+        }
+        Ok(())
+    }
+
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        reject_control(account, "account")?;
+        let out = Command::new("security")
+            .args([
+                "find-generic-password",
+                "-s",
+                &self.service,
+                "-a",
+                account,
+                "-w",
+            ])
+            .output()
+            .map_err(|e| format!("keychain read failed: {e}"))?;
+        if out.status.code() == Some(44) {
+            return Ok(None);
+        }
+        if !out.status.success() {
+            return Err("keychain read failed".into());
+        }
+        let text = String::from_utf8_lossy(&out.stdout)
+            .trim_end_matches('\n')
+            .to_string();
+        Ok(Some(text))
+    }
+
+    fn delete(&self, account: &str) -> Result<bool, String> {
+        reject_control(account, "account")?;
+        let out = Command::new("security")
+            .args(["delete-generic-password", "-s", &self.service, "-a", account])
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(out.status.success())
+    }
+}
+
+/// Mode-0700 / Mode-0600 owner-only file secret store for headless Linux, Daytona, and tests.
+pub struct FileSecretStore {
+    root: PathBuf,
+}
+
+impl FileSecretStore {
+    pub fn new(root: PathBuf) -> Result<Self, String> {
+        ensure_private_dir(&root)?;
+        Ok(Self { root })
+    }
+
+    fn path_for(&self, account: &str) -> PathBuf {
+        let safe: String = account
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.root.join(format!("{safe}.json"))
+    }
+}
+
+impl SecretStore for FileSecretStore {
+    fn set(&self, account: &str, value: &str) -> Result<(), String> {
+        reject_control(account, "account")?;
+        reject_control(value, "value")?;
+        let path = self.path_for(account);
+        let text = serde_json::to_string(&json!({"account": account, "value": value}))
+            .map_err(|e| e.to_string())?;
+        write_atomic_0600(&path, &text)
+    }
+
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        let path = self.path_for(account);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let val: Value = serde_json::from_str(&text).map_err(|_| "secret file is malformed".to_string())?;
+        Ok(val.get("value").and_then(Value::as_str).map(str::to_string))
+    }
+
+    fn delete(&self, account: &str) -> Result<bool, String> {
+        let path = self.path_for(account);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+pub fn default_secret_store(data_dir: &Path) -> Result<Box<dyn SecretStore>, String> {
+    if std::env::var("OPENBROWSER_BROKER_SECRET_BACKEND")
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("file")
+    {
+        return Ok(Box::new(FileSecretStore::new(data_dir.join("secrets"))?));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Ok(Box::new(MacOSKeychainStore::new("ai.openbrowser.broker")));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(Box::new(FileSecretStore::new(data_dir.join("secrets"))?))
+    }
+}

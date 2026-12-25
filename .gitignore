@@ -100,3 +100,13 @@ backend/rust_api/target/
 
 # Local git worktrees
 .worktrees/
+!extension/store/
+!extension/store/*.png
+!.cursor/
+.cursor/*
+!.cursor/skills/
+.cursor/skills/*
+!.cursor/skills/verify-openbrowser-extension/
+!.cursor/skills/verify-openbrowser-extension/**
+.cursor/skills/verify-openbrowser-extension/**/__pycache__/
+.cursor/skills/verify-openbrowser-extension/**/*.pyc

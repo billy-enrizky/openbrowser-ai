@@ -1,0 +1,10 @@
+pub mod capabilities;
+pub mod git_policy;
+pub mod orchestrator;
+pub mod protocol;
+pub mod queue;
+pub mod redaction;
+pub mod remote_policy;
+pub mod settings_mcp;
+pub mod tab_audit;
+pub mod workspace_stores;

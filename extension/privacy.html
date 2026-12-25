@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenBrowser Agent Workspace Privacy Policy</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; line-height: 1.55; }
+    body { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+    h1, h2 { line-height: 1.2; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #8886; padding: 8px; text-align: left; vertical-align: top; }
+    code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+  </style>
+</head>
+<body>
+  <h1>OpenBrowser Agent Workspace Privacy Policy</h1>
+  <p>Effective date: 2026-12-24</p>
+  <p>OpenBrowser Agent Workspace is a Chrome extension that connects to an OpenBrowser broker chosen by the user. This policy describes the extension's data handling. It does not replace the privacy policy of a model provider or harness that the user configures.</p>
+
+  <h2>Data the extension handles</h2>
+  <ul>
+    <li><strong>Preferences and non-secret metadata.</strong> Theme, panel state, broker URL, and star-prompt dismissal are stored in <code>chrome.storage.local</code>. Pairing resume state and event cursors are stored in <code>chrome.storage.session</code>. The active harness, model, effort, and permission selection is held in memory; a thread's saved execution policy is written to the broker event journal.</li>
+    <li><strong>Tab and window metadata.</strong> Tab IDs, window IDs, titles, and URLs are listed so the user can choose scope. Focus, read, close, and screenshot actions require an included tab.</li>
+    <li><strong>Page text and screenshots.</strong> This build does not read page text. Screenshot capture uses the explicitly granted debugger, returns a raw local PNG, crosses the authenticated loopback broker only for the active workspace, and is not persisted in broker records or sent to models. Local harness runs accept user prompts only and reject page text or attachment provenance. Attachments become thread notes only. Page-derived terminal commands require provenance and explicit approval.</li>
+    <li><strong>Provider credentials.</strong> OAuth tokens and API keys are held by the broker in memory or an OS-backed secret store. Long-lived provider tokens are not stored in <code>chrome.storage.local</code>.</li>
+    <li><strong>Local harness imports.</strong> With automatic import enabled, the broker reads local Codex, Claude Code, Antigravity, Cursor, and OpenCode configuration, MCP server definitions, skills, settings, and Codex, Claude Code, Antigravity, Cursor, and OpenCode session history from the user's home directory. OpenCode sessions are read from the local SQLite database; account, credential, and share tables are never queried. Projection-only sessions currently expose user prompts when the local assistant rows have empty content; no assistant text is fabricated. Credential files and token stores are not read. MCP environment and header values are stored as key names only. Imported history stays in the broker journal on this machine.</li>
+    <li><strong>Terminal and worktree data.</strong> Commands, working directories, environment summaries, output, diffs, and receipts are handled by the broker. Secrets are redacted from logs and receipts. Dirty worktree archives use private file modes and exclude .env and key material.</li>
+  </ul>
+
+  <h2>Data sharing</h2>
+  <p>The extension does not sell data, run advertising, or include third-party analytics. Data leaves the browser only when the user connects to a broker, sends a run to a configured harness or provider, configures a connector, or invokes a webhook. The chosen provider's retention policy applies to data sent to that provider. The workspace shows a data-flow notice before any model sharing action.</p>
+
+  <h2>Browser permissions</h2>
+  <p>Each Chrome permission has a specific purpose and user control. See the <a href="permission-justifications.md">permission justifications</a>. The extension does not request cookies, browsing history, web request interception, clipboard, or extension-management permissions.</p>
+
+  <h2>Security controls</h2>
+  <ul>
+    <li>OAuth 2.0 Authorization Code with PKCE, state, nonce, exact redirect URI validation, and no shipped client secret.</li>
+    <li>First-message broker authentication. Bearer tokens are never placed in WebSocket URLs, logs, screenshots, model prompts, or page DOM.</li>
+    <li>Per-tab HTTP(S) browser grants, explicit debugger consent, serialized attach and detach, one active debugger attachment, a 30-second capture expiry, a visible CDP indicator, and detach after capture, scope exclusion, navigation, reload, tab removal, disconnect, or suspend.</li>
+    <li>Typed terminal intents with exact command, working directory, environment summary, provenance, approval mode, timeout, and kill-tree proof.</li>
+    <li>Secret redaction in broker logs, events, and receipts. Prompts are withheld from terminal events and run records, but remain visible in live child-process argv to the same OS user. Screenshots are raw captures and are not pixel-redacted.</li>
+    <li>Local-only Rust WebAssembly policy execution (<code>assets/openbrowser_core.wasm</code>) under MV3 CSP (<code>script-src 'self' 'wasm-unsafe-eval'; object-src 'none';</code>) with no remote executable code and no JavaScript <code>unsafe-eval</code>.</li>
+  </ul>
+
+  <h2>Retention and deletion</h2>
+  <p>Preferences remain until the user clears extension storage. Broker sessions, imported history, audit events, and receipts remain in the broker data directory until the user deletes them. Automatic import can be disabled globally or per harness in the Imports view. Remove imported history adds deletion tombstones and clears the imported threads from the workspace; it does not delete native harness stores. The append-only journal retains prior bytes until the broker data directory is deleted. A hard journal quota stops new audit writes rather than silently truncating history. Codex and Claude runs pass verified no-persistence flags; OpenCode and Cursor native session stores remain harness-controlled and outside OpenBrowser retention and purge. Worktree cleanup is explicit and receipted; unique dirty work is archived rather than deleted. Provider credentials can be cleared or revoked from the workspace.</p>
+
+  <h2>Contact</h2>
+  <p>Questions and reports: <a href="https://github.com/billy-enrizky/openbrowser-ai/issues">OpenBrowser GitHub issues</a>.</p>
+</body>
+</html>

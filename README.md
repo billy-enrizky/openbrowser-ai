@@ -100,9 +100,10 @@ OpenBrowser is a framework for intelligent browser automation. The framework com
   - [18.1. Study 1: Browser-in-the-Loop (Autoregressive RL)](#181-study-1-browser-in-the-loop-autoregressive-rl)
   - [18.2. Study 2: Diffusion Language Models for Web Action Planning](#182-study-2-diffusion-language-models-for-web-action-planning)
   - [18.3. Reproducing RL Experiments](#183-reproducing-rl-experiments)
-- [19. Contributing](#19-contributing)
-- [20. License](#20-license)
-- [21. Contact](#21-contact)
+- [19. Chrome extension agent workspace](#19-chrome-extension-agent-workspace)
+- [20. Contributing](#20-contributing)
+- [21. License](#21-license)
+- [22. Contact](#22-contact)
 
 <!-- toc:end -->
 
@@ -1086,7 +1087,21 @@ python infra/training/serving/export_gguf.py   # Export to GGUF for Ollama
 
 Reward function (in `infra/training/shared/reward_functions.py`): composite score = 0.4 * task completion + 0.4 * field accuracy + 0.2 * execution completeness. Online reward (`online_reward.py`) starts headless Chromium, executes the model's action plan, and computes the score from live browser state.
 
-## 19. Contributing
+## 19. Chrome extension agent workspace
+
+OpenBrowser Agent Workspace 0.2.0 is a full-tab Chrome extension and optional side panel for supervised agent work. It is a client of a local loopback OpenBrowser broker in this build: the extension owns browser grants, tab and window control, page context, and the workspace, while the broker owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets.
+
+- Full-tab workspace and side panel, threads, projects, worktrees, search, command palette, searchable Settings sheet, Add Project source sheet, collapsed-sidebar environment popover, parity workbench, and keyboard navigation.
+- Rust execution broker (`rust/crates/openbrowser-broker`), Rust Chrome Native Messaging host (`rust/crates/openbrowser-native-host`), and locally bundled Rust WebAssembly policy core (`assets/openbrowser_core.wasm`, MV3 `'wasm-unsafe-eval'` CSP, no remote code).
+- Capability-driven harness, model, effort, and permission-mode pickers. Switching harness replaces the model catalog and resets the selected model, effort, and permission mode together.
+- Broker-owned local Codex, Claude Code, OpenCode, and Cursor execution with streamed assistant output, tool activity, stop, and process-group receipts. Codex is fixture-run verified; the other adapters are marked experimental until authenticated end-to-end runs are verified.
+- OAuth Authorization Code with PKCE or API-key sign-in, with no token in a WebSocket URL.
+- Explicit per-tab HTTP(S) browser scope, broker-owned terminal approvals, worktree diff and cleanup, and one-click CLI/MCP skill installation. Local harness runs accept user prompts only and reject page and attachment provenance until confinement is verified. Page text stays in the browser, and screenshots are transient local captures that are not persisted in broker records or sent to models.
+- Local harness discovery for Codex, Claude Code, Antigravity, Cursor, and OpenCode, with automatic incremental import of Codex, Claude Code, Antigravity, Cursor, and OpenCode session history. OpenCode projection-only sessions can contain user prompts without assistant text.
+
+See [extension/README.md](extension/README.md), the [extension privacy policy](extension/privacy.html), and the [permission justifications](extension/permission-justifications.md).
+
+## 20. Contributing
 
 Contributions are welcome! Please:
 
@@ -1097,11 +1112,11 @@ Contributions are welcome! Please:
 5. Open a Pull Request
 6. After CI passes, add the `merge-queue` label. The queue tests the merge tree with the full non-integration suite and all static, frontend, and backend checks, then merges it. Direct merges to `main` are blocked.
 
-## 20. License
+## 21. License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
-## 21. Contact
+## 22. Contact
 
 - **Email**: billy.suharno@gmail.com
 - **GitHub**: [@billy-enrizky](https://github.com/billy-enrizky)

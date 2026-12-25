@@ -1,0 +1,293 @@
+import { createTabScopeGrant, tabMatchesScopeGrant, type BrowserScopeGrant } from "./lib/chrome";
+
+interface DebuggerGrant extends BrowserScopeGrant {
+  attachedAt: number;
+}
+
+const DEBUGGER_CAPTURE_TTL_MS = 30_000;
+const grants = new Map<number, DebuggerGrant>();
+const captureTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const attaching = new Set<number>();
+const attachCancelled = new Set<number>();
+let debuggerQueue: Promise<void> = Promise.resolve();
+
+function serializeDebugger<T>(operation: () => Promise<T>): Promise<T> {
+  const result = debuggerQueue.then(operation, operation);
+  debuggerQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+function clearCaptureTimer(tabId: number): void {
+  const timer = captureTimers.get(tabId);
+  if (timer !== undefined) clearTimeout(timer);
+  captureTimers.delete(tabId);
+}
+
+function scheduleCaptureExpiry(tabId: number): void {
+  clearCaptureTimer(tabId);
+  const timer = setTimeout(() => {
+    captureTimers.delete(tabId);
+    void serializeDebugger(async () => {
+      if (!grants.has(tabId)) return;
+      await detachUnlocked(tabId);
+    });
+  }, DEBUGGER_CAPTURE_TTL_MS);
+  captureTimers.set(tabId, timer);
+}
+
+function workspaceUrl() {
+  return chrome.runtime.getURL("workspace.html");
+}
+
+async function openWorkspace() {
+  const url = workspaceUrl();
+  const existing = await chrome.tabs.query({ url });
+  const tab = existing[0];
+  if (tab?.id !== undefined) {
+    await chrome.tabs.update(tab.id, { active: true });
+    if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
+    return;
+  }
+  await chrome.tabs.create({ url, active: true });
+}
+
+function trustedExtensionPage(sender: chrome.runtime.MessageSender): boolean {
+  return sender.id === chrome.runtime.id && typeof sender.url === "string" && sender.url.startsWith(chrome.runtime.getURL(""));
+}
+
+function validatedTabGrant(tab: chrome.tabs.Tab, message: Record<string, unknown>): BrowserScopeGrant | null {
+  if (tab.id === undefined || tab.windowId === undefined) return null;
+  const current = createTabScopeGrant(tab);
+  if (!current) return null;
+  if (Number(message.windowId) !== current.window_id) return null;
+  if (message.origin !== current.origin) return null;
+  const messageDocumentId = typeof message.documentId === "string" && message.documentId ? message.documentId : null;
+  if (current.document_id !== null) {
+    if (messageDocumentId !== current.document_id) return null;
+  } else if (messageDocumentId !== null) {
+    return null;
+  } else if (typeof message.url !== "string" || message.url !== current.url) {
+    return null;
+  }
+  return current;
+}
+
+async function detachUnlocked(tabId: number): Promise<boolean> {
+  clearCaptureTimer(tabId);
+  grants.delete(tabId);
+  try {
+    if (!chrome.debugger?.detach) return false;
+    await chrome.debugger.detach({ tabId });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function detachTracked(tabId: number): Promise<boolean> {
+  return serializeDebugger(() => detachUnlocked(tabId));
+}
+
+async function reconcileDebuggerTargets(): Promise<void> {
+  if (!chrome.debugger?.getTargets) return;
+  const targets = await chrome.debugger.getTargets();
+  await Promise.all(
+    targets
+      .filter((target) => target.attached && Number.isInteger(target.tabId) && !grants.has(target.tabId!))
+      .map((target) => detachTracked(target.tabId!)),
+  );
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.storage.local.set({
+    "openbrowser.broker.url": "ws://127.0.0.1:8765",
+    "openbrowser.starPromptDismissed": false,
+  });
+});
+
+chrome.action.onClicked.addListener(() => {
+  void openWorkspace();
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!trustedExtensionPage(sender)) return false;
+  if (message?.type === "open-workspace") {
+    void openWorkspace().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (message?.type === "debugger.attach") {
+    void serializeDebugger(async () => {
+      const tabId = Number(message.tabId);
+      let tracking = false;
+      try {
+        if (message.consent !== true) throw new Error("Explicit tab consent is required.");
+        if (!Number.isInteger(tabId)) throw new Error("Tab not found.");
+        attaching.add(tabId);
+        attachCancelled.delete(tabId);
+        tracking = true;
+        const tab = await chrome.tabs.get(tabId);
+        const expected = validatedTabGrant(tab, message);
+        if (!expected) throw new Error("Tab changed before debugger attachment. Refresh tabs and include it again.");
+        const existing = grants.get(tabId);
+        if (existing && tabMatchesScopeGrant(tab, existing)) {
+          scheduleCaptureExpiry(tabId);
+          sendResponse({ ok: true, alreadyAttached: true });
+          return;
+        }
+        if (existing) await detachUnlocked(tabId);
+        for (const otherTabId of Array.from(grants.keys())) {
+          if (otherTabId !== tabId) await detachUnlocked(otherTabId);
+        }
+        if (!chrome.debugger?.attach) throw new Error("Debugger permission is not granted.");
+        const granted = chrome.permissions?.contains
+          ? await chrome.permissions.contains({ permissions: ["debugger"] })
+          : false;
+        if (!granted) throw new Error("Debugger permission is not granted. Include the tab again and retry Capture from the workspace.");
+        const current = await chrome.tabs.get(tabId);
+        if (!tabMatchesScopeGrant(current, expected)) {
+          throw new Error("Tab changed before debugger attachment. Refresh tabs and include it again.");
+        }
+        await chrome.debugger.attach({ tabId }, "1.3");
+        let afterAttach: chrome.tabs.Tab;
+        try {
+          afterAttach = await chrome.tabs.get(tabId);
+        } catch (error) {
+          await detachUnlocked(tabId);
+          throw error;
+        }
+        if (attachCancelled.has(tabId) || !tabMatchesScopeGrant(afterAttach, expected)) {
+          await detachUnlocked(tabId);
+          throw new Error("Tab changed while the debugger was attaching. Include the tab again and retry Capture from the workspace.");
+        }
+        grants.set(tabId, { ...expected, attachedAt: Date.now() });
+        scheduleCaptureExpiry(tabId);
+        sendResponse({ ok: true });
+      } catch (error) {
+        sendResponse({ ok: false, error: error instanceof Error ? error.message : "Debugger attach failed." });
+      } finally {
+        if (tracking) {
+          attaching.delete(tabId);
+          attachCancelled.delete(tabId);
+        }
+      }
+    }).catch(() => undefined);
+    return true;
+  }
+  if (message?.type === "debugger.detach") {
+    void serializeDebugger(async () => {
+      const tabId = Number(message.tabId);
+      try {
+        if (!chrome.debugger?.detach) throw new Error("Debugger permission is not granted.");
+        await detachUnlocked(tabId);
+        sendResponse({ ok: true });
+      } catch (error) {
+        sendResponse({ ok: false, error: error instanceof Error ? error.message : "Debugger detach failed." });
+      }
+    }).catch(() => undefined);
+    return true;
+  }
+  if (message?.type === "debugger.send") {
+    void serializeDebugger(async () => {
+      const tabId = Number(message.tabId);
+      const grant = grants.get(tabId);
+      if (!grant) {
+        sendResponse({ ok: false, error: "Tab has no active debugger grant." });
+        return;
+      }
+      let current: chrome.tabs.Tab;
+      try {
+        current = await chrome.tabs.get(tabId);
+      } catch {
+        await detachUnlocked(tabId);
+        sendResponse({ ok: false, error: "Tab is no longer available." });
+        return;
+      }
+      if (!tabMatchesScopeGrant(current, grant)) {
+        await detachUnlocked(tabId);
+        sendResponse({ ok: false, error: "Tab changed after debugger attachment. The debugger was detached." });
+        return;
+      }
+      try {
+        if (!chrome.debugger?.sendCommand) throw new Error("Debugger permission is not granted.");
+        const method = String(message.method ?? "");
+        if (method !== "Page.captureScreenshot") {
+          throw new Error("Only Page.captureScreenshot is allowed through the debugger grant.");
+        }
+        const rawParams = message.params;
+        if (rawParams !== undefined && (rawParams === null || typeof rawParams !== "object" || Array.isArray(rawParams))) {
+          throw new Error("Screenshot parameters must be an object.");
+        }
+        const params = (rawParams ?? {}) as Record<string, unknown>;
+        if (Object.keys(params).some((key) => key !== "format" && key !== "fromSurface")) {
+          throw new Error("Unsupported screenshot parameters.");
+        }
+        if (params.format !== undefined && params.format !== "png") {
+          throw new Error("Only PNG screenshots are allowed.");
+        }
+        if (params.fromSurface !== undefined && typeof params.fromSurface !== "boolean") {
+          throw new Error("fromSurface must be a boolean.");
+        }
+        const result = await chrome.debugger.sendCommand({ tabId }, method, {
+          format: "png",
+          fromSurface: params.fromSurface ?? true,
+        });
+        sendResponse({ ok: true, result: result ?? {} });
+      } catch (error) {
+        sendResponse({ ok: false, error: error instanceof Error ? error.message : "CDP command failed." });
+      }
+    }).catch(() => undefined);
+    return true;
+  }
+  if (message?.type === "debugger.grants") {
+    sendResponse({ ok: true, grants: Array.from(grants.values()) });
+    return false;
+  }
+  return false;
+});
+
+chrome.debugger?.onEvent?.addListener((source, method, params) => {
+  if (source.tabId === undefined || !grants.has(source.tabId)) return;
+  void chrome.runtime.sendMessage({ type: "debugger.event", tabId: source.tabId, method, params: params ?? {} }).catch(() => undefined);
+});
+
+chrome.debugger?.onDetach?.addListener((source, reason) => {
+  if (source.tabId === undefined) return;
+  clearCaptureTimer(source.tabId);
+  grants.delete(source.tabId);
+  void chrome.runtime.sendMessage({ type: "debugger.detached", tabId: source.tabId, reason }).catch(() => undefined);
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void detachTracked(tabId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (attaching.has(tabId) && (changeInfo.url !== undefined || changeInfo.status === "loading")) {
+    attachCancelled.add(tabId);
+    return;
+  }
+  if (!grants.has(tabId)) return;
+  if (changeInfo.url !== undefined || changeInfo.status === "loading") {
+    void detachTracked(tabId);
+    return;
+  }
+  if (tab && !tabMatchesScopeGrant(tab, grants.get(tabId)!)) {
+    void detachTracked(tabId);
+    return;
+  }
+  if (changeInfo.status === "complete") {
+    void chrome.tabs.get(tabId).then((current) => {
+      const grant = grants.get(tabId);
+      if (grant && !tabMatchesScopeGrant(current, grant)) return detachTracked(tabId);
+      return undefined;
+    }).catch(() => detachTracked(tabId));
+  }
+});
+
+chrome.runtime.onSuspend?.addListener(() => {
+  for (const tabId of Array.from(grants.keys())) {
+    void detachTracked(tabId);
+  }
+});
+
+void reconcileDebuggerTargets();

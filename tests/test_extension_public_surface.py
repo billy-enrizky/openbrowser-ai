@@ -1,0 +1,191 @@
+"""The extension manifest, package, docs, and store surfaces must agree."""
+
+from __future__ import annotations
+
+import json
+import re
+import struct
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+EXT = ROOT / "extension"
+
+
+def load_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_manifest_package_and_public_surface_versions_match() -> None:
+    manifest = load_json(EXT / "manifest.json")
+    package = load_json(EXT / "package.json")
+    surface = load_json(EXT / "public-surface.json")
+    assert manifest["version"] == package["version"] == surface["version"] == "0.2.0"
+    assert manifest["manifest_version"] == 3
+    assert surface["manifest"] == "extension/manifest.json"
+    assert surface["package"] == "extension/package.json"
+
+
+def test_public_surface_permissions_match_manifest() -> None:
+    manifest = load_json(EXT / "manifest.json")
+    surface = load_json(EXT / "public-surface.json")["permissions"]
+    assert surface["required"] == manifest["permissions"]
+    assert surface["optional"] == manifest["optional_permissions"]
+    assert surface["optional_host"] == manifest.get("optional_host_permissions", [])
+    assert manifest.get("optional_host_permissions", []) == []
+    assert "alarms" not in manifest["optional_permissions"]
+
+
+def test_all_required_surfaces_exist_and_are_nonempty() -> None:
+    surface = load_json(EXT / "public-surface.json")
+    missing = []
+    for entry in surface["surfaces"]:
+        path = ROOT / entry["path"]
+        if not path.is_file() or path.stat().st_size == 0:
+            missing.append(entry["path"])
+    assert not missing, missing
+
+
+def test_readme_privacy_permissions_and_store_listing_are_complete() -> None:
+    manifest = load_json(EXT / "manifest.json")
+    readme = (EXT / "README.md").read_text(encoding="utf-8")
+    privacy = (EXT / "privacy.html").read_text(encoding="utf-8")
+    justifications = (EXT / "permission-justifications.md").read_text(encoding="utf-8")
+    listing = (EXT / "store-listing.md").read_text(encoding="utf-8")
+    assert "0.2.0" in readme
+    assert "first-message authentication" in readme
+    assert "permission-justifications.md" in readme and "privacy.html" in readme
+    for permission in manifest["permissions"] + manifest["optional_permissions"]:
+        assert f"`{permission}`" in justifications, permission
+    for phrase in ("Page text and screenshots", "does not sell data", "OS-backed secret store", "data-flow"):
+        assert phrase in privacy, phrase
+    assert "extension/privacy.html" in listing
+    assert "extension/store/screenshot-1280x800-dark.png" in listing
+    assert "extension/store/promo-440x280.png" in listing
+    assert "No host permissions are declared" in justifications
+    assert "alarms" not in justifications
+    assert "Optional host permissions" not in justifications
+    assert "Secret redaction in logs, screenshots, prompts, and receipts" not in privacy
+    assert "not pixel-redacted" in privacy
+    assert "same OS user" in privacy
+
+
+def test_docs_navigation_root_readme_and_skill_reference_extension() -> None:
+    docs = load_json(ROOT / "docs/docs.json")
+    customize = next(
+        group
+        for group in docs["navigation"]["tabs"][0]["groups"]
+        if isinstance(group, dict) and group.get("group") == "Customize"
+    )
+    integration = next(
+        item for item in customize["pages"] if isinstance(item, dict) and item.get("group") == "Integration"
+    )
+    assert "customize/integrations/chrome-extension" in integration["pages"]
+    page = (ROOT / "docs/customize/integrations/chrome-extension.mdx").read_text(encoding="utf-8")
+    assert "0.2.0" in page and "PKCE" in page and "permission-justifications.md" in page
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert re.search(r"^## \d+\. Chrome extension agent workspace$", readme, re.MULTILINE)
+    assert "extension/README.md" in readme
+    skill = (ROOT / "plugin/skills/setup/SKILL.md").read_text(encoding="utf-8")
+    assert "## 10. Chrome extension workspace" in skill
+    assert "0.2.0" in skill
+    manifest = load_json(EXT / "manifest.json")
+    surfaces = readme + page + skill + (EXT / "README.md").read_text(encoding="utf-8")
+    assert "local or remote" not in surfaces.lower()
+    assert "remote runtimes must use wss://" not in surfaces.lower()
+    app_source = (EXT / "src/App.tsx").read_text(encoding="utf-8")
+    chrome_source = (EXT / "src/lib/chrome.ts").read_text(encoding="utf-8")
+    for permission in manifest["optional_permissions"]:
+        assert f'permissions.request({{ permissions: ["{permission}"]' in app_source + chrome_source, permission
+
+
+def test_loopback_surfaces_do_not_claim_remote_hosts() -> None:
+    surfaces = [
+        EXT / "README.md",
+        EXT / "store-listing.md",
+        ROOT / "docs/customize/integrations/chrome-extension.mdx",
+        ROOT / "plugin/skills/setup/SKILL.md",
+        ROOT / "README.md",
+    ]
+    for path in surfaces:
+        lowered = path.read_text(encoding="utf-8").lower()
+        assert "remote hosts and paired devices" not in lowered, path
+        assert "paired devices" not in lowered, path
+        assert "b --> r[" not in lowered, path
+    readme = (EXT / "README.md").read_text(encoding="utf-8")
+    assert "rejects non-loopback binds" in readme
+
+
+def test_experimental_adapters_are_disclosed_in_store_listing_and_workspace() -> None:
+    listing = (EXT / "store-listing.md").read_text(encoding="utf-8")
+    assert "experimental" in listing.lower()
+    for adapter in ("Claude Code", "OpenCode", "Cursor"):
+        assert adapter in listing
+    views = (EXT / "src/shell/Views.tsx").read_text(encoding="utf-8")
+    assert "selectedHarness?.experimental" in views
+    assert "authenticated end-to-end run is not yet verified" in views
+
+
+def test_new_public_docs_have_no_em_dash() -> None:
+    paths = [
+        EXT / "README.md",
+        EXT / "privacy.html",
+        EXT / "permission-justifications.md",
+        EXT / "store-listing.md",
+        ROOT / "docs/customize/integrations/chrome-extension.mdx",
+    ]
+    offenders = [str(path.relative_to(ROOT)) for path in paths if "\u2014" in path.read_text(encoding="utf-8")]
+    assert not offenders, offenders
+
+
+def test_manifest_csp_and_action_are_mv3_safe() -> None:
+    manifest = load_json(EXT / "manifest.json")
+    csp = manifest["content_security_policy"]["extension_pages"]
+    assert "script-src 'self'" in csp
+    assert "'wasm-unsafe-eval'" in csp
+    assert "'unsafe-eval'" not in csp
+    assert "unsafe-inline" not in csp
+    assert "default_popup" not in manifest["action"]
+    assert manifest["background"]["service_worker"] == "background.js"
+
+
+def test_built_html_has_no_remote_executable_assets() -> None:
+    dist = EXT / "dist"
+    if not dist.is_dir():
+        return
+    offenders = []
+    for path in dist.rglob("*.html"):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"<(?:script|link)[^>]+(?:src|href)=[\"']https?://", text, re.I):
+            offenders.append(str(path.relative_to(ROOT)))
+    assert not offenders, offenders
+
+
+def test_store_images_have_required_dimensions() -> None:
+    expected = {
+        "screenshot-1280x800-dark.png": (1280, 800),
+        "screenshot-1280x800-light.png": (1280, 800),
+        "promo-440x280.png": (440, 280),
+    }
+    for name, dimensions in expected.items():
+        data = (EXT / "store" / name).read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height = struct.unpack(">II", data[16:24])
+        assert (width, height) == dimensions
+
+
+def test_package_is_deterministic_and_excludes_legacy() -> None:
+    dist = EXT / "dist"
+    if not dist.is_dir():
+        return
+    command = ["uv", "run", "python", "scripts/package_extension.py"]
+    first = subprocess.run(command, cwd=EXT, check=True, capture_output=True, text=True)
+    first_archive = json.loads(first.stdout)
+    second = subprocess.run(command, cwd=EXT, check=True, capture_output=True, text=True)
+    second_archive = json.loads(second.stdout)
+    assert first_archive["sha256"] == second_archive["sha256"]
+    version = load_json(EXT / "manifest.json")["version"]
+    package_manifest = load_json(EXT / "build" / f"openbrowser-extension-{version}.manifest.json")
+    paths = [entry["path"] for entry in package_manifest["files"]]
+    assert not any(path.startswith("legacy/") or path.startswith(".env") for path in paths)
+    assert package_manifest["archive"]["sha256"] == first_archive["sha256"]

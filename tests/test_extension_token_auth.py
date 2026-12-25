@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-EXTENSION = ROOT / "extension"
+EXTENSION = ROOT / "extension" / "legacy"
 
 
 def test_extension_auth_helper_tests_pass() -> None:
@@ -19,7 +19,7 @@ def test_extension_auth_helper_tests_pass() -> None:
     if not node:
         pytest.skip("node is not installed")
     result = subprocess.run(
-        [node, "--test", "extension/auth.test.js"],
+        [node, "--test", "extension/legacy/auth.test.js"],
         cwd=ROOT,
         capture_output=True,
         text=True,
