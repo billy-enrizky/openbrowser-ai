@@ -1,0 +1,96 @@
+{
+  "schema": "openbrowser-extension-public-surface-v1",
+  "version": "0.2.0",
+  "manifest": "extension/manifest.json",
+  "package": "extension/package.json",
+  "permissions": {
+    "required": [
+      "tabs",
+      "storage",
+      "sidePanel",
+      "debugger",
+      "nativeMessaging"
+    ],
+    "optional": [
+      "identity",
+      "tabGroups"
+    ],
+    "optional_host": []
+  },
+  "surfaces": [
+    {
+      "path": "extension/README.md",
+      "kind": "readme",
+      "required": true
+    },
+    {
+      "path": "extension/manifest.json",
+      "kind": "manifest",
+      "required": true
+    },
+    {
+      "path": "extension/privacy.html",
+      "kind": "privacy",
+      "required": true
+    },
+    {
+      "path": "extension/permission-justifications.md",
+      "kind": "permissions",
+      "required": true
+    },
+    {
+      "path": "extension/store-listing.md",
+      "kind": "store-listing",
+      "required": true
+    },
+    {
+      "path": "extension/store/screenshot-1280x800-dark.png",
+      "kind": "store-screenshot",
+      "required": true
+    },
+    {
+      "path": "extension/store/screenshot-1280x800-light.png",
+      "kind": "store-screenshot",
+      "required": true
+    },
+    {
+      "path": "extension/store/promo-440x280.png",
+      "kind": "store-promo",
+      "required": true
+    },
+    {
+      "path": "README.md",
+      "kind": "root-readme",
+      "required": true,
+      "section": "Chrome extension agent workspace"
+    },
+    {
+      "path": "docs/customize/integrations/chrome-extension.mdx",
+      "kind": "docs",
+      "required": true
+    },
+    {
+      "path": "docs/docs.json",
+      "kind": "docs-navigation",
+      "required": true
+    },
+    {
+      "path": "plugin/skills/setup/SKILL.md",
+      "kind": "skill",
+      "required": true,
+      "section": "Chrome extension workspace"
+    }
+  ],
+  "landing": {
+    "status": "unchanged",
+    "reason": "No extension landing section or screenshot is published in this change."
+  },
+  "public_numbers": {
+    "status": "unchanged",
+    "reason": "No benchmark number, comparison number, or video number changes."
+  },
+  "videos": {
+    "status": "unchanged",
+    "reason": "No extension video is recorded or published in this change."
+  }
+}

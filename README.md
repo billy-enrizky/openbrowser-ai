@@ -100,9 +100,10 @@ OpenBrowser is a framework for intelligent browser automation. The framework com
   - [18.1. Study 1: Browser-in-the-Loop (Autoregressive RL)](#181-study-1-browser-in-the-loop-autoregressive-rl)
   - [18.2. Study 2: Diffusion Language Models for Web Action Planning](#182-study-2-diffusion-language-models-for-web-action-planning)
   - [18.3. Reproducing RL Experiments](#183-reproducing-rl-experiments)
-- [19. Contributing](#19-contributing)
-- [20. License](#20-license)
-- [21. Contact](#21-contact)
+- [19. Chrome extension agent workspace](#19-chrome-extension-agent-workspace)
+- [20. Contributing](#20-contributing)
+- [21. License](#21-license)
+- [22. Contact](#22-contact)
 
 <!-- toc:end -->
 
@@ -122,7 +123,7 @@ OpenBrowser is a framework for intelligent browser automation. The framework com
 - **CAPTCHA handoff** - `detect_captcha()` classifies the challenge locally across the focused document, open shadow roots, and every reachable cross-origin frame, `wait_for_captcha()` waits for a human or provider, and explicit `solve_captcha()` can first try the local `interactive` provider, which clicks reCAPTCHA v2, hCaptcha, and managed Turnstile checkboxes with trusted CDP input and needs no key, or it uses an authorized 2Captcha or CapSolver key for Turnstile, reCAPTCHA v2, reCAPTCHA v3 score, hCaptcha, Friendly Captcha, Arkose FunCaptcha, MTCaptcha (CapSolver), Prosopo Procaptcha (2Captcha), GeeTest v3 or v4, and AWS WAF, or the `audio` provider for reCAPTCHA v2 audio challenges. hCaptcha serves no current audio challenge, so an hCaptcha-only page with `provider=audio` returns `captcha_audio_provider_unsupported` without starting a solver driver. With the `interactive` provider, an opened hCaptcha visual challenge opens the site-enabled Accessibility Challenge menu for the user and returns a typed manual handoff; the accessibility cookie signup stays user-owned and is never automated. Detection routing is verified on live hCaptcha, reCAPTCHA v2, reCAPTCHA v3, Turnstile, Friendly Captcha, and GeeTest demos, plus loopback fixtures for Arkose, Prosopo, MTCaptcha, and AWS WAF. The local audio backend needs the `captcha-audio` extra; the remote backend uses the base dependencies and uses the extra for trimming when available. For a smaller install and faster short-clip decoding, install `captcha-audio-onnx`, extract the pinned sherpa-onnx `tiny.en` archive to `~/.cache/openbrowser/models/sherpa-onnx-whisper-tiny.en`, and set `OPENBROWSER_CAPTCHA_ASR_PROVIDER=sherpa`; the default stays faster-whisper, and the ONNX backend is English-only with that model and reports no Whisper confidence. Its local default needs no API key and uses local Whisper transcription; model files may download on first use. Set `OPENBROWSER_CAPTCHA_ASR_PROVIDER=groq` and `GROQ_API_KEY` for the explicit remote Whisper backend, which sends the challenge audio and request metadata, never cookies or page data, and makes one bounded 429 retry per transcription. The local backend trims the challenge tone edges before recognition, and the remote backend trims when the decoder is available. The audio path compacts spaced digit runs and digit words in 17 supported languages into one digit string for numeric challenges, and preserves non-Latin word answers, opens the checkbox challenge when only the anchor is present, follows the challenge page language, clicks play and verify with trusted CDP input, types the answer as trusted per-character CDP key events with a bounded 2 to 8 ms jitter and verifies the exact value before submit, falls back to a single trusted `Input.insertText` and then to JavaScript only when a trusted path is unavailable (`OPENBROWSER_CAPTCHA_TYPING_MODE=insert` restores the single-insertion mode), follows the real parent frame chain, and binds to the selected sitekey, including enterprise and multi-widget frames, mutes playback on the `playing` event and restores it on `ended` or a 10 second fallback, waits with a frame-local MutationObserver with a bounded timeout, calls top-page `grecaptcha.reset` for the selected widget before a retry reload, retries an empty transcript in English by default, can navigate the selected challenge frame to `hl=en` with `OPENBROWSER_CAPTCHA_AUDIO_FORCE_ENGLISH=true`, reports local Whisper confidence, and the local backend escalates a non-English partial numeric transcript once to the base model when it yields more digits, escalates a low-confidence non-English word transcript once to base when base confidence is higher, and offers an opt-in low-confidence retry gate that also retries in English, and the solve is bounded to three rounds. The default routes Korean and Vietnamese directly to the small primary; Hindi and every other language keep the tiny-to-base ladder, and Hindi caps the automatic small target at base. An explicit model is never replaced by the language route. A default Vietnamese transcript that is a short mix of exact digit words and measured homophones is retried once with a Vietnamese digit-word prompt, and the rescue replaces it only when the result is an equal-length digit string. A provider cookie or provider script alone is not a challenge; DataDome, PerimeterX, Akamai, and Kasada need a challenge frame or widget, and `solved` needs a solution form field. The opt-in humanized typing path supports checked typo recovery on selection-aware inputs and on email or number inputs that expose only a value. Solving is opt-in, with typed errors and bounded polling. The remote backend returns typed `captcha_audio_asr_*` errors and reports `asr.provider` and `asr.model` in the result.
 - **CLI Daemon** - Persistent browser daemon with `-c` flag for direct code execution from Bash. It provides explicit startup ownership, health and recovery status, saved login state, and 10-minute auto-shutdown. A failing `-c` call reports the submitted source line and redacts obvious secret literals from the displayed source.
 - **Attach to an existing Chrome** - `openbrowser-ai attach --cdp-url http://localhost:9222 -c CODE` runs one Python code block in-process against an already-running Chrome page. It uses the first real HTTP(S) page and skips blank pages, preflights HTTP(S) endpoints, never launches a managed browser, and never kills the external browser. Use it when the page is already logged in and the code should run once against that page.
-- **CLI frontends** - OpenBrowser 0.1.261 platform wheels send eligible warm `-c` calls through a native client. The native frontend also handles `daemon stop`, `daemon force-stop`, `daemon reset`, and `-c CODE --reset-before`. The native interpreter supports `Path(...).read_text()`, `Path(...).write_text(text)`, bounded `open(path, 'w').write(text)`, `open(path).read()`, `__import__('time').time()`, bounded `json.dumps(value)` with `indent`, `ensure_ascii`, and `sort_keys`, plain `import json` and the preloaded `json` name, standalone `await browser.take_screenshot(path=..., full_page=...)`, bounded current-session `browser._cdp_set_viewport(width, height, mobile=...)`, bounded `click_text(text, exact=..., timeout=..., role=...)` and `fill_by_label(label, text, exact=..., timeout=...)` for visible text or accessible-name targets and labeled form controls, zero-argument `page_title()` and `page_text()` for the current title and visible body text, bounded `send_keys(...)` for printable ASCII text, common special keys, and modifier combinations, and printable Unicode or multi-line string literals; unsupported keywords, modes, imports, JSON options, controls, format characters, screenshot value uses, viewport targets, custom scales, and key strings outside the native subset remain on the Python backend. The Python backend owns startup and the remaining CLI commands. Global options before `warm`, such as `--proxy-url`, `--headless`, and `--user-data-dir`, use the Python backend and apply to the daemon environment. See the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). `scrape --no-browser` uses OpenBrowser no-browser mode: a light console entry that starts no Chrome, Blink, or V8 process and does not import the browser or configuration stack
+- **CLI frontends** - OpenBrowser 0.1.262 platform wheels send eligible warm `-c` calls through a native client. The native frontend also handles `daemon stop`, `daemon force-stop`, `daemon reset`, and `-c CODE --reset-before`. The native interpreter supports `Path(...).read_text()`, `Path(...).write_text(text)`, bounded `open(path, 'w').write(text)`, `open(path).read()`, `__import__('time').time()`, bounded `json.dumps(value)` with `indent`, `ensure_ascii`, and `sort_keys`, plain `import json` and the preloaded `json` name, standalone `await browser.take_screenshot(path=..., full_page=...)`, bounded current-session `browser._cdp_set_viewport(width, height, mobile=...)`, bounded `click_text(text, exact=..., timeout=..., role=...)` and `fill_by_label(label, text, exact=..., timeout=...)` for visible text or accessible-name targets and labeled form controls, zero-argument `page_title()` and `page_text()` for the current title and visible body text, bounded `send_keys(...)` for printable ASCII text, common special keys, and modifier combinations, and printable Unicode or multi-line string literals; unsupported keywords, modes, imports, JSON options, controls, format characters, screenshot value uses, viewport targets, custom scales, and key strings outside the native subset remain on the Python backend. The Python backend owns startup and the remaining CLI commands. Global options before `warm`, such as `--proxy-url`, `--headless`, and `--user-data-dir`, use the Python backend and apply to the daemon environment. See the [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli). `scrape --no-browser` uses OpenBrowser no-browser mode: a light console entry that starts no Chrome, Blink, or V8 process and does not import the browser or configuration stack
 - **Batch scraping** - `scrape_pages` and the CLI batch scrape multiple URLs with bounded concurrency. An explicit `--no-browser` or `--engine http` batch starts no browser
 - **Explicit Lifecycle State** - Browser, CDP, navigation, focus, storage, downloads, agent runs, and CodeAgent runs report typed phases that replace log inspection
 - **Workflow Recording** - Record, replay, and export browser sessions to Jupyter notebooks or API crawler code
@@ -193,7 +194,7 @@ uv tool install openbrowser-ai
 
 Run without installing the CLI. `uvx` downloads and caches the package.
 
-OpenBrowser `0.1.261` provides the canonical `web-search` command. The examples below run the published package with `uvx`.
+OpenBrowser `0.1.262` provides the canonical `web-search` command. The examples below run the published package with `uvx`.
 
 ```bash
 # MCP server mode
@@ -800,7 +801,7 @@ These lanes do not ablate session reuse, request granularity, or batching. Model
 
 ## 14. CLI Usage
 
-OpenBrowser 0.1.261 compatible wheels provide a native frontend for the exact form `openbrowser-ai -c CODE` against a warm daemon. Source and editable installs use Python. Use `openbrowser-ai-py` to select the Python client explicitly. The [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli) covers platform tags, the JSON response limit, and recovery after a send or response failure.
+OpenBrowser 0.1.262 compatible wheels provide a native frontend for the exact form `openbrowser-ai -c CODE` against a warm daemon. Source and editable installs use Python. Use `openbrowser-ai-py` to select the Python client explicitly. The [CLI frontend reference](https://docs.openbrowser.me/customize/integrations/native-cli) covers platform tags, the JSON response limit, and recovery after a send or response failure.
 
 ```bash
 # Run a browser automation task with an LLM agent
@@ -1086,7 +1087,21 @@ python infra/training/serving/export_gguf.py   # Export to GGUF for Ollama
 
 Reward function (in `infra/training/shared/reward_functions.py`): composite score = 0.4 * task completion + 0.4 * field accuracy + 0.2 * execution completeness. Online reward (`online_reward.py`) starts headless Chromium, executes the model's action plan, and computes the score from live browser state.
 
-## 19. Contributing
+## 19. Chrome extension agent workspace
+
+OpenBrowser Agent Workspace 0.2.0 is a full-tab Chrome extension and optional side panel for supervised agent work. It is a client of a local loopback OpenBrowser broker in this build: the extension owns browser grants, tab and window control, page context, and the workspace, while the broker owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets.
+
+- Full-tab workspace and side panel, threads, projects, worktrees, search, command palette, searchable Settings sheet, Add Project source sheet, collapsed-sidebar environment popover, parity workbench, and keyboard navigation.
+- Rust execution broker (`rust/crates/openbrowser-broker`), Rust Chrome Native Messaging host (`rust/crates/openbrowser-native-host`), and locally bundled Rust WebAssembly policy core (`assets/openbrowser_core.wasm`, MV3 `'wasm-unsafe-eval'` CSP, no remote code).
+- Capability-driven harness, model, effort, and permission-mode pickers. Switching harness replaces the model catalog and resets the selected model, effort, and permission mode together.
+- Broker-owned local Codex, Claude Code, OpenCode, and Cursor execution with streamed assistant output, tool activity, stop, and process-group receipts. Codex is fixture-run verified; the other adapters are marked experimental until authenticated end-to-end runs are verified.
+- OAuth Authorization Code with PKCE or API-key sign-in, with no token in a WebSocket URL.
+- Explicit per-tab HTTP(S) browser scope, broker-owned terminal approvals, worktree diff and cleanup, and one-click CLI/MCP skill installation. Local harness runs accept user prompts only and reject page and attachment provenance until confinement is verified. Page text stays in the browser, and screenshots are transient local captures that are not persisted in broker records or sent to models.
+- Local harness discovery for Codex, Claude Code, Antigravity, Cursor, and OpenCode, with automatic incremental import of Codex, Claude Code, Antigravity, Cursor, and OpenCode session history. OpenCode projection-only sessions can contain user prompts without assistant text.
+
+See [extension/README.md](extension/README.md), the [extension privacy policy](extension/privacy.html), and the [permission justifications](extension/permission-justifications.md).
+
+## 20. Contributing
 
 Contributions are welcome! Please:
 
@@ -1097,11 +1112,11 @@ Contributions are welcome! Please:
 5. Open a Pull Request
 6. After CI passes, add the `merge-queue` label. The queue tests the merge tree with the full non-integration suite and all static, frontend, and backend checks, then merges it. Direct merges to `main` are blocked.
 
-## 20. License
+## 21. License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
-## 21. Contact
+## 22. Contact
 
 - **Email**: billy.suharno@gmail.com
 - **GitHub**: [@billy-enrizky](https://github.com/billy-enrizky)

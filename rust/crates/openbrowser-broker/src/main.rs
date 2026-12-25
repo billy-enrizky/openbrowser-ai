@@ -1,0 +1,190 @@
+mod auth;
+mod harnesses;
+mod imports;
+mod projects;
+mod secrets;
+mod server;
+mod state_stores;
+mod store;
+mod terminal;
+
+use clap::Parser;
+use openbrowser_broker_core::protocol::{is_loopback_host, valid_extension_id};
+use serde_json::json;
+use server::{run_server, write_pairing_renewal, BrokerConfig, BrokerState};
+use std::fs;
+use std::path::{Path, PathBuf};
+use store::{token_urlsafe, write_atomic_0600};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "openbrowser-broker",
+    about = "Authenticated Rust local control plane broker for the OpenBrowser Chrome extension"
+)]
+struct Args {
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
+
+    #[arg(long, default_value_t = 8765)]
+    port: u16,
+
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+
+    #[arg(long)]
+    extension_id: Option<String>,
+
+    #[arg(long)]
+    pairing_secret_file: Option<PathBuf>,
+
+    #[arg(long)]
+    provider_config: Option<PathBuf>,
+
+    #[arg(long)]
+    harness_home: Option<PathBuf>,
+
+    #[arg(long)]
+    no_local_harness_discovery: bool,
+
+    #[arg(long)]
+    no_auto_import: bool,
+
+    #[arg(long)]
+    skill_source_root: Option<PathBuf>,
+
+    #[arg(long)]
+    skill_target_root: Vec<PathBuf>,
+
+    #[arg(long)]
+    ready_file: Option<PathBuf>,
+
+    #[arg(long)]
+    print_pairing_code: bool,
+
+    #[arg(long)]
+    renew_pairing_code: bool,
+
+    #[arg(long, default_value_t = 900)]
+    pairing_ttl_seconds: i64,
+}
+
+fn load_or_create_secret(path: &Path) -> Result<String, String> {
+    if path.exists() {
+        let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let trimmed = content.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let val = token_urlsafe(18);
+    write_atomic_0600(path, &format!("{val}\n"))?;
+    Ok(val)
+}
+
+#[tokio::main]
+async fn main() {
+    let args = Args::parse();
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let data_dir = args
+        .data_dir
+        .unwrap_or_else(|| home.join(".openbrowser").join("broker"));
+
+    if args.renew_pairing_code {
+        match write_pairing_renewal(&data_dir, args.pairing_ttl_seconds) {
+            Ok(grant) => {
+                println!(
+                    "{}",
+                    json!({
+                        "url": format!("ws://{}:{}", args.host, args.port),
+                        "data_dir": data_dir.to_string_lossy(),
+                        "request_id": grant["request_id"],
+                        "pairing_code": grant["pairing_code"],
+                        "expires_at_ms": grant["expires_at_ms"],
+                    })
+                );
+                return;
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if !is_loopback_host(&args.host) {
+        eprintln!("--host must be a loopback address; remote TLS control plane requires explicit WSS opt-in");
+        std::process::exit(2);
+    }
+    let ext_id = match args.extension_id {
+        Some(id) if valid_extension_id(&id) => id,
+        _ => {
+            eprintln!("--extension-id must be 32 characters in the range a-p");
+            std::process::exit(2);
+        }
+    };
+
+    let secret_path = args
+        .pairing_secret_file
+        .unwrap_or_else(|| data_dir.join("pairing-secret"));
+    let secret = load_or_create_secret(&secret_path).unwrap_or_else(|e| {
+        eprintln!("failed to load pairing secret: {e}");
+        std::process::exit(1);
+    });
+
+    let harness_home = args.harness_home.unwrap_or_else(|| home.clone());
+    let skill_source_root = args.skill_source_root.unwrap_or_else(|| {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("plugin")
+            .join("skills")
+    });
+    let skill_target_roots = if args.skill_target_root.is_empty() {
+        vec![
+            home.join(".codex/skills"),
+            home.join(".agents/skills"),
+            home.join(".claude/skills"),
+        ]
+    } else {
+        args.skill_target_root
+    };
+
+    let config = BrokerConfig {
+        data_dir,
+        host: args.host.clone(),
+        port: args.port,
+        extension_id: ext_id,
+        pairing_secret: secret,
+        provider_config: args.provider_config,
+        harness_home,
+        discover_local_harnesses: !args.no_local_harness_discovery,
+        skill_source_root,
+        skill_target_roots,
+        pairing_ttl_seconds: args.pairing_ttl_seconds,
+        auto_import: !args.no_auto_import,
+    };
+
+    let (state, terminals) = BrokerState::open(config).unwrap_or_else(|e| {
+        eprintln!("broker startup failed: {e}");
+        std::process::exit(1);
+    });
+
+    if args.print_pairing_code {
+        let s = state.lock().await;
+        println!(
+            "{}",
+            json!({
+                "url": format!("ws://{}:{}", args.host, args.port),
+                "pairing_code": s.pairing_secret,
+                "host_id": s.host_id,
+                "expires_at_ms": s.pairing_expires_at_ms,
+                "generation": s.pairing_generation,
+                "engine": "openbrowser-broker-rust",
+            })
+        );
+    }
+
+    if let Err(err) = run_server(state, terminals, args.ready_file).await {
+        eprintln!("broker error: {err}");
+        std::process::exit(1);
+    }
+}

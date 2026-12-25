@@ -1,40 +1,41 @@
 {
   "manifest_version": 3,
-  "name": "OpenBrowser - Browser Operator",
-  "description": "Let OpenBrowser AI control your current browser with your cookies, profile, and logged-in sessions.",
-  "version": "0.1.1",
+  "name": "OpenBrowser Agent Workspace",
+  "description": "A full-tab agent IDE client for the OpenBrowser control plane, with scoped browser capabilities.",
+  "version": "0.2.0",
   "minimum_chrome_version": "116",
   "permissions": [
-    "debugger",
     "tabs",
-    "activeTab",
-    "scripting",
-    "storage"
+    "storage",
+    "sidePanel",
+    "debugger",
+    "nativeMessaging"
+  ],
+  "optional_permissions": [
+    "identity",
+    "tabGroups"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
-  "content_scripts": [
-    {
-      "matches": [
-        "*://localhost/*",
-        "*://*.openbrowser.me/*"
-      ],
-      "js": ["auth.js", "content.js"],
-      "run_at": "document_idle"
-    }
-  ],
   "action": {
-    "default_popup": "popup.html",
+    "default_title": "Open OpenBrowser workspace",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
   },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none';"
   }
 }
