@@ -727,13 +727,29 @@ async def test_reader_exited_audit_failure_marks_failed(tmp_path):
 
 @pytest.mark.asyncio
 async def test_stop_refuses_to_signal_live_leader_with_mismatched_identity(tmp_path):
+    import sys
+
     from openbrowser.broker.terminal import process_alive, process_group_alive
 
     manager = _terminal_manager(tmp_path)
-    request = manager.request(_request_payload(["/bin/sh", "-c", 'trap "" HUP; sleep 30'], tmp_path))
+    request = manager.request(
+        _request_payload(
+            [
+                sys.executable,
+                "-c",
+                "import signal, time; signal.signal(signal.SIGHUP, signal.SIG_IGN); print('ready', flush=True); time.sleep(30)",
+            ],
+            tmp_path,
+        )
+    )
     request.decision = "approved"
     terminal = await manager.start(request.request_id)
     try:
+        for _ in range(300):
+            if "ready" in terminal.output:
+                break
+            await asyncio.sleep(0.01)
+        assert "ready" in terminal.output
         for task in (terminal.reader_task, terminal.timeout_task):
             if task is not None:
                 task.cancel()
