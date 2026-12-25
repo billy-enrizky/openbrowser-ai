@@ -95,7 +95,15 @@ See `extension/privacy.html`. The extension does not sell data, run advertising,
 
 ## 7. Verification
 
-The extension is verified headlessly with pinned Chrome for Testing and real CDP input. The runtime skill loads the unpacked extension, opens the workspace through the extension action, pairs with the real broker, and checks terminal approval, browser scope, worktrees, skills, reconnect, responsive layouts, contrast, labels, and non-interference. Playwright is not used for the product runtime path.
+Run the extension lint, unit tests, production build, Rust workspace tests, and Python broker test suite:
+
+```bash
+cd extension && npm run lint && npm run test && npm run build
+cd ../rust && cargo test --workspace
+cd .. && uv run --locked pytest -q tests/test_broker_*.py tests/test_extension_*.py
+```
+
+Browser integration is verified against pinned Chrome for Testing over CDP with isolated profiles, covering automatic native-host connection, terminal approval, browser scope, worktrees, skills, reconnect, responsive layouts, contrast, and clean teardown.
 
 ## 8. Current limits
 

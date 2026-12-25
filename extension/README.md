@@ -130,20 +130,19 @@ See [permission-justifications.md](permission-justifications.md) for the per-per
 
 ## 7. Verification
 
-The local runtime verification skill lives under `local_docs/skills/verify-openbrowser-extension/` (untracked in GitHub). It loads the real unpacked extension into pinned Chrome for Testing, drives it over CDP, and checks headless non-interference, no keychain dialog, and process cleanup.
+Run the extension unit/lint/build checks, Rust workspace tests, and Python broker test suite from the repository root:
 
 ```sh
 cd extension
-bun run lint
-bun run test
-bun run build
-cd ../local_docs/skills/verify-openbrowser-extension/scripts
-uv run --project ../../../.. --with pyobjc-framework-Quartz python extension_runtime.py
-uv run --project ../../../.. --with pyobjc-framework-Quartz python extension_workspace_runtime.py
-uv run --project ../../../.. --with pyobjc-framework-Quartz python extension_rust_parity_runtime.py
+npm run lint
+npm run test
+npm run build
+npm run package
+cd ../rust
+cargo test --workspace
+cd ..
+uv run --locked pytest -q tests/test_broker_*.py tests/test_extension_*.py
 ```
-
-Formal models and mutant checks live in `local_docs/skills/formal-verify-openbrowser-extension/` (untracked in GitHub).
 
 ## 8. Current limits
 

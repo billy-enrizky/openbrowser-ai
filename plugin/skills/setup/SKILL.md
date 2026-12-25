@@ -396,14 +396,18 @@ npm ci
 npm run build
 ```
 
-Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `extension/dist` (which bundles the compiled Rust WebAssembly policy core `assets/openbrowser_core.wasm`). Copy the 32-character extension ID shown on the card. Start the Rust broker (`./rust/target/release/openbrowser-broker`) or Python broker and print the pairing code:
+Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `extension/dist` (which bundles the compiled Rust WebAssembly policy core `assets/openbrowser_core.wasm`). Copy the 32-character extension ID shown on the card. Register the origin-pinned Chrome Native Messaging host (`com.openbrowser.broker`) once for automatic one-click connection across macOS, Linux, and Windows:
+
+```bash
+uv run python -m openbrowser.broker.cli --install-native-host --extension-id <chrome-extension-id>
+```
+
+Click the OpenBrowser action to connect automatically (the native host attaches to a running broker or starts one detached with your resolved `~/.zshrc` / Linux / Windows environment). You can also launch the broker manually and pair with a code:
 
 ```bash
 uv run python -m openbrowser.broker.cli --extension-id <chrome-extension-id> --print-pairing-code
 ```
 
-Click the OpenBrowser action, enter the loopback URL and pairing code, and connect.
-
 The extension owns browser capability grants, tab and window control, page context, and the workspace. The broker owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets. Provider tokens and API keys stay in the broker's memory or OS-backed secret store, never in `chrome.storage.local`.
 
-See `extension/README.md`, `extension/privacy.html`, and `extension/permission-justifications.md`. Verify with the project-local `verify-openbrowser-extension` runtime skill, which loads the real unpacked extension into pinned Chrome for Testing and checks headless non-interference, no keychain dialog, and process cleanup.
+See `extension/README.md`, `extension/privacy.html`, and `extension/permission-justifications.md` for full permissions, privacy, and build verification details.

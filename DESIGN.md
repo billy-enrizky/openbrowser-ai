@@ -10,7 +10,7 @@
 - [5. Layout](#5-layout)
 - [6. Motion](#6-motion)
 - [7. Orca-informed workspace refresh](#7-orca-informed-workspace-refresh)
-- [8. Running-thread refresh and Daytona headful evidence (2026-12-24)](#8-running-thread-refresh-and-daytona-headful-evidence-2026-12-24)
+- [8. Running-thread refresh and layout verification (2026-12-24)](#8-running-thread-refresh-and-layout-verification-2026-12-24)
 - [9. Accessibility](#9-accessibility)
 - [10. Libraries](#10-libraries)
 
@@ -81,27 +81,22 @@ One green accent is used consistently. Status always has text or an icon in addi
 
 ## 7. Orca-informed workspace refresh
 
-The 2026-12-24 refresh adapts Orca's state ownership and interaction mechanics while preserving OpenBrowser's own brand and visual identity. The reference analysis is the local `~/Documents/orca` checkout at `9865b738a5`, with implementation notes recorded in the program evidence. The retained patterns are: a saved sidebar-open preference separate from rendered visibility, stable mounted panes, compact full-row thread targets, direct-width drag with keyboard separators, scoped live-width CSS variables, and progressive view transitions. OpenBrowser keeps its own green accent, slate surfaces, spacing scale, Lucide icons, `Activity` mark, and `ob-`/`openbrowser.` naming.
+The 2026-12-24 refresh adapts Orca's state ownership and interaction mechanics while preserving OpenBrowser's own brand and visual identity. The retained patterns are: a saved sidebar-open preference separate from rendered visibility, stable mounted panes, compact full-row thread targets, direct-width drag with keyboard separators, scoped live-width CSS variables, and progressive view transitions. OpenBrowser keeps its own green accent, slate surfaces, spacing scale, Lucide icons, `Activity` mark, and `ob-`/`openbrowser.` naming.
 
-Design-skill evidence for this refresh:
+Design constraints for this refresh:
 
-- `$ui-ux-pro-max`: `local_docs/design/orca-refresh/searches/design-system.txt`, plus focused searches for resizable sidebars, reduced motion, and compact thread density.
-- `$design-taste-frontend`: preserve the existing design read and dials, `4 / 2 / 7`.
-- `$emil-design-eng`: keyboard actions stay instant, folds stay under 200 ms, press states remain 100 to 160 ms, and reduced motion is explicit.
-- `$pick-ui-library`: no new dependency. React, Zustand, Base UI, `cmdk`, Sonner, `cva`, and Lucide remain the extension stack.
-- `$impeccable`: `local_docs/program/design/receipts/20261224-extension-impeccable-audit.md`, 19/20, with detector receipt `20261224-extension-impeccable-detect.json` and zero findings.
+- Resizable sidebars, reduced motion, and compact thread density stay aligned with the `4 / 2 / 7` design dials.
+- Keyboard actions stay instant, folds stay under 200 ms, press states remain 100 to 160 ms, and reduced motion is explicit.
+- React, Zustand, Base UI, `cmdk`, Sonner, `cva`, and Lucide remain the extension stack with zero extra UI dependencies.
+- Motion adopts only generic operational mechanics: a 1 s linear spinner, 1.2 s status pulse, 2 s skeleton shimmer, short opacity feedback, and 180 ms progressive folds.
+- Collapse preserves the mounted thread list, resize starts only for an open sidebar, and both widths stay within bounds.
 
-The rendered Orca animation inventory is `local_docs/program/orca-reference/orca-dev-animations.json`, with full-page capture `orca-dev.png` and a summarized adaptation table in `local_docs/program/orca-reference/README.md`. The capture recorded 24 live animations, 438 computed animation/transition rows, and 33 animation-related CSS rules. OpenBrowser adopts only generic mechanics: a 1 s linear spinner, 1.2 s status pulse, 2 s skeleton shimmer, short opacity feedback, and 180 ms progressive folds. Orca's character blink, marquee, illustrations, and brand motion are not adopted.
+## 8. Running-thread refresh and layout verification (2026-12-24)
 
-The `WorkspaceLayout` TLA+ model checks that collapse preserves the mounted thread list, resize starts only for an open sidebar, and both widths stay within bounds. Its three broken variants are `collapsed_sidebar_unmounted`, `resize_closed_sidebar`, and `width_out_of_bounds`.
+The 2026-12-24 refresh keeps the OpenBrowser palette, tokens, icons, and copy. It removes duplicated chrome and adopts compact operational density: the composer uses one row of ghost policy chips plus one row of actions and a single compact note, the selector for run limit is compact, thread activity sits inside the conversation, hover styling is gated to `(hover: hover) and (pointer: fine)`, and all keyboard actions remain instant.
 
-## 8. Running-thread refresh and Daytona headful evidence (2026-12-24)
-
-The 2026-12-24 refresh keeps the OpenBrowser palette, tokens, icons, and copy. It removes duplicated chrome and adopts the information density of the Orca desktop reference: the duplicate context strip is gone, the composer is one row of ghost policy chips plus one row of actions and a single fact-only note, the selector for run limit is compact, thread activity moved into the conversation, hover styling is gated to `(hover: hover) and (pointer: fine)`, and all keyboard actions remain instant.
-
-- Orca reference checkout: `/Users/billy/Documents/orca` at `32b1f520ca` (fast-forwarded 2026-12-24, 385 commits ahead of `e9a0f9eab6`). The source paths for the app rail, file explorer toolbar and tree status, and harness switch model catalog were re-checked at that commit.
-- Screenshots at 375, 768, 1024, and 1440 in dark and light: `local_docs/verification/extension-workspace/20261224T182737Z/` (macOS headless) and the `20261224T185305Z-extension-headful` Daytona archive.
-- Headful runtime on a Daytona Linux desktop with pinned Chrome for Testing 158.0.8127.88: vertical 26 of 26 and workspace 150 of 150 checks (`local_docs/verification/daytona/20261224T185305Z-extension-headful/receipt.json`). Headful mode replaces the macOS non-interference oracle with an explicit `headful_mode` check and never claims a vacuous keychain oracle.
+- Responsive layouts are verified across 375, 768, 1024, and 1440 px viewports in both dark and light themes.
+- Extension runtime verification runs on pinned Chrome for Testing in headless and Linux headful desktop environments.
 
 ## 9. Accessibility
 
