@@ -307,6 +307,7 @@ export class BrokerClient {
   private currentUrl: string | null = null;
   private operationIds = new Map<string, Promise<string>>();
   status: BrokerStatus = "disconnected";
+  lastAutoConnectError: string | null = null;
 
   constructor(private readonly namespace = "default") {}
 
@@ -621,11 +622,13 @@ export class BrokerClient {
 
   async autoConnect(preferredUrl?: string): Promise<AutoConnectResult> {
     if (this.status === "connected") {
+      this.lastAutoConnectError = null;
       return { connected: true, method: "session", url: this.currentUrl ?? undefined };
     }
     try {
       const restored = await this.restore();
       if (restored) {
+        this.lastAutoConnectError = null;
         return { connected: true, method: "session", url: this.currentUrl ?? undefined };
       }
     } catch {
@@ -644,19 +647,24 @@ export class BrokerClient {
     }
     const bootstrap = await this.requestNativeBootstrap(targetUrl);
     if (!bootstrap || bootstrap.ok !== true) {
+      const reason = typeof bootstrap?.error === "string" ? bootstrap.error : "Native host com.openbrowser.broker is not registered for this extension.";
+      this.lastAutoConnectError = reason;
       return {
         connected: false,
         method: "none",
-        reason: typeof bootstrap?.error === "string" ? bootstrap.error : "Native host not configured.",
+        reason,
       };
     }
     const url = typeof bootstrap.url === "string" ? bootstrap.url : "";
     const pairingCode = typeof bootstrap.pairing_code === "string" ? bootstrap.pairing_code : "";
     if (!url || !pairingCode) {
-      return { connected: false, method: "none", reason: "Native host returned incomplete bootstrap credentials." };
+      const reason = "Native host returned incomplete bootstrap credentials.";
+      this.lastAutoConnectError = reason;
+      return { connected: false, method: "none", reason };
     }
     try {
       await this.connect(url, pairingCode);
+      this.lastAutoConnectError = null;
       return {
         connected: true,
         method: "native",
@@ -665,10 +673,12 @@ export class BrokerClient {
         url,
       };
     } catch (error) {
+      const reason = error instanceof Error ? error.message : "Automatic runtime pairing failed.";
+      this.lastAutoConnectError = reason;
       return {
         connected: false,
         method: "none",
-        reason: error instanceof Error ? error.message : "Automatic runtime pairing failed.",
+        reason,
       };
     }
   }

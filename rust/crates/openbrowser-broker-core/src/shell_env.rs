@@ -692,6 +692,7 @@ impl ShellEnvLoader {
             })
         };
 
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut probed_shell = false;
         #[cfg(unix)]
         if self.probe_shell && !windows {

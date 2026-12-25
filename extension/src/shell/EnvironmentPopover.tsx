@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { GitBranch, Laptop, RefreshCw, Terminal, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
-import type { BrokerClient } from "../lib/protocol";
+import type { BrokerClient, BrokerStatus } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
 
 export interface ShellEnvInfo {
@@ -40,6 +40,9 @@ export function EnvironmentPopover({
   onAddProjectScript?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [brokerStatus, setBrokerStatus] = useState<BrokerStatus>(broker.status);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(broker.lastAutoConnectError ?? null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<EnvironmentInfo | null>(null);
@@ -49,7 +52,21 @@ export function EnvironmentPopover({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    if (!open || broker.status !== "connected") return;
+    setBrokerStatus(broker.status);
+    setConnectError(broker.lastAutoConnectError ?? null);
+    if (typeof broker.onStatus !== "function") return;
+    return broker.onStatus((next) => {
+      setBrokerStatus(next);
+      if (next === "connected") {
+        setConnectError(null);
+      } else if (broker.lastAutoConnectError) {
+        setConnectError(broker.lastAutoConnectError);
+      }
+    });
+  }, [broker]);
+
+  useEffect(() => {
+    if (!open || brokerStatus !== "connected") return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -75,7 +92,30 @@ export function EnvironmentPopover({
     return () => {
       cancelled = true;
     };
-  }, [open, broker, projectId]);
+  }, [open, broker, brokerStatus, projectId]);
+
+  const tryAutoConnect = async () => {
+    if (typeof broker.autoConnect !== "function") return;
+    setConnecting(true);
+    setConnectError(null);
+    try {
+      const result = await broker.autoConnect();
+      if (result.connected) {
+        setBrokerStatus("connected");
+        toast.success(result.started ? "Started and connected local runtime" : "Connected to local runtime");
+      } else {
+        const reason = result.reason || "Native host com.openbrowser.broker is not registered for this extension.";
+        setConnectError(reason);
+        toast.error(reason);
+      }
+    } catch (err) {
+      const message = userErrorMessage(err, "Automatic runtime connection failed");
+      setConnectError(message);
+      toast.error(message);
+    } finally {
+      setConnecting(false);
+    }
+  };
 
   const reloadShellEnv = async () => {
     setRefreshingEnv(true);
@@ -167,10 +207,37 @@ export function EnvironmentPopover({
             fontSize: 12,
           }}
         >
-          {broker.status !== "connected" && !info && (
-            <div role="status" style={{ opacity: 0.75 }}>Connect the runtime to view workspace environment metadata.</div>
+          {(brokerStatus === "connecting" || brokerStatus === "reconnecting" || connecting) && !info && (
+            <div role="status" style={{ opacity: 0.8 }}>Connecting to local runtime...</div>
           )}
-          {broker.status === "connected" && (loading || (!info && !error)) && (
+          {brokerStatus === "disconnected" && !connecting && !info && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div role="status" style={{ opacity: 0.8 }}>Connect the runtime to view workspace environment metadata.</div>
+              {(connectError || broker.lastAutoConnectError) && (
+                <div style={{ opacity: 0.7, fontSize: 11 }} data-testid="env-autoconnect-reason">
+                  {connectError || broker.lastAutoConnectError}
+                </div>
+              )}
+              {typeof broker.autoConnect === "function" && (
+                <button
+                  type="button"
+                  data-testid="env-auto-connect"
+                  disabled={connecting}
+                  onClick={() => void tryAutoConnect()}
+                  style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit", cursor: "pointer" }}
+                >
+                  Auto-connect runtime
+                </button>
+              )}
+              {typeof chrome !== "undefined" && chrome.runtime?.id && (
+                <div style={{ opacity: 0.75, fontSize: 11, wordBreak: "break-all" }} data-testid="env-native-host-hint">
+                  Register once for automatic connect:{" "}
+                  <code>openbrowser-native-host --install-user --extension-id {chrome.runtime.id}</code>
+                </div>
+              )}
+            </div>
+          )}
+          {brokerStatus === "connected" && (loading || (!info && !error)) && (
             <div role="status">Loading environment...</div>
           )}
           {error && <div role="alert">{error}</div>}

@@ -221,6 +221,66 @@ describe("Parity modals and workbench surfaces", () => {
     expect(broker.request).toHaveBeenCalledWith("project.open_editor", { project_id: "p1", editor: "code" });
   });
 
+  it("refreshes EnvironmentPopover reactively when broker connects while open and exposes Auto-connect when disconnected", async () => {
+    const statusListeners = new Set<(status: string) => void>();
+    const broker = {
+      status: "disconnected",
+      lastAutoConnectError: "Specified native messaging host not found.",
+      onStatus: vi.fn((listener: (status: string) => void) => {
+        statusListeners.add(listener);
+        return () => statusListeners.delete(listener);
+      }),
+      autoConnect: vi.fn(async () => {
+        broker.status = "connected";
+        broker.lastAutoConnectError = null;
+        for (const fn of statusListeners) fn("connected");
+        return { connected: true, method: "native", started: true };
+      }),
+      request: vi.fn(async (method: string) => {
+        if (method === "project.environment") {
+          return {
+            project_id: "p1",
+            name: "openbrowser",
+            path: "/tmp/openbrowser",
+            branch: "main",
+            host: "mac-local",
+            worktree_count: 1,
+            editors_available: ["code"],
+            can_add_project_script: true,
+          };
+        }
+        if (method === "env.get") {
+          return {
+            platform: "darwin",
+            shell: "/bin/zsh",
+            sources_loaded: ["~/.zshrc"],
+            variable_count: 24,
+            path_entries_count: 8,
+            provider_keys: ["openai"],
+          };
+        }
+        return {};
+      }),
+    } as unknown as BrokerClient;
+
+    await act(async () => {
+      root.render(<EnvironmentPopover broker={broker} />);
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=collapsed-environment-trigger]") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid=env-autoconnect-reason]")?.textContent).toContain("native messaging host");
+    const autoBtn = container.querySelector("[data-testid=env-auto-connect]") as HTMLButtonElement;
+    expect(autoBtn).not.toBeNull();
+
+    await act(async () => {
+      autoBtn.click();
+    });
+    const popover = container.querySelector("[data-testid=collapsed-environment-popover]");
+    expect(popover?.textContent).toContain("Host: mac-local");
+    expect(popover?.textContent).toContain("~/.zshrc");
+  });
+
   it("renders ProjectSourceSheet four sources, previews local folder, and supports Escape back navigation", async () => {
     const onClose = vi.fn();
     const broker = makeMockBroker(async (method, params) => {
