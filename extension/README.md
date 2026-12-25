@@ -130,20 +130,20 @@ See [permission-justifications.md](permission-justifications.md) for the per-per
 
 ## 7. Verification
 
-The project-local runtime skill is `.cursor/skills/verify-openbrowser-extension/`. It loads the real unpacked extension into pinned Chrome for Testing, drives it over CDP, and checks headless non-interference, no keychain dialog, and process cleanup.
+The local runtime verification skill lives under `local_docs/skills/verify-openbrowser-extension/` (untracked in GitHub). It loads the real unpacked extension into pinned Chrome for Testing, drives it over CDP, and checks headless non-interference, no keychain dialog, and process cleanup.
 
 ```sh
 cd extension
 bun run lint
 bun run test
 bun run build
-cd ../.cursor/skills/verify-openbrowser-extension/scripts
+cd ../local_docs/skills/verify-openbrowser-extension/scripts
 uv run --project ../../../.. --with pyobjc-framework-Quartz python extension_runtime.py
 uv run --project ../../../.. --with pyobjc-framework-Quartz python extension_workspace_runtime.py
 uv run --project ../../../.. --with pyobjc-framework-Quartz python extension_rust_parity_runtime.py
 ```
 
-Formal models and mutant checks live in `local_docs/skills/formal-verify-openbrowser-extension/`.
+Formal models and mutant checks live in `local_docs/skills/formal-verify-openbrowser-extension/` (untracked in GitHub).
 
 ## 8. Current limits
 
