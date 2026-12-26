@@ -17,6 +17,7 @@ import math
 import os
 import platform
 import re
+import stat
 import statistics
 import subprocess
 import sys
@@ -29,7 +30,8 @@ from typing import Any
 
 import psutil
 
-from .adapters.native_service_readers import ServiceRead
+from .adapters.base import openbrowser_pid_path
+from .adapters.native_service_readers import ServiceRead, read_bounded_pid_file
 from .adapters.service_roots import NativeServiceProof, ServiceIdentity, ServiceSource
 from .arms import CANONICAL_ARMS
 from .engine_preflight import configured_engine_pin
@@ -523,6 +525,48 @@ def _valid_pid(value: object) -> bool:
 
 def _valid_uid(value: object) -> bool:
     return type(value) is int and value >= 0
+
+
+def _owned_service_homes(marker: Path) -> list[Path]:
+    """Return run-owned home directories under the sampler ownership marker."""
+    try:
+        root = marker.resolve(strict=True)
+    except OSError:
+        return []
+    homes: list[Path] = []
+    candidates = [marker / "home", *sorted(marker.glob("*/home")), *sorted(marker.glob("*/*/home"))]
+    for home in candidates:
+        try:
+            if home.is_symlink() or not home.is_dir():
+                continue
+            resolved = home.resolve(strict=True)
+        except OSError:
+            continue
+        if resolved.is_relative_to(root) and resolved not in homes:
+            homes.append(resolved)
+    return homes
+
+
+def _service_pid_path_trusted(pid_path: Path, marker: Path) -> bool:
+    """Accept only marker-owned or private per-user daemon PID paths."""
+    try:
+        root = marker.resolve(strict=True)
+        parent = pid_path.parent.resolve(strict=True)
+    except OSError:
+        return False
+    if parent.is_relative_to(root):
+        return True
+    geteuid = getattr(os, "geteuid", None)
+    if not callable(geteuid):
+        return False
+    uid = geteuid()
+    if parent.name != f"openbrowser-{uid}":
+        return False
+    try:
+        info = parent.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == uid and (info.st_mode & 0o077) == 0
 
 
 def _safe_errno(error: BaseException) -> int | None:
@@ -1691,35 +1735,40 @@ class ProcessTreeSampler:
         if self._ownership_marker is None:
             return
         marker = Path(self._ownership_marker)
-        candidates = [marker / "home" / ".openbrowser" / "daemon.pid"]
-        candidates.extend(sorted(marker.glob("*/home/.openbrowser/daemon.pid")))
-        text = ""
-        for pid_path in candidates:
-            try:
-                text = pid_path.read_text().strip()
-            except OSError:
+        for home in _owned_service_homes(marker):
+            pid_path = openbrowser_pid_path(home)
+            if not pid_path.parent.is_dir():
                 continue
-            if text:
-                break
-        if not text:
+            if not _service_pid_path_trusted(pid_path, marker):
+                return
+            try:
+                data = read_bounded_pid_file(pid_path, 64)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                return
+            try:
+                text = data.decode("ascii").strip()
+            except UnicodeDecodeError:
+                return
+            if not text or not text.isdigit():
+                return
+            pid = int(text)
+            if not _valid_pid(pid) or pid > (1 << 31) - 1:
+                return
+            try:
+                created = self._process(pid).create_time()
+            except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                return
+            except (psutil.Error, OSError):
+                return
+            if not _valid_create_time(created):
+                return
+            identity = (pid, created)
+            if identity not in self._excluded_identities:
+                self._known.add(identity)
+                self._service_identities.add(identity)
             return
-        if not text.isdigit():
-            return
-        pid = int(text)
-        if not _valid_pid(pid):
-            return
-        try:
-            created = self._process(pid).create_time()
-        except (psutil.NoSuchProcess, psutil.ZombieProcess):
-            return
-        except (psutil.Error, OSError):
-            return
-        if not _valid_create_time(created):
-            return
-        identity = (pid, created)
-        if identity not in self._excluded_identities:
-            self._known.add(identity)
-            self._service_identities.add(identity)
 
     def sample(self, *, phase: str = "native_run") -> None:
         self._observe_service_pid_file()

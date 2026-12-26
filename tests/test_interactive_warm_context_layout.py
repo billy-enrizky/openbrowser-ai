@@ -58,6 +58,8 @@ def test_all_interfaces_get_the_same_opaque_layout(tmp_path, arm):
 
 @pytest.mark.parametrize("arm", CANONICAL_ARMS)
 def test_short_runtime_root_respects_both_native_socket_budgets(arm):
+    from benchmarks.interactive.adapters.base import openbrowser_socket_path
+
     with tempfile.TemporaryDirectory(prefix="obc-", dir="/tmp") as directory:
         context = warm_benchmark.make_context(Path(directory).resolve() / "1", arm)
         daemon_socket = context.home / ".openbrowser" / "daemon.sock"
@@ -66,3 +68,5 @@ def test_short_runtime_root_respects_both_native_socket_budgets(arm):
 
         assert len(os.fsencode(daemon_socket)) <= 103
         assert len(os.fsencode(protocol_socket)) <= 103
+        assert openbrowser_socket_path(context.home) == daemon_socket
+        assert context.env["OPENBROWSER_SOCKET"] == str(daemon_socket)

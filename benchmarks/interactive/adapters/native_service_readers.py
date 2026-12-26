@@ -19,6 +19,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from .base import openbrowser_pid_path, openbrowser_socket_path
 from .native_service_sources import (
     MAX_PID_RECORD_BYTES,
     PidRecord,
@@ -394,7 +395,7 @@ def _request_valid(target: NativeServiceRequest) -> bool:
 def _pid_path(target: NativeServiceRequest) -> Path:
     s = target.scope
     if target.arm is NativeArm.OPENBROWSER_CLI:
-        return s.home / ".openbrowser/daemon.pid"
+        return openbrowser_pid_path(s.home)
     if target.arm is NativeArm.AGENT_BROWSER:
         return Path("/tmp") / ("abib-" + s.session) / (s.session + ".pid")
     return s.root / "bu-runtime/bu-default.pid"
@@ -509,7 +510,7 @@ def _scope_reader(target: NativeServiceRequest):
     s, arm = target.scope, target.arm
     expected_env: dict[str, Path] = {}
     if arm in {NativeArm.OPENBROWSER_CLI, NativeArm.OPENBROWSER_MCP}:
-        expected_env = {"OPENBROWSER_CONFIG_DIR": s.config, "OPENBROWSER_SOCKET": s.home / ".openbrowser/daemon.sock"}
+        expected_env = {"OPENBROWSER_CONFIG_DIR": s.config, "OPENBROWSER_SOCKET": openbrowser_socket_path(s.home)}
         expected_scope = s.config
     elif arm is NativeArm.AGENT_BROWSER:
         expected_scope = Path("/tmp") / ("abib-" + s.session)

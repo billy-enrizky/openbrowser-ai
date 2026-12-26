@@ -6,6 +6,7 @@ import importlib
 import json
 import math
 import os
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -2182,6 +2183,159 @@ def test_short_worker_layout_stays_inside_macos_socket_budget_for_all_pilot_task
                 else (context_root / "home" / ".openbrowser" / "daemon.sock")
             )
             assert len(str(socket).encode()) <= 103, (task, arm, socket)
+
+
+@pytest.mark.parametrize("layout", ["direct", "nested"])
+def test_service_pid_file_is_observed_in_short_run_home(layout):
+    module = resource_module()
+    from benchmarks.interactive.adapters.base import openbrowser_pid_path, openbrowser_socket_path
+
+    with tempfile.TemporaryDirectory(prefix="obc-", dir="/tmp") as directory:
+        marker = Path(directory).resolve() / "r-short"
+        home = marker / "home" if layout == "direct" else marker / "c-abc" / "home"
+        home.mkdir(parents=True)
+        assert openbrowser_socket_path(home) == home / ".openbrowser" / "daemon.sock"
+        pid_path = openbrowser_pid_path(home)
+        pid_path.parent.mkdir()
+        pid_path.write_text("73")
+        worker = FakeProcess(10, 1.0)
+        service = FakeProcess(73, 2.0, rss=250)
+        processes = {10: worker, 73: service}
+        sampler = module.ProcessTreeSampler(
+            10,
+            process_factory=lambda pid: processes[pid],
+            footprint_reader=lambda pid: processes[pid].rss // 2,
+            footprint_supported=True,
+            ownership_marker=str(marker),
+        )
+
+        sampler.sample()
+
+        result = sampler.result()
+        assert result["service_identities"] == [{"pid": 73, "created_at": 2.0}]
+        assert result["service_identity_observed"] is True
+        assert result["peak_child_tree_rss_bytes"] == 250
+
+
+def test_service_pid_file_uses_the_private_fallback_socket_for_long_homes(monkeypatch):
+    module = resource_module()
+    from benchmarks.interactive.adapters import base
+
+    with (
+        tempfile.TemporaryDirectory(prefix="obf-", dir="/tmp") as short_root,
+        tempfile.TemporaryDirectory(prefix="obl-", dir="/tmp") as long_root,
+    ):
+        monkeypatch.setattr(base.tempfile, "gettempdir", lambda: short_root)
+        marker = Path(long_root).resolve() / ("x" * 120) / "r-long"
+        home = marker / "c-abc" / "home"
+        home.mkdir(parents=True)
+        pid_path = base.openbrowser_pid_path(home)
+        assert pid_path != home / ".openbrowser" / "daemon.pid"
+        assert pid_path.parent.name == f"openbrowser-{os.geteuid()}"
+        pid_path.parent.mkdir(mode=0o700)
+        pid_path.write_text("73")
+        worker = FakeProcess(10, 1.0)
+        service = FakeProcess(73, 2.0, rss=250)
+        processes = {10: worker, 73: service}
+        sampler = module.ProcessTreeSampler(
+            10,
+            process_factory=lambda pid: processes[pid],
+            footprint_supported=True,
+            ownership_marker=str(marker),
+        )
+
+        sampler.sample()
+
+        result = sampler.result()
+        assert result["service_identities"] == [{"pid": 73, "created_at": 2.0}]
+        assert result["service_identity_observed"] is True
+
+
+def test_service_pid_file_rejects_untrusted_fallback_directory(monkeypatch):
+    module = resource_module()
+    from benchmarks.interactive.adapters import base
+
+    with (
+        tempfile.TemporaryDirectory(prefix="obf-", dir="/tmp") as short_root,
+        tempfile.TemporaryDirectory(prefix="obl-", dir="/tmp") as long_root,
+    ):
+        monkeypatch.setattr(base.tempfile, "gettempdir", lambda: short_root)
+        marker = Path(long_root).resolve() / ("x" * 120) / "r-long"
+        home = marker / "home"
+        home.mkdir(parents=True)
+        pid_path = base.openbrowser_pid_path(home)
+        pid_path.parent.mkdir(mode=0o755)
+        pid_path.write_text("73")
+        processes = {10: FakeProcess(10, 1.0), 73: FakeProcess(73, 2.0)}
+        sampler = module.ProcessTreeSampler(
+            10,
+            process_factory=lambda pid: processes[pid],
+            footprint_supported=True,
+            ownership_marker=str(marker),
+        )
+
+        sampler.sample()
+
+        assert sampler.result()["service_identity_observed"] is False
+
+
+def test_service_pid_file_does_not_follow_symlinks_or_escape_the_marker():
+    module = resource_module()
+    from benchmarks.interactive.adapters.base import openbrowser_pid_path
+
+    with tempfile.TemporaryDirectory(prefix="obc-", dir="/tmp") as directory:
+        base_root = Path(directory).resolve()
+        marker = base_root / "r-short"
+        home = marker / "home"
+        home.mkdir(parents=True)
+        pid_path = openbrowser_pid_path(home)
+        pid_path.parent.mkdir()
+        target = base_root / "outside.pid"
+        target.write_text("73")
+        pid_path.symlink_to(target)
+        processes = {10: FakeProcess(10, 1.0), 73: FakeProcess(73, 2.0)}
+        sampler = module.ProcessTreeSampler(
+            10,
+            process_factory=lambda pid: processes[pid],
+            footprint_supported=True,
+            ownership_marker=str(marker),
+        )
+
+        sampler.sample()
+        assert sampler.result()["service_identity_observed"] is False
+
+        pid_path.unlink()
+        outside_home = base_root / "outside-home"
+        (outside_home / ".openbrowser").mkdir(parents=True)
+        (outside_home / ".openbrowser" / "daemon.pid").write_text("73")
+        (marker / "escaped").symlink_to(outside_home, target_is_directory=True)
+        sampler.sample()
+        assert sampler.result()["service_identity_observed"] is False
+
+
+@pytest.mark.parametrize("payload", [b"", b"0", b"-1", b"73x", b"999999999999999999999999", b"\xd9\xa3"])
+def test_service_pid_file_rejects_malformed_records(payload):
+    module = resource_module()
+    from benchmarks.interactive.adapters.base import openbrowser_pid_path
+
+    with tempfile.TemporaryDirectory(prefix="obc-", dir="/tmp") as directory:
+        marker = Path(directory).resolve() / "r-short"
+        home = marker / "home"
+        home.mkdir(parents=True)
+        pid_path = openbrowser_pid_path(home)
+        pid_path.parent.mkdir()
+        pid_path.write_bytes(payload)
+        processes = {10: FakeProcess(10, 1.0), 73: FakeProcess(73, 2.0)}
+        sampler = module.ProcessTreeSampler(
+            10,
+            process_factory=lambda pid: processes[pid],
+            footprint_supported=True,
+            ownership_marker=str(marker),
+        )
+
+        sampler.sample()
+
+        assert sampler.result()["service_identity_observed"] is False
 
 
 def test_sampler_skips_cmdline_for_non_browser_processes():
