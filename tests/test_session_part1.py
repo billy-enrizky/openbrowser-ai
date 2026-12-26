@@ -1348,38 +1348,75 @@ class TestClosePage:
 
 @pytest.mark.asyncio
 class TestCookies:
-    """Tests for cookies and clear_cookies (lines 983-996)."""
+    """Tests for cookies and clear_cookies across the page-target scoped CDP path."""
+
+    @staticmethod
+    def _wire(session, *, storage_cookies, network_cookies):
+        client, focus, _sm = _setup_session_with_cdp(session)
+        session._cdp_resumed_sessions.add(focus.session_id)
+        client.send.Runtime.runIfWaitingForDebugger = AsyncMock()
+        client.send.Storage.getCookies = AsyncMock(return_value={"cookies": list(storage_cookies)})
+        client.send.Storage.clearCookies = AsyncMock()
+        records: list[tuple[str, object, str | None]] = []
+
+        async def send_raw(method, params=None, session_id=None):
+            records.append((method, params, session_id))
+            if method.startswith("Network.") and not session_id:
+                raise RuntimeError(
+                    f"{{'code': -32601, 'message': \"'{method}' wasn't found\"}}. "
+                    "The Network domain is page-target scoped; pass session_id=<CDPSession.session_id> "
+                    "or call it through CDPSession.send."
+                )
+            if method == "Network.getCookies":
+                return {"cookies": list(network_cookies)}
+            raise AssertionError(f"unexpected CDP method {method}")
+
+        client.send_raw = AsyncMock(side_effect=send_raw)
+
+        async def root_network_denied(*_args, **_kwargs):
+            raise RuntimeError("Network domain is page-target scoped without a session id")
+
+        client.send.Network.getCookies = AsyncMock(side_effect=root_network_denied)
+        client.send.Network.clearBrowserCookies = AsyncMock(side_effect=root_network_denied)
+        return client, focus, records
 
     async def test_cookies_no_filter(self):
         session = _make_browser_session()
-        client, focus, sm = _setup_session_with_cdp(session)
-
-        with patch(
-            "openbrowser.browser.session.BrowserSession.cdp_client", new_callable=PropertyMock, return_value=client
-        ):
-            result = await session.cookies()
-        assert result == []
+        client, focus, records = self._wire(
+            session,
+            storage_cookies=[{"name": "sid"}, {"name": "theme"}, {"name": "scoped"}],
+            network_cookies=[{"name": "page-only"}],
+        )
+        result = await session.cookies()
+        assert [cookie["name"] for cookie in result] == ["sid", "theme", "scoped"]
+        assert records == []
+        client.send.Storage.getCookies.assert_awaited_once_with(session_id=focus.session_id)
 
     async def test_cookies_with_urls(self):
         session = _make_browser_session()
-        client, focus, sm = _setup_session_with_cdp(session)
+        _client, focus, records = self._wire(
+            session, storage_cookies=[{"name": "unused"}], network_cookies=[{"name": "sid"}]
+        )
+        result = await session.cookies(urls=["https://example.com"])
+        assert result == [{"name": "sid"}]
+        assert records == [("Network.getCookies", {"urls": ["https://example.com"]}, focus.session_id)]
 
-        with patch(
-            "openbrowser.browser.session.BrowserSession.cdp_client", new_callable=PropertyMock, return_value=client
-        ):
-            await session.cookies(urls=["https://example.com"])
-        call_args = client.send.Network.getCookies.call_args
-        assert call_args[0][0]["urls"] == ["https://example.com"]
+    async def test_cookies_empty_urls_returns_whole_jar(self):
+        session = _make_browser_session()
+        _client, _focus, records = self._wire(
+            session, storage_cookies=[{"name": "sid"}], network_cookies=[{"name": "page-only"}]
+        )
+        result = await session.cookies(urls=[])
+        assert result == [{"name": "sid"}]
+        assert records == []
 
     async def test_clear_cookies(self):
         session = _make_browser_session()
-        client, focus, sm = _setup_session_with_cdp(session)
-
-        with patch(
-            "openbrowser.browser.session.BrowserSession.cdp_client", new_callable=PropertyMock, return_value=client
-        ):
-            await session.clear_cookies()
-        client.send.Network.clearBrowserCookies.assert_awaited_once()
+        client, focus, records = self._wire(session, storage_cookies=[], network_cookies=[])
+        await session.clear_cookies()
+        client.send.Storage.clearCookies.assert_awaited_once_with(session_id=focus.session_id)
+        client.send.Network.clearBrowserCookies.assert_not_called()
+        assert records == []
 
 
 # ===========================================================================

@@ -5967,19 +5967,24 @@ class BrowserSession(BaseModel):
 
 	async def cookies(self, urls: list[str] | None = None) -> list['Cookie']:
 		"""Get cookies, optionally filtered by URLs."""
+		if not urls:
+			# Storage.getCookies returns the whole browser jar. Network.getCookies without
+			# urls only returns cookies that match the focused page URL.
+			return await self._cdp_get_cookies()
+
 		# `library` re-exports this only under TYPE_CHECKING; at runtime it lives in `commands`.
 		from cdp_use.cdp.network.commands import GetCookiesParameters
 
-		params: GetCookiesParameters = {}
-		if urls:
-			params['urls'] = urls
-
-		result = await self.cdp_client.send.Network.getCookies(params)
+		params: GetCookiesParameters = {'urls': urls}
+		# Network.getCookies is page-target scoped. Send it through the focused CDP
+		# session and let Chrome apply domain, path, and secure-cookie matching.
+		cdp_session = await self.get_or_create_cdp_session()
+		result = await cdp_session.send.Network.getCookies(params)
 		return result['cookies']
 
 	async def clear_cookies(self) -> None:
 		"""Clear all cookies."""
-		await self.cdp_client.send.Network.clearBrowserCookies()
+		await self._cdp_clear_cookies()
 
 	async def export_storage_state(self, output_path: str | Path | None = None) -> dict[str, Any]:
 		"""Export all browser cookies and storage to storage_state format.
@@ -8629,7 +8634,7 @@ class BrowserSession(BaseModel):
 		await self.cdp_client.send.Target.closeTarget(params={'targetId': target_id})
 
 	async def _cdp_get_cookies(self) -> list[Cookie]:
-		"""Get cookies using CDP Network.getCookies."""
+		"""Get the whole browser cookie jar using CDP Storage.getCookies."""
 		cdp_session = await self.get_or_create_cdp_session(target_id=None)
 		result = await asyncio.wait_for(
 			cdp_session.cdp_client.send.Storage.getCookies(session_id=cdp_session.session_id), timeout=8.0
@@ -8684,7 +8689,7 @@ class BrowserSession(BaseModel):
 		)
 
 	async def _cdp_clear_cookies(self) -> None:
-		"""Clear all cookies using CDP Network.clearBrowserCookies."""
+		"""Clear all cookies using CDP Storage.clearCookies."""
 		cdp_session = await self.get_or_create_cdp_session()
 		await cdp_session.cdp_client.send.Storage.clearCookies(session_id=cdp_session.session_id)
 

@@ -1017,22 +1017,74 @@ class TestCDPPageMethods:
         # Pass string target_id to close_page
         await session.close_page("t-1")
 
+    def _cookie_transport(self, session, *, storage_cookies, network_cookies):
+        from openbrowser.browser.session import CDPSession
+
+        client = _make_mock_cdp_client()
+        session._cdp_client_root = client
+        records: list[tuple[str, object, str | None]] = []
+
+        async def send_raw(method, params=None, session_id=None):
+            records.append((method, params, session_id))
+            if method.startswith("Network.") and not session_id:
+                raise RuntimeError(
+                    f"{{'code': -32601, 'message': \"'{method}' wasn't found\"}}. "
+                    "The Network domain is page-target scoped; pass session_id=<CDPSession.session_id> "
+                    "or call it through CDPSession.send."
+                )
+            if method == "Network.getCookies":
+                return {"cookies": list(network_cookies)}
+            raise AssertionError(f"unexpected CDP method {method}")
+
+        client.send_raw = AsyncMock(side_effect=send_raw)
+        client.send.Storage.getCookies = AsyncMock(return_value={"cookies": list(storage_cookies)})
+        client.send.Storage.clearCookies = AsyncMock()
+        client.send.Network.getCookies = AsyncMock(side_effect=RuntimeError("page-target scoped"))
+        client.send.Network.clearBrowserCookies = AsyncMock(side_effect=RuntimeError("page-target scoped"))
+        focus = CDPSession.model_construct(
+            cdp_client=client,
+            target_id="target-001",
+            session_id="sess-abc123",
+            url="https://example.com",
+            title="Example",
+        )
+        return client, focus, records
+
     async def test_cookies(self):
+        from openbrowser.browser.session import BrowserSession
+
         session = _make_browser_session()
-        session._cdp_client_root = _make_mock_cdp_client()
-        result = await session.cookies()
-        assert result == []
+        client, focus, records = self._cookie_transport(
+            session, storage_cookies=[{"name": "sid"}], network_cookies=[]
+        )
+        with patch.object(BrowserSession, "get_or_create_cdp_session", new_callable=AsyncMock, return_value=focus):
+            result = await session.cookies()
+        assert result == [{"name": "sid"}]
+        client.send.Storage.getCookies.assert_awaited_once_with(session_id=focus.session_id)
+        assert records == []
 
     async def test_cookies_with_urls(self):
+        from openbrowser.browser.session import BrowserSession
+
         session = _make_browser_session()
-        session._cdp_client_root = _make_mock_cdp_client()
-        result = await session.cookies(urls=["https://example.com"])
-        assert result == []
+        _client, focus, records = self._cookie_transport(
+            session, storage_cookies=[], network_cookies=[{"name": "sid"}]
+        )
+        with patch.object(BrowserSession, "get_or_create_cdp_session", new_callable=AsyncMock, return_value=focus):
+            result = await session.cookies(urls=["https://example.com"])
+        assert result == [{"name": "sid"}]
+        assert records == [("Network.getCookies", {"urls": ["https://example.com"]}, focus.session_id)]
 
     async def test_clear_cookies(self):
+        from openbrowser.browser.session import BrowserSession
+
         session = _make_browser_session()
-        session._cdp_client_root = _make_mock_cdp_client()
-        await session.clear_cookies()
+        client, focus, records = self._cookie_transport(session, storage_cookies=[], network_cookies=[])
+        with patch.object(BrowserSession, "get_or_create_cdp_session", new_callable=AsyncMock, return_value=focus):
+            await session.clear_cookies()
+        client.send.Storage.clearCookies.assert_awaited_once_with(session_id=focus.session_id)
+        client.send.Network.clearBrowserCookies.assert_not_called()
+        assert records == []
 
 
 # ---------------------------------------------------------------------------
