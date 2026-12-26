@@ -861,7 +861,7 @@ class HarnessRegistry:
             argv = [executable, "exec"]
             if active_profile:
                 argv.extend(["-p", active_profile])
-            argv.extend(["--json", "--color", "never", "--ephemeral"])
+            argv.extend(["--json", "--color", "never", "--ephemeral", "--skip-git-repo-check"])
             if permission_mode != "full-access":
                 argv.append("--no-subagents")
             if model_id != "default":

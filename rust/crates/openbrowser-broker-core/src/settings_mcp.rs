@@ -20,6 +20,10 @@ pub struct BrokerPreferences {
     pub default_model: Option<String>,
     #[serde(default)]
     pub default_effort: Option<String>,
+    #[serde(default)]
+    pub default_profile: Option<String>,
+    #[serde(default)]
+    pub fallback_model: Option<String>,
     #[serde(default = "default_permission")]
     pub default_permission_mode: String,
     #[serde(default = "default_followup")]
@@ -111,6 +115,8 @@ impl Default for BrokerPreferences {
             default_harness: default_harness(),
             default_model: None,
             default_effort: None,
+            default_profile: None,
+            fallback_model: None,
             default_permission_mode: default_permission(),
             followup_mode: default_followup(),
             subagent_surface: default_subagent_surface(),
@@ -171,6 +177,12 @@ impl BrokerPreferences {
         }
         if let Some(v) = obj.get("default_effort") {
             self.default_effort = v.as_str().map(str::to_string);
+        }
+        if let Some(v) = obj.get("default_profile") {
+            self.default_profile = v.as_str().map(str::to_string);
+        }
+        if let Some(v) = obj.get("fallback_model") {
+            self.fallback_model = v.as_str().map(str::to_string);
         }
         if let Some(v) = obj.get("default_permission_mode").and_then(Value::as_str) {
             if !matches!(v, "supervised" | "auto-accept-edits" | "auto" | "full-access") {
@@ -1609,5 +1621,42 @@ mod tests {
         assert!(prefs.apply_patch(&serde_json::json!({"diff_defaults": {"layout": "grid"}})).is_err());
         assert!(prefs.apply_patch(&serde_json::json!({"diff_defaults": {"unknown": true}})).is_err());
         assert!(prefs.apply_patch(&serde_json::json!({"diff_defaults": {"word_wrap": "yes"}})).is_err());
+    }
+
+    #[test]
+    fn settings_patch_persists_new_thread_defaults_and_fallback_model() {
+        let mut prefs = BrokerPreferences::default();
+        assert_eq!(prefs.default_profile, None);
+        assert_eq!(prefs.fallback_model, None);
+        prefs
+            .apply_patch(&serde_json::json!({
+                "default_harness": "codex",
+                "default_profile": "litellm-ergo",
+                "default_model": "rits/Amazon-FMR/Ergo",
+                "default_effort": "max",
+                "fallback_model": "gpt-5.6-luna"
+            }))
+            .unwrap();
+        assert_eq!(prefs.default_harness, "codex");
+        assert_eq!(prefs.default_profile.as_deref(), Some("litellm-ergo"));
+        assert_eq!(prefs.default_model.as_deref(), Some("rits/Amazon-FMR/Ergo"));
+        assert_eq!(prefs.default_effort.as_deref(), Some("max"));
+        assert_eq!(prefs.fallback_model.as_deref(), Some("gpt-5.6-luna"));
+        let serialized = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(serialized["default_profile"], serde_json::json!("litellm-ergo"));
+        assert_eq!(serialized["fallback_model"], serde_json::json!("gpt-5.6-luna"));
+
+        prefs
+            .apply_patch(&serde_json::json!({
+                "default_profile": null,
+                "default_model": null,
+                "default_effort": null,
+                "fallback_model": null
+            }))
+            .unwrap();
+        assert_eq!(prefs.default_profile, None);
+        assert_eq!(prefs.default_model, None);
+        assert_eq!(prefs.default_effort, None);
+        assert_eq!(prefs.fallback_model, None);
     }
 }

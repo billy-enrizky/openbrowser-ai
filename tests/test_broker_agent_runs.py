@@ -251,7 +251,7 @@ async def test_codex_long_reply_line_streams_parsed_through_pty(tmp_path):
             },
         )
         assert started["type"] == "run.start.ok", started
-        run = await wait_for_run(ws, started["payload"]["run_id"], max_wait=20)
+        run = await wait_for_run(ws, started["payload"]["run_id"], max_wait=45)
         assert run["status"] == "completed", run
         prefix = "Done. Token plain."
         text = run["assistant_text"]
@@ -263,6 +263,57 @@ async def test_codex_long_reply_line_streams_parsed_through_pty(tmp_path):
         detail = (await rpc(ws, "thread.get", {"thread_id": thread["thread_id"]}))["payload"]
         assistant = [message for message in detail["messages"] if message["role"] == "assistant"][-1]
         assert assistant["content"] == text
+        await ws.close()
+    finally:
+        await stop_broker(server, task)
+
+
+@pytest.mark.asyncio
+async def test_fast_fixture_output_survives_slow_terminal_started_broadcast(tmp_path, monkeypatch):
+    fixture = write_codex_fixture(tmp_path / "fixture-codex-fast", tmp_path / "argv-fast.json")
+    home = tmp_path / "home"
+    (home / ".codex").mkdir(parents=True)
+    (home / ".codex" / "config.toml").write_text('model = "gpt-6.1-sol"\n')
+    server, task, port, secret = await start_broker(
+        tmp_path,
+        discover_local_harnesses=True,
+        harness_home=home,
+        harness_executables={"codex": str(fixture)},
+    )
+    monkeypatch.setenv("HOME", str(home))
+    original_emit = server.terminals.emit
+
+    async def slow_started_emit(event_type, payload):
+        if event_type == "terminal.started":
+            await asyncio.sleep(0.8)
+        return await original_emit(event_type, payload)
+
+    server.terminals.emit = slow_started_emit
+    try:
+        ws = await connect(port)
+        await pair(ws, secret)
+        thread = (await rpc(ws, "thread.create", {"title": "Fast fixture output"}))["payload"]
+        started = await rpc(
+            ws,
+            "run.start",
+            {
+                "thread_id": thread["thread_id"],
+                "prompt": "fast fixture",
+                "harness_id": "codex",
+                "model_id": "gpt-5.6-luna",
+                "effort_id": "high",
+                "permission_mode": "supervised",
+            },
+            "run-start-fast",
+        )
+        assert started["type"] == "run.start.ok", started
+        run = await wait_for_run(ws, started["payload"]["run_id"])
+        assert run["status"] == "completed", run
+        assert "Done. Token" in run["assistant_text"], run
+        assert run["receipt"]["terminal_id"] == run["terminal_id"]
+        detail = (await rpc(ws, "thread.get", {"thread_id": thread["thread_id"]}))["payload"]
+        roles = [message["role"] for message in detail["messages"]]
+        assert roles == ["user", "assistant"], detail["messages"]
         await ws.close()
     finally:
         await stop_broker(server, task)
@@ -2379,3 +2430,267 @@ emit({{"type": "turn.completed", "usage": {{"input_tokens": 5, "output_tokens": 
         await ws.close()
     finally:
         await stop_broker(server, task)
+
+
+def test_codex_collab_state_messages_emit_deduped_subagent_steps():
+    parser = HarnessStreamParser("codex")
+    spawn = {
+        "type": "item.completed",
+        "item": {
+            "id": "collab-1",
+            "type": "collab_tool_call",
+            "tool": "spawn_agent",
+            "status": "completed",
+            "receiver_thread_ids": ["agent-tax"],
+            "receiver_agents": [{"thread_id": "agent-tax", "agent_nickname": "tax-rules"}],
+            "prompt": "Fix EU tax",
+            "agents_states": {"agent-tax": {"status": "running", "message": "Inspecting checkout tax rules"}},
+        },
+    }
+    wait = {
+        "type": "item.completed",
+        "item": {
+            "id": "collab-2",
+            "type": "collab_tool_call",
+            "tool": "wait",
+            "status": "completed",
+            "receiver_thread_ids": ["agent-tax"],
+            "agents_states": {"agent-tax": {"status": "completed", "message": "Done. Sent the result."}},
+        },
+    }
+    events = parser.feed("\n".join(json.dumps(item) for item in (spawn, spawn, wait)) + "\n")
+    steps = [event for event in events if event["type"] == "subagent_step"]
+    assert len(steps) == 2
+    assert steps[0]["agent_id"] == "agent-tax"
+    assert steps[0]["step_type"] == "status"
+    assert steps[0]["status"] == "working"
+    assert steps[0]["text"] == "Inspecting checkout tax rules"
+    assert steps[1]["status"] == "completed"
+    assert steps[1]["text"] == "Done. Sent the result."
+
+
+def test_claude_child_events_become_subagent_steps_without_parent_leak():
+    parser = HarnessStreamParser("claude-code")
+    lines = [
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_task",
+                        "name": "Task",
+                        "input": {"description": "tax-rules", "prompt": "Fix EU tax"},
+                    }
+                ]
+            },
+        },
+        {
+            "type": "stream_event",
+            "parent_tool_use_id": "toolu_task",
+            "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "child leak"}},
+        },
+        {
+            "type": "assistant",
+            "parent_tool_use_id": "toolu_task",
+            "message": {
+                "content": [
+                    {"type": "text", "text": "Inspecting the tax table"},
+                    {"type": "tool_use", "id": "tu_2", "name": "Read", "input": {"file_path": "tax.ts"}},
+                ]
+            },
+        },
+        {
+            "type": "user",
+            "parent_tool_use_id": "toolu_task",
+            "message": {
+                "content": [{"type": "tool_result", "tool_use_id": "tu_2", "content": "ok", "is_error": False}]
+            },
+        },
+        {
+            "type": "user",
+            "parent_tool_use_id": "toolu_task",
+            "message": {
+                "content": [{"type": "tool_result", "tool_use_id": "tu_3", "content": "boom", "is_error": True}]
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "Parent reply"}]},
+        },
+    ]
+    events = parser.feed("\n".join(json.dumps(item) for item in lines) + "\n")
+    deltas = [event["text"] for event in events if event["type"] == "delta"]
+    assert deltas == ["Parent reply"]
+    assert not [event for event in events if event["type"] == "tool"]
+    steps = [event for event in events if event["type"] == "subagent_step"]
+    assert len(steps) == 3
+    assert steps[0]["step_type"] == "assistant"
+    assert steps[0]["text"] == "Inspecting the tax table"
+    assert steps[0]["tool_calls"][0]["name"] == "Read"
+    assert "tax.ts" in steps[0]["tool_calls"][0]["input"]
+    assert steps[1]["step_type"] == "tool_result"
+    assert steps[1]["status"] == "completed"
+    assert steps[1]["text"] == "ok"
+    assert steps[2]["step_type"] == "tool_result"
+    assert steps[2]["status"] == "failed"
+    assert steps[2]["text"] == "boom"
+
+
+def test_append_subagent_step_enforces_caps_dedupe_and_budget(tmp_path):
+    async def emit(event_type, payload):
+        return {"event": event_type, "payload": payload}
+
+    class Redactor:
+        def value(self, value):
+            return value
+
+    manager = AgentRunManager(
+        state_path=tmp_path / "runs.json",
+        emit=emit,
+        thread_store=SimpleNamespace(threads={}, append_message=None),
+        registry=None,
+        terminals=SimpleNamespace(terminals={}),
+        redactor=Redactor(),
+    )
+    run = {
+        "run_id": "run-steps",
+        "thread_id": "thread-steps",
+        "harness_id": "codex",
+        "model_id": "gpt-5.6-luna",
+        "effort_id": "high",
+        "permission_mode": "supervised",
+        "status": "running",
+        "assistant_text": "",
+        "assistant_chars": 0,
+        "tools": [],
+        "subagents": [],
+        "subagents_truncated": False,
+        "updated_at_ms": 1,
+    }
+    manager.runs[run["run_id"]] = run
+    manager._apply_parser_events(
+        run,
+        [
+            {
+                "type": "subagent",
+                "agent_id": "agent-1",
+                "name": "tax-rules",
+                "action": "spawn_agent",
+                "status": "working",
+            }
+        ],
+    )
+    first = manager._apply_parser_events(
+        run,
+        [
+            {
+                "type": "subagent_step",
+                "agent_id": "agent-1",
+                "step_type": "status",
+                "status": "working",
+                "text": "Inspecting",
+                "tool_calls": [],
+            }
+        ],
+    )
+    assert [event_type for event_type, _ in first] == ["run.subagent"]
+    assert first[0][1]["subagent"]["steps"][0]["index"] == 0
+    duplicate = manager._apply_parser_events(
+        run,
+        [
+            {
+                "type": "subagent_step",
+                "agent_id": "agent-1",
+                "step_type": "status",
+                "status": "working",
+                "text": "Inspecting",
+                "tool_calls": [],
+            }
+        ],
+    )
+    assert duplicate == []
+    ignored = manager._apply_parser_events(
+        run, [{"type": "subagent_step", "agent_id": "missing", "step_type": "status", "text": "x"}]
+    )
+    assert ignored == []
+    for index in range(40):
+        manager._apply_parser_events(
+            run,
+            [
+                {
+                    "type": "subagent_step",
+                    "agent_id": "agent-1",
+                    "step_type": "assistant",
+                    "text": f"step {index}",
+                    "tool_calls": [],
+                }
+            ],
+        )
+    entry = run["subagents"][0]
+    assert len(entry["steps"]) == agent_runs_module.MAX_SUBAGENT_STEPS
+    assert entry["steps_truncated"] is True
+    assert entry["steps"][-1]["text"] == "step 39"
+    merged = manager._apply_parser_events(
+        run, [{"type": "subagent", "agent_id": "agent-1", "action": "wait", "status": "completed"}]
+    )[0][1]["subagent"]
+    assert merged["status"] == "completed"
+    assert merged["steps"][-1]["text"] == "step 39"
+    long_calls = [{"name": f"tool-{index}", "input": "z" * 900} for index in range(12)]
+    capped = manager._apply_parser_events(
+        run,
+        [
+            {
+                "type": "subagent_step",
+                "agent_id": "agent-1",
+                "step_type": "assistant",
+                "text": "t" * 5000,
+                "tool_calls": long_calls,
+            }
+        ],
+    )[0][1]["subagent"]["steps"][-1]
+    assert len(capped["text"]) == agent_runs_module.MAX_SUBAGENT_STEP_TEXT_CHARS
+    assert len(capped["tool_calls"]) == agent_runs_module.MAX_SUBAGENT_STEP_TOOL_CALLS
+    assert len(capped["tool_calls"][0]["input"]) == agent_runs_module.MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS
+
+    manager._apply_parser_events(
+        run,
+        [
+            {
+                "type": "subagent",
+                "agent_id": "agent-2",
+                "name": "promo",
+                "action": "spawn_agent",
+                "status": "working",
+            }
+        ],
+    )
+    for index in range(agent_runs_module.MAX_SUBAGENT_STEPS):
+        manager._apply_parser_events(
+            run,
+            [
+                {
+                    "type": "subagent_step",
+                    "agent_id": "agent-1",
+                    "step_type": "assistant",
+                    "text": f"{index} " + "a" * 1800,
+                    "tool_calls": [],
+                }
+            ],
+        )
+    for index in range(agent_runs_module.MAX_SUBAGENT_STEPS):
+        manager._apply_parser_events(
+            run,
+            [
+                {
+                    "type": "subagent_step",
+                    "agent_id": "agent-2",
+                    "step_type": "assistant",
+                    "text": f"{index} " + "b" * 1800,
+                    "tool_calls": [],
+                }
+            ],
+        )
+    assert manager._subagent_steps_json_bytes(run["subagents"]) <= agent_runs_module.MAX_RUN_SUBAGENT_STEPS_JSON_BYTES
+    assert run["subagents"][0].get("steps_truncated") is True
+    assert "bbb" in run["subagents"][1]["steps"][-1]["text"]

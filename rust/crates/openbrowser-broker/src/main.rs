@@ -1,6 +1,7 @@
 mod auth;
 mod harnesses;
 mod imports;
+mod preinstall;
 mod projects;
 mod remote_transport;
 mod secrets;
@@ -197,6 +198,10 @@ async fn main() {
                     return candidate;
                 }
             }
+        }
+        let staged = home.join(".openbrowser").join("skills-source");
+        if staged.is_dir() {
+            return staged;
         }
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))

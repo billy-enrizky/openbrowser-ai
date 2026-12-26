@@ -1,14 +1,16 @@
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { toast } from "sonner";
-import { ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, FileText, Folder, Link2, LoaderCircle, Plus, RefreshCw, Search, Sparkles, Users, Wrench, X } from "lucide-react";
-import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Select, ShowMore, Skeleton } from "../components/ui";
+import { ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, FileText, Folder, Link2, ListTree, LoaderCircle, Plus, RefreshCw, Search, Sparkles, Users, Wrench, X } from "lucide-react";
+import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton } from "../components/ui";
+import { ExternalLink } from "../components/ExternalLink";
 import { listDebuggerGrants, listTabsAndWindows, type BrowserTab } from "../lib/chrome";
 import { flushPendingTabAudits } from "../lib/tab-audit";
-import { closeAuditedTab, createAuditedTab, groupAuditedTabs } from "../lib/tab-actions";
-import { userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
-import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type RunSnapshot } from "../state/store";
-import { activeSubagents, isActiveSubagent, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel } from "../lib/subagents";
-import { eventLabel, type ApprovalRequest, type HostSession, type Project, type RunSubagent, type Thread, type Worktree } from "../lib/workspace-types";
+import { closeAuditedTab, createAuditedTab, groupAuditedTabs, openAuditedAddress } from "../lib/tab-actions";
+import { resolveBrowserAddress } from "../lib/browser-address";
+import { BrokerError, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
+import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type LocalReceipt, type RunSnapshot, type StopReceipt, type TerminalRequest } from "../state/store";
+import { activeSubagents, isActiveSubagent, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel, subagentStepLabel, subagentStepStatusVisible } from "../lib/subagents";
+import { approvalOutcome, approvalPending, eventLabel, type ApprovalRequest, type HostSession, type Project, type RunSubagent, type Thread, type ThreadMessage, type Worktree } from "../lib/workspace-types";
 import { HostsSettings } from "./HostsSettings";
 import { OrchestratorPanel } from "./OrchestratorPanel";
 
@@ -110,7 +112,7 @@ export function RightInspector({
       </div>
       <div className="inspector-body" role="tabpanel">
         {tab === "Browser" ? <BrowserPanel broker={broker} /> : null}
-        {tab === "Terminal" ? <TerminalPanel broker={broker} /> : null}
+        {tab === "Terminal" ? <TerminalPanel broker={broker} thread={thread} /> : null}
         {tab === "Files" ? <FilesPanel broker={broker} project={project} /> : null}
         {tab === "Diff" ? <DiffPanel broker={broker} project={project} onProjectChanged={onProjectChanged} /> : null}
         {tab === "Pull Request" ? <PullRequestPanel broker={broker} project={project} /> : null}
@@ -128,10 +130,14 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
   const store = useWorkspaceStore();
   const browserAccess = store.preferences.agent_browser_access !== false;
   const autoShowPreview = store.preferences.auto_show_preview !== false;
+  const profileLabel = typeof store.preferences.browser_profile === "string" && store.preferences.browser_profile.trim()
+    ? store.preferences.browser_profile.trim()
+    : "Default";
   const [screenshot, setScreenshot] = useState<string | null>(null);
   const [previewVisible, setPreviewVisible] = useState(true);
   const [screenshotHash, setScreenshotHash] = useState<string | null>(null);
   const [readResult, setReadResult] = useState<{ title: string; url: string } | null>(null);
+  const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [limit, setLimit] = useState(8);
@@ -164,6 +170,18 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, "Could not create tab"));
+    }
+  };
+  const openAddress = async () => {
+    const target = resolveBrowserAddress(address, store.preferences.search_engine);
+    if (!target) return;
+    setError("");
+    try {
+      await openAuditedAddress(broker, target.intent, target.url);
+      setAddress("");
+      await refresh();
+    } catch (err) {
+      setError(userErrorMessage(err, "Could not open address"));
     }
   };
   const groupTabAction = async () => {
@@ -214,6 +232,14 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
         setScreenshotHash(typeof result.sha256 === "string" ? result.sha256 : null);
       }
       if (method === "focus") await refresh();
+      useWorkspaceStore.getState().appendBrowserAction({
+        action: method,
+        tab_id: tab.tab_id,
+        window_id: tab.window_id,
+        ...(method === "read" ? { title: result.title, url: result.url, sent_to_model: false } : {}),
+        ...(method === "screenshot" ? { sha256: typeof result.sha256 === "string" ? result.sha256 : null, sent_to_model: false } : {}),
+        at: new Date().toISOString(),
+      });
     } catch (err) {
       setError(userErrorMessage(err, "Browser request failed"));
     } finally {
@@ -222,6 +248,25 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
   };
   return (
     <div className="inspector-stack">
+      <form
+        className="browser-address"
+        data-testid="browser-address-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void openAddress();
+        }}
+      >
+        <Input
+          data-testid="browser-open-input"
+          aria-label="Open URL or search"
+          placeholder="Search or enter a URL"
+          value={address}
+          onChange={(event) => setAddress(event.target.value)}
+        />
+        <Button data-testid="browser-open-submit" size="sm" variant="secondary" type="submit" disabled={!address.trim()}>
+          Open
+        </Button>
+      </form>
       <div className="inspector-actions">
         <Button data-testid="inspector-create-tab" size="sm" variant="secondary" onClick={() => void createTabAction()}>New tab</Button>
         <Button data-testid="inspector-group-tabs" size="sm" variant="secondary" onClick={() => void groupTabAction()}>Group scope</Button>
@@ -234,6 +279,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
         {store.debuggerTabId !== null ? <Badge tone="warning">Debugger attached to tab {store.debuggerTabId}</Badge> : null}
       </div>
       {error ? <p className="error-text" role="alert">{error}</p> : null}
+      <p className="muted" data-testid="browser-profile-label">Chrome profile: {profileLabel}. Tab actions run only in this browser profile.</p>
       {!browserAccess ? <p className="muted" data-testid="browser-access-disabled">Agent browser access is disabled in Settings. Tab metadata stays visible.</p> : null}
       {loading && store.tabs.length === 0 ? <Skeleton rows={4} label="Loading browser tabs" /> : null}
       {!loading && store.tabs.length === 0 ? <EmptyState title="No tabs" /> : null}
@@ -258,47 +304,578 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
   );
 }
 
-function TerminalPanel({ broker }: { broker: BrokerClient }) {
+const DATA_FLOW_NOTICE =
+  "Page text stays in this browser and is not sent to a model or local harness run. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.";
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+const TERMINAL_PANE_MIN = 0.2;
+const TERMINAL_PANE_MAX = 0.8;
+const TERMINAL_PANE_NARROW_WIDTH = 320;
+const TERMINAL_PANE_STORAGE_KEY = "openbrowser.terminalPanes";
+
+function clampTerminalPaneRatio(value: number): number {
+  if (!Number.isFinite(value)) return 0.5;
+  return Math.min(TERMINAL_PANE_MAX, Math.max(TERMINAL_PANE_MIN, Math.round(value * 100) / 100));
+}
+
+export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread: Thread | null }) {
   const store = useWorkspaceStore();
   const [terminals, setTerminals] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [limit, setLimit] = useState(5);
+  const [command, setCommand] = useState("printf openbrowser-broker-ok; sleep 30");
+  const [cwd, setCwd] = useState("");
+  const [timeoutSeconds, setTimeoutSeconds] = useState(60);
+  const [busy, setBusy] = useState<null | "request" | "approval" | "stop" | "receipt">(null);
+  const [error, setError] = useState<{ scope: "list" | "action"; message: string } | null>(null);
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [receiptHash, setReceiptHash] = useState<string | null>(null);
+  const [split, setSplit] = useState(false);
+  const [orientation, setOrientation] = useState<"rows" | "columns">("rows");
+  const [ratio, setRatio] = useState(0.5);
+  const [activePane, setActivePane] = useState<0 | 1>(0);
+  const [paneTerminals, setPaneTerminals] = useState<Array<string | null>>([null, null]);
+  const [paneWidth, setPaneWidth] = useState(0);
+  const [panePrefsLoaded, setPanePrefsLoaded] = useState(false);
+  const panesRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ rect: DOMRect } | null>(null);
+  const lastRunTerminal = useRef<string | null>(null);
+  const effectiveCwd = cwd.trim() || store.host?.default_cwd || "";
+
   const load = async () => {
     setLoading(true);
     try {
-      setTerminals((await broker.request("terminal.list")).terminals);
-    } catch {
-      // Preserve the last terminal list while reconnecting.
+      const result = await broker.request("terminal.list");
+      const loaded = Array.isArray(result.terminals) ? result.terminals : [];
+      setTerminals(loaded);
+      for (const terminal of loaded) {
+        if (typeof terminal.output === "string" && terminal.output
+          && useWorkspaceStore.getState().terminalOutputs[terminal.terminal_id] === undefined) {
+          useWorkspaceStore.getState().appendTerminalOutput(String(terminal.terminal_id), terminal.output);
+        }
+      }
+      setError((current) => (current?.scope === "list" ? null : current));
+    } catch (caught) {
+      setError({ scope: "list", message: userErrorMessage(caught, "Could not load terminals.") });
     } finally {
       setLoading(false);
     }
   };
+
   useEffect(() => {
-    if (broker.status !== "connected") return;
+    if (broker.status !== "connected") {
+      setLoading(false);
+      return;
+    }
     void load();
     const unsubscribe = broker.onEvent((event) => {
-      if (event.event.startsWith("terminal.") || event.event === "automation.fired") void load();
+      if ((event.event.startsWith("terminal.") && event.event !== "terminal.output") || event.event === "automation.fired") void load();
     });
     return unsubscribe;
   }, [broker.status, store.terminal?.terminal_id]);
+
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.storage?.local) {
+      setPanePrefsLoaded(true);
+      return;
+    }
+    let cancelled = false;
+    void chrome.storage.local.get([TERMINAL_PANE_STORAGE_KEY]).then((stored) => {
+      if (cancelled) return;
+      const prefs = stored[TERMINAL_PANE_STORAGE_KEY] as { split?: unknown; orientation?: unknown; ratio?: unknown } | undefined;
+      if (prefs && typeof prefs === "object") {
+        if (typeof prefs.split === "boolean") setSplit(prefs.split);
+        if (prefs.orientation === "rows" || prefs.orientation === "columns") setOrientation(prefs.orientation);
+        if (typeof prefs.ratio === "number") setRatio(clampTerminalPaneRatio(prefs.ratio));
+      }
+      setPanePrefsLoaded(true);
+    }).catch(() => {
+      if (!cancelled) setPanePrefsLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!panePrefsLoaded) return;
+    if (typeof chrome === "undefined" || !chrome.storage?.local) return;
+    void chrome.storage.local.set({ [TERMINAL_PANE_STORAGE_KEY]: { split, orientation, ratio } });
+  }, [panePrefsLoaded, split, orientation, ratio]);
+
+  useEffect(() => {
+    const element = panesRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) setPaneWidth(entry.contentRect.width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [split]);
+
+  useEffect(() => {
+    setPaneTerminals((current) => {
+      const ids = terminals.map((terminal) => String(terminal.terminal_id));
+      const activeId = store.terminal?.terminal_id ?? null;
+      const next: Array<string | null> = [...current];
+      if (!next[0]) next[0] = activeId ?? ids[ids.length - 1] ?? null;
+      if (split && !next[1]) {
+        next[1] = [activeId, ...[...ids].reverse()].find((id) => id && id !== next[0]) ?? null;
+      }
+      return next[0] === current[0] && next[1] === current[1] ? current : next;
+    });
+  }, [terminals, split, store.terminal?.terminal_id]);
+
+  useEffect(() => {
+    const activeId = store.terminal?.terminal_id ?? null;
+    if (!activeId) {
+      lastRunTerminal.current = null;
+      return;
+    }
+    if (activeId === lastRunTerminal.current) return;
+    lastRunTerminal.current = activeId;
+    setPaneTerminals((current) => {
+      const next: Array<string | null> = [...current];
+      next[activePane] = activeId;
+      return next;
+    });
+  }, [store.terminal?.terminal_id, activePane]);
+
+  const requestTerminal = async () => {
+    if (!store.selection) {
+      const message = "Choose a harness and model first";
+      setError({ scope: "action", message });
+      toast.error(message);
+      return;
+    }
+    const trimmed = command.trim();
+    if (!trimmed) {
+      const message = "Enter a command";
+      setError({ scope: "action", message });
+      toast.error(message);
+      return;
+    }
+    setBusy("request");
+    try {
+      const request: TerminalRequest = await broker.request("terminal.request", {
+        argv: ["/bin/sh", "-c", trimmed],
+        cwd: effectiveCwd,
+        env_keys: [],
+        provenance: { kind: "user", surface: "terminal-inspector" },
+        timeout_seconds: timeoutSeconds,
+        ...store.selection,
+        thread_id: thread?.thread_id,
+      });
+      useWorkspaceStore.getState().setStop(null);
+      useWorkspaceStore.getState().setTerminal(null);
+      useWorkspaceStore.getState().clearBrowserActions();
+      useWorkspaceStore.getState().setTerminalRequest(request);
+      useWorkspaceStore.getState().appendLog(`Approval requested for ${request.argv.join(" ")}`);
+      setError(null);
+    } catch (caught) {
+      const message = userErrorMessage(caught, "Terminal request failed");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const decideTerminal = async (decision: "approved" | "declined") => {
+    const pending = useWorkspaceStore.getState().terminalRequest;
+    if (!pending) return;
+    setBusy("approval");
+    try {
+      await broker.request("approval.decide", {
+        request_id: pending.request_id,
+        command_hash: pending.command_hash,
+        decision,
+      });
+      useWorkspaceStore.getState().appendLog(`Approval ${decision}`);
+      if (decision === "approved") {
+        const terminal = await broker.request("terminal.start", { request_id: pending.request_id });
+        useWorkspaceStore.getState().setTerminal(terminal);
+        setPaneTerminals((current) => {
+          const next: Array<string | null> = [...current];
+          next[activePane] = terminal.terminal_id;
+          return next;
+        });
+        useWorkspaceStore.getState().appendLog(`Terminal started with process ${terminal.pid}`);
+      } else {
+        useWorkspaceStore.getState().setTerminalRequest(null);
+      }
+      setError(null);
+    } catch (caught) {
+      const message = userErrorMessage(caught, "Approval failed");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const stopRun = async () => {
+    const terminal = useWorkspaceStore.getState().terminal;
+    if (!terminal) return;
+    setBusy("stop");
+    try {
+      const stop: StopReceipt = await broker.request("terminal.stop", { terminal_id: terminal.terminal_id });
+      useWorkspaceStore.getState().setStop(stop);
+      useWorkspaceStore.getState().appendLog(`Stop verified. Process group alive: ${stop.process_group_alive}. Leader alive: ${stop.leader_alive}. Escaped processes alive: ${stop.escaped_processes_alive ?? false}. Ownership: ${stop.ownership ?? "unknown"}`);
+      if (stop.process_group_alive || stop.leader_alive) toast.error("Process tree is still alive");
+      else toast.success("Terminal stopped and process tree is gone");
+      setError(null);
+    } catch (caught) {
+      const message = userErrorMessage(caught, "Stop failed");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const stopRow = async (terminal: any) => {
+    setStoppingId(terminal.terminal_id);
+    try {
+      await broker.request("terminal.stop", { terminal_id: terminal.terminal_id });
+      setError(null);
+      await load();
+    } catch (caught) {
+      setError({ scope: "action", message: userErrorMessage(caught, "Stop failed") });
+    } finally {
+      setStoppingId(null);
+    }
+  };
+
+  const buildReceipt = async () => {
+    setBusy("receipt");
+    try {
+      const brokerReceipt = await broker.request("receipt.get");
+      const state = useWorkspaceStore.getState();
+      const receipt: LocalReceipt = {
+        generated_at: new Date().toISOString(),
+        broker: brokerReceipt,
+        selection: state.selection,
+        terminal_request: state.terminalRequest,
+        stop: state.stop,
+        browser_actions: state.browserActions,
+        data_flow: { sent_to_model: false, notice: DATA_FLOW_NOTICE },
+      };
+      const serialized = JSON.stringify(receipt, null, 2);
+      useWorkspaceStore.getState().setReceipt(receipt);
+      setReceiptHash(await sha256Hex(serialized));
+      useWorkspaceStore.getState().appendLog("Receipt generated");
+      setError(null);
+    } catch (caught) {
+      const message = userErrorMessage(caught, "Receipt failed");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const effectiveOrientation = orientation === "columns" && !(paneWidth > 0 && paneWidth < TERMINAL_PANE_NARROW_WIDTH) ? "columns" : "rows";
+  const optionRecords: any[] = [...terminals];
+  if (store.terminal && !optionRecords.some((terminal) => terminal.terminal_id === store.terminal?.terminal_id)) {
+    optionRecords.unshift({ terminal_id: store.terminal.terminal_id, pid: store.terminal.pid, status: "active run" });
+  }
+  for (const selected of paneTerminals) {
+    if (selected && !optionRecords.some((terminal) => terminal.terminal_id === selected)) {
+      optionRecords.push({ terminal_id: selected, pid: null, status: "unlisted" });
+    }
+  }
+  const optionLabel = (terminal: any) => {
+    const name = terminal.pid ? `Process ${terminal.pid}` : `Terminal ${String(terminal.terminal_id).slice(0, 8)}`;
+    return `${name} · ${terminal.status ?? "unknown"}`;
+  };
+  const paneOutput = (terminalId: string | null) => {
+    if (!terminalId) return "";
+    const buffered = store.terminalOutputs[terminalId];
+    if (buffered !== undefined) return buffered;
+    if (terminalId === store.terminal?.terminal_id) return store.output;
+    return "";
+  };
+  const paneStatus = (terminalId: string | null) => {
+    if (!terminalId) return "Idle";
+    if (terminalId === store.terminal?.terminal_id && store.terminal) return `Process ${store.terminal.pid}`;
+    const record = optionRecords.find((terminal) => terminal.terminal_id === terminalId);
+    return record ? String(record.status ?? "unknown") : "unknown";
+  };
+  const selectPaneTerminal = (index: 0 | 1, terminalId: string | null) => {
+    setPaneTerminals((current) => {
+      const next: Array<string | null> = [...current];
+      next[index] = terminalId;
+      return next;
+    });
+  };
+  const onSeparatorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 0.1 : 0.05;
+    const decrease = effectiveOrientation === "rows" ? "ArrowUp" : "ArrowLeft";
+    const increase = effectiveOrientation === "rows" ? "ArrowDown" : "ArrowRight";
+    if (event.key === decrease) setRatio((value) => clampTerminalPaneRatio(value - step));
+    else if (event.key === increase) setRatio((value) => clampTerminalPaneRatio(value + step));
+    else if (event.key === "Home") setRatio(TERMINAL_PANE_MIN);
+    else if (event.key === "End") setRatio(TERMINAL_PANE_MAX);
+    else return;
+    event.preventDefault();
+  };
+  const ratioFromPointer = (clientX: number, clientY: number, rect: DOMRect) => {
+    if (effectiveOrientation === "rows") return rect.height > 0 ? clampTerminalPaneRatio((clientY - rect.top) / rect.height) : null;
+    return rect.width > 0 ? clampTerminalPaneRatio((clientX - rect.left) / rect.width) : null;
+  };
+  const onSeparatorPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    const container = panesRef.current;
+    if (!container) return;
+    dragRef.current = { rect: container.getBoundingClientRect() };
+    if (typeof event.currentTarget.setPointerCapture === "function") event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+  const onSeparatorPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const next = ratioFromPointer(event.clientX, event.clientY, drag.rect);
+    if (next !== null) setRatio(next);
+  };
+  const onSeparatorPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    dragRef.current = null;
+    if (typeof event.currentTarget.hasPointerCapture === "function" && event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+  const renderPane = (index: 0 | 1) => {
+    const terminalId = paneTerminals[index];
+    const title = `Pane ${index + 1}`;
+    return (
+      <div
+        key={index}
+        className="terminal-pane"
+        data-testid={`terminal-pane-${index + 1}`}
+        data-active={activePane === index ? "true" : "false"}
+        onPointerDown={() => setActivePane(index)}
+      >
+        <div className="terminal-pane-head">
+          <span className="terminal-pane-title">{title}</span>
+          <Select
+            className="terminal-pane-select"
+            data-testid={`terminal-pane-select-${index + 1}`}
+            aria-label={`${title} terminal`}
+            value={terminalId ?? ""}
+            onChange={(event) => selectPaneTerminal(index, event.target.value || null)}
+            disabled={optionRecords.length === 0}
+          >
+            {terminalId === null ? <option value="">No terminal</option> : null}
+            {optionRecords.map((terminal) => (
+              <option key={terminal.terminal_id} value={terminal.terminal_id}>{optionLabel(terminal)}</option>
+            ))}
+          </Select>
+          <span className="terminal-pane-status">{paneStatus(terminalId)}</span>
+        </div>
+        <pre
+          className="terminal-pane-output"
+          data-testid={`terminal-pane-output-${index + 1}`}
+          aria-live="polite"
+          aria-label={`${title} output`}
+        >
+          {paneOutput(terminalId) || "No output yet."}
+        </pre>
+      </div>
+    );
+  };
+
   return (
     <div className="inspector-stack">
-      <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load}>Refresh</Button></div>
+      <div className="inspector-actions">
+        <Button size="sm" variant="secondary" onClick={load} data-testid="terminal-refresh">Refresh</Button>
+        {split ? (
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="terminal-split-direction"
+              onClick={() => setOrientation((value) => (value === "rows" ? "columns" : "rows"))}
+            >
+              {orientation === "rows" ? "Side by side" : "Stacked"}
+            </Button>
+            <Button size="sm" variant="secondary" data-testid="terminal-split" onClick={() => setSplit(false)}>Remove split</Button>
+          </>
+        ) : (
+          <Button size="sm" variant="secondary" data-testid="terminal-split" onClick={() => setSplit(true)}>Split pane</Button>
+        )}
+      </div>
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="terminal-error">
+          <span>{error.message}</span>
+          {error.scope === "list" ? (
+            <Button variant="secondary" size="sm" data-testid="terminal-error-retry" onClick={() => void load()}>Retry</Button>
+          ) : (
+            <Button variant="secondary" size="sm" data-testid="terminal-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
+          )}
+        </div>
+      ) : null}
       {loading && terminals.length === 0 ? <Skeleton rows={3} label="Loading terminals" /> : null}
-      {!loading && terminals.length === 0 ? <EmptyState title="No terminals" /> : null}
+      {!loading && !error && terminals.length === 0 ? <EmptyState title={broker.status === "connected" ? "No terminals" : "Connect the runtime to load terminals"} /> : null}
       {terminals.slice(0, limit).map((terminal) => (
-        <Card key={terminal.terminal_id}>
+        <Card key={terminal.terminal_id} data-testid="terminal-row">
           <CardHeader title={`Process ${terminal.pid}`} />
           <InlineMeta>
             <span className="status-text">{terminal.status}</span>
             <span className="machine-text">{terminal.cwd}</span>
             <code className="machine-text">{terminal.argv.join(" ")}</code>
           </InlineMeta>
-          <Button size="sm" variant="danger" onClick={async () => { await broker.request("terminal.stop", { terminal_id: terminal.terminal_id }); await load(); }}>Stop</Button>
+          <Button size="sm" variant="danger" onClick={() => void stopRow(terminal)} loading={stoppingId === terminal.terminal_id} data-testid="terminal-stop">Stop</Button>
         </Card>
       ))}
       {limit < terminals.length ? <ShowMore onClick={() => setLimit((value) => value + 5)} /> : null}
-      <div className="terminal-output"><div className="terminal-toolbar">Current output</div><pre>{store.output || "No output."}</pre></div>
+      <Card data-testid="terminal-panes-card">
+        <CardHeader title="Terminal panes" />
+        <div
+          ref={panesRef}
+          className="terminal-panes"
+          data-testid="terminal-panes"
+          data-split={split ? "true" : "false"}
+          data-orientation={effectiveOrientation}
+          style={{ "--terminal-pane-ratio": `${Math.round((ratio / (1 - ratio)) * 1000) / 1000}fr` } as CSSProperties}
+        >
+          {renderPane(0)}
+          {split ? (
+            <div
+              className="terminal-pane-separator"
+              data-testid="terminal-pane-separator"
+              role="separator"
+              aria-orientation={effectiveOrientation === "rows" ? "horizontal" : "vertical"}
+              aria-label="Resize terminal panes"
+              aria-valuemin={20}
+              aria-valuemax={80}
+              aria-valuenow={Math.round(ratio * 100)}
+              tabIndex={0}
+              onKeyDown={onSeparatorKeyDown}
+              onPointerDown={onSeparatorPointerDown}
+              onPointerMove={onSeparatorPointerMove}
+              onPointerUp={onSeparatorPointerUp}
+              onPointerCancel={onSeparatorPointerUp}
+              onDoubleClick={() => setRatio(0.5)}
+            />
+          ) : null}
+          {split ? renderPane(1) : null}
+        </div>
+      </Card>
+      <Card>
+        <CardHeader title="Terminal approval" />
+        <Field label="Command" htmlFor="inspector-terminal-command">
+          <Input
+            id="inspector-terminal-command"
+            data-testid="terminal-command-input"
+            value={command}
+            onChange={(event) => setCommand(event.target.value)}
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </Field>
+        <Field label="Working directory" htmlFor="inspector-terminal-cwd">
+          <Input
+            id="inspector-terminal-cwd"
+            data-testid="terminal-cwd-input"
+            value={cwd}
+            onChange={(event) => setCwd(event.target.value)}
+            placeholder={store.host?.default_cwd ?? "Connect to resolve"}
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </Field>
+        <Field label="Timeout (seconds)" htmlFor="inspector-terminal-timeout">
+          <Input
+            id="inspector-terminal-timeout"
+            data-testid="terminal-timeout-input"
+            type="number"
+            min={5}
+            max={3600}
+            value={timeoutSeconds}
+            onChange={(event) => setTimeoutSeconds(Math.min(3600, Math.max(5, Number(event.target.value) || 60)))}
+          />
+        </Field>
+        <div className="command-preview">
+          <code>/bin/sh -c {command}</code>
+          <dl>
+            <div><dt>Working directory</dt><dd>{effectiveCwd || "Connect to resolve"}</dd></div>
+            <div><dt>Environment</dt><dd>PATH, TERM=xterm-256color, NO_COLOR=1. No provider secrets.</dd></div>
+            <div><dt>Provenance</dt><dd>User request</dd></div>
+            <div><dt>Mode</dt><dd>{store.selection?.permission_mode ?? "not selected"}</dd></div>
+          </dl>
+        </div>
+        {!store.terminal && !store.terminalRequest ? (
+          <Button
+            data-testid="request-terminal"
+            variant="primary"
+            onClick={() => void requestTerminal()}
+            loading={busy === "request"}
+            disabled={broker.status !== "connected" || !store.selection}
+          >
+            Request approval
+          </Button>
+        ) : null}
+        {store.terminalRequest && !store.terminal && !store.stop ? (
+          <div className="approval-card" role="group" aria-label="Terminal approval">
+            <div className="approval-request">
+              <p>Approval required</p>
+              <code>{store.terminalRequest.command_hash}</code>
+            </div>
+            <div className="button-row">
+              <Button data-testid="approve-terminal" variant="primary" onClick={() => void decideTerminal("approved")} loading={busy === "approval"}>
+                Approve and run
+              </Button>
+              <Button variant="danger" onClick={() => void decideTerminal("declined")}>Decline</Button>
+            </div>
+          </div>
+        ) : null}
+        {store.terminal && !store.stop ? (
+          <div className="button-row">
+            <Button data-testid="stop-terminal" variant="danger" onClick={() => void stopRun()} loading={busy === "stop"}>
+              Stop run
+            </Button>
+          </div>
+        ) : null}
+        {store.stop ? (
+          <div className={`proof ${store.stop.process_group_alive || store.stop.leader_alive ? "proof-fail" : "proof-pass"}`} role="status">
+            <p>Exit code {String(store.stop.exit_code)}</p>
+            <p>process group alive: {String(store.stop.process_group_alive)}</p>
+            <p>leader alive: {String(store.stop.leader_alive)}</p>
+            <p>escaped processes alive: {String(store.stop.escaped_processes_alive ?? false)}</p>
+            <p>owned process group: {store.stop.ownership ?? "unknown"}</p>
+            {store.stop.audit_error ? <p>Audit: {store.stop.audit_error}</p> : null}
+            <InlineMeta>
+              <span>PGID {store.stop.pgid}</span>
+              <span>Peak RSS {store.stop.peak_rss_bytes} bytes</span>
+            </InlineMeta>
+            <div className="button-row">
+              <Button data-testid="reset-terminal" size="sm" variant="secondary" onClick={() => useWorkspaceStore.getState().resetRun()}>
+                New command
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Card>
+      <Card>
+        <CardHeader title="Receipt" />
+        <Button data-testid="build-receipt" variant="primary" onClick={() => void buildReceipt()} loading={busy === "receipt"} disabled={broker.status !== "connected"}>
+          Build receipt
+        </Button>
+        {store.receipt ? (
+          <div className="receipt" data-testid="receipt">
+            <div className="receipt-head">
+              <span className="status-text status-success">Receipt ready</span>
+              <span>SHA-256 {receiptHash}</span>
+            </div>
+            <pre data-testid="receipt-json">{JSON.stringify(store.receipt, null, 2)}</pre>
+          </div>
+        ) : null}
+      </Card>
     </div>
   );
 }
@@ -904,7 +1481,7 @@ export function DiffPanel({ broker, project, onProjectChanged }: { broker: Broke
           <InlineMeta>
             <span className="machine-text">{selectedWorktree.path}</span>
             {selectedWorktree.pushed ? <Badge tone="success">Pushed</Badge> : <Badge tone="warning">Not pushed</Badge>}
-            {selectedWorktree.pr_url ? <a href={selectedWorktree.pr_url} target="_blank" rel="noreferrer">Pull request</a> : null}
+            {selectedWorktree.pr_url ? <ExternalLink broker={broker} href={selectedWorktree.pr_url}>Pull request</ExternalLink> : null}
           </InlineMeta>
         </div>
       ) : null}
@@ -923,7 +1500,7 @@ export function DiffPanel({ broker, project, onProjectChanged }: { broker: Broke
         <Button size="sm" variant="secondary" disabled={gitBusy || !canWrite || !selectedWorktree?.pushed} title={canWrite && !selectedWorktree?.pushed ? "Push the worktree branch first" : undefined} data-testid="git-pr-btn" onClick={() => void runGitAction("git.pr.create", { title: commitMessage.trim() || selectedWorktree?.slug || project.branch })}>Create PR</Button>
       </div>
       {prUrl ? (
-        <p className="status-text" data-testid="git-pr-url">Pull request: <a href={prUrl} target="_blank" rel="noreferrer">{prUrl}</a></p>
+        <p className="status-text" data-testid="git-pr-url">Pull request: <ExternalLink broker={broker} href={prUrl}>{prUrl}</ExternalLink></p>
       ) : null}
       {loading ? <Skeleton rows={8} label="Loading diff" /> : !text ? <div className="diff-view" data-testid="diff-empty-view"><EmptyState title="No diff" /></div> : layout === "split" ? (
         <div className="diff-split" data-testid="diff-split-view" data-diff-layout="split" data-word-wrap={wordWrap ? "on" : "off"}>
@@ -1049,7 +1626,7 @@ export function PullRequestPanel({ broker, project }: { broker: BrokerClient; pr
             <span>{result.pull_request.headRefName}</span>
             <span>{result.pull_request.baseRefName}</span>
           </InlineMeta>
-          <a href={result.pull_request.url} target="_blank" rel="noreferrer">Open pull request</a>
+          <ExternalLink broker={broker} href={result.pull_request.url}>Open pull request</ExternalLink>
         </Card>
       ) : (
         <div data-testid="pr-empty">
@@ -1065,7 +1642,7 @@ export function PullRequestPanel({ broker, project }: { broker: BrokerClient; pr
             <span>{String(check.name ?? check.context ?? "check")}</span>
             <span className="status-text">{String(check.conclusion || check.status || "unknown")}</span>
             {check.url || check.detailsUrl || check.targetUrl ? (
-              <a href={String(check.url ?? check.detailsUrl ?? check.targetUrl)} target="_blank" rel="noreferrer">Details</a>
+              <ExternalLink broker={broker} href={String(check.url ?? check.detailsUrl ?? check.targetUrl)}>Details</ExternalLink>
             ) : null}
           </div>
         ))}
@@ -1082,7 +1659,7 @@ export function PullRequestPanel({ broker, project }: { broker: BrokerClient; pr
         {metaNote("issues")}
         {issues.length === 0 ? <p className="muted">No linked issues.</p> : issues.map((issue: any, index: number) => (
           <div key={issue.id ?? index} className="muted">
-            {issue.url ? <a href={String(issue.url)} target="_blank" rel="noreferrer">#{String(issue.number ?? index + 1)} {String(issue.title ?? "")}</a> : <span>#{String(issue.number ?? index + 1)} {String(issue.title ?? "")}</span>} ({String(issue.state ?? "unknown")})
+            {issue.url ? <ExternalLink broker={broker} href={String(issue.url)}>#{String(issue.number ?? index + 1)} {String(issue.title ?? "")}</ExternalLink> : <span>#{String(issue.number ?? index + 1)} {String(issue.title ?? "")}</span>} ({String(issue.state ?? "unknown")})
           </div>
         ))}
       </Card>
@@ -1091,7 +1668,7 @@ export function PullRequestPanel({ broker, project }: { broker: BrokerClient; pr
         {metaNote("runs")}
         {runs.length === 0 ? <p className="muted">No workflow runs.</p> : runs.map((run: any, index: number) => (
           <div key={run.id ?? index} className="muted">
-            {run.url ? <a href={String(run.url)} target="_blank" rel="noreferrer">{String(run.name ?? run.id ?? "Workflow run")}</a> : String(run.name ?? run.id ?? "Workflow run")} ({String(run.conclusion || run.status || "unknown")})
+            {run.url ? <ExternalLink broker={broker} href={String(run.url)}>{String(run.name ?? run.id ?? "Workflow run")}</ExternalLink> : String(run.name ?? run.id ?? "Workflow run")} ({String(run.conclusion || run.status || "unknown")})
           </div>
         ))}
       </Card>
@@ -1105,43 +1682,77 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
   const [launchSignal, setLaunchSignal] = useState(0);
   const [loaded, setLoaded] = useState<RunSnapshot | null>(null);
   const [loading, setLoading] = useState(Boolean(thread));
+  const [error, setError] = useState<string | null>(null);
   const [, setClockTick] = useState(0);
+  const [workAgentId, setWorkAgentId] = useState<string | null>(null);
+  const workTriggerRef = useRef<HTMLElement | null>(null);
+  const activeThreadRef = useRef<string | null>(thread?.thread_id ?? null);
+  activeThreadRef.current = thread?.thread_id ?? null;
+
+  const fetchSnapshot = useCallback(async (threadId: string): Promise<RunSnapshot | null> => {
+    const listed = await broker.request("run.list", { thread_id: threadId, limit: 1 });
+    const latest = (listed.runs ?? [])[0];
+    if (!latest) return null;
+    const result = await broker.request("run.get", { run_id: latest.run_id });
+    const record = result.run;
+    if (!record) return null;
+    return {
+      run_id: record.run_id,
+      thread_id: threadId,
+      status: record.status,
+      harness_id: record.harness_id,
+      model_id: record.model_id,
+      permission_mode: record.permission_mode,
+      started_at_ms: record.started_at_ms ?? null,
+      finished_at_ms: record.finished_at_ms ?? null,
+      subagents: Array.isArray(record.subagents) ? record.subagents : [],
+      subagents_truncated: Boolean(record.subagents_truncated),
+    };
+  }, [broker]);
+
+  const load = useCallback(async (threadId: string | null) => {
+    if (!threadId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const snapshot = await fetchSnapshot(threadId);
+      if (activeThreadRef.current !== threadId) return;
+      setLoaded(snapshot);
+      setError(null);
+    } catch (caught) {
+      if (activeThreadRef.current !== threadId) return;
+      setError(userErrorMessage(caught, "Could not load workers."));
+    } finally {
+      if (activeThreadRef.current === threadId) setLoading(false);
+    }
+  }, [fetchSnapshot]);
+
+  const refreshWork = useCallback(async () => {
+    if (!thread) throw new Error("Select a thread to read subagent work.");
+    const snapshot = await fetchSnapshot(thread.thread_id);
+    if (activeThreadRef.current === thread.thread_id) {
+      setLoaded(snapshot);
+      setError(null);
+    }
+  }, [fetchSnapshot, thread]);
+
+  const closeWork = useCallback(() => {
+    setWorkAgentId(null);
+    window.setTimeout(() => workTriggerRef.current?.focus(), 0);
+  }, []);
 
   useEffect(() => {
     setLoaded(null);
+    setError(null);
     setLoading(Boolean(thread));
-    if (!thread || broker.status !== "connected") return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const listed = await broker.request("run.list", { thread_id: thread.thread_id, limit: 1 });
-        const latest = (listed.runs ?? [])[0];
-        if (!latest) return;
-        const result = await broker.request("run.get", { run_id: latest.run_id });
-        const record = result.run;
-        if (cancelled) return;
-        setLoaded({
-          run_id: record.run_id,
-          thread_id: thread.thread_id,
-          status: record.status,
-          harness_id: record.harness_id,
-          model_id: record.model_id,
-          permission_mode: record.permission_mode,
-          started_at_ms: record.started_at_ms ?? null,
-          finished_at_ms: record.finished_at_ms ?? null,
-          subagents: Array.isArray(record.subagents) ? record.subagents : [],
-          subagents_truncated: Boolean(record.subagents_truncated),
-        });
-      } catch {
-        // Keep the shared snapshot when a reconnect interrupts the fetch.
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [broker, broker.status, thread?.thread_id]);
+    if (!thread || broker.status !== "connected") {
+      setLoading(false);
+      return;
+    }
+    void load(thread.thread_id);
+  }, [broker, broker.status, thread?.thread_id, load]);
 
   useEffect(() => {
     if (!thread) return;
@@ -1237,12 +1848,21 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
 
   return (
     <div className="worker-panel" data-testid="subagents-panel">
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="subagent-error">
+          <span>{error}</span>
+          <Button variant="secondary" size="sm" data-testid="subagent-retry" onClick={() => void load(thread.thread_id)}>Retry</Button>
+        </div>
+      ) : null}
       <OrchestratorPanel
         broker={broker}
         thread={thread}
         onOpenThread={onOpenThread}
         launchSignal={launchSignal}
       />
+      <div className="inspector-actions">
+        <Button size="sm" variant="secondary" data-testid="subagents-refresh" onClick={() => void load(thread.thread_id)}>Refresh</Button>
+      </div>
       <div className="worker-panel-section-head">
         <strong>Harness-native workers</strong>
         <span>Observed from the selected run stream</span>
@@ -1255,7 +1875,10 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
         <Button data-testid="start-worker" size="sm" variant="secondary" onClick={() => setLaunchSignal((value) => value + 1)}><Plus size={14} /> Worker</Button>
       </div>
       {snapshot?.subagents_truncated ? <p className="worker-truncated">Older worker records were trimmed to keep this run bounded.</p> : null}
-      {workers.length === 0 ? (
+      {workers.length === 0 && !error && broker.status !== "connected" ? (
+        <div className="resource-empty" role="status" data-testid="subagents-empty">Connect the runtime to load workers.</div>
+      ) : null}
+      {workers.length === 0 && !error && broker.status === "connected" ? (
         <div className="worker-empty">
           <span className="worker-empty-icon" aria-hidden="true"><Users size={18} /></span>
           <p className="empty-title">No workers yet</p>
@@ -1295,6 +1918,18 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
                   <Wrench size={13} aria-hidden="true" />
                   <span>{subagentActionLabel(worker.action)} / Permission capped at {worker.permission_mode ?? snapshot?.permission_mode ?? thread.permission_mode}</span>
                 </div>
+                <button
+                  className="worker-work"
+                  type="button"
+                  data-testid={`subagent-work-${worker.agent_id}`}
+                  onClick={(event) => {
+                    workTriggerRef.current = event.currentTarget;
+                    setWorkAgentId(worker.agent_id);
+                  }}
+                >
+                  <ListTree size={13} aria-hidden="true" />
+                  <span>Subagent work</span>
+                </button>
                 <button className="worker-compose" type="button" data-testid={`subagent-ask-${worker.agent_id}`} aria-label={`Draft a follow-up to ${worker.name} in the parent composer`} onClick={() => askParent(`@${worker.name} `)}>
                   <span>Ask parent to follow up with {worker.name}</span>
                   <ArrowUp size={14} aria-hidden="true" />
@@ -1305,20 +1940,166 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
         </div>
       ) : null}
       <p className="worker-policy">Workers are observed from the harness stream. Follow-up text opens the parent composer so the parent harness decides how to delegate it; this panel never executes worker output or widens permissions.</p>
+      {workAgentId ? (
+        <SubagentWorkDialog
+          worker={workers.find((item) => item.agent_id === workAgentId) ?? null}
+          harnessName={harnessName}
+          onClose={closeWork}
+          onRefresh={refreshWork}
+        />
+      ) : null}
     </div>
   );
+}
+
+function SubagentWorkDialog({
+  worker,
+  harnessName,
+  onClose,
+  onRefresh,
+}: {
+  worker: RunSubagent | null;
+  harnessName: (harnessId: string) => string;
+  onClose: () => void;
+  onRefresh: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      await onRefresh();
+      setError(null);
+    } catch (caught) {
+      setError(userErrorMessage(caught, "Failed to read the subagent's work."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const steps = worker?.steps ?? null;
+
+  return (
+    <div
+      className="subagent-work-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="subagent-work-title"
+      aria-describedby="subagent-work-description"
+      data-testid="subagent-work-dialog"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        ));
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }}
+    >
+      <div className="subagent-work-sheet">
+        <div className="subagent-work-head">
+          <div>
+            <h2 id="subagent-work-title">Subagent work</h2>
+            <p id="subagent-work-description">Read only. These subagents cannot take messages.</p>
+          </div>
+          <button ref={closeRef} type="button" className="subagent-work-close" aria-label="Close subagent work" data-testid="subagent-work-close" onClick={onClose}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="subagent-work-body">
+          {error ? <p className="subagent-work-error" role="alert" data-testid="subagent-work-error">{error}</p> : null}
+          {!worker ? (
+            <p className="subagent-work-muted" data-testid="subagent-work-missing">The provider has no record of which subagents this call started.</p>
+          ) : (
+            <section aria-label={worker.name || "Subagent"} className="subagent-work-child">
+              <h3>{worker.name || "Subagent"}</h3>
+              {worker.task ? <p className="subagent-work-prompt">{worker.task}</p> : null}
+              <p className="subagent-work-meta">
+                <span>{harnessName(worker.harness_id)}{worker.model_id ? ` / ${worker.model_id}` : ""}</span>
+                <span className={`worker-status worker-status-${worker.status}`}>{subagentStatusLabel(worker.status)}</span>
+              </p>
+              {worker.steps_truncated ? <p className="subagent-work-muted" data-testid="subagent-work-truncated">Earlier steps are not shown.</p> : null}
+              {!steps || steps.length === 0 ? (
+                <p className="subagent-work-muted" data-testid="subagent-work-empty">No transcript yet.</p>
+              ) : (
+                <ol className="subagent-work-steps" data-testid="subagent-work-steps">
+                  {steps.map((step) => (
+                    <li key={step.index} className="subagent-work-step">
+                      <span className="subagent-work-step-label">
+                        {subagentStepLabel(step.type)}
+                        {subagentStepStatusVisible(step.status) && step.status !== null ? ` \u00b7 ${subagentStepLabel(step.status)}` : ""}
+                      </span>
+                      {step.tool_calls.length ? (
+                        <code className="subagent-work-tools">
+                          {step.tool_calls.map((call) => `${call.name} ${call.input}`).join("\n")}
+                        </code>
+                      ) : null}
+                      {step.text !== null ? <pre className="subagent-work-text">{step.text}</pre> : null}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          )}
+        </div>
+        <div className="subagent-work-foot">
+          <Button size="sm" variant="secondary" data-testid="subagent-work-refresh" disabled={busy} onClick={() => void refresh()}>
+            {busy ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : null}
+            Refresh
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function approvalOutcomeLabel(outcome: string): string {
+  if (outcome === "approved") return "Approved";
+  if (outcome === "declined") return "Declined";
+  if (outcome === "cancelled") return "Cancelled";
+  if (outcome === "consumed") return "Consumed";
+  return "Pending";
 }
 
 function ApprovalsPanel({ broker, focusRequestId }: { broker: BrokerClient; focusRequestId: string | null }) {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const requestRefs = useRef(new Map<string, HTMLDivElement>());
   const load = async () => {
     setLoading(true);
     try {
-      setApprovals((await broker.request("approval.list")).approvals);
-    } catch {
-      // Preserve the last approval list while reconnecting.
+      const result = await broker.request("approval.list");
+      setApprovals(Array.isArray(result.approvals) ? result.approvals : []);
+      setError(null);
+    } catch (caught) {
+      setError(userErrorMessage(caught, "Could not load approvals."));
     } finally {
       setLoading(false);
     }
@@ -1339,15 +2120,34 @@ function ApprovalsPanel({ broker, focusRequestId }: { broker: BrokerClient; focu
     element.focus({ preventScroll: true });
   }, [focusRequestId, approvals]);
   const decide = async (request: ApprovalRequest, decision: "approved" | "declined") => {
-    await broker.request("approval.decide", { request_id: request.request_id, command_hash: request.command_hash, decision });
-    await load();
+    setBusyId(request.request_id);
+    try {
+      await broker.request("approval.decide", { request_id: request.request_id, command_hash: request.command_hash, decision });
+      if (decision === "approved") {
+        await broker.request("terminal.start", { request_id: request.request_id, command_hash: request.command_hash });
+      }
+      setError(null);
+      await load();
+    } catch (caught) {
+      setError(userErrorMessage(caught, "Could not decide the approval."));
+    } finally {
+      setBusyId(null);
+    }
   };
+  const pending = approvals.filter((item) => approvalPending(item));
+  const history = approvals.filter((item) => !approvalPending(item));
   return (
     <div className="inspector-stack">
-      <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load}>Refresh</Button></div>
+      <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load} data-testid="approvals-refresh">Refresh</Button></div>
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="approval-error">
+          <span>{error}</span>
+          <Button variant="secondary" size="sm" data-testid="approval-error-retry" onClick={() => void load()}>Retry</Button>
+        </div>
+      ) : null}
       {loading && approvals.length === 0 ? <Skeleton rows={3} label="Loading approvals" /> : null}
-      {!loading && approvals.length === 0 ? <EmptyState title="No pending approvals" /> : null}
-      {approvals.map((request) => (
+      {!loading && !error && pending.length === 0 ? <EmptyState title="No pending approvals" /> : null}
+      {pending.map((request) => (
         <div
           key={request.request_id}
           ref={(node) => {
@@ -1356,6 +2156,7 @@ function ApprovalsPanel({ broker, focusRequestId }: { broker: BrokerClient; focu
           }}
           tabIndex={-1}
           data-approval-request={request.request_id}
+          data-testid={`approval-pending-${request.request_id}`}
         >
           <Card>
             <CardHeader title={<code>{request.argv.join(" ")}</code>} />
@@ -1366,10 +2167,30 @@ function ApprovalsPanel({ broker, focusRequestId }: { broker: BrokerClient; focu
               <span>Provenance {JSON.stringify(request.provenance)}</span>
             </InlineMeta>
             <p className="machine-text">Hash {request.command_hash}</p>
-            <div className="button-row"><Button size="sm" variant="primary" onClick={() => decide(request, "approved")}>Approve</Button><Button size="sm" variant="danger" onClick={() => decide(request, "declined")}>Decline</Button></div>
+            <div className="button-row">
+              <Button size="sm" variant="primary" onClick={() => void decide(request, "approved")} loading={busyId === request.request_id} data-testid={`approval-approve-${request.request_id}`}>Approve</Button>
+              <Button size="sm" variant="danger" onClick={() => void decide(request, "declined")} loading={busyId === request.request_id} data-testid={`approval-decline-${request.request_id}`}>Decline</Button>
+            </div>
           </Card>
         </div>
       ))}
+      {history.length > 0 ? (
+        <section className="approval-history" data-testid="approval-history" aria-label="Approval history">
+          <h3 className="approval-history-heading">History</h3>
+          {history.map((request) => {
+            const outcome = approvalOutcome(request);
+            return (
+              <div key={request.request_id} className="approval-history-row" data-testid={`approval-history-${request.request_id}`}>
+                <code>{request.argv.join(" ")}</code>
+                <span className="approval-history-meta">
+                  <Badge tone={outcome === "declined" || outcome === "cancelled" ? "danger" : "success"}>{approvalOutcomeLabel(outcome)}</Badge>
+                  <span className="machine-text">{request.cwd}</span>
+                </span>
+              </div>
+            );
+          })}
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -1378,13 +2199,16 @@ function LogsPanel({ broker }: { broker: BrokerClient }) {
   const store = useWorkspaceStore();
   const [events, setEvents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [limit, setLimit] = useState(50);
   const load = async () => {
     setLoading(true);
     try {
-      setEvents((await broker.request("audit.list", { limit: 200 })).events);
-    } catch {
-      // Preserve the last event list while reconnecting.
+      const result = await broker.request("audit.list", { limit: 200 });
+      setEvents(Array.isArray(result.events) ? result.events : []);
+      setError(null);
+    } catch (caught) {
+      setError(userErrorMessage(caught, "Could not load logs."));
     } finally {
       setLoading(false);
     }
@@ -1403,11 +2227,22 @@ function LogsPanel({ broker }: { broker: BrokerClient }) {
     ...store.log.map((line, index) => ({ key: `local-${index}`, text: line })),
     ...events.map((event) => ({ key: `event-${event.seq}`, text: `#${event.seq} ${eventLabel(event.event)}` })),
   ];
+  const visibleRows = rows.slice(-limit);
+  const emptyMessage = broker.status === "connected"
+    ? "No activity yet. Local actions and runtime audit events appear here as you work."
+    : "Connect the runtime to load logs.";
   return (
     <div className="inspector-stack">
-      <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load}>Refresh</Button></div>
+      <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load} data-testid="logs-refresh">Refresh</Button></div>
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="logs-error">
+          <span>{error}</span>
+          <Button variant="secondary" size="sm" data-testid="logs-retry" onClick={() => void load()}>Retry</Button>
+        </div>
+      ) : null}
       {loading && rows.length === 0 ? <Skeleton rows={6} label="Loading logs" /> : null}
-      <div className="log">{rows.slice(0, limit).map((row) => <p key={row.key}>{row.text}</p>)}</div>
+      {!loading && !error && rows.length === 0 ? <div className="resource-empty" role="status" data-testid="logs-empty">{emptyMessage}</div> : null}
+      <div className="log" data-testid="logs-list">{visibleRows.map((row) => <p key={row.key}>{row.text}</p>)}</div>
       {limit < rows.length ? <ShowMore onClick={() => setLimit((value) => value + 50)} /> : null}
     </div>
   );
@@ -1417,20 +2252,49 @@ function DevicesPanel({ broker }: { broker: BrokerClient }) {
   const store = useWorkspaceStore();
   const [sessions, setSessions] = useState<HostSession[]>([]);
   const [loading, setLoading] = useState(true);
-  const load = async () => {
+  const [error, setError] = useState<{ scope: "list" | "action"; message: string } | null>(null);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const loadSequence = useRef(0);
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
-      setSessions((await broker.request("sessions.list")).sessions);
-    } catch {
-      // Preserve the last session list while reconnecting.
+      const result = await broker.request("sessions.list");
+      if (sequence !== loadSequence.current) return;
+      setSessions(Array.isArray(result?.sessions) ? result.sessions : []);
+      setError((current) => (current?.scope === "list" ? null : current));
+    } catch (caught) {
+      if (sequence !== loadSequence.current) return;
+      setError({ scope: "list", message: userErrorMessage(caught, "Could not load sessions.") });
     } finally {
+      if (sequence === loadSequence.current) setLoading(false);
+    }
+  }, [broker]);
+  useEffect(() => {
+    if (broker.status !== "connected") {
       setLoading(false);
+      return;
+    }
+    void load();
+    return () => {
+      loadSequence.current += 1;
+    };
+  }, [broker.status, load]);
+  const revoke = async (session: HostSession) => {
+    setRevokingId(session.client_id);
+    try {
+      await broker.request("sessions.revoke", { client_id: session.client_id });
+      setError(null);
+      await load();
+      toast.success("Session revoked");
+    } catch (caught) {
+      const message = userErrorMessage(caught, "Could not revoke the session.");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setRevokingId(null);
     }
   };
-  useEffect(() => {
-    if (broker.status === "connected") void load();
-    else setLoading(false);
-  }, [broker.status]);
   return (
     <div className="inspector-stack">
       <Card>
@@ -1440,9 +2304,19 @@ function DevicesPanel({ broker }: { broker: BrokerClient }) {
           <span className="machine-text">{store.host?.id ?? ""}</span>
         </InlineMeta>
       </Card>
-      <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load}>Refresh sessions</Button></div>
+      <div className="inspector-actions"><Button size="sm" variant="secondary" data-testid="sessions-refresh" onClick={() => void load()}>Refresh sessions</Button></div>
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="sessions-error">
+          <span>{error.message}</span>
+          {error.scope === "list" ? (
+            <Button variant="secondary" size="sm" data-testid="sessions-retry" onClick={() => void load()}>Retry</Button>
+          ) : (
+            <Button variant="secondary" size="sm" data-testid="sessions-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
+          )}
+        </div>
+      ) : null}
       {loading && sessions.length === 0 ? <Skeleton rows={3} label="Loading sessions" /> : null}
-      {!loading && sessions.length === 0 ? <EmptyState title="No sessions" /> : null}
+      {!loading && !error && sessions.length === 0 ? <EmptyState title={broker.status === "connected" ? "No sessions" : "Connect the runtime to load sessions"} /> : null}
       {sessions.map((session) => (
         <Card key={session.client_id}>
           <CardHeader title={session.client_id} />
@@ -1450,7 +2324,7 @@ function DevicesPanel({ broker }: { broker: BrokerClient }) {
             <span>Owner {session.owner}</span>
             {session.connected ? <span className="status-text status-success">Connected</span> : <Badge tone="warning">Offline</Badge>}
           </InlineMeta>
-          <Button size="sm" variant="danger" onClick={async () => { await broker.request("sessions.revoke", { client_id: session.client_id }); await load(); }}>Revoke</Button>
+          <Button size="sm" variant="danger" onClick={() => void revoke(session)} loading={revokingId === session.client_id}>Revoke</Button>
         </Card>
       ))}
       <section aria-label="Remote hosts" data-testid="inspector-remote-hosts">
@@ -1461,38 +2335,189 @@ function DevicesPanel({ broker }: { broker: BrokerClient }) {
   );
 }
 
+function sideChatRunUnsupported(error: unknown): boolean {
+  return (
+    error instanceof BrokerError &&
+    error.code === "invalid_request" &&
+    /unsupported message type|unknown method|method not found|not supported/i.test(error.message)
+  );
+}
+
+interface SideChatRun {
+  run_id: string;
+  text: string;
+  nextOffset: number;
+}
+
 function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Thread | null }) {
-  const [messages, setMessages] = useState<any[]>([]);
+  const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(Boolean(thread));
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [limit, setLimit] = useState(20);
+  const [sideRun, setSideRun] = useState<SideChatRun | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const threadId = thread?.thread_id ?? null;
+  const activeThread = useRef<string | null>(threadId);
+  activeThread.current = threadId;
+  const loadedThread = useRef<string | null>(null);
   const load = async () => {
-    if (!thread) {
+    if (!threadId) {
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const detail = await broker.request("thread.get", { thread_id: thread.thread_id });
-      setMessages((detail.messages ?? []).filter((message: any) => message.kind === "side"));
-    } catch {
-      // Preserve the last side-chat messages while reconnecting.
+      const detail = await broker.request("thread.get", { thread_id: threadId });
+      if (activeThread.current !== threadId) return;
+      setMessages((detail.messages ?? []).filter((message: ThreadMessage) => message.kind === "side"));
+      setError(null);
+    } catch (caught) {
+      if (activeThread.current !== threadId) return;
+      setError(userErrorMessage(caught, "Could not load side chat."));
     } finally {
-      setLoading(false);
+      if (activeThread.current === threadId) setLoading(false);
     }
   };
   useEffect(() => {
+    if (loadedThread.current !== threadId) {
+      loadedThread.current = threadId;
+      setMessages([]);
+      setDraft("");
+      setError(null);
+      setLimit(20);
+      setSideRun(null);
+      setStopping(false);
+      setLoading(Boolean(threadId));
+    }
+    if (!threadId || broker.status !== "connected") {
+      setLoading(false);
+      return;
+    }
     void load();
-  }, [thread?.thread_id]);
+    return broker.onEvent((event) => {
+      if (event.event === "thread.message") {
+        const payload = event.payload as { thread_id?: string; message?: ThreadMessage };
+        const message = payload.message;
+        if (payload.thread_id !== threadId || !message || message.kind !== "side") return;
+        setMessages((current) => current.some((item) => item.message_id === message.message_id) ? current : [...current, message]);
+        return;
+      }
+      const payload = event.payload as Record<string, unknown>;
+      if (payload.thread_id !== threadId || payload.surface !== "side") return;
+      const runId = String(payload.run_id ?? "");
+      if (!runId) return;
+      if (event.event === "run.started" || event.event === "run.requested") {
+        setSideRun((current) => (current && current.run_id === runId ? current : { run_id: runId, text: "", nextOffset: 0 }));
+        return;
+      }
+      if (event.event === "run.delta") {
+        const text = String(payload.text ?? "");
+        const offset = Number(payload.offset ?? 0);
+        setSideRun((current) => {
+          if (!current || current.run_id !== runId) return { run_id: runId, text, nextOffset: offset + Array.from(text).length };
+          if (offset !== current.nextOffset) return current;
+          return { ...current, text: current.text + text, nextOffset: current.nextOffset + Array.from(text).length };
+        });
+        return;
+      }
+      if (["run.completed", "run.failed", "run.stopped"].includes(event.event)) {
+        setSideRun(null);
+        setStopping(false);
+        void load();
+        return;
+      }
+      if (event.event === "run.error") {
+        setSideRun(null);
+        setStopping(false);
+        setError(String(payload.message ?? "Could not finish the side chat reply."));
+        void load();
+      }
+    });
+  }, [threadId, broker.status]);
+  const send = async () => {
+    if (!threadId || sending || !draft.trim() || sideRun) return;
+    const prompt = draft;
+    setSending(true);
+    try {
+      let runId: string | null = null;
+      try {
+        const started = (await broker.request("thread.side.start", { thread_id: threadId, prompt })) as { run_id?: string } | null;
+        runId = typeof started?.run_id === "string" ? started.run_id : null;
+      } catch (caught) {
+        if (!sideChatRunUnsupported(caught)) throw caught;
+        await broker.request("thread.message", { thread_id: threadId, role: "user", kind: "side", content: prompt });
+      }
+      if (activeThread.current !== threadId) return;
+      setDraft("");
+      setError(null);
+      if (runId) setSideRun({ run_id: runId, text: "", nextOffset: 0 });
+      await load();
+    } catch (caught) {
+      if (activeThread.current === threadId) setError(userErrorMessage(caught, "Could not send side chat message."));
+    } finally {
+      setSending(false);
+    }
+  };
+  const stopSideRun = async () => {
+    if (!sideRun || stopping) return;
+    setStopping(true);
+    try {
+      const stopped = (await broker.request("run.stop", { run_id: sideRun.run_id })) as { status?: string } | null;
+      const status = String(stopped?.status ?? "");
+      if (["completed", "failed", "stopped"].includes(status)) {
+        setSideRun(null);
+        setStopping(false);
+        void load();
+      }
+    } catch (caught) {
+      if (activeThread.current === threadId) setError(userErrorMessage(caught, "Could not stop the side chat reply."));
+      setStopping(false);
+    }
+  };
   if (!thread) return <EmptyState title="No thread selected" />;
+  const disconnected = broker.status !== "connected";
   return (
     <div className="inspector-stack">
-      {loading ? <Skeleton rows={3} label="Loading side chat" /> : null}
-      <div className="message-list">{messages.slice(0, limit).map((message) => <article key={message.message_id} className="message"><p>{message.content}</p></article>)}</div>
+      {loading && messages.length === 0 ? <Skeleton rows={3} label="Loading side chat" /> : null}
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="side-chat-error">
+          <span>{error}</span>
+          <Button variant="secondary" size="sm" data-testid="side-chat-retry" onClick={() => void load()}>Retry</Button>
+        </div>
+      ) : null}
+      {!loading && !error && !disconnected && messages.length === 0 && !sideRun ? (
+        <div data-testid="side-chat-empty">
+          <EmptyState title="No side messages yet" detail="Side chat keeps scratch discussion attached to this thread." />
+        </div>
+      ) : null}
+      {!loading && !error && disconnected && messages.length === 0 ? (
+        <div className="resource-empty" role="status" data-testid="side-chat-disconnected">Connect the runtime to load side chat.</div>
+      ) : null}
+      {messages.length > 0 ? (
+        <div className="message-list" data-testid="side-chat-list">
+          {messages.slice(0, limit).map((message) => (
+            <article key={message.message_id} className={message.role === "assistant" ? "message message-assistant" : "message"} data-role={message.role}>
+              <p>{message.content}</p>
+            </article>
+          ))}
+        </div>
+      ) : null}
+      {sideRun ? (
+        <div className="message-list" data-testid="side-chat-streaming">
+          <article className="message message-assistant" data-role="assistant">
+            <p>{sideRun.text || "Waiting for the reply"}</p>
+          </article>
+        </div>
+      ) : null}
+      {sideRun ? (
+        <Button variant="secondary" size="sm" data-testid="side-chat-stop" onClick={() => void stopSideRun()} loading={stopping}>Stop side chat</Button>
+      ) : null}
       {limit < messages.length ? <ShowMore onClick={() => setLimit((value) => value + 20)} /> : null}
       <label htmlFor="side-chat">Side chat message</label>
-      <textarea id="side-chat" rows={3} value={draft} onChange={(event) => setDraft(event.target.value)} />
-      <Button variant="primary" onClick={async () => { await broker.request("thread.message", { thread_id: thread.thread_id, role: "user", kind: "side", content: draft }); setDraft(""); await load(); }} disabled={!draft.trim()}>Send side chat</Button>
+      <textarea id="side-chat" rows={3} value={draft} disabled={sending} onChange={(event) => setDraft(event.target.value)} />
+      <Button data-testid="side-chat-send" variant="primary" onClick={() => void send()} disabled={!draft.trim() || Boolean(sideRun)} loading={sending}>Send side chat</Button>
     </div>
   );
 }

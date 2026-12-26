@@ -1,12 +1,12 @@
-import { ArchiveRestore, Blocks, Bot, FolderGit2, History, Home, MessagesSquare, Package, Plug, Puzzle, Search, Settings, SquareKanban, StickyNote } from "lucide-react";
+import { ArchiveRestore, Blocks, Bot, BotMessageSquare, FolderGit2, History, MessagesSquare, Package, Plug, Puzzle, Search, Settings, SquareKanban, StickyNote } from "lucide-react";
 import type { ReactNode } from "react";
 
-export type ViewId = "home" | "threads" | "projects" | "automations" | "connectors" | "artifacts" | "skills" | "plugins" | "boards" | "imports" | "session-vault" | "search" | "notes" | "settings";
+export type ViewId = "projects" | "threads" | "bots" | "automations" | "connectors" | "artifacts" | "skills" | "plugins" | "boards" | "imports" | "session-vault" | "search" | "notes" | "settings";
 
 const ITEMS: Array<{ id: ViewId; label: string; icon: ReactNode }> = [
-  { id: "home", label: "Home", icon: <Home size={16} strokeWidth={1.75} /> },
+  { id: "projects", label: "Choose Project", icon: <FolderGit2 size={16} strokeWidth={1.75} /> },
   { id: "threads", label: "Threads and Tasks", icon: <MessagesSquare size={16} strokeWidth={1.75} /> },
-  { id: "projects", label: "Workspaces and Projects", icon: <FolderGit2 size={16} strokeWidth={1.75} /> },
+  { id: "bots", label: "Bots", icon: <BotMessageSquare size={16} strokeWidth={1.75} /> },
   { id: "automations", label: "Automations and Bots", icon: <Bot size={16} strokeWidth={1.75} /> },
   { id: "connectors", label: "Connectors", icon: <Plug size={16} strokeWidth={1.75} /> },
   { id: "artifacts", label: "Artifacts", icon: <Package size={16} strokeWidth={1.75} /> },

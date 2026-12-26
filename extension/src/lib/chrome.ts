@@ -214,8 +214,21 @@ export async function listDebuggerGrants(): Promise<number[]> {
   }
 }
 
-export async function createTab(url = "about:blank"): Promise<chrome.tabs.Tab> {
-  return chrome.tabs.create({ url, active: false });
+export async function createTab(
+  url = "about:blank",
+  options: { active?: boolean } = {},
+): Promise<chrome.tabs.Tab> {
+  return chrome.tabs.create({ url, active: options.active ?? false });
+}
+
+export async function navigateCurrentTab(url: string): Promise<chrome.tabs.Tab> {
+  const current = await chrome.tabs.getCurrent();
+  if (!current || current.id === undefined) {
+    throw new Error("Same-tab links need the workspace open in a Chrome tab. Open the workspace in a tab or choose new tab.");
+  }
+  const updated = await chrome.tabs.update(current.id, { url });
+  if (!updated) throw new Error("Chrome did not return the current tab after navigation.");
+  return updated;
 }
 
 export async function closeTab(tab: BrowserTab): Promise<void> {

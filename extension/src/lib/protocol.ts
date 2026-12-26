@@ -292,10 +292,28 @@ export function brokerErrorGuidance(error: BrokerError | string): BrokerErrorGui
   return BROKER_ERROR_GUIDANCE[code as BrokerErrorCode] ?? GENERIC_BROKER_ERROR;
 }
 
+const MAX_BROKER_DETAIL_CHARS = 240;
+
+/// Broker detail is local runtime wording: keep the actionable reason visible,
+/// but bound it to one line and scrub credential-shaped tokens before render.
+export function brokerErrorDetail(message: string): string {
+  const detail = message
+    .replace(/\s+/g, " ")
+    .replace(/(bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]")
+    .replace(/([?&](?:access_token|api_key|key|secret|token)=)[^&\s]+/gi, "$1[redacted]")
+    .trim();
+  if (!detail) return "";
+  return detail.length > MAX_BROKER_DETAIL_CHARS
+    ? `${detail.slice(0, MAX_BROKER_DETAIL_CHARS - 1)}\u2026`
+    : detail;
+}
+
 export function userErrorMessage(error: unknown, fallback = "Request failed."): string {
   if (error instanceof BrokerError) {
     const guidance = brokerErrorGuidance(error);
-    return `${guidance.message} ${guidance.action}`;
+    const detail = brokerErrorDetail(error.message);
+    if (!detail) return `${guidance.message} ${guidance.action}`;
+    return `${guidance.message} ${detail} ${guidance.action}`;
   }
   return error instanceof Error ? error.message : fallback;
 }
@@ -371,6 +389,11 @@ export class BrokerClient {
   private operationIds = new Map<string, Promise<string>>();
   status: BrokerStatus = "disconnected";
   lastAutoConnectError: string | null = null;
+
+  /** URL of the active or last broker connection. Never includes credentials. */
+  get connectedUrl(): string | null {
+    return this.currentUrl;
+  }
 
   constructor(private readonly namespace = "default") {}
 

@@ -2,8 +2,9 @@ import { ChevronDown, ChevronRight, CircleAlert, FolderGit2, GitPullRequest, Pin
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { elapsed, type Thread } from "../lib/workspace-types";
-import type { Capabilities } from "../lib/protocol";
+import type { BrokerClient, Capabilities } from "../lib/protocol";
 import { Button, Input, ShowMore } from "../components/ui";
+import { ExternalLink } from "../components/ExternalLink";
 import { clampThreadSidebarWidth, THREAD_SIDEBAR_MAX, THREAD_SIDEBAR_MIN } from "../state/store";
 
 const GROUPS: Array<{ id: string; label: string; test: (thread: Thread) => boolean }> = [
@@ -37,6 +38,7 @@ function capabilityLabels(thread: Thread, capabilities: Capabilities | null) {
 }
 
 export function ThreadList({
+  broker,
   threads,
   activeThreadId,
   query,
@@ -55,6 +57,7 @@ export function ThreadList({
   capabilities = null,
   workerCounts = null,
 }: {
+  broker?: BrokerClient;
   threads: Thread[];
   activeThreadId: string | null;
   query: string;
@@ -294,17 +297,15 @@ export function ThreadList({
                           <div className="thread-row-side">
                             <span className="thread-time">{elapsed(thread.updated_at_ms)}</span>
                             {thread.pr_url ? (
-                              <a
+                              <ExternalLink
+                                broker={broker}
                                 className="thread-pr-link"
                                 href={thread.pr_url}
-                                target="_blank"
-                                rel="noreferrer"
                                 aria-label="Pull request"
                                 title="Pull request"
-                                onClick={(event) => event.stopPropagation()}
                               >
                                 <GitPullRequest size={12} aria-hidden="true" />
-                              </a>
+                              </ExternalLink>
                             ) : null}
                             <span
                               className={`thread-status-indicator thread-status-${thread.status}`}

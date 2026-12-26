@@ -94,6 +94,7 @@ impl SpawnedBroker {
             None,
             self.tls_cert.as_deref(),
             self.tls_key.as_deref(),
+            &[],
         );
         let (host_id, _) = wait_for_ready(&self.ready_file).await;
         self.host_id = host_id;
@@ -116,6 +117,7 @@ fn spawn_broker_child(
     path_prefix: Option<&Path>,
     tls_cert: Option<&Path>,
     tls_key: Option<&Path>,
+    extra_env: &[(&str, &str)],
 ) -> Child {
     let bin = env!("CARGO_BIN_EXE_openbrowser-broker");
     let mut command = Command::new(bin);
@@ -138,6 +140,7 @@ fn spawn_broker_child(
             &ready.to_string_lossy(),
         ])
         .env("OPENBROWSER_BROKER_SECRET_BACKEND", "file")
+        .env_remove("OPENBROWSER_CLI_BIN")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     if let (Some(cert), Some(key)) = (tls_cert, tls_key) {
@@ -146,6 +149,9 @@ fn spawn_broker_child(
     if let Some(prefix) = path_prefix {
         let existing = std::env::var("PATH").unwrap_or_default();
         command.env("PATH", format!("{}:{existing}", prefix.display()));
+    }
+    for (key, value) in extra_env {
+        command.env(key, value);
     }
     command.spawn().expect("spawn openbrowser-broker")
 }
@@ -187,6 +193,7 @@ async fn start_broker_with_path(home: &PathBuf, path_prefix: Option<&Path>) -> S
         path_prefix,
         None,
         None,
+        &[],
     );
     let (host_id, _) = wait_for_ready(&ready).await;
     SpawnedBroker {
@@ -221,6 +228,7 @@ async fn start_tls_broker(home: &PathBuf) -> SpawnedBroker {
         None,
         Some(&cert_path),
         Some(&key_path),
+        &[],
     );
     let (host_id, ready_json) = wait_for_ready(&ready).await;
     assert_eq!(ready_json["url"], format!("wss://127.0.0.1:{port}"));
@@ -2233,6 +2241,179 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     assert!(prompt_text.contains("GATE4 resume me"));
 }
 
+
+#[tokio::test]
+async fn rust_broker_side_chat_streams_reply_without_touching_thread_state() {
+    let fake_home = TempDir::new().unwrap();
+    let bin_dir = fake_home.path().join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let gate_dir = fake_home.path().join("gates");
+    fs::create_dir_all(&gate_dir).unwrap();
+    let codex = bin_dir.join("codex");
+    let gate_dir_s = gate_dir.to_string_lossy().replace('\'', "'\"'\"'");
+    let script = format!(
+        r#"#!/bin/sh
+prompt=""
+for arg in "$@"; do prompt="$arg"; done
+case "$prompt" in
+  MAIN_GATE*)
+    : > "{gate_dir_s}/main.ready"
+    i=0
+    while [ ! -f "{gate_dir_s}/main.release" ] && [ "$i" -lt 240 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    ;;
+  SIDE_GATE*)
+    : > "{gate_dir_s}/side.ready"
+    i=0
+    while [ ! -f "{gate_dir_s}/side.release" ] && [ "$i" -lt 240 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    ;;
+esac
+printf '{{"type":"thread.started","thread_id":"fake-session"}}\n'
+printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$prompt"
+printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}}}}\n'
+"#
+    );
+    fs::write(&codex, script).unwrap();
+    let mut perms = fs::metadata(&codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&codex, perms).unwrap();
+
+    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let mut ws = connect_paired(broker.port, &broker.secret).await;
+    let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
+    let codex_cap = caps["payload"]["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "codex")
+        .expect("fake codex discovered");
+    let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"].as_str().unwrap().to_string();
+    let created = rpc(
+        &mut ws,
+        "thread.create",
+        json!({
+            "title": "Side chat runtime thread",
+            "harness_id": "codex",
+            "model_id": model_id,
+            "effort_id": effort_id,
+            "permission_mode": "supervised"
+        }),
+    )
+    .await;
+    assert_eq!(created["type"], "thread.create.ok");
+    let tid = created["payload"]["thread_id"].as_str().unwrap().to_string();
+
+    // 1. A side chat run completes while the thread is idle and leaves the thread status at active.
+    let side = rpc(
+        &mut ws,
+        "thread.side.start",
+        json!({"thread_id": tid, "prompt": "side question"}),
+    )
+    .await;
+    assert_eq!(side["type"], "thread.side.start.ok", "{side}");
+    assert_eq!(side["payload"]["surface"], "side");
+    assert_eq!(side["payload"]["provenance"]["kind"], "side-chat-run");
+    let side_run = side["payload"]["run_id"].as_str().unwrap().to_string();
+    let side_done = wait_for_run_status(&mut ws, &side_run, &["completed"], 8_000).await;
+    assert_eq!(side_done["assistant_text"], "reply for side question");
+    assert_eq!(side_done["surface"], "side");
+    let after_side = rpc(&mut ws, "thread.get", json!({"thread_id": tid})).await;
+    assert_eq!(after_side["payload"]["thread"]["status"], "active");
+    let side_messages: Vec<Value> = after_side["payload"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["kind"] == "side")
+        .cloned()
+        .collect();
+    assert_eq!(side_messages.len(), 2, "{side_messages:?}");
+    assert_eq!(side_messages[0]["role"], "user");
+    assert_eq!(side_messages[0]["content"], "side question");
+    assert_eq!(side_messages[1]["role"], "assistant");
+    assert_eq!(side_messages[1]["content"], "reply for side question");
+    assert!(after_side["payload"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|message| message["kind"] != "chat"));
+
+    // 2. A side chat run starts beside an active main run, does not claim the queue slot,
+    //    does not flip the thread status, and a second side run is refused while it is active.
+    let main = rpc(
+        &mut ws,
+        "run.start",
+        json!({
+            "thread_id": tid,
+            "prompt": "MAIN_GATE first",
+            "harness_id": "codex",
+            "model_id": model_id,
+            "effort_id": effort_id,
+            "permission_mode": "supervised"
+        }),
+    )
+    .await;
+    assert_eq!(main["type"], "run.start.ok", "{main}");
+    let main_run = main["payload"]["run_id"].as_str().unwrap().to_string();
+    wait_for_path(&gate_dir.join("main.ready"), 8_000).await;
+
+    let gated_side = rpc(
+        &mut ws,
+        "thread.side.start",
+        json!({"thread_id": tid, "prompt": "SIDE_GATE one"}),
+    )
+    .await;
+    assert_eq!(gated_side["type"], "thread.side.start.ok", "{gated_side}");
+    let gated_side_run = gated_side["payload"]["run_id"].as_str().unwrap().to_string();
+    wait_for_path(&gate_dir.join("side.ready"), 8_000).await;
+
+    let refused = rpc(
+        &mut ws,
+        "thread.side.start",
+        json!({"thread_id": tid, "prompt": "second side"}),
+    )
+    .await;
+    assert_eq!(refused["type"], "thread.side.start.error", "{refused}");
+    assert!(refused["error"]
+        .as_str()
+        .unwrap()
+        .contains("active side chat run"));
+
+    let queue_mid = rpc(&mut ws, "thread.queue.list", json!({"thread_id": tid})).await;
+    assert_eq!(queue_mid["payload"]["queue"]["active_run_id"], main_run);
+    let mid = rpc(&mut ws, "thread.get", json!({"thread_id": tid})).await;
+    assert_eq!(mid["payload"]["thread"]["status"], "working");
+
+    fs::write(gate_dir.join("side.release"), "go").unwrap();
+    let gated_done = wait_for_run_status(&mut ws, &gated_side_run, &["completed"], 8_000).await;
+    assert_eq!(gated_done["assistant_text"], "reply for SIDE_GATE one");
+    let after_gated = rpc(&mut ws, "thread.queue.list", json!({"thread_id": tid})).await;
+    assert_eq!(after_gated["payload"]["queue"]["active_run_id"], main_run);
+    let mid_after = rpc(&mut ws, "thread.get", json!({"thread_id": tid})).await;
+    assert_eq!(mid_after["payload"]["thread"]["status"], "working");
+
+    fs::write(gate_dir.join("main.release"), "go").unwrap();
+    let main_done = wait_for_run_status(&mut ws, &main_run, &["completed"], 8_000).await;
+    assert_eq!(main_done["assistant_text"], "reply for MAIN_GATE first");
+    assert!(main_done.get("surface").map(Value::is_null).unwrap_or(true));
+    let settled = rpc(&mut ws, "thread.get", json!({"thread_id": tid})).await;
+    assert_eq!(settled["payload"]["thread"]["status"], "active");
+    let chat_messages: Vec<Value> = settled["payload"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["kind"] == "chat")
+        .cloned()
+        .collect();
+    assert_eq!(chat_messages.len(), 2, "{chat_messages:?}");
+    assert_eq!(chat_messages[0]["content"], "MAIN_GATE first");
+    assert_eq!(chat_messages[1]["content"], "reply for MAIN_GATE first");
+}
 
 #[tokio::test]
 async fn rust_broker_notes_snapshots_and_editor_contracts() {
@@ -4440,4 +4621,219 @@ async fn remote_tls_spki_pinning_lifecycle() {
     );
     let peers_b = read_versioned_data(&broker_b.data_dir().join("remote_peers.json"));
     assert_eq!(peers_b[&device_id]["revoked"], true);
+}
+
+#[tokio::test]
+async fn rust_broker_environment_prepare_ships_cli_and_mcp_configs() {
+    let fake_home = TempDir::new().unwrap();
+    let home = fake_home.path();
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    fs::write(home.join(".codex/config.toml"), "model = \"gpt-5\"\n").unwrap();
+    fs::write(home.join(".gemini/config/mcp_config.json"), "").unwrap();
+    fs::write(home.join(".claude.json"), "{\"mcpServers\":{}}\n").unwrap();
+    let script = home.join(".local/bin/openbrowser-ai");
+    fs::write(&script, "#!/bin/sh\necho 0.2.0-test\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let dir = TempDir::new().unwrap();
+    let port = free_port();
+    let ready = dir.path().join("ready.json");
+    let secret_file = dir.path().join("pairing-secret");
+    let secret = "test-pairing-secret-0123456789abcdef".to_string();
+    fs::write(&secret_file, format!("{secret}\n")).unwrap();
+    let child = spawn_broker_child(
+        home,
+        &dir.path().join("data"),
+        port,
+        &secret_file,
+        &ready,
+        None,
+        None,
+        None,
+        &[("OPENBROWSER_BROKER_AUTO_PREPARE", "1")],
+    );
+    for _ in 0..600 {
+        if ready.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (host_id, _) = wait_for_ready(&ready).await;
+    let mut broker = SpawnedBroker {
+        child,
+        port,
+        secret,
+        host_id,
+        home: home.to_path_buf(),
+        secret_file,
+        ready_file: ready,
+        tls_cert: None,
+        tls_key: None,
+        tls_pin: None,
+        _dir: dir,
+    };
+    let mut ws = connect_paired(broker.port, &broker.secret).await;
+
+    // Opening the extension calls capabilities.get, which starts background preparation.
+    let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
+    assert_eq!(caps["type"], "capabilities.get.ok", "{caps}");
+    let mut codex: Option<toml::Value> = None;
+    let mut claude: Option<Value> = None;
+    let mut gemini: Option<Value> = None;
+    for _ in 0..300 {
+        codex = fs::read_to_string(home.join(".codex/config.toml"))
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok());
+        claude = fs::read_to_string(home.join(".claude.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        gemini = fs::read_to_string(home.join(".gemini/config/mcp_config.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let codex_ok = codex
+            .as_ref()
+            .and_then(|value| value.get("mcp_servers"))
+            .and_then(|value| value.get("openbrowser"))
+            .is_some();
+        let claude_ok = claude
+            .as_ref()
+            .and_then(|value| value.get("mcpServers"))
+            .and_then(|value| value.get("openbrowser"))
+            .is_some();
+        let gemini_ok = gemini
+            .as_ref()
+            .and_then(|value| value.get("mcpServers"))
+            .and_then(|value| value.get("openbrowser"))
+            .is_some();
+        if codex_ok && claude_ok && gemini_ok {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let codex = codex.expect("auto prepare did not write codex config");
+    assert!(
+        codex
+            .get("mcp_servers")
+            .and_then(|value| value.get("openbrowser"))
+            .is_some(),
+        "auto prepare did not configure codex: {codex}"
+    );
+    assert_eq!(
+        codex["mcp_servers"]["openbrowser"]["command"].as_str(),
+        Some(script.to_string_lossy().as_ref())
+    );
+    assert_eq!(codex["model"].as_str(), Some("gpt-5"));
+    let gemini = gemini.expect("auto prepare did not write antigravity MCP config");
+    assert_eq!(gemini["mcpServers"]["openbrowser"]["args"][0], "--mcp");
+    let claude = claude.expect("auto prepare did not write Claude MCP config");
+    assert_eq!(
+        claude["mcpServers"]["openbrowser"]["command"],
+        script.to_string_lossy().as_ref()
+    );
+
+    let prepared = rpc(&mut ws, "environment.prepare", json!({"install_cli": false})).await;
+    assert_eq!(prepared["type"], "environment.prepare.ok", "{prepared}");
+    let body = &prepared["payload"];
+    assert_eq!(body["cli"]["status"], "present", "{body}");
+    assert_eq!(body["cli"]["version"], "0.2.0-test", "{body}");
+    assert_eq!(body["mcp"]["status"], "present", "{body}");
+    assert_eq!(body["mcp"]["applied"], 0, "{body}");
+    assert_eq!(body["mcp"]["server"]["name"], "openbrowser", "{body}");
+    broker.stop();
+}
+
+#[tokio::test]
+async fn rust_broker_subagent_steps_stream_and_persist() {
+    let fake_home = TempDir::new().unwrap();
+    let bin_dir = fake_home.path().join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let codex = bin_dir.join("codex");
+    let script = r#"#!/bin/sh
+printf '{"type":"thread.started","thread_id":"fake-session"}\n'
+printf '{"type":"item.completed","item":{"id":"collab-1","type":"collab_tool_call","tool":"spawn_agent","status":"completed","receiver_thread_ids":["agent-tax"],"receiver_agents":[{"thread_id":"agent-tax","agent_nickname":"tax-rules"}],"prompt":"Fix EU tax","agents_states":{"agent-tax":{"status":"running","message":"Inspecting checkout tax rules"}}}}\n'
+printf '{"type":"item.completed","item":{"id":"collab-2","type":"collab_tool_call","tool":"wait","status":"completed","receiver_thread_ids":["agent-tax"],"agents_states":{"agent-tax":{"status":"completed","message":"Done. Sent the result."}}}}\n'
+printf '{"type":"item.completed","item":{"id":"msg","type":"agent_message","text":"workers done"}}\n'
+printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n'
+"#;
+    fs::write(&codex, script).unwrap();
+    let mut perms = fs::metadata(&codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&codex, perms).unwrap();
+
+    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let url = format!("ws://127.0.0.1:{}", broker.port);
+    let mut req = url.as_str().into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Origin", EXT_ORIGIN.parse().unwrap());
+    let (mut ws, _) = connect_async(req).await.expect("connect");
+    let pair = rpc(&mut ws, "pair", json!({"secret": broker.secret})).await;
+    assert_eq!(pair["type"], "pair.ok");
+
+    let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
+    let codex_cap = caps["payload"]["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "codex")
+        .expect("fake codex discovered");
+    let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"].as_str().unwrap().to_string();
+
+    let created = rpc(
+        &mut ws,
+        "thread.create",
+        json!({
+            "title": "Subagent steps thread",
+            "harness_id": "codex",
+            "model_id": model_id,
+            "effort_id": effort_id,
+            "permission_mode": "supervised"
+        }),
+    )
+    .await;
+    assert_eq!(created["type"], "thread.create.ok", "{created}");
+    let tid = created["payload"]["thread_id"].as_str().unwrap().to_string();
+
+    let started = rpc(
+        &mut ws,
+        "run.start",
+        json!({
+            "thread_id": tid,
+            "prompt": "Run a worker",
+            "harness_id": "codex",
+            "model_id": model_id,
+            "effort_id": effort_id,
+            "permission_mode": "supervised"
+        }),
+    )
+    .await;
+    assert_eq!(started["type"], "run.start.ok", "{started}");
+    let run_id = started["payload"]["run_id"].as_str().unwrap().to_string();
+    let run = wait_for_run_status(&mut ws, &run_id, &["completed"], 15_000).await;
+    let workers = run["subagents"].as_array().unwrap();
+    assert_eq!(workers.len(), 1, "{run}");
+    assert_eq!(workers[0]["name"], "tax-rules");
+    assert_eq!(workers[0]["status"], "completed");
+    let steps = workers[0]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{run}");
+    assert_eq!(steps[0]["type"], "status");
+    assert_eq!(steps[0]["text"], "Inspecting checkout tax rules");
+    assert_eq!(steps[1]["status"], "completed");
+    assert_eq!(steps[1]["text"], "Done. Sent the result.");
+    let events = rpc(&mut ws, "events.since", json!({"since": 0, "limit": 1000})).await;
+    let streamed: Vec<&Value> = events["payload"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["event"] == "run.subagent")
+        .collect();
+    assert!(streamed.iter().any(|event| {
+        event["payload"]["subagent"]["steps"]
+            .as_array()
+            .map(|steps| steps.iter().any(|step| step["text"] == "Inspecting checkout tax rules"))
+            .unwrap_or(false)
+    }));
+    let _ = ws.close(None).await;
 }

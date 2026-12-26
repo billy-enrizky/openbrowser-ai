@@ -10,17 +10,25 @@ import {
 
 export const CLOSE_TAB_UNDO: TabAuditUndo = "unavailable_with_reason";
 
-export function createAuditedTab(broker: BrokerClient, url = "about:blank"): Promise<chrome.tabs.Tab> {
+export function openAuditedAddress(
+  broker: BrokerClient,
+  intent: "open_url" | "open_search",
+  url: string,
+): Promise<chrome.tabs.Tab> {
   return performTabAction(
     broker,
     {
-      intent: "open_url",
+      intent,
       approval: "user_confirmed",
       targets: (created) => [tabAuditTargetFromChromeTab(created)],
       undo: "not_applicable",
     },
     () => createTab(url),
   );
+}
+
+export function createAuditedTab(broker: BrokerClient, url = "about:blank"): Promise<chrome.tabs.Tab> {
+  return openAuditedAddress(broker, "open_url", url);
 }
 
 export function groupAuditedTabs(broker: BrokerClient, tabs: BrowserTab[]): Promise<number[]> {

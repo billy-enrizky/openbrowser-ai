@@ -5,6 +5,7 @@ import { keybindingMatches } from "../lib/keybindings";
 export interface CommandAction {
   id: string;
   label: string;
+  keywords?: string;
   shortcut?: string;
   disabled?: boolean;
   run: () => void;
@@ -41,7 +42,7 @@ export function CommandPalette({
           {actions.map((action) => (
             <Command.Item
               key={action.id}
-              value={action.label}
+              value={action.keywords ? `${action.label} ${action.keywords}` : action.label}
               disabled={action.disabled}
               onSelect={() => {
                 onOpenChange(false);

@@ -100,6 +100,7 @@ export interface OrchestratorWorker {
   started_at_ms: number;
   updated_at_ms: number;
   finished_at_ms: number | null;
+  steers?: ThreadSteerRecord[];
 }
 
 export interface Orchestrator {
@@ -180,8 +181,19 @@ export interface ApprovalRequest {
   timeout_seconds: number;
   command_hash: string;
   requires_approval: boolean;
-  decision: string | null;
-  decided_at_ms: number | null;
+  status?: string;
+  decision?: string | null;
+  decided_at_ms?: number | null;
+}
+
+export function approvalPending(item: Pick<ApprovalRequest, "status" | "decision">): boolean {
+  if (typeof item.status === "string" && item.status.length > 0) return item.status === "pending";
+  return !item.decision;
+}
+
+export function approvalOutcome(item: Pick<ApprovalRequest, "status" | "decision">): string {
+  if (typeof item.status === "string" && item.status.length > 0) return item.status;
+  return item.decision ?? "pending";
 }
 
 export interface RunTool {
@@ -193,6 +205,19 @@ export interface RunTool {
 }
 
 export type RunSubagentStatus = "starting" | "working" | "completed" | "failed" | "interrupted" | "stopped";
+
+export interface RunSubagentToolCall {
+  name: string;
+  input: string;
+}
+
+export interface RunSubagentStep {
+  index: number;
+  type: string;
+  status: string | null;
+  text: string | null;
+  tool_calls: RunSubagentToolCall[];
+}
 
 export interface RunSubagent {
   agent_id: string;
@@ -208,6 +233,8 @@ export interface RunSubagent {
   started_at_ms: number;
   updated_at_ms: number;
   finished_at_ms: number | null;
+  steps?: RunSubagentStep[];
+  steps_truncated?: boolean;
 }
 
 export interface AgentRun {
@@ -223,6 +250,7 @@ export interface AgentRun {
   prompt_sha256: string;
   prompt_chars: number;
   provenance: Record<string, unknown>;
+  surface?: string | null;
   command_preview: string[];
   status: "starting" | "running" | "streaming" | "stopping" | "completed" | "failed" | "stopped";
   created_at_ms: number;
@@ -300,6 +328,11 @@ export function eventLabel(event: string): string {
     "thread.updated": "Thread updated",
   };
   return labels[event] ?? event.replaceAll(".", " ").replaceAll("_", " ");
+}
+
+export function terminalOutputText(payload: Record<string, unknown> | undefined): string {
+  const value = payload?.data ?? payload?.chunk ?? "";
+  return typeof value === "string" ? value : "";
 }
 
 export interface ImportedHarness {

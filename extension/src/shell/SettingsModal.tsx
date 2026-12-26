@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { X, Search } from "lucide-react";
-import type { BrokerClient } from "../lib/protocol";
-import { userErrorMessage } from "../lib/protocol";
+import type { BrokerClient, Capabilities } from "../lib/protocol";
+import { activeProfileForHarness, modelsForProfile, profilesForHarness, userErrorMessage } from "../lib/protocol";
 import {
   KEYBINDING_DEFAULTS,
   KEYBINDING_LABELS,
@@ -80,6 +80,7 @@ export function SettingsModal({
   open,
   onClose,
   broker,
+  capabilities,
   theme,
   onThemeChange,
   onPreferencesChange,
@@ -90,6 +91,7 @@ export function SettingsModal({
   open: boolean;
   onClose: () => void;
   broker: BrokerClient;
+  capabilities?: Capabilities | null;
   theme: "dark" | "light";
   onThemeChange: (next: "dark" | "light") => void;
   onPreferencesChange?: (next: Record<string, unknown>) => void;
@@ -339,8 +341,29 @@ export function SettingsModal({
   const resolvedBindings = resolveKeybindings(prefs.keybindings);
   const diffDefaults = (prefs.diff_defaults && typeof prefs.diff_defaults === "object" ? prefs.diff_defaults : {}) as Record<string, unknown>;
 
+  const harnesses = capabilities?.harnesses ?? [];
+  const storedDefaultHarness = String(prefs.default_harness ?? "codex");
+  const defaultHarness = harnesses.find((item) => item.id === storedDefaultHarness) ?? harnesses[0];
+  const defaultHarnessProfiles = profilesForHarness(defaultHarness);
+  const storedDefaultProfile = typeof prefs.default_profile === "string" ? prefs.default_profile : "";
+  const defaultProfile = activeProfileForHarness(defaultHarness, storedDefaultProfile || null);
+  const scopedModels = modelsForProfile(defaultHarness, defaultProfile?.id);
+  const storedDefaultModel = typeof prefs.default_model === "string" ? prefs.default_model : "";
+  const effectiveModel =
+    scopedModels.find((item) => item.id === storedDefaultModel) ??
+    scopedModels.find((item) => item.id === defaultProfile?.default_model) ??
+    scopedModels[0];
+  const effectiveEfforts = effectiveModel?.efforts ?? [];
+  const storedDefaultEffort = typeof prefs.default_effort === "string" ? prefs.default_effort : "";
+  const storedFallbackModel = typeof prefs.fallback_model === "string" ? prefs.fallback_model : "";
+  const harnessOptions = harnesses.map((item) => ({ id: item.id, label: item.name || item.id }));
+  if (!harnessOptions.some((item) => item.id === storedDefaultHarness)) {
+    harnessOptions.unshift({ id: storedDefaultHarness, label: storedDefaultHarness });
+  }
+
   const saveKeybindings = async () => {
     const cleaned: Record<string, string> = {};
+    const claimed = new Map<string, KeybindingAction>();
     for (const action of Object.keys(KEYBINDING_DEFAULTS) as KeybindingAction[]) {
       const raw = kbDraft[action] ?? resolvedBindings[action];
       const norm = normalizeChord(raw);
@@ -348,6 +371,12 @@ export function SettingsModal({
         toast.error(`Invalid shortcut for ${KEYBINDING_LABELS[action]}: ${raw}`);
         return;
       }
+      const clash = claimed.get(norm);
+      if (clash) {
+        toast.error(`${KEYBINDING_LABELS[action]} and ${KEYBINDING_LABELS[clash]} cannot both use ${norm}`);
+        return;
+      }
+      claimed.set(norm, action);
       cleaned[action] = norm;
     }
     await patchPreference({ keybindings: cleaned });
@@ -597,26 +626,35 @@ export function SettingsModal({
             )}
 
             {section === "chat" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div data-testid="settings-chat-pane" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
-                  <span>Follow-up behavior (EX29 queue &amp; steer)</span>
+                  <span>Follow-up behavior</span>
                   <select
+                    data-testid="settings-followup-mode"
                     value={prefs.followup_mode ?? "steer"}
                     onChange={(e) => void patchPreference({ followup_mode: e.target.value })}
                   >
-                    <option value="steer">Steer active run (within parent ceiling)</option>
-                    <option value="queue">Queue FIFO after current run</option>
+                    <option value="steer">Steer the active run</option>
+                    <option value="queue">Queue after the active run</option>
                   </select>
+                  <span style={{ fontSize: 12, opacity: 0.75 }}>
+                    Queue follow-ups while the agent runs or steer the current run. Hold Cmd or Ctrl on the
+                    composer action to do the opposite for one message.
+                  </span>
                 </label>
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
                   <span>Subagents and side chats</span>
                   <select
+                    data-testid="settings-subagent-surface"
                     value={prefs.subagent_surface ?? "side-panel"}
                     onChange={(e) => void patchPreference({ subagent_surface: e.target.value })}
                   >
                     <option value="side-panel">Side panel inspector</option>
                     <option value="inline">Inline thread cards</option>
                   </select>
+                  <span style={{ fontSize: 12, opacity: 0.75 }}>
+                    Workers open in the Subagents inspector or render as cards inside the thread transcript.
+                  </span>
                 </label>
               </div>
             )}
@@ -648,8 +686,105 @@ export function SettingsModal({
             {section === "threads" && (
               <div data-testid="settings-threads-pane" className="settings-pane-stack">
                 <div className="settings-note">
-                  Orchestration defaults apply to new runs and workers. A subagent can never exceed its
-                  parent permission ceiling.
+                  New threads start with these defaults. Changing the harness resets the profile, model,
+                  effort, and fallback model so the next list matches the harness catalog.
+                </div>
+                <label className="hosts-field" htmlFor="settings-default-harness">
+                  <span>Default harness</span>
+                  <select
+                    id="settings-default-harness"
+                    data-testid="threads-default-harness-select"
+                    value={storedDefaultHarness}
+                    onChange={(e) =>
+                      void patchPreference({
+                        default_harness: e.target.value,
+                        default_profile: null,
+                        default_model: null,
+                        default_effort: null,
+                        fallback_model: null,
+                      })
+                    }
+                  >
+                    {harnessOptions.map((item) => (
+                      <option key={item.id} value={item.id}>{item.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hosts-field" htmlFor="settings-default-profile">
+                  <span>Default profile</span>
+                  <select
+                    id="settings-default-profile"
+                    data-testid="threads-default-profile-select"
+                    value={storedDefaultProfile}
+                    onChange={(e) =>
+                      void patchPreference({
+                        default_profile: e.target.value || null,
+                        default_model: null,
+                        default_effort: null,
+                        fallback_model: null,
+                      })
+                    }
+                  >
+                    <option value="">Automatic</option>
+                    {defaultHarnessProfiles.map((profile) => (
+                      <option key={profile.id} value={profile.id}>{profile.name || profile.id}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hosts-field" htmlFor="settings-default-model">
+                  <span>Default model</span>
+                  <select
+                    id="settings-default-model"
+                    data-testid="threads-default-model-select"
+                    value={storedDefaultModel}
+                    onChange={(e) => void patchPreference({ default_model: e.target.value || null, default_effort: null })}
+                  >
+                    <option value="">Automatic</option>
+                    {scopedModels.map((model) => (
+                      <option key={model.id} value={model.id}>{model.name || model.id}</option>
+                    ))}
+                    {storedDefaultModel && !scopedModels.some((model) => model.id === storedDefaultModel) ? (
+                      <option value={storedDefaultModel}>{storedDefaultModel}</option>
+                    ) : null}
+                  </select>
+                </label>
+                <label className="hosts-field" htmlFor="settings-default-effort">
+                  <span>Default effort</span>
+                  <select
+                    id="settings-default-effort"
+                    data-testid="threads-default-effort-select"
+                    value={storedDefaultEffort}
+                    onChange={(e) => void patchPreference({ default_effort: e.target.value || null })}
+                  >
+                    <option value="">Automatic</option>
+                    {effectiveEfforts.map((effort) => (
+                      <option key={effort.id} value={effort.id}>{effort.name || effort.id}</option>
+                    ))}
+                    {storedDefaultEffort && !effectiveEfforts.some((effort) => effort.id === storedDefaultEffort) ? (
+                      <option value={storedDefaultEffort}>{storedDefaultEffort}</option>
+                    ) : null}
+                  </select>
+                </label>
+                <label className="hosts-field" htmlFor="settings-fallback-model">
+                  <span>Fallback model</span>
+                  <select
+                    id="settings-fallback-model"
+                    data-testid="threads-fallback-model-select"
+                    value={storedFallbackModel}
+                    onChange={(e) => void patchPreference({ fallback_model: e.target.value || null })}
+                  >
+                    <option value="">None</option>
+                    {scopedModels.map((model) => (
+                      <option key={model.id} value={model.id}>{model.name || model.id}</option>
+                    ))}
+                    {storedFallbackModel && !scopedModels.some((model) => model.id === storedFallbackModel) ? (
+                      <option value={storedFallbackModel}>{storedFallbackModel}</option>
+                    ) : null}
+                  </select>
+                </label>
+                <div className="settings-note">
+                  The fallback model is used for new threads when the default model is unavailable in
+                  this harness.
                 </div>
                 <label className="hosts-field" htmlFor="settings-default-permission">
                   <span>Default permission mode</span>
@@ -682,15 +817,10 @@ export function SettingsModal({
                     }}
                   />
                 </label>
-                <label className="hosts-field" htmlFor="settings-default-harness">
-                  <span>Default harness id</span>
-                  <input
-                    id="settings-default-harness"
-                    data-testid="threads-default-harness-input"
-                    value={String(prefs.default_harness ?? "codex")}
-                    onChange={(e) => void patchPreference({ default_harness: e.target.value })}
-                  />
-                </label>
+                <div className="settings-note">
+                  Orchestration defaults apply to new runs and workers. A subagent can never exceed its
+                  parent permission ceiling.
+                </div>
                 {onOpenInspector ? (
                   <div className="settings-pane-actions">
                     <button
@@ -728,7 +858,10 @@ export function SettingsModal({
             {section === "mcp" && <McpSettingsPane broker={broker} active={section === "mcp"} />}
 
             {(section === "devices" || section === "remote_connect") && (
-              <div data-testid="settings-remote-pane">
+              <div
+                data-testid={section === "devices" ? "settings-devices-pane" : "settings-remote-pane"}
+                data-settings-section={section}
+              >
                 <HostsSettings
                   broker={broker}
                   showOptIn
@@ -959,20 +1092,23 @@ export function SettingsModal({
                   Automatically display authorized screenshot previews
                 </label>
                 <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span>Browser profile label</span>
+                  <span>Chrome profile label</span>
                   <input
                     data-testid="browser-profile-input"
                     value={String(prefs.browser_profile ?? "Default")}
                     onChange={(e) => void patchPreference({ browser_profile: e.target.value })}
                   />
+                  <span className="settings-note">Shown in the Browser inspector. Chrome extensions act in the browser profile where they are installed and cannot switch profiles.</span>
                 </label>
                 <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span>Search engine label</span>
+                  <span>Search engine</span>
                   <input
                     data-testid="browser-search-engine-input"
+                    placeholder="DuckDuckGo"
                     value={String(prefs.search_engine ?? "DuckDuckGo")}
                     onChange={(e) => void patchPreference({ search_engine: e.target.value })}
                   />
+                  <span className="settings-note">DuckDuckGo, Google, Bing, Brave, Kagi, or Ecosia, or a custom URL template that contains %s.</span>
                 </label>
                 <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                   <span>Open links behavior</span>
@@ -982,9 +1118,10 @@ export function SettingsModal({
                     onChange={(e) => void patchPreference({ open_links_behavior: e.target.value })}
                   >
                     <option value="new-tab">Open in a new tab</option>
-                    <option value="same-tab">Open in the same tab</option>
+                    <option value="same-tab">Open in this tab</option>
                     <option value="ask">Ask first</option>
                   </select>
+                  <span className="settings-note">Where links in the workspace open. Hold Cmd or Ctrl while clicking to force a new tab.</span>
                 </label>
                 <div className="settings-note">
                   Computer-use desktop control is out of scope for a Chrome extension. Page control is
@@ -1050,9 +1187,6 @@ export function SettingsModal({
                   />
                 </label>
                 <div style={{ display: "flex", gap: 8 }}>
-                  {section === "providers" && onOpenView && (
-                    <button type="button" onClick={() => onOpenView("home")}>Open provider auth</button>
-                  )}
                   {section === "scheduled" && onOpenView && (
                     <button type="button" onClick={() => onOpenView("automations")}>Open scheduled automations</button>
                   )}

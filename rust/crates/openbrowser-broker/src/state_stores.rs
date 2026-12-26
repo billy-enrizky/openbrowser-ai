@@ -539,7 +539,9 @@ impl SettingsAndMcpStore {
         }
         let text = fs::read_to_string(&target)
             .map_err(|_| "mcp_config_read: unable to read MCP config".to_string())?;
-        let value: Value = if relative_path.ends_with(".toml") {
+        let value: Value = if text.trim().is_empty() {
+            json!({})
+        } else if relative_path.ends_with(".toml") {
             let parsed: toml::Value = toml::from_str(&text)
                 .map_err(|err| format!("mcp_config_parse: {err}"))?;
             serde_json::to_value(parsed).map_err(|err| format!("mcp_config_parse: {err}"))?
@@ -903,54 +905,114 @@ impl SkillInstaller {
     pub fn install(&self) -> Result<Value, String> {
         ensure_private_dir(&self.receipts_dir)?;
         let inv = self.inventory();
-        let skills = inv["skills"].as_array().cloned().unwrap_or_default();
-        let mut installed = Vec::new();
-        for skill in &skills {
-            if !skill["frontmatter_valid"].as_bool().unwrap_or(false) {
-                return Err(format!(
-                    "skill '{}' has invalid SKILL.md frontmatter",
-                    skill["name"]
-                ));
-            }
-            let name = skill["name"].as_str().unwrap_or("");
-            if name.is_empty() || name.contains("..") || name.contains('/') {
-                return Err(format!("invalid skill name: {name}"));
-            }
-            let source_dir = PathBuf::from(skill["source_path"].as_str().unwrap_or(""))
-                .canonicalize()
-                .map_err(|e| e.to_string())?;
-            for root in &self.target_roots {
-                fs::create_dir_all(root).map_err(|e| e.to_string())?;
-                let link_path = root.join(name);
-                if link_path.is_symlink() {
-                    let _ = fs::remove_file(&link_path);
-                } else if link_path.exists() {
-                    return Err(format!(
-                        "unowned_symlink_replaced: refusing to overwrite non-symlink at {}",
-                        link_path.display()
-                    ));
-                }
-                unix_fs::symlink(&source_dir, &link_path).map_err(|e| e.to_string())?;
-                installed.push(json!({
-                    "name": name,
-                    "source": source_dir.to_string_lossy(),
-                    "target": link_path.to_string_lossy(),
-                    "sha256": skill["sha256"],
-                    "version": skill["version"],
-                }));
-            }
+        if !inv["valid"].as_bool().unwrap_or(false) {
+            return Err("canonical skill frontmatter is invalid or no skills found".into());
         }
+        let source_canon = self
+            .source_root
+            .canonicalize()
+            .map_err(|e| format!("canonical skill source unavailable: {e}"))?;
+        let mut results = Vec::new();
+        for root in &self.target_roots {
+            let target = root.join("openbrowser");
+            if let Some(parent) = root.parent() {
+                if !parent.exists() {
+                    results.push(json!({
+                        "root": root.to_string_lossy(),
+                        "target": target.to_string_lossy(),
+                        "status": "skipped",
+                        "reason": "parent directory does not exist",
+                    }));
+                    continue;
+                }
+            }
+            fs::create_dir_all(root).map_err(|e| e.to_string())?;
+            let meta = fs::symlink_metadata(&target).ok();
+            if let Some(m) = meta {
+                if m.file_type().is_symlink() {
+                    let current = target
+                        .canonicalize()
+                        .map(|dest| dest == source_canon)
+                        .unwrap_or(false);
+                    if current {
+                        results.push(json!({
+                            "root": root.to_string_lossy(),
+                            "target": target.to_string_lossy(),
+                            "status": "current",
+                            "link": source_canon.to_string_lossy(),
+                        }));
+                        continue;
+                    }
+                    let _ = fs::remove_file(&target);
+                } else {
+                    results.push(json!({
+                        "root": root.to_string_lossy(),
+                        "target": target.to_string_lossy(),
+                        "status": "conflict",
+                        "reason": "target exists and is not a symlink",
+                    }));
+                    continue;
+                }
+            }
+            let tmp = root.join(format!(".openbrowser.tmp-{}", std::process::id()));
+            if fs::symlink_metadata(&tmp).is_ok() {
+                let _ = fs::remove_file(&tmp);
+            }
+            unix_fs::symlink(&source_canon, &tmp).map_err(|e| e.to_string())?;
+            fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+            results.push(json!({
+                "root": root.to_string_lossy(),
+                "target": target.to_string_lossy(),
+                "status": "linked",
+                "link": source_canon.to_string_lossy(),
+            }));
+        }
+        let generated_at_ms = now_ms();
+        let receipt_path = self
+            .receipts_dir
+            .join(format!("skills-install-{generated_at_ms}.json"));
         let receipt = json!({
-            "installed_at_ms": now_ms(),
-            "count": installed.len(),
-            "items": installed,
-        });
-        let receipt_path = self.receipts_dir.join("skills-install-receipt.json");
-        write_versioned(&receipt_path, &receipt)?;
-        Ok(json!({
+            "generated_at_ms": generated_at_ms,
+            "installed_at_ms": generated_at_ms,
+            "source": source_canon.to_string_lossy(),
+            "version": inv["version"],
+            "sha256": inv["sha256"],
+            "skills": inv["skills"],
+            "targets": results,
             "receipt_path": receipt_path.to_string_lossy(),
-            "receipt": receipt,
-        }))
+        });
+        write_versioned(&receipt_path, &receipt)?;
+        Ok(receipt)
+    }
+
+    /// Best-effort idempotent pre-install used on broker startup / extension open.
+    /// Installs only when the canonical source is valid and at least one eligible
+    /// target is missing or stale (never overwrites non-symlink conflicts).
+    pub fn ensure_installed(&self) -> Option<Value> {
+        let inv = self.inventory();
+        if !inv["valid"].as_bool().unwrap_or(false) {
+            return None;
+        }
+        let needs_install = self.target_roots.iter().any(|root| {
+            let parent_ok = root.parent().map(Path::exists).unwrap_or(true);
+            if !parent_ok {
+                return false;
+            }
+            let target = root.join("openbrowser");
+            match fs::symlink_metadata(&target) {
+                Err(_) => true,
+                Ok(m) if m.file_type().is_symlink() => {
+                    let src = self.source_root.canonicalize().ok();
+                    let dst = target.canonicalize().ok();
+                    src.is_some() && dst != src
+                }
+                Ok(_) => false,
+            }
+        });
+        if !needs_install {
+            return None;
+        }
+        self.install().ok()
     }
 }
 

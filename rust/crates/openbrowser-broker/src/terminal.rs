@@ -435,6 +435,36 @@ impl TerminalManager {
         on_chunk: Arc<dyn Fn(String, String) + Send + Sync>,
         on_exit: Arc<dyn Fn(TerminalRecord) + Send + Sync>,
     ) -> Result<TerminalRecord, String> {
+        let wrapped = Arc::new(move |tid: String, chunk: String, _is_stderr: bool| {
+            on_chunk(tid, chunk);
+        });
+        Self::spawn_terminal_with_streams(
+            manager,
+            terminal_id,
+            req,
+            redactor,
+            shell_env,
+            extra_env,
+            wrapped,
+            on_exit,
+        )
+        .await
+    }
+
+    /// Spawns a real OS process-group leader (`setsid`) and tags each streamed chunk with
+    /// `is_stderr` so structured JSONL harnesses can parse stdout cleanly without stderr tracing
+    /// diagnostics leaking into assistant messages.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_terminal_with_streams(
+        manager: Arc<Mutex<Self>>,
+        terminal_id: String,
+        req: ApprovalRequest,
+        redactor: Redactor,
+        shell_env: Option<openbrowser_broker_core::shell_env::ShellEnvSnapshot>,
+        extra_env: Option<BTreeMap<String, String>>,
+        on_chunk: Arc<dyn Fn(String, String, bool) + Send + Sync>,
+        on_exit: Arc<dyn Fn(TerminalRecord) + Send + Sync>,
+    ) -> Result<TerminalRecord, String> {
         let mut cmd = Command::new(&req.argv[0]);
         if req.argv.len() > 1 {
             cmd.args(&req.argv[1..]);
@@ -514,9 +544,15 @@ impl TerminalManager {
         tokio::spawn(async move {
             let output_acc = Arc::new(Mutex::new(String::new()));
             let mut tasks = Vec::new();
-            for stream_opt in [
-                stdout.map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-                stderr.map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            for (is_stderr, stream_opt) in [
+                (
+                    false,
+                    stdout.map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+                ),
+                (
+                    true,
+                    stderr.map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+                ),
             ] {
                 if let Some(stream) = stream_opt {
                     let acc = output_acc.clone();
@@ -537,7 +573,7 @@ impl TerminalManager {
                                     buf.push_str(&clean);
                                 }
                             }
-                            cb(tid_c.clone(), clean);
+                            cb(tid_c.clone(), clean, is_stderr);
                             line.clear();
                         }
                     }));

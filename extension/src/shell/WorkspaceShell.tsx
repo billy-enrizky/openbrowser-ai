@@ -1,20 +1,22 @@
 import { Activity, ChevronLeft, ChevronRight, Command, FolderPlus, Layers, Moon, PanelRight, Search, SlidersHorizontal, Sun } from "lucide-react";
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 import { Toaster, toast } from "sonner";
-import { App } from "../App";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
+import { StarPrompt } from "../components/StarPrompt";
 import { Button } from "../components/ui";
 import { activeProfileForHarness, BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, openSidePanelForWindow, selectionForProfile, usageTotal, userErrorMessage, type Capabilities, type Selection } from "../lib/protocol";
-import { listTabsAndWindows } from "../lib/chrome";
+import { captureTab, focusTab, listTabsAndWindows, readTab } from "../lib/chrome";
 import { createAuditedTab } from "../lib/tab-actions";
+import { flushPendingTabAudits, subscribePendingTabAuditCount } from "../lib/tab-audit";
 import { formatKeybinding, keybindingMatches, resolveKeybindings } from "../lib/keybindings";
 import { initWasmCore } from "../lib/wasm-core";
 import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD_SIDEBAR_DEFAULT, useWorkspaceStore } from "../state/store";
-import type { Orchestrator, Project, Thread } from "../lib/workspace-types";
+import { approvalPending, eventLabel, terminalOutputText, type Orchestrator, type Project, type Thread } from "../lib/workspace-types";
 import { workerCountsByThread } from "./OrchestratorPanel";
 import { ActivityRail, type ViewId } from "./ActivityRail";
 import { ArtifactsView } from "./ArtifactsView";
 import { BoardsView } from "./BoardsView";
+import { BotsView } from "./BotsView";
 import { EnvironmentPopover } from "./EnvironmentPopover";
 import { NotesView } from "./NotesView";
 import { PluginsView } from "./PluginsView";
@@ -60,7 +62,17 @@ class ViewErrorBoundary extends Component<
   }
 }
 
-const VIEW_IDS: ViewId[] = ["home", "threads", "projects", "automations", "connectors", "artifacts", "skills", "plugins", "boards", "imports", "session-vault", "search", "notes", "settings"];
+const VIEW_IDS: ViewId[] = ["projects", "threads", "bots", "automations", "connectors", "artifacts", "skills", "plugins", "boards", "imports", "session-vault", "search", "notes", "settings"];
+
+async function sha256DataUrl(dataUrl: string): Promise<string> {
+  const encoded = dataUrl.split(",")[1] ?? "";
+  const binary = atob(encoded);
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
 
 const ORCHESTRATOR_REFRESH_EVENTS = new Set([
   "orchestrator.started",
@@ -98,7 +110,7 @@ function readWorkspaceUrl() {
   const inspector = params.get("inspector");
   const inspectorTab = INSPECTOR_TABS.find((tab) => inspectorSlug(tab) === inspector) ?? "Browser";
   return {
-    view: VIEW_IDS.includes(view as ViewId) ? view as ViewId : "home",
+    view: VIEW_IDS.includes(view as ViewId) ? view as ViewId : "projects",
     inspectorOpen: Boolean(inspector && INSPECTOR_TABS.some((tab) => inspectorSlug(tab) === inspector)),
     inspectorTab,
     threadId: params.get("thread"),
@@ -116,9 +128,9 @@ function writeWorkspaceUrl(updates: Record<string, string | null>, push = false)
   window.history[push ? "pushState" : "replaceState"](null, "", url);
 }
 
-export function WorkspaceShell() {
+export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { surface?: "workspace" | "sidepanel"; brokerNamespace?: string } = {}) {
   const brokerRef = useRef<BrokerClient | null>(null);
-  if (!brokerRef.current) brokerRef.current = new BrokerClient("workspace");
+  if (!brokerRef.current) brokerRef.current = new BrokerClient(brokerNamespace ?? surface);
   const broker = brokerRef.current;
   const store = useWorkspaceStore();
   const [initialUrl] = useState(readWorkspaceUrl);
@@ -130,16 +142,17 @@ export function WorkspaceShell() {
   const [threadsError, setThreadsError] = useState<string | null>(null);
   const [approvalThreadIds, setApprovalThreadIds] = useState<Set<string>>(new Set());
   const [activeThreadId, setActiveThreadId] = useState<string | null>(initialUrl.threadId);
-  const [threadListOpen, setThreadListOpen] = useState(true);
+  const [threadListOpen, setThreadListOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 900));
   const [threadListWidth, setThreadListWidth] = useState(THREAD_SIDEBAR_DEFAULT);
   const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_DEFAULT);
   const [inspectorOpen, setInspectorOpen] = useState(initialUrl.inspectorOpen);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>(initialUrl.inspectorTab);
   const [threadQuery, setThreadQuery] = useState(initialUrl.threadQuery);
   const [searchQuery, setSearchQuery] = useState(initialUrl.searchQuery);
-  const [restoring, setRestoring] = useState(true);
   const [reviewApprovalId, setReviewApprovalId] = useState<string | null>(null);
   const [project, setProject] = useState<Project | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsRevision, setProjectsRevision] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [projectSourceOpen, setProjectSourceOpen] = useState(false);
@@ -148,6 +161,8 @@ export function WorkspaceShell() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [windowId, setWindowId] = useState<number | undefined>(undefined);
   const [runState, setRunState] = useState<{ status: string; runId?: string; tokens?: number }>({ status: "idle" });
+  const skillsPreinstalledRef = useRef(false);
+  const prefsHydratedRef = useRef(false);
 
   const activeThread = useMemo(() => threads.find((thread) => thread.thread_id === activeThreadId) ?? null, [threads, activeThreadId]);
   const workerCounts = useMemo(() => workerCountsByThread(orchestrators), [orchestrators]);
@@ -191,6 +206,7 @@ export function WorkspaceShell() {
         const base: Selection = selectionForProfile(preferredHarness, preferredProfile?.id);
         const scopedModels = modelsForProfile(preferredHarness, base.profile_id);
         const model = scopedModels.find((item) => item.id === prefs.default_model)
+          ?? scopedModels.find((item) => item.id === prefs.fallback_model)
           ?? scopedModels.find((item) => item.id === base.model_id)
           ?? scopedModels[0];
         const effort = model?.efforts.find((item) => item.id === prefs.default_effort)?.id ?? base.effort_id;
@@ -213,7 +229,7 @@ export function WorkspaceShell() {
   const refreshApprovals = useCallback(async () => {
     try {
       const approvals = await broker.request("approval.list");
-      setApprovalThreadIds(new Set((approvals.approvals ?? []).filter((item: any) => !item.decision && item.thread_id).map((item: any) => String(item.thread_id))));
+      setApprovalThreadIds(new Set((approvals.approvals ?? []).filter((item: any) => approvalPending(item) && item.thread_id).map((item: any) => String(item.thread_id))));
     } catch {
       setApprovalThreadIds(new Set());
     }
@@ -261,6 +277,20 @@ export function WorkspaceShell() {
       // Keep the current project while reconnecting.
     }
   }, [broker, broker.status]);
+
+  const refreshProjects = useCallback(async () => {
+    if (broker.status !== "connected") return;
+    try {
+      const result = await broker.request("project.list");
+      setProjects(Array.isArray(result.projects) ? result.projects : []);
+    } catch {
+      // Keep the last project list while reconnecting.
+    }
+  }, [broker, broker.status]);
+
+  useEffect(() => {
+    void refreshProjects();
+  }, [refreshProjects, projectsRevision]);
 
   const navigate = useCallback((view: ViewId) => {
     setActiveView(view);
@@ -315,7 +345,7 @@ export function WorkspaceShell() {
   const reviewFirstPending = useCallback(async () => {
     try {
       const result = await broker.request("approval.list");
-      const pending = (result.approvals ?? []).find((item: any) => !item.decision);
+      const pending = (result.approvals ?? []).find((item: any) => approvalPending(item));
       if (!pending) {
         toast.error("No pending approval");
         return;
@@ -338,6 +368,64 @@ export function WorkspaceShell() {
     }
   }, [broker]);
 
+  const ensureSkillsPreinstalled = useCallback(async () => {
+    if (skillsPreinstalledRef.current) return;
+    skillsPreinstalledRef.current = true;
+    try {
+      const inv = await broker.request("skills.inventory");
+      if (!inv?.valid) return;
+      const targets = Array.isArray(inv.targets) ? inv.targets : [];
+      const needsInstall = targets.some((target: any) => !target.current && !target.conflict);
+      if (needsInstall) {
+        await broker.request("skills.install");
+      }
+    } catch {
+      skillsPreinstalledRef.current = false;
+    }
+  }, [broker]);
+
+  const handleBrowserRequest = useCallback(async (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const scope = useWorkspaceStore.getState().scope;
+    const fresh = await listTabsAndWindows(scope);
+    useWorkspaceStore.getState().setTabs(fresh.tabs, fresh.windows);
+    if (method === "tabs.list") return { tabs: fresh.tabs, windows: fresh.windows };
+    if (useWorkspaceStore.getState().preferences.agent_browser_access === false) {
+      throw new Error("Agent browser access is disabled in Settings.");
+    }
+    const tabId = Number(params.tab_id);
+    const tab = fresh.tabs.find((item) => item.tab_id === tabId);
+    if (!tab) throw new Error("The requested tab is not available.");
+    if (!tab.in_scope) throw new Error("The requested tab is outside the approved scope.");
+    if (method === "tab.focus") {
+      await focusTab(tab);
+      useWorkspaceStore.getState().appendBrowserAction({ action: "focus", tab_id: tab.tab_id, window_id: tab.window_id, requested_by: "agent", at: new Date().toISOString() });
+      return { tab_id: tab.tab_id, window_id: tab.window_id, focused: true };
+    }
+    if (method === "tab.read") {
+      const result = await readTab(tab);
+      useWorkspaceStore.getState().appendBrowserAction({ action: "read", tab_id: tab.tab_id, window_id: tab.window_id, title: result.title, url: result.url, sent_to_model: false, requested_by: "agent", at: new Date().toISOString() });
+      return { ...result };
+    }
+    if (method === "tab.screenshot") {
+      useWorkspaceStore.getState().setDebuggerTabId(tab.tab_id);
+      try {
+        const dataUrl = await captureTab(tab);
+        const hash = await sha256DataUrl(dataUrl);
+        useWorkspaceStore.getState().appendBrowserAction({ action: "screenshot", tab_id: tab.tab_id, window_id: tab.window_id, sha256: hash, sent_to_model: false, requested_by: "agent", at: new Date().toISOString() });
+        return { mime: "image/png", base64: dataUrl.split(",")[1] ?? "", sha256: hash };
+      } finally {
+        useWorkspaceStore.getState().setDebuggerTabId(null);
+      }
+    }
+    throw new Error(`Unsupported browser method: ${method}`);
+  }, []);
+
+  useEffect(() => broker.setBrowserRequestHandler(handleBrowserRequest), [broker, handleBrowserRequest]);
+
+  useEffect(() => subscribePendingTabAuditCount((count) => {
+    useWorkspaceStore.getState().setPendingTabAuditCount(count);
+  }), []);
+
   useEffect(() => {
     void initWasmCore()
       .then((info) => setWasmEngine(info.engine))
@@ -345,16 +433,19 @@ export function WorkspaceShell() {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = broker.onStatus((next) => {
+    const unsubscribe = broker.onStatus((next, detail) => {
       setStatus(next);
+      useWorkspaceStore.getState().setStatus(next, detail);
       if (next === "connected") {
         void loadCapabilities();
         void hydrateRunState();
         void refreshOrchestrators();
+        void ensureSkillsPreinstalled();
+        void flushPendingTabAudits(broker).catch(() => undefined);
       }
     });
     return unsubscribe;
-  }, [broker, hydrateRunState, loadCapabilities]);
+  }, [broker, ensureSkillsPreinstalled, hydrateRunState, loadCapabilities, refreshOrchestrators]);
 
   useEffect(() => {
     const unsubscribe = broker.onEvent((event) => {
@@ -362,7 +453,21 @@ export function WorkspaceShell() {
         useWorkspaceStore.getState().setPreferences(event.payload as Record<string, unknown>);
         return;
       }
+      if (event.event === "terminal.output") {
+        const terminalId = String(event.payload.terminal_id ?? "");
+        const text = terminalOutputText(event.payload);
+        if (terminalId && text) useWorkspaceStore.getState().appendTerminalOutput(terminalId, text);
+        const current = useWorkspaceStore.getState().terminal;
+        if (current && current.terminal_id === terminalId) {
+          useWorkspaceStore.getState().appendOutput(text);
+        }
+      }
       if (event.event === "approval.cancelled") {
+        const requestId = String(event.payload.request_id ?? "");
+        const current = useWorkspaceStore.getState().terminalRequest;
+        if (current && current.request_id === requestId) {
+          useWorkspaceStore.getState().setTerminalRequest(null);
+        }
         void refreshApprovals();
       }
       if (THREAD_REFRESH_EVENTS.has(event.event)) {
@@ -373,24 +478,40 @@ export function WorkspaceShell() {
         void refreshThreads();
       }
       if (event.event === "run.requested" || event.event === "run.started" || event.event === "run.completed" || event.event === "run.failed" || event.event === "run.stopped") {
-        setRunState((current) => ({
-          status: String(event.payload.status ?? current.status),
-          runId: typeof event.payload.run_id === "string" ? event.payload.run_id : current.runId,
-          tokens: usageTotal(event.payload.usage as Record<string, unknown> | undefined),
-        }));
+        if (String(event.payload.surface ?? "") !== "side") {
+          setRunState((current) => ({
+            status: String(event.payload.status ?? current.status),
+            runId: typeof event.payload.run_id === "string" ? event.payload.run_id : current.runId,
+            tokens: usageTotal(event.payload.usage as Record<string, unknown> | undefined),
+          }));
+        }
       } else if (event.event === "run.usage") {
-        setRunState((current) => ({
-          ...current,
-          tokens: usageTotal(event.payload.usage as Record<string, unknown> | undefined),
-        }));
+        if (String(event.payload.surface ?? "") !== "side") {
+          setRunState((current) => ({
+            ...current,
+            tokens: usageTotal(event.payload.usage as Record<string, unknown> | undefined),
+          }));
+        }
       } else if (event.event === "terminal.started") {
+        const provenance = event.payload.provenance as Record<string, unknown> | undefined;
+        if (provenance?.kind !== "agent-run") {
+          useWorkspaceStore.getState().setTerminal({
+            terminal_id: String(event.payload.terminal_id ?? ""),
+            pid: Number(event.payload.pid),
+            pgid: Number(event.payload.pgid),
+            started_at_ms: Number(event.ts),
+          });
+        }
         setRunState({ status: "terminal-running" });
       } else if (event.event === "terminal.stopped" || event.event === "terminal.exited") {
         setRunState((current) => current.status.startsWith("terminal") ? { status: "idle" } : current);
       }
+      if (event.event !== "terminal.output") {
+        useWorkspaceStore.getState().appendLog(eventLabel(event.event));
+      }
     });
     return unsubscribe;
-  }, [broker, refreshApprovals, refreshThreads]);
+  }, [broker, refreshApprovals, refreshOrchestrators, refreshThreads]);
 
   useEffect(() => {
     if (!activeThread || broker.status !== "connected") return;
@@ -414,10 +535,14 @@ export function WorkspaceShell() {
   useEffect(() => {
     void (async () => {
       try {
-        const stored = await chrome.storage.local.get(["openbrowser.theme", "openbrowser.threadListOpen", "openbrowser.threadListWidth", "openbrowser.inspectorWidth"]);
+        const stored = await chrome.storage.local.get(["openbrowser.theme", "openbrowser.threadListOpen", "openbrowser.threadListWidth", "openbrowser.inspectorWidth", "openbrowser.starPromptDismissed"]);
+        if (stored["openbrowser.starPromptDismissed"] === true) useWorkspaceStore.getState().setStarDismissed(true);
         if (stored["openbrowser.theme"] === "light" || stored["openbrowser.theme"] === "dark") setTheme(stored["openbrowser.theme"]);
         else if (window.matchMedia("(prefers-color-scheme: light)").matches) setTheme("light");
-        if (typeof stored["openbrowser.threadListOpen"] === "boolean") setThreadListOpen(stored["openbrowser.threadListOpen"]);
+        prefsHydratedRef.current = true;
+        // A narrow viewport (small window or side panel) draws the thread list as an overlay drawer,
+        // so it always starts closed instead of covering the page with a wide-layout preference.
+        if (typeof stored["openbrowser.threadListOpen"] === "boolean" && window.innerWidth >= 900) setThreadListOpen(stored["openbrowser.threadListOpen"]);
         else setThreadListOpen(window.innerWidth >= 900);
         if (typeof stored["openbrowser.threadListWidth"] === "number") {
           setThreadListWidth(clampThreadSidebarWidth(stored["openbrowser.threadListWidth"]));
@@ -429,14 +554,13 @@ export function WorkspaceShell() {
         if (result.connected) {
           await loadCapabilities();
           await refreshThreads();
+          void ensureSkillsPreinstalled();
         }
       } catch {
         // Startup can race an intentional disconnect or reconnect.
-      } finally {
-        setRestoring(false);
       }
     })();
-  }, [broker, loadCapabilities, refreshThreads]);
+  }, [broker, ensureSkillsPreinstalled, loadCapabilities, refreshThreads]);
 
   useEffect(() => {
     if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) return;
@@ -456,18 +580,22 @@ export function WorkspaceShell() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    if (!prefsHydratedRef.current) return;
     void chrome.storage.local.set({ "openbrowser.theme": theme });
   }, [theme]);
 
   useEffect(() => {
+    if (!prefsHydratedRef.current) return;
     void chrome.storage.local.set({ "openbrowser.threadListOpen": threadListOpen });
   }, [threadListOpen]);
 
   useEffect(() => {
+    if (!prefsHydratedRef.current) return;
     void chrome.storage.local.set({ "openbrowser.threadListWidth": threadListWidth });
   }, [threadListWidth]);
 
   useEffect(() => {
+    if (!prefsHydratedRef.current) return;
     void chrome.storage.local.set({ "openbrowser.inspectorWidth": inspectorWidth });
   }, [inspectorWidth]);
 
@@ -505,18 +633,20 @@ export function WorkspaceShell() {
     };
   }, []);
 
-  const createThread = async () => {
+  const createThread = async (targetProject?: Project | null) => {
     if (broker.status !== "connected") {
       toast.error("Connect the runtime first");
       return;
     }
+    const chosen = targetProject ?? project;
     const selection = useWorkspaceStore.getState().selection;
     const thread = await broker.request("thread.create", {
-      title: "New thread",
-      project: project?.path ?? "",
-      branch: project?.branch ?? "",
-      worktree: project && !project.id && !project.is_default ? project.path : "",
+      title: chosen?.name ? `${chosen.name} thread` : "New thread",
+      project: chosen?.path ?? "",
+      branch: chosen?.branch ?? "",
+      worktree: chosen && !chosen.id && !chosen.is_default ? chosen.path : "",
       harness_id: selection?.harness_id ?? "",
+      ...(selection?.profile_id ? { profile_id: selection.profile_id } : {}),
       model_id: selection?.model_id ?? "",
       effort_id: selection?.effort_id ?? "",
       permission_mode: selection?.permission_mode ?? "supervised",
@@ -527,6 +657,28 @@ export function WorkspaceShell() {
     writeWorkspaceUrl({ thread: thread.thread_id });
     await refreshThreads();
   };
+
+  const openProjectWorkspace = async (chosen: Project) => {
+    setProject(chosen);
+    const existing = threads.find((item) => item.project === chosen.path || (chosen.name && item.project === chosen.name));
+    if (existing) {
+      setActiveThreadId(existing.thread_id);
+      navigate("threads");
+      setThreadListOpen(true);
+      writeWorkspaceUrl({ thread: existing.thread_id });
+      return;
+    }
+    await createThread(chosen);
+  };
+
+  const dismissStar = useCallback(async () => {
+    useWorkspaceStore.getState().setStarDismissed(true);
+    try {
+      await chrome.storage.local.set({ "openbrowser.starPromptDismissed": true });
+    } catch {
+      // The in-memory dismissal still applies for this session.
+    }
+  }, []);
 
   const togglePin = async (thread: Thread) => {
     await broker.request("thread.update", { thread_id: thread.thread_id, patch: { pinned: !thread.pinned } });
@@ -573,14 +725,14 @@ export function WorkspaceShell() {
   };
 
   const commandActions: CommandAction[] = [
-    { id: "new-thread", label: "New thread", shortcut: formatKeybinding(keybindings.newThread), run: createThread },
-    { id: "new-terminal", label: "New terminal request", shortcut: formatKeybinding(keybindings.newTerminal), run: () => navigate("home") },
+    { id: "new-thread", label: "New thread", shortcut: formatKeybinding(keybindings.newThread), run: () => void createThread() },
+    { id: "new-terminal", label: "Open terminal inspector", shortcut: formatKeybinding(keybindings.newTerminal), run: () => openInspector("Terminal") },
     { id: "new-browser-tab", label: "New browser tab", shortcut: formatKeybinding(keybindings.newBrowserTab), run: createBrowserTab },
     { id: "approve", label: "Review first pending approval", shortcut: formatKeybinding(keybindings.reviewApproval), run: reviewFirstPending },
     { id: "stop", label: "Stop active terminal", shortcut: formatKeybinding(keybindings.stopActive), run: stopActiveTerminal },
-    { id: "home", label: "Go to Home", run: () => navigate("home") },
+    { id: "projects", label: "Choose Project", run: () => navigate("projects") },
     { id: "threads", label: "Go to Threads and Tasks", run: () => navigate("threads") },
-    { id: "projects", label: "Go to Workspaces and Projects", run: () => navigate("projects") },
+    { id: "bots", label: "Go to Bots", run: () => navigate("bots") },
     { id: "automations", label: "Go to Automations and Bots", run: () => navigate("automations") },
     { id: "connectors", label: "Go to Connectors", run: () => navigate("connectors") },
     { id: "artifacts", label: "Go to Artifacts", shortcut: formatKeybinding(keybindings.openArtifacts), run: () => navigate("artifacts") },
@@ -598,6 +750,12 @@ export function WorkspaceShell() {
     { id: "threads-panel", label: threadListOpen ? "Hide thread list" : "Show thread list", run: () => setThreadListOpen(!threadListOpen) },
     { id: "theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: () => setTheme(theme === "dark" ? "light" : "dark") },
     { id: "side-panel", label: "Open side panel", run: openSidePanel },
+    ...projects.slice(0, 40).map((item) => ({
+      id: `project-${item.id || item.path}`,
+      label: `Open project: ${item.name || item.path}`,
+      keywords: item.path,
+      run: () => void openProjectWorkspace(item),
+    })),
     ...threads.slice(0, 40).map((item) => ({
       id: `thread-${item.thread_id}`,
       label: `Open thread: ${item.title}`,
@@ -664,21 +822,23 @@ export function WorkspaceShell() {
       }
       if (keybindingMatches(event, keybindings.newTerminal)) {
         event.preventDefault();
-        navigate("home");
+        openInspector("Terminal");
       }
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [broker.status, keybindings, navigate, project, projectSourceOpen, reviewFirstPending, settingsModalOpen, stopActiveTerminal, createBrowserTab]);
+  }, [broker.status, keybindings, navigate, openInspector, project, projectSourceOpen, reviewFirstPending, settingsModalOpen, stopActiveTerminal, createBrowserTab]);
 
   return (
     <div className="ide-shell" data-wasm-engine={wasmEngine} data-density={density} style={{ "--ob-toast-left": `${toastLeft}px` } as CSSProperties}>
       <Toaster position="top-left" offset={{ top: 148, left: toastLeft }} mobileOffset={{ top: 132, left: 12, right: 12 }} richColors closeButton />
+      {!store.starDismissed ? <StarPrompt broker={broker} onDismiss={() => void dismissStar()} /> : null}
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} actions={commandActions} shortcut={keybindings.commandPalette} />
       <SettingsModal
         open={settingsModalOpen}
         onClose={() => setSettingsModalOpen(false)}
         broker={broker}
+        capabilities={store.capabilities}
         theme={theme}
         onThemeChange={setTheme}
         onPreferencesChange={(next) => useWorkspaceStore.getState().setPreferences(next)}
@@ -686,7 +846,15 @@ export function WorkspaceShell() {
         onOpenView={(view) => { setSettingsModalOpen(false); navigate(view); }}
         onOpenInspector={(tab) => { setSettingsModalOpen(false); openInspector(tab); }}
       />
-      <ProjectSourceSheet open={projectSourceOpen} onClose={() => setProjectSourceOpen(false)} broker={broker} />
+      <ProjectSourceSheet
+        open={projectSourceOpen}
+        onClose={() => setProjectSourceOpen(false)}
+        broker={broker}
+        onProjectAdded={(added) => {
+          setProjectsRevision((n) => n + 1);
+          if (added) void openProjectWorkspace(added);
+        }}
+      />
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true"><Activity size={15} strokeWidth={1.75} /></span>
@@ -743,11 +911,12 @@ export function WorkspaceShell() {
       >
         <ActivityRail active={activeView} onChange={navigate} />
         <ThreadList
+          broker={broker}
           threads={threads}
           activeThreadId={activeThreadId}
           query={threadQuery}
           onSelect={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }}
-          onCreate={createThread}
+          onCreate={() => void createThread()}
           onSearch={searchThreads}
           onTogglePin={togglePin}
           onDropFile={dropFile}
@@ -763,11 +932,16 @@ export function WorkspaceShell() {
         />
         <main className={activeView === "threads" ? "ide-main thread-main" : "ide-main"}>
           <ViewErrorBoundary key={activeView} label={activeView}>
-            <div className={activeView === "home" ? "view-visible" : "view-hidden"}>
-              <App surface="workspace" embedded broker={broker} manageConnection={false} activeThreadId={activeThreadId} restoring={restoring} />
-            </div>
-            {activeView === "threads" ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onRefresh={refreshThreads} onRunTerminal={() => navigate("home")} onOpenWorkers={() => openInspector("Subagents")} orchestratedWorkers={activeThreadWorkers} /> : null}
-            {activeView === "projects" ? <ProjectsView broker={broker} onOpenProject={(nextProject, tab) => { setProject(nextProject); openInspector(tab === "files" ? "Files" : "Diff"); }} /> : null}
+            {activeView === "projects" ? (
+              <ProjectsView
+                broker={broker}
+                revision={projectsRevision}
+                onSelectProject={(chosen) => void openProjectWorkspace(chosen)}
+                onOpenProject={(nextProject, tab) => { setProject(nextProject); openInspector(tab === "files" ? "Files" : "Diff"); }}
+              />
+            ) : null}
+            {activeView === "threads" ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Subagents")} orchestratedWorkers={activeThreadWorkers} /> : null}
+            {activeView === "bots" ? <BotsView broker={broker} project={project} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onOpenView={navigate} onOpenExplorer={() => openInspector("Files")} /> : null}
             {activeView === "automations" ? <AutomationsView broker={broker} /> : null}
             {activeView === "connectors" ? <ConnectorsView broker={broker} /> : null}
             {activeView === "artifacts" ? <ArtifactsView broker={broker} /> : null}

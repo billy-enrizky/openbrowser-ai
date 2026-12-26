@@ -30,6 +30,8 @@ export function mergeSubagent(workers: RunSubagent[], incoming: RunSubagent): Ru
     harness_id: incoming.harness_id || existing.harness_id,
     status,
     finished_at_ms: TERMINAL.has(status) ? existing.finished_at_ms ?? incoming.finished_at_ms ?? Date.now() : null,
+    steps: incoming.steps ?? existing.steps,
+    steps_truncated: incoming.steps_truncated ?? existing.steps_truncated,
   };
   const next = [...workers];
   next[at] = merged;
@@ -68,4 +70,16 @@ export function subagentDuration(worker: RunSubagent, now = Date.now()): string 
   const seconds = Math.max(0, Math.round((end - worker.started_at_ms) / 1000));
   if (seconds < 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+export function subagentStepLabel(type: string): string {
+  const words = type.trim().toLowerCase().replaceAll("_", " ").replaceAll("-", " ");
+  if (!words) return "Step";
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function subagentStepStatusVisible(status: string | null): boolean {
+  if (status === null) return false;
+  const normalized = status.trim().toLowerCase();
+  return normalized !== "done" && normalized !== "completed";
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { BrokerClient, ProviderCapability } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
-import { Badge, Button } from "../components/ui";
+import { Badge, Button, Input } from "../components/ui";
 import type { ViewId } from "./ActivityRail";
 
 function isFiniteNumber(value: unknown): value is number {
@@ -124,6 +124,7 @@ export function ProviderAccountsPane({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({});
 
   const load = async () => {
     setLoading(true);
@@ -174,6 +175,58 @@ export function ProviderAccountsPane({
     }
   };
 
+  // OAuth 2.0 Authorization Code with PKCE: the broker builds the authorization URL,
+  // Chrome's identity API runs the interactive browser flow, and the broker exchanges
+  // the callback code without a client secret. Tokens stay in the broker secret store.
+  const oauthSignIn = async (id: string) => {
+    setBusy(`oauth-signin:${id}`);
+    try {
+      const chromeApi = (globalThis as { chrome?: any }).chrome;
+      if (!chromeApi?.permissions?.request) {
+        throw new Error("Chrome permissions API is unavailable in this surface.");
+      }
+      // chrome.identity is an optional permission API: its namespace only exists after the grant.
+      const granted = await chromeApi.permissions.request({ permissions: ["identity"] });
+      if (!granted) throw new Error("Identity permission was not granted.");
+      const identity = chromeApi.identity;
+      if (!identity?.launchWebAuthFlow) {
+        throw new Error("Chrome identity API is unavailable after granting permission.");
+      }
+      const started = await broker.request("auth.oauth.start", { provider: id });
+      if (!started?.authorization_url) throw new Error("The runtime did not return an authorization URL.");
+      const callback = await identity.launchWebAuthFlow({
+        url: String(started.authorization_url),
+        interactive: true,
+      });
+      if (!callback) throw new Error("OAuth flow returned no callback.");
+      await broker.request("auth.oauth.complete", { provider: id, callback_url: String(callback) });
+      toast.success("OAuth connected through the runtime");
+      await load();
+    } catch (err) {
+      toast.error(userErrorMessage(err, "OAuth sign-in failed"));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveApiKey = async (id: string) => {
+    const apiKey = (apiKeyDrafts[id] ?? "").trim();
+    if (!apiKey) return;
+    setBusy(`apikey-save:${id}`);
+    try {
+      const result = await broker.request("auth.api_key.validate", { provider: id, api_key: apiKey });
+      setApiKeyDrafts((current) => ({ ...current, [id]: "" }));
+      if (result?.valid) toast.success("API key validated and stored in the runtime keychain");
+      else toast.error(result?.error || "API key was not accepted");
+      await load();
+    } catch (err) {
+      setApiKeyDrafts((current) => ({ ...current, [id]: "" }));
+      toast.error(userErrorMessage(err, "API key validation failed"));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   if (loading && !providers) {
     return (
       <div className="settings-pane-stack" data-testid="settings-providers-pane">
@@ -203,7 +256,7 @@ export function ProviderAccountsPane({
     <div className="settings-pane-stack" data-testid="settings-providers-pane">
       <div className="settings-note">
         Provider accounts are owned by the broker secret store. This view never renders stored keys or
-        tokens. Browser OAuth uses the authorization code flow with PKCE from the Home provider panel.
+        tokens. Browser OAuth uses the authorization code flow with PKCE from this Providers panel.
       </div>
       {error ? (
         <div className="hosts-inline-error" role="alert">
@@ -262,6 +315,24 @@ export function ProviderAccountsPane({
                     Token expires around {new Date(Number(oauth.expires_at) * 1000).toLocaleString()}.
                   </span>
                 ) : null}
+                {auth.oauth?.supported && (!oauth.authenticated || oauth.expired) ? (
+                  <div className="provider-signin-row">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      loading={busy === `oauth-signin:${id}`}
+                      disabled={Boolean(busy) || auth.oauth?.configured === false}
+                      data-testid={`provider-oauth-signin-${id}`}
+                      title="Authorization Code with PKCE. The broker exchanges the code without a client secret."
+                      onClick={() => void oauthSignIn(id)}
+                    >
+                      Sign in with OAuth
+                    </Button>
+                    {auth.oauth?.configured === false ? (
+                      <span className="settings-note">OAuth client is not configured in the broker.</span>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
               <div>
                 <span className="settings-metric-label">API key</span>
@@ -274,6 +345,36 @@ export function ProviderAccountsPane({
                         : `Detected in the environment (${apiKey.env_var ?? "provider env var"}).`
                       : "Not configured."}
                 </span>
+                {auth.api_key?.supported ? (
+                  <div className="provider-apikey-row">
+                    <Input
+                      aria-label={`API key for ${provider.name}`}
+                      data-testid={`provider-apikey-input-${id}`}
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="Paste an API key, stored by the broker"
+                      value={apiKeyDrafts[id] ?? ""}
+                      onChange={(event) => setApiKeyDrafts((current) => ({ ...current, [id]: event.target.value }))}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void saveApiKey(id);
+                        }
+                      }}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={busy === `apikey-save:${id}`}
+                      disabled={Boolean(busy) || !(apiKeyDrafts[id] ?? "").trim()}
+                      data-testid={`provider-apikey-save-${id}`}
+                      onClick={() => void saveApiKey(id)}
+                    >
+                      Validate and store key
+                    </Button>
+                  </div>
+                ) : null}
               </div>
               {auth.native?.supported ? (
                 <div>
@@ -356,8 +457,8 @@ export function ProviderAccountsPane({
                 )
               ) : null}
               {!confirming && onOpenView ? (
-                <Button variant="secondary" size="sm" data-testid="providers-open-signin" onClick={() => onOpenView("home")}>
-                  Open provider sign-in
+                <Button variant="secondary" size="sm" data-testid="providers-open-signin" onClick={() => onOpenView("settings")}>
+                  Runtime settings
                 </Button>
               ) : null}
             </div>

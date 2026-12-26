@@ -33,8 +33,10 @@ use openbrowser_broker_core::remote_policy::{
 use openbrowser_broker_core::stream_parser::{
     bounded_json_text, json_char_bytes, json_string_bytes, normalise_subagent_status,
     truncate_chars, HarnessStreamParser, MAX_RUN_ASSISTANT_BYTES, MAX_RUN_ASSISTANT_CHARS,
-    MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENTS, MAX_RUN_SUBAGENTS_JSON_BYTES,
-    MAX_RUN_TOOLS, MAX_RUN_TOOLS_JSON_BYTES, MAX_TOOL_SUMMARY_CHARS,
+    MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENT_STEPS_JSON_BYTES, MAX_RUN_SUBAGENTS,
+    MAX_RUN_SUBAGENTS_JSON_BYTES, MAX_RUN_TOOLS, MAX_RUN_TOOLS_JSON_BYTES,
+    MAX_SUBAGENT_STEPS, MAX_SUBAGENT_STEP_TEXT_CHARS, MAX_SUBAGENT_STEP_TOOL_CALLS,
+    MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS, MAX_TOOL_SUMMARY_CHARS,
 };
 use openbrowser_broker_core::redaction::Redactor;
 use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
@@ -125,6 +127,7 @@ pub struct BrokerState {
     pub secrets: Box<dyn SecretStore>,
     pub shell_env: ShellEnvSnapshot,
     pub is_real_home: bool,
+    pub auto_prepare: bool,
     pub registry: HarnessRegistry,
     pub auth: AuthManager,
     pub tab_audits: TabActionAuditLedger,
@@ -140,6 +143,8 @@ pub struct BrokerState {
     remote_peer_connections: HashMap<String, RemotePeerConnection>,
     browser_waiters: HashMap<String, oneshot::Sender<Value>>,
     auth_failures: HashMap<String, Vec<i64>>,
+    prepare_in_flight: bool,
+    last_auto_prepare_ms: Option<i64>,
 }
 
 impl BrokerState {
@@ -167,6 +172,14 @@ impl BrokerState {
         let is_real_home = dirs::home_dir()
             .map(|h| h == config.harness_home)
             .unwrap_or(false);
+        let auto_prepare = std::env::var("OPENBROWSER_BROKER_AUTO_PREPARE")
+            .map(|value| {
+                !matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            })
+            .unwrap_or(is_real_home);
         let shell_env = ShellEnvLoader::for_home(config.harness_home.clone(), is_real_home).load();
         shell_env.register_secrets(&mut redactor);
         let mut registry = HarnessRegistry::new(
@@ -214,6 +227,9 @@ impl BrokerState {
             config.data_dir.join("receipts"),
             config.skill_target_roots.clone(),
         );
+        if is_real_home {
+            let _ = skills.ensure_installed();
+        }
         let mut domain = ParityDomainStore::open(&config.data_dir)?;
         // EX32 restart reconciliation: an orchestrator worker left active at broker
         // shutdown must not keep a child run active or a child thread working.
@@ -319,6 +335,7 @@ impl BrokerState {
             secrets,
             shell_env,
             is_real_home,
+            auto_prepare,
             registry,
             auth: AuthManager::new(),
             tab_audits,
@@ -334,6 +351,8 @@ impl BrokerState {
             remote_peer_connections: HashMap::new(),
             browser_waiters: HashMap::new(),
             auth_failures: HashMap::new(),
+            prepare_in_flight: false,
+            last_auto_prepare_ms: None,
         };
 
         Ok((
@@ -1536,6 +1555,14 @@ fn thread_has_active_run(runs: &BTreeMap<String, Value>, thread_id: &str) -> boo
     })
 }
 
+fn thread_has_active_side_run(runs: &BTreeMap<String, Value>, thread_id: &str) -> bool {
+    runs.values().any(|run| {
+        run.get("thread_id").and_then(Value::as_str) == Some(thread_id)
+            && run.get("surface").and_then(Value::as_str) == Some("side")
+            && run_record_active(run)
+    })
+}
+
 fn active_run_references_session(runs: &BTreeMap<String, Value>, session_id: &str) -> bool {
     runs.values().any(|run| {
         run_record_active(run)
@@ -1627,6 +1654,7 @@ struct RunStartSpec {
     queued_queue_id: Option<String>,
     orchestrator_id: Option<String>,
     worker_id: Option<String>,
+    surface: Option<String>,
 }
 
 fn thread_payload(
@@ -2023,7 +2051,7 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
         Value::Null
     };
     let permission_mode = run.get("permission_mode").cloned().unwrap_or(Value::Null);
-    let entry = json!({
+    let mut entry = json!({
         "agent_id": agent_id,
         "name": name,
         "harness_id": harness_source,
@@ -2038,6 +2066,14 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
         "updated_at_ms": now,
         "finished_at_ms": finished_value,
     });
+    if let Some(steps) = existing.get("steps").and_then(Value::as_array) {
+        if !steps.is_empty() {
+            entry["steps"] = Value::Array(steps.clone());
+        }
+    }
+    if existing.get("steps_truncated").and_then(Value::as_bool) == Some(true) {
+        entry["steps_truncated"] = json!(true);
+    }
     let entry_index = if let Some(index) = existing_index {
         subagents[index] = entry.clone();
         index
@@ -2090,6 +2126,173 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
     Some(entry)
 }
 
+fn subagent_steps_json_bytes(subagents: &[Value]) -> usize {
+    subagents
+        .iter()
+        .filter_map(|entry| entry.get("steps"))
+        .map(json_bytes)
+        .sum()
+}
+
+fn trim_oldest_step(subagents: &mut [Value]) -> bool {
+    for slot in subagents.iter_mut() {
+        let Some(list) = slot.get("steps").and_then(Value::as_array) else {
+            continue;
+        };
+        if list.is_empty() {
+            continue;
+        }
+        let mut list = list.clone();
+        list.remove(0);
+        if list.is_empty() {
+            if let Some(obj) = slot.as_object_mut() {
+                obj.remove("steps");
+            }
+        } else {
+            slot["steps"] = Value::Array(list);
+        }
+        slot["steps_truncated"] = json!(true);
+        return true;
+    }
+    false
+}
+
+fn append_subagent_step(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
+    let raw_agent_id = item.get("agent_id").and_then(Value::as_str)?.trim();
+    if raw_agent_id.is_empty() {
+        return None;
+    }
+    let agent_id = truncate_chars(raw_agent_id, 160);
+    let mut subagents = run
+        .get("subagents")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let index = subagents.iter().position(|entry| {
+        entry.get("agent_id").and_then(Value::as_str) == Some(agent_id.as_str())
+    })?;
+    let raw_type = item
+        .get("step_type")
+        .and_then(Value::as_str)
+        .unwrap_or("step")
+        .trim();
+    let step_type = if raw_type.is_empty() {
+        "step".to_string()
+    } else {
+        truncate_chars(raw_type, 40)
+    };
+    let status = item
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| truncate_chars(value, 40));
+    let text = item
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            bounded_json_text(
+                value,
+                MAX_SUBAGENT_STEP_TEXT_CHARS,
+                MAX_SUBAGENT_STEP_TEXT_CHARS * 4,
+            )
+        });
+    let tool_calls: Vec<Value> = item
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .map(|calls| {
+            calls
+                .iter()
+                .filter_map(Value::as_object)
+                .take(MAX_SUBAGENT_STEP_TOOL_CALLS)
+                .map(|call| {
+                    let name = truncate_chars(
+                        call.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .trim(),
+                        100,
+                    );
+                    let input = call
+                        .get("input")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    json!({
+                        "name": if name.is_empty() { "tool".to_string() } else { name },
+                        "input": bounded_json_text(
+                            input,
+                            MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS,
+                            MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS * 4,
+                        ),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if text.is_none() && tool_calls.is_empty() {
+        return None;
+    }
+    let mut entry = subagents[index].clone();
+    let mut steps = entry
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let next_index = steps
+        .last()
+        .and_then(|step| step.get("index").and_then(Value::as_u64))
+        .map(|value| value + 1)
+        .unwrap_or(0);
+    let step = json!({
+        "index": next_index,
+        "type": step_type,
+        "status": status,
+        "text": text,
+        "tool_calls": tool_calls,
+    });
+    if let Some(last) = steps.last() {
+        let duplicate = last.get("type") == step.get("type")
+            && last.get("status") == step.get("status")
+            && last.get("text") == step.get("text")
+            && last.get("tool_calls") == step.get("tool_calls");
+        if duplicate {
+            return None;
+        }
+    }
+    steps.push(step);
+    let mut truncated = entry
+        .get("steps_truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    while steps.len() > MAX_SUBAGENT_STEPS {
+        steps.remove(0);
+        truncated = true;
+    }
+    entry["steps"] = Value::Array(steps);
+    if truncated {
+        entry["steps_truncated"] = json!(true);
+    }
+    entry["updated_at_ms"] = json!(now);
+    subagents[index] = entry;
+    let mut guard = 0usize;
+    while subagent_steps_json_bytes(&subagents) > MAX_RUN_SUBAGENT_STEPS_JSON_BYTES && guard < 10_000
+    {
+        guard += 1;
+        if !trim_oldest_step(&mut subagents) {
+            break;
+        }
+    }
+    while subagents_json_bytes(&subagents) > MAX_RUN_SUBAGENTS_JSON_BYTES {
+        if !trim_oldest_step(&mut subagents) {
+            break;
+        }
+    }
+    let updated = subagents[index].clone();
+    run["subagents"] = Value::Array(subagents);
+    Some(updated)
+}
+
 fn finalize_subagents(run: &mut Value, final_status: &str) {
     let Some(subagents) = run.get_mut("subagents").and_then(Value::as_array_mut) else {
         return;
@@ -2127,6 +2330,7 @@ fn apply_parser_events(
         return outgoing;
     }
     let thread_id = run.get("thread_id").cloned().unwrap_or(Value::Null);
+    let surface = run.get("surface").cloned().unwrap_or(Value::Null);
     for item in events {
         let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
         match kind {
@@ -2159,6 +2363,7 @@ fn apply_parser_events(
                     json!({
                         "run_id": run_id,
                         "thread_id": thread_id,
+                        "surface": surface,
                         "text": accepted,
                         "offset": offset,
                     }),
@@ -2172,6 +2377,7 @@ fn apply_parser_events(
                     json!({
                         "run_id": run_id,
                         "thread_id": thread_id,
+                        "surface": surface,
                         "tool": entry,
                     }),
                 ));
@@ -2184,6 +2390,21 @@ fn apply_parser_events(
                         json!({
                             "run_id": run_id,
                             "thread_id": thread_id,
+                            "surface": surface,
+                            "subagent": entry,
+                        }),
+                    ));
+                }
+            }
+            "subagent_step" => {
+                let now = now_ms();
+                if let Some(entry) = append_subagent_step(run, item, now) {
+                    outgoing.push((
+                        "run.subagent".into(),
+                        json!({
+                            "run_id": run_id,
+                            "thread_id": thread_id,
+                            "surface": surface,
                             "subagent": entry,
                         }),
                     ));
@@ -2214,6 +2435,7 @@ fn apply_parser_events(
                     json!({
                         "run_id": run_id,
                         "thread_id": thread_id,
+                        "surface": surface,
                         "usage": merged_val,
                     }),
                 ));
@@ -2228,6 +2450,7 @@ fn apply_parser_events(
                             json!({
                                 "run_id": run_id,
                                 "thread_id": thread_id,
+                                "surface": surface,
                                 "session_id": bounded,
                             }),
                         ));
@@ -2247,6 +2470,7 @@ fn apply_parser_events(
                     json!({
                         "run_id": run_id,
                         "thread_id": thread_id,
+                        "surface": surface,
                         "message": message,
                     }),
                 ));
@@ -2322,6 +2546,7 @@ fn spawn_thread_run(
             return Err(("invalid_request".into(), "prompt is required".into()));
         }
         let timeout_seconds = spec.timeout_seconds.clamp(0.1, 3600.0);
+        let side = spec.surface.as_deref() == Some("side");
 
         // Validate and resolve before mutating run or queue state.
         let (argv, display_argv, sel, profile_env_key, cwd, run_id, terminal_id) = {
@@ -2329,7 +2554,14 @@ fn spawn_thread_run(
             if !s.threads.threads.contains_key(&tid) {
                 return Err(("invalid_request".into(), "unknown thread".into()));
             }
-            if let Some(q) = s.threads.queues.get(&tid) {
+            if side {
+                if thread_has_active_side_run(&s.domain.runs, &tid) {
+                    return Err((
+                        "invalid_request".into(),
+                        "thread already has an active side chat run".into(),
+                    ));
+                }
+            } else if let Some(q) = s.threads.queues.get(&tid) {
                 if q.active_run_id.is_some() {
                     return Err((
                         "invalid_request".into(),
@@ -2388,12 +2620,29 @@ fn spawn_thread_run(
             let cwd = spec
                 .cwd
                 .clone()
+                .filter(|path| std::path::Path::new(path).is_dir())
                 .or_else(|| {
                     s.threads
                         .threads
                         .get(&tid)
                         .and_then(|t| t.worktree.clone())
                         .filter(|path| std::path::Path::new(path).is_dir())
+                })
+                .or_else(|| {
+                    s.threads.threads.get(&tid).and_then(|t| {
+                        let proj = t.project.as_deref()?.trim();
+                        if proj.is_empty() {
+                            return None;
+                        }
+                        if std::path::Path::new(proj).is_dir() {
+                            return Some(proj.to_string());
+                        }
+                        s.projects
+                            .resolve_project(Some(proj))
+                            .ok()
+                            .filter(|rec| std::path::Path::new(&rec.path).is_dir())
+                            .map(|rec| rec.path.clone())
+                    })
                 })
                 .unwrap_or_else(|| s.projects.default_root.to_string_lossy().into_owned());
             (
@@ -2435,36 +2684,46 @@ fn spawn_thread_run(
             if !s.threads.threads.contains_key(&tid) {
                 return Err(("invalid_request".into(), "unknown thread".into()));
             }
-            let q = s
-                .threads
-                .queues
-                .entry(tid.clone())
-                .or_insert_with(|| openbrowser_broker_core::queue::ThreadQueueState::new(&tid));
-            if q.active_run_id.is_some() {
-                return Err((
-                    "invalid_request".into(),
-                    "thread already has an active run".into(),
-                ));
-            }
-            let started_item = if let Some(queue_id) = spec.queued_queue_id.as_deref() {
-                Some(q.start_drained(queue_id, run_id.clone()).map_err(map_err)?)
-            } else {
-                if q.state == "draining" {
+            let started_item = if side {
+                if thread_has_active_side_run(&s.domain.runs, &tid) {
                     return Err((
                         "invalid_request".into(),
-                        "thread queue is draining; wait for the next queued run".into(),
+                        "thread already has an active side chat run".into(),
                     ));
                 }
-                if q.paused {
-                    return Err((
-                        "invalid_request".into(),
-                        "thread queue is paused after stop; resume or cancel queued messages before starting a new run".into(),
-                    ));
-                }
-                q.active_run_id = Some(run_id.clone());
-                q.active_permission_mode = Some(sel.permission_mode.clone());
-                q.state = "running".into();
                 None
+            } else {
+                let q = s
+                    .threads
+                    .queues
+                    .entry(tid.clone())
+                    .or_insert_with(|| openbrowser_broker_core::queue::ThreadQueueState::new(&tid));
+                if q.active_run_id.is_some() {
+                    return Err((
+                        "invalid_request".into(),
+                        "thread already has an active run".into(),
+                    ));
+                }
+                if let Some(queue_id) = spec.queued_queue_id.as_deref() {
+                    Some(q.start_drained(queue_id, run_id.clone()).map_err(map_err)?)
+                } else {
+                    if q.state == "draining" {
+                        return Err((
+                            "invalid_request".into(),
+                            "thread queue is draining; wait for the next queued run".into(),
+                        ));
+                    }
+                    if q.paused {
+                        return Err((
+                            "invalid_request".into(),
+                            "thread queue is paused after stop; resume or cancel queued messages before starting a new run".into(),
+                        ));
+                    }
+                    q.active_run_id = Some(run_id.clone());
+                    q.active_permission_mode = Some(sel.permission_mode.clone());
+                    q.state = "running".into();
+                    None
+                }
             };
             let now = now_ms();
             let run_rec = json!({
@@ -2481,7 +2740,8 @@ fn spawn_thread_run(
                 "command_preview": display_argv,
                 "prompt_sha256": sha256_hex(prompt.as_bytes()),
                 "prompt_chars": prompt.chars().count(),
-                "provenance": {"kind": "agent-run"},
+                "provenance": if side { json!({"kind": "side-chat-run"}) } else { json!({"kind": "agent-run"}) },
+                "surface": if side { json!("side") } else { Value::Null },
                 "status": "starting",
                 "created_at_ms": now,
                 "updated_at_ms": now,
@@ -2517,11 +2777,11 @@ fn spawn_thread_run(
                 "model_id": sel_model,
                 "effort_id": sel_effort,
                 "permission_mode": sel_permission,
-                "provenance": {"kind": "agent-run"},
+                "provenance": if side { json!({"kind": "side-chat-run"}) } else { json!({"kind": "agent-run"}) },
             });
             match s
                 .threads
-                .append_message(&tid, "user", "chat", &prompt, metadata, &redactor)
+                .append_message(&tid, "user", if side { "side" } else { "chat" }, &prompt, metadata, &redactor)
             {
                 Ok(msg) => {
                     let _ = s.emit_event(
@@ -2532,18 +2792,20 @@ fn spawn_thread_run(
                 Err(err) => {
                     let _ = s.emit_event(
                         "run.error",
-                        json!({"run_id": run_id, "thread_id": tid, "message": err}),
+                        json!({"run_id": run_id, "thread_id": tid, "message": err, "surface": if side { json!("side") } else { Value::Null }}),
                     );
                 }
             }
-            if let Some(thread) = s.threads.threads.get_mut(&tid) {
-                thread.status = "working".into();
-                thread.harness_id = Some(sel_harness.clone());
-                thread.profile_id = sel_profile.clone();
-                thread.model_id = Some(sel_model.clone());
-                thread.effort_id = Some(sel_effort.clone());
-                thread.permission_mode = Some(sel_permission.clone());
-                thread.updated_at_ms = now;
+            if !side {
+                if let Some(thread) = s.threads.threads.get_mut(&tid) {
+                    thread.status = "working".into();
+                    thread.harness_id = Some(sel_harness.clone());
+                    thread.profile_id = sel_profile.clone();
+                    thread.model_id = Some(sel_model.clone());
+                    thread.effort_id = Some(sel_effort.clone());
+                    thread.permission_mode = Some(sel_permission.clone());
+                    thread.updated_at_ms = now;
+                }
             }
             let _ = s.threads.save();
             let _ = s.domain.save_runs();
@@ -2614,10 +2876,29 @@ fn spawn_thread_run(
                 }
             });
         }
+        let structured_jsonl_harness = matches!(
+            sel_harness.as_str(),
+            "codex" | "claude-code" | "opencode"
+        );
+        let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
         let on_chunk = {
             let tx = chunk_tx;
             let pending_c = pending_chunks.clone();
-            Arc::new(move |_t: String, chunk: String| {
+            let stderr_c = stderr_tail.clone();
+            let harness_c = sel_harness.clone();
+            Arc::new(move |_t: String, chunk: String, is_stderr: bool| {
+                if is_stderr && structured_jsonl_harness {
+                    if !openbrowser_broker_core::stream_parser::is_harness_stderr_noise(
+                        &harness_c, &chunk,
+                    ) {
+                        if let Ok(mut buf) = stderr_c.lock() {
+                            if buf.len() < 16 * 1024 {
+                                buf.push_str(&chunk);
+                            }
+                        }
+                    }
+                    return;
+                }
                 pending_c.fetch_add(1, Ordering::SeqCst);
                 if tx.send(chunk).is_err() {
                     pending_c.fetch_sub(1, Ordering::SeqCst);
@@ -2630,6 +2911,7 @@ fn spawn_thread_run(
         let st_e = state.clone();
         let tm_e = terminals.clone();
         let parser_x = parser.clone();
+        let stderr_e = stderr_tail.clone();
         let orch_e = worker_orchestrator.clone();
         let wid_e = worker_id.clone();
         let on_exit = Arc::new(move |rec: crate::terminal::TerminalRecord| {
@@ -2639,6 +2921,7 @@ fn spawn_thread_run(
             let t2 = tid_e.clone();
             let pending_x = pending_chunks.clone();
             let parser_x = parser_x.clone();
+            let stderr_x = stderr_e.clone();
             let orch_x = orch_e.clone();
             let wid_x = wid_e.clone();
             tokio::spawn(async move {
@@ -2666,7 +2949,10 @@ fn spawn_thread_run(
                     let was_stopping = prior.get("status").and_then(Value::as_str) == Some("stopping");
                     let was_stopped = prior.get("status").and_then(Value::as_str) == Some("stopped");
                     let stop_path = was_stopping || was_stopped;
-                    let next = if let Some(q) = s.threads.queues.get_mut(&t2) {
+                    let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
+                    let next = if side_run {
+                        None
+                    } else if let Some(q) = s.threads.queues.get_mut(&t2) {
                         if stop_path {
                             let _ = q.stop_active_run(&r2);
                             None
@@ -2684,6 +2970,18 @@ fn spawn_thread_run(
                         "failed"
                     };
                     let mut final_rec = finalize_run_record(&prior, Some(&rec), status);
+                    if status == "failed" {
+                        let existing_err = prior.get("error").and_then(Value::as_str).unwrap_or("");
+                        if existing_err.trim().is_empty() {
+                            if let Ok(guard) = stderr_x.lock() {
+                                let trimmed = guard.trim();
+                                if !trimmed.is_empty() {
+                                    let summary: String = trimmed.chars().take(1_000).collect();
+                                    final_rec["error"] = json!(summary);
+                                }
+                            }
+                        }
+                    }
                     let assistant_text = prior
                         .get("assistant_text")
                         .and_then(Value::as_str)
@@ -2706,7 +3004,7 @@ fn spawn_thread_run(
                         if let Ok(msg) = s.threads.append_message(
                             &t2,
                             "assistant",
-                            "chat",
+                            if side_run { "side" } else { "chat" },
                             &assistant_text,
                             metadata,
                             &redactor,
@@ -2720,9 +3018,11 @@ fn spawn_thread_run(
                             );
                         }
                     }
-                    if let Some(thread) = s.threads.threads.get_mut(&t2) {
-                        thread.status = if status == "stopped" { "settled".into() } else { "active".into() };
-                        thread.updated_at_ms = now_ms();
+                    if !side_run {
+                        if let Some(thread) = s.threads.threads.get_mut(&t2) {
+                            thread.status = if status == "stopped" { "settled".into() } else { "active".into() };
+                            thread.updated_at_ms = now_ms();
+                        }
                     }
                     s.domain.runs.insert(r2.clone(), final_rec.clone());
                     let _ = s.threads.save();
@@ -2825,6 +3125,7 @@ fn spawn_thread_run(
                             queued_queue_id: Some(item.queue_id.clone()),
                             orchestrator_id: None,
                             worker_id: None,
+                            surface: None,
                         },
                     )
                     .await;
@@ -2832,7 +3133,7 @@ fn spawn_thread_run(
             });
         });
 
-        match TerminalManager::spawn_terminal(
+        match TerminalManager::spawn_terminal_with_streams(
             terminals,
             terminal_id.clone(),
             req,
@@ -2924,23 +3225,27 @@ fn spawn_thread_run(
                     rec["finished_at_ms"] = json!(now);
                     rec["updated_at_ms"] = json!(now);
                 }
-                if let Some(q) = s.threads.queues.get_mut(&tid) {
-                    q.fail_active(started_item);
-                }
-                if let Some(thread) = s.threads.threads.get_mut(&tid) {
-                    thread.status = "active".into();
-                    thread.updated_at_ms = now;
+                if !side {
+                    if let Some(q) = s.threads.queues.get_mut(&tid) {
+                        q.fail_active(started_item);
+                    }
+                    if let Some(thread) = s.threads.threads.get_mut(&tid) {
+                        thread.status = "active".into();
+                        thread.updated_at_ms = now;
+                    }
                 }
                 let _ = s.threads.save();
                 let _ = s.domain.save_runs();
                 let _ = s.emit_event(
                     "run.error",
-                    json!({"run_id": run_id, "thread_id": tid, "message": err}),
+                    json!({"run_id": run_id, "thread_id": tid, "message": err, "surface": if side { json!("side") } else { Value::Null }}),
                 );
-                let _ = s.emit_event(
-                    "thread.queue.failed",
-                    json!({"thread_id": tid, "message": err}),
-                );
+                if !side {
+                    let _ = s.emit_event(
+                        "thread.queue.failed",
+                        json!({"thread_id": tid, "message": err}),
+                    );
+                }
                 let mut failed_worker: Option<Value> = None;
                 if let (Some(oid), Some(wid)) = (worker_orchestrator.as_deref(), worker_id.as_deref()) {
                     if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
@@ -3569,6 +3874,7 @@ async fn start_orchestrator(
                 queued_queue_id: None,
                 orchestrator_id: Some(oid.clone()),
                 worker_id: Some(launch.worker_id.clone()),
+                surface: None,
             },
         )
         .await;
@@ -3675,6 +3981,76 @@ async fn stop_orchestrator(
     Ok(json!({"orchestrator": orch, "stopped_workers": stopped}))
 }
 
+const AUTO_PREPARE_COOLDOWN_MS: i64 = 5 * 60 * 1000;
+
+async fn run_environment_prepare(
+    state: Arc<Mutex<BrokerState>>,
+    trigger: &'static str,
+    allow_cli_install: bool,
+    configure_mcp: bool,
+    install_skills: bool,
+) -> Result<Value, (String, String)> {
+    let (home, shell_path, is_real_home) = {
+        let s = state.lock().await;
+        (
+            s.config.harness_home.clone(),
+            s.shell_env.resolved_path(),
+            s.is_real_home,
+        )
+    };
+    let cli_home = home.clone();
+    let cli = tokio::task::spawn_blocking(move || {
+        crate::preinstall::ensure_cli(&cli_home, &shell_path, is_real_home, allow_cli_install)
+    })
+    .await
+    .map_err(|err| {
+        (
+            "internal_error".to_string(),
+            format!("environment.prepare: {err}"),
+        )
+    })?;
+
+    let mut s = state.lock().await;
+    let skills = if install_skills {
+        match s.skills.install() {
+            Ok(receipt) => json!({
+                "status": "installed",
+                "receipt_path": receipt.get("receipt_path").cloned().unwrap_or(Value::Null),
+                "targets": receipt.get("targets").cloned().unwrap_or_else(|| json!([])),
+            }),
+            Err(err) => json!({
+                "status": "failed",
+                "error": crate::preinstall::sanitize_error(&err, &home),
+            }),
+        }
+    } else {
+        json!({"status": "skipped"})
+    };
+    let mcp = if configure_mcp {
+        let installed = crate::preinstall::installed_harnesses(&s.registry);
+        crate::preinstall::ensure_mcp_installed(&s.settings, &s.redactor, &cli, &installed, &home)
+    } else {
+        json!({"status": "skipped"})
+    };
+    let prepared_at_ms = now_ms();
+    let receipts_dir = s.config.data_dir.join("receipts");
+    let receipt_path = receipts_dir.join(format!("environment-prepare-{prepared_at_ms}.json"));
+    let mut receipt = json!({
+        "prepared_at_ms": prepared_at_ms,
+        "trigger": trigger,
+        "cli": cli,
+        "mcp": mcp,
+        "skills": skills,
+    });
+    let _ = ensure_private_dir(&receipts_dir);
+    let _ = write_versioned(&receipt_path, &receipt);
+    receipt["receipt_path"] = json!(receipt_path.to_string_lossy());
+    let _ = s.emit_event("environment.prepared", receipt.clone());
+    s.last_auto_prepare_ms = Some(prepared_at_ms);
+    s.prepare_in_flight = false;
+    Ok(receipt)
+}
+
 async fn dispatch_rpc(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
@@ -3687,8 +4063,34 @@ async fn dispatch_rpc(
         "ping" => Ok(json!({"pong": true, "ts": now_ms(), "engine": "openbrowser-broker-rust"})),
 
         "capabilities.get" => {
-            let s = state.lock().await;
-            Ok(s.capabilities_payload())
+            let (payload, auto_prepare) = {
+                let mut s = state.lock().await;
+                let payload = s.capabilities_payload();
+                let now = now_ms();
+                let due = s.auto_prepare
+                    && !s.prepare_in_flight
+                    && s.last_auto_prepare_ms
+                        .map(|ts| now.saturating_sub(ts) >= AUTO_PREPARE_COOLDOWN_MS)
+                        .unwrap_or(true);
+                if due {
+                    s.prepare_in_flight = true;
+                }
+                (payload, due)
+            };
+            if auto_prepare {
+                let st = state.clone();
+                tokio::spawn(async move {
+                    if run_environment_prepare(st.clone(), "extension-connect", true, true, true)
+                        .await
+                        .is_err()
+                    {
+                        let mut s = st.lock().await;
+                        s.prepare_in_flight = false;
+                        s.last_auto_prepare_ms = Some(now_ms());
+                    }
+                });
+            }
+            Ok(payload)
         }
 
         "env.get" => {
@@ -4318,6 +4720,7 @@ async fn dispatch_rpc(
                     queued_queue_id: Some(item.queue_id.clone()),
                     orchestrator_id: None,
                     worker_id: None,
+                    surface: None,
                 },
             )
             .await?;
@@ -4325,6 +4728,73 @@ async fn dispatch_rpc(
         }
 
         // --- Agent Runs (EX08 / EX26) ---
+        "thread.side.start" => {
+            let tid = payload["thread_id"].as_str().unwrap_or("").to_string();
+            let thread_defaults = {
+                let s = state.lock().await;
+                let thread = s
+                    .threads
+                    .threads
+                    .get(&tid)
+                    .ok_or_else(|| ("invalid_request".to_string(), "unknown thread".to_string()))?;
+                (
+                    thread.harness_id.clone(),
+                    thread.profile_id.clone(),
+                    thread.model_id.clone(),
+                    thread.effort_id.clone(),
+                    thread.permission_mode.clone(),
+                )
+            };
+            spawn_thread_run(
+                state.clone(),
+                terminals.clone(),
+                RunStartSpec {
+                    thread_id: tid,
+                    prompt: payload
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .or_else(|| payload.get("content").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_string(),
+                    harness_id: payload
+                        .get("harness_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(thread_defaults.0),
+                    profile_id: payload
+                        .get("profile_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(thread_defaults.1),
+                    model_id: payload
+                        .get("model_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(thread_defaults.2),
+                    effort_id: payload
+                        .get("effort_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(thread_defaults.3),
+                    permission_mode: payload
+                        .get("permission_mode")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(thread_defaults.4),
+                    cwd: payload.get("cwd").and_then(Value::as_str).map(str::to_string),
+                    timeout_seconds: payload
+                        .get("timeout_seconds")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(900.0),
+                    client_id: Some(client_id.to_string()),
+                    queued_queue_id: None,
+                    orchestrator_id: None,
+                    worker_id: None,
+                    surface: Some("side".to_string()),
+                },
+            )
+            .await
+        }
         "run.start" => {
             spawn_thread_run(
                 state.clone(),
@@ -4346,6 +4816,7 @@ async fn dispatch_rpc(
                     queued_queue_id: None,
                     orchestrator_id: None,
                     worker_id: None,
+                    surface: None,
                 },
             )
             .await
@@ -4548,8 +5019,17 @@ async fn dispatch_rpc(
 
         // --- Projects, Environment, Source Sheet, Worktrees, Git Writes, Checks, Ports, Editor, Notes, Snapshots ---
         "project.list" => {
-            let s = state.lock().await;
-            Ok(json!({"projects": s.projects.list_projects()}))
+            let (default_root, items) = {
+                let s = state.lock().await;
+                let items: Vec<_> = s.projects.projects.values().cloned().collect();
+                (s.projects.default_root.clone(), items)
+            };
+            let projects = tokio::task::spawn_blocking(move || {
+                ProjectManager::list_projects_from(&default_root, &items)
+            })
+            .await
+            .map_err(|e| ("internal_error".into(), format!("project.list failed: {e}")))?;
+            Ok(json!({"projects": projects}))
         }
         "project.environment" => {
             let s = state.lock().await;
@@ -4568,6 +5048,30 @@ async fn dispatch_rpc(
                 .open_editor(project_ref(&payload), editor, &shell_path)
                 .map_err(map_err)?;
             let _ = s.emit_event("editor.opened", res.clone());
+            Ok(res)
+        }
+        "project.pick_folder" => {
+            let initial_dir = payload
+                .get("initial_dir")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let prompt = payload
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let fallback_dir = {
+                let s = state.lock().await;
+                s.projects.default_root.clone()
+            };
+            let res = tokio::task::spawn_blocking(move || {
+                let start = initial_dir.as_deref().or(Some(fallback_dir.as_path()));
+                crate::projects::pick_local_folder_dialog(start, prompt.as_deref())
+            })
+            .await
+            .map_err(|e| ("internal_error".into(), format!("folder picker task failed: {e}")))?
+            .map_err(map_err)?;
             Ok(res)
         }
         "project.add_source.preview" => {
@@ -5904,6 +6408,50 @@ async fn dispatch_rpc(
                 .ok_or_else(|| ("invalid_request".into(), "unknown orchestrator_id".into()))?;
             Ok(json!({"orchestrator": orch}))
         }
+        "orchestrator.worker.steer" => {
+            let mut s = state.lock().await;
+            let worker_id = payload["worker_id"].as_str().unwrap_or("").trim().to_string();
+            if worker_id.is_empty() {
+                return Err(("invalid_request".into(), "worker_id is required".into()));
+            }
+            let instruction = payload["instruction"].as_str().unwrap_or("").trim().to_string();
+            let requested_permission = payload
+                .get("permission_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("supervised")
+                .to_string();
+            let orchestrator_id = match payload.get("orchestrator_id").and_then(Value::as_str) {
+                Some(id) if !id.trim().is_empty() => id.to_string(),
+                _ => s
+                    .domain
+                    .orchestrators
+                    .values()
+                    .find(|o| o.workers.iter().any(|w| w.worker_id == worker_id))
+                    .map(|o| o.orchestrator_id.clone())
+                    .ok_or_else(|| ("invalid_request".into(), "unknown worker_id".into()))?,
+            };
+            let orch = s
+                .domain
+                .orchestrators
+                .get_mut(&orchestrator_id)
+                .ok_or_else(|| ("invalid_request".into(), "unknown orchestrator_id".into()))?;
+            let steer = orch
+                .steer_worker(
+                    &worker_id,
+                    new_id(),
+                    instruction,
+                    &requested_permission,
+                    now_ms(),
+                )
+                .map_err(map_err)?;
+            s.domain.save_orchestrators().map_err(map_err)?;
+            let steer_value = serde_json::to_value(&steer).unwrap_or(Value::Null);
+            let _ = s.emit_event(
+                "worker.steered",
+                json!({"orchestrator_id": orchestrator_id, "worker_id": worker_id, "steer": steer_value}),
+            );
+            Ok(json!({"steer": steer}))
+        }
         "orchestrator.list" => {
             let s = state.lock().await;
             let parent_thread_id = payload
@@ -5968,6 +6516,22 @@ async fn dispatch_rpc(
         }
 
         // --- Skills (EX12), Imports (EX23/24), Sessions, Automations, Connectors, Search ---
+        "environment.prepare" => {
+            let allow_cli_install = payload
+                .get("install_cli")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let configure_mcp = payload.get("mcp").and_then(Value::as_bool).unwrap_or(true);
+            let install_skills = payload.get("skills").and_then(Value::as_bool).unwrap_or(true);
+            run_environment_prepare(
+                state.clone(),
+                "rpc",
+                allow_cli_install,
+                configure_mcp,
+                install_skills,
+            )
+            .await
+        }
         "skills.inventory" => Ok(state.lock().await.skills.inventory()),
         "skills.install" => {
             let mut s = state.lock().await;
@@ -6244,5 +6808,166 @@ async fn dispatch_rpc(
             "invalid_request".into(),
             format!("unsupported message type: {msg_type}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod subagent_step_tests {
+    use super::*;
+
+    fn run_with_worker() -> Value {
+        let mut run = json!({
+            "run_id": "r1",
+            "harness_id": "codex",
+            "permission_mode": "supervised",
+            "status": "running",
+            "subagents": [],
+            "subagents_truncated": false,
+        });
+        merge_subagent(
+            &mut run,
+            &json!({
+                "agent_id": "agent-1",
+                "name": "tax-rules",
+                "action": "spawn_agent",
+                "status": "working",
+                "task": "Fix EU tax",
+            }),
+            1,
+        );
+        run
+    }
+
+    #[test]
+    fn subagent_steps_append_dedupe_and_survive_merge() {
+        let mut run = run_with_worker();
+        let first = append_subagent_step(
+            &mut run,
+            &json!({
+                "agent_id": "agent-1",
+                "step_type": "status",
+                "status": "working",
+                "text": "Inspecting",
+                "tool_calls": [],
+            }),
+            2,
+        )
+        .unwrap();
+        assert_eq!(first["steps"][0]["index"], 0);
+        assert!(append_subagent_step(
+            &mut run,
+            &json!({
+                "agent_id": "agent-1",
+                "step_type": "status",
+                "status": "working",
+                "text": "Inspecting",
+                "tool_calls": [],
+            }),
+            3,
+        )
+        .is_none());
+        assert!(append_subagent_step(
+            &mut run,
+            &json!({"agent_id": "missing", "step_type": "status", "text": "x"}),
+            3,
+        )
+        .is_none());
+        let merged = merge_subagent(
+            &mut run,
+            &json!({"agent_id": "agent-1", "action": "wait", "status": "completed"}),
+            4,
+        )
+        .unwrap();
+        assert_eq!(merged["steps"][0]["text"], "Inspecting");
+        assert_eq!(merged["status"], "completed");
+    }
+
+    #[test]
+    fn subagent_steps_cap_and_truncate_oldest() {
+        let mut run = run_with_worker();
+        for i in 0..40 {
+            append_subagent_step(
+                &mut run,
+                &json!({
+                    "agent_id": "agent-1",
+                    "step_type": "assistant",
+                    "text": format!("step {i}"),
+                    "tool_calls": [],
+                }),
+                10 + i as i64,
+            );
+        }
+        let entry = &run["subagents"][0];
+        let steps = entry["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), MAX_SUBAGENT_STEPS);
+        assert_eq!(entry["steps_truncated"], json!(true));
+        assert_eq!(steps.last().unwrap()["text"], "step 39");
+        assert!(json_bytes(&entry["steps"]) <= MAX_RUN_SUBAGENT_STEPS_JSON_BYTES);
+
+        let long_calls: Vec<Value> = (0..12)
+            .map(|i| json!({"name": format!("tool-{i}"), "input": "z".repeat(900)}))
+            .collect();
+        let capped = append_subagent_step(
+            &mut run,
+            &json!({
+                "agent_id": "agent-1",
+                "step_type": "assistant",
+                "text": "t".repeat(5000),
+                "tool_calls": long_calls,
+            }),
+            99,
+        )
+        .unwrap();
+        let last = capped["steps"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["text"].as_str().unwrap().chars().count(), MAX_SUBAGENT_STEP_TEXT_CHARS);
+        assert_eq!(last["tool_calls"].as_array().unwrap().len(), MAX_SUBAGENT_STEP_TOOL_CALLS);
+        assert_eq!(
+            last["tool_calls"][0]["input"].as_str().unwrap().chars().count(),
+            MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS
+        );
+    }
+
+    #[test]
+    fn subagent_step_budget_trims_oldest_worker_first() {
+        let mut run = run_with_worker();
+        merge_subagent(
+            &mut run,
+            &json!({
+                "agent_id": "agent-2",
+                "name": "promo",
+                "action": "spawn_agent",
+                "status": "working",
+            }),
+            1,
+        );
+        for i in 0..MAX_SUBAGENT_STEPS {
+            append_subagent_step(
+                &mut run,
+                &json!({
+                    "agent_id": "agent-1",
+                    "step_type": "assistant",
+                    "text": format!("{i} {}", "a".repeat(1800)),
+                    "tool_calls": [],
+                }),
+                100 + i as i64,
+            );
+        }
+        for i in 0..MAX_SUBAGENT_STEPS {
+            append_subagent_step(
+                &mut run,
+                &json!({
+                    "agent_id": "agent-2",
+                    "step_type": "assistant",
+                    "text": format!("{i} {}", "b".repeat(1800)),
+                    "tool_calls": [],
+                }),
+                200 + i as i64,
+            );
+        }
+        let subagents = run["subagents"].as_array().unwrap();
+        assert!(subagent_steps_json_bytes(subagents) <= MAX_RUN_SUBAGENT_STEPS_JSON_BYTES);
+        assert_eq!(run["subagents"][0]["steps_truncated"], json!(true));
+        let newest = run["subagents"][1]["steps"].as_array().unwrap();
+        assert!(newest.last().unwrap()["text"].as_str().unwrap().contains("bbb"));
     }
 }

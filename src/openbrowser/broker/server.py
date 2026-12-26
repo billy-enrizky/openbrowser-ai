@@ -1285,6 +1285,18 @@ class BrokerServer:
                 self.projects.list(), int(payload.get("limit", 100)), int(payload.get("offset", 0))
             )
             return {"projects": page, "next_offset": next_offset, "has_more": has_more}
+        if message_type == "project.pick_folder":
+            return await asyncio.to_thread(
+                self.projects.pick_local_folder,
+                str(payload.get("initial_dir") or "") or None,
+                str(payload.get("prompt") or "") or None,
+            )
+        if message_type == "project.add_source.preview":
+            return await asyncio.to_thread(self.projects.add_source_preview, payload)
+        if message_type == "project.add_source.commit":
+            rec = await asyncio.to_thread(self.projects.add_source_commit, payload)
+            await self.emit_event("project.source.added", rec)
+            return {"project": rec}
         if message_type == "project.files":
             return self.projects.files(str(payload.get("root")), str(payload.get("path") or ""))
         if message_type == "project.read":

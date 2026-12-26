@@ -192,9 +192,9 @@ def process_group_alive(pgid: int) -> bool:
     return False
 
 
-def read_pty(fd: int) -> bytes | None:
+def read_pty(fd: int, timeout: float = 0.2) -> bytes | None:
     try:
-        ready, _, _ = select.select([fd], [], [], 0.2)
+        ready, _, _ = select.select([fd], [], [], timeout)
         if not ready:
             return b""
         data = os.read(fd, 65536)
@@ -286,6 +286,7 @@ class Terminal:
     redaction_carry: str = ""
     redaction_private_key: bool = False
     secret_carry: str = ""
+    slave_fd: int = -1
 
 
 class TerminalManager:
@@ -891,27 +892,25 @@ class TerminalManager:
                 start_new_session=True,
                 close_fds=True,
             )
-            os.close(slave_fd)
-            slave_fd = -1
             terminal_id = new_id()
             terminal = Terminal(
                 terminal_id=terminal_id,
                 request=request,
                 process=process,
                 master_fd=master_fd,
+                slave_fd=slave_fd,
                 pgid=process.pid,
                 started_at_ms=now_ms(),
                 process_start_time=self._process_start_time(process.pid),
                 redaction_sentinel=f"\u0000OB-REDACT-{terminal_id}\u0000",
             )
+            slave_fd = -1
             terminal.peak_rss_bytes = process_tree_rss(process.pid)
             if terminal.process_start_time is not None:
                 terminal.known_processes[process.pid] = float(terminal.process_start_time)
             self.terminals[terminal.terminal_id] = terminal
             self._record(terminal, "running")
             self._observe_processes(terminal)
-            terminal.reader_task = asyncio.create_task(self._reader(terminal))
-            terminal.reader_task.add_done_callback(lambda task, item=terminal: self._reader_done(item, task))
             terminal.timeout_task = asyncio.create_task(self._timeout(terminal))
             await self.emit(
                 "terminal.started",
@@ -926,6 +925,11 @@ class TerminalManager:
                     "provenance": request.provenance,
                 },
             )
+            # The reader starts after terminal.started is broadcast. Callers that
+            # own the terminal (agent runs) register their listener once start()
+            # returns, and output read during the broadcast would be dropped.
+            terminal.reader_task = asyncio.create_task(self._reader(terminal))
+            terminal.reader_task.add_done_callback(lambda task, item=terminal: self._reader_done(item, task))
             return terminal
         except Exception:
             if slave_fd >= 0:
@@ -937,6 +941,10 @@ class TerminalManager:
                         task.cancel()
                 with contextlib.suppress(OSError):
                     os.close(terminal.master_fd)
+                if terminal.slave_fd >= 0:
+                    with contextlib.suppress(OSError):
+                        os.close(terminal.slave_fd)
+                    terminal.slave_fd = -1
                 await asyncio.to_thread(self._terminate_process_group, terminal.pgid)
                 self.terminals.pop(terminal.terminal_id, None)
                 terminal.status = "failed"
@@ -1322,7 +1330,8 @@ class TerminalManager:
                         break
                     await asyncio.sleep(0.1)
                     continue
-                data = await asyncio.to_thread(read_pty, terminal.master_fd)
+                leader_done = terminal.process.poll() is not None and not process_group_alive(terminal.pgid)
+                data = await asyncio.to_thread(read_pty, terminal.master_fd, 0.02 if leader_done else 0.2)
                 if data is None:
                     pty_eof = True
                     continue
@@ -1347,6 +1356,11 @@ class TerminalManager:
                         except Exception as error:
                             await self._supervise_reader_failure(terminal, error, audit=True)
                 if terminal.process.poll() is not None and not process_group_alive(terminal.pgid):
+                    if terminal.slave_fd >= 0:
+                        with contextlib.suppress(OSError):
+                            os.close(terminal.slave_fd)
+                        terminal.slave_fd = -1
+                        continue
                     empty_after_exit += 1
                     if empty_after_exit >= 10:
                         break
@@ -1391,6 +1405,10 @@ class TerminalManager:
         except Exception as error:
             await self._supervise_reader_failure(terminal, error, audit=False)
         finally:
+            if terminal.slave_fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(terminal.slave_fd)
+                terminal.slave_fd = -1
             with contextlib.suppress(OSError):
                 os.close(terminal.master_fd)
 
