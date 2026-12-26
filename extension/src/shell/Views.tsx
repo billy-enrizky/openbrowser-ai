@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   Activity,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronRight,
   ChevronUp,
   CircleAlert,
   Clock3,
@@ -136,7 +138,7 @@ function mergeTool(tools: RunTool[], incoming: RunTool): RunTool[] {
   const at = incoming.call_id ? next.findIndex((item) => item.call_id === incoming.call_id) : -1;
   if (at >= 0) next[at] = incoming;
   else if (!next.some((item) => item.name === incoming.name && item.status === incoming.status && item.summary === incoming.summary)) next.push(incoming);
-  return next.slice(-80);
+  return next.slice(-200);
 }
 
 function selectionForThread(thread: Thread, capabilities: Capabilities, fallback: Selection | null): Selection | null {
@@ -187,19 +189,89 @@ function turnStatusLabel(run: AgentRun | RunDraft | null): string {
   return duration ? `${label} for ${duration}` : label;
 }
 
-function ToolActivity({ tools }: { tools: RunTool[] }) {
+function formatToolName(tool: RunTool): string {
+  return tool.name === "shell" ? "Terminal" : tool.name;
+}
+
+function summarizeToolPreview(summary: string): string {
+  return summary.replace(/\s+/g, " ").trim();
+}
+
+export function ToolActivity({
+  tools,
+  expanded,
+  onToggle,
+  runId,
+  showShortcutHint = false,
+}: {
+  tools: RunTool[];
+  expanded?: boolean;
+  onToggle?: () => void;
+  runId?: string;
+  showShortcutHint?: boolean;
+}) {
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const listId = useId();
   if (tools.length === 0) return null;
+  const isControlled = typeof expanded === "boolean";
+  const isExpanded = isControlled ? expanded : localExpanded;
+  const handleToggle = () => {
+    if (onToggle) onToggle();
+    if (!isControlled) setLocalExpanded((value) => !value);
+  };
+  let latestTool = tools[tools.length - 1];
+  for (let index = tools.length - 1; index >= 0; index -= 1) {
+    if (tools[index].status === "started") {
+      latestTool = tools[index];
+      break;
+    }
+  }
+  const latestName = formatToolName(latestTool);
+  const latestPreview = latestTool.summary ? summarizeToolPreview(latestTool.summary) : "";
+  const countLabel = `${tools.length} ${tools.length === 1 ? "tool call" : "tool calls"}`;
   return (
-    <div className="run-tool-list" aria-label="Run activity">
-      {tools.map((tool, index) => (
-        <div className="run-tool-row" key={`${tool.call_id ?? tool.name}-${index}`}>
-          <span className={`run-tool-state run-tool-${tool.status}`} aria-hidden="true">
-            {tool.status === "failed" ? <CircleAlert size={13} /> : tool.status === "started" ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}
-          </span>
-          <span className="run-tool-name">{tool.name === "shell" ? "Terminal" : tool.name}</span>
-          {tool.summary ? <code className="run-tool-summary">{tool.summary}</code> : null}
+    <div
+      className="run-tool-disclosure"
+      data-testid="run-tool-disclosure"
+      data-expanded={isExpanded ? "true" : "false"}
+      data-tool-run-id={runId}
+    >
+      <button
+        type="button"
+        className="run-tool-trigger"
+        data-testid="run-tool-toggle"
+        aria-expanded={isExpanded}
+        aria-controls={isExpanded ? listId : undefined}
+        title={isExpanded ? "Collapse tool calls (Ctrl+T)" : "Expand tool calls (Ctrl+T)"}
+        onClick={handleToggle}
+      >
+        <span className="run-tool-chevron" aria-hidden="true">
+          {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </span>
+        <span className="run-tool-count">{countLabel}</span>
+        <span className="run-tool-sep" aria-hidden="true">&middot;</span>
+        <span className="run-tool-latest-name">{latestName}</span>
+        {latestPreview ? (
+          <>
+            <span className="run-tool-sep" aria-hidden="true">&middot;</span>
+            <code className="run-tool-trigger-preview">{latestPreview}</code>
+          </>
+        ) : null}
+        {showShortcutHint ? <kbd className="run-tool-shortcut" aria-hidden="true">Ctrl+T</kbd> : null}
+      </button>
+      {isExpanded ? (
+        <div id={listId} className="run-tool-list" role="region" aria-label="Run activity" data-testid="run-tool-list">
+          {tools.map((tool, index) => (
+            <div className="run-tool-row" data-testid="run-tool-row" key={`${tool.call_id ?? tool.name}-${index}`}>
+              <span className={`run-tool-state run-tool-${tool.status}`} aria-hidden="true">
+                {tool.status === "failed" ? <CircleAlert size={13} /> : tool.status === "started" ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}
+              </span>
+              <span className="run-tool-name">{formatToolName(tool)}</span>
+              {tool.summary ? <code className="run-tool-summary" data-testid="run-tool-summary">{tool.summary}</code> : null}
+            </div>
+          ))}
         </div>
-      ))}
+      ) : null}
     </div>
   );
 }
@@ -257,6 +329,7 @@ export function ThreadsView({
   const [runRecords, setRunRecords] = useState<AgentRun[]>([]);
   const [, setClockTick] = useState(0);
   const [runDraft, setRunDraft] = useState<RunDraft | null>(null);
+  const [expandedToolRuns, setExpandedToolRuns] = useState<Record<string, boolean>>({});
   const [timelineLimit, setTimelineLimit] = useState(20);
   const conversationRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -381,6 +454,7 @@ export function ThreadsView({
   useEffect(() => {
     setMessages([]);
     setRunDraft(null);
+    setExpandedToolRuns({});
     setActiveRun(null);
     setLastRun(null);
     setRunRecords([]);
@@ -788,6 +862,47 @@ export function ThreadsView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeRun?.run_id, stopping, stopRun]);
 
+  const draftRunVisible = Boolean(runDraft && !messages.some((message) => message.role === "assistant" && message.metadata?.run_id === runDraft.run_id));
+  const runFootnotes = useMemo(() => {
+    const map = new Map(runRecords.map((record) => [record.run_id, record]));
+    if (lastRun) map.set(lastRun.run_id, lastRun);
+    return map;
+  }, [runRecords, lastRun]);
+
+  const ctrlTTargetRunId = useMemo(() => {
+    if (draftRunVisible && runDraft && runDraft.tools.length > 0) return runDraft.run_id;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message.role !== "assistant" || message.kind === "attachment") continue;
+      const runId = typeof message.metadata?.run_id === "string" ? message.metadata.run_id : null;
+      if (!runId) continue;
+      const run = runFootnotes.get(runId);
+      if (run && Array.isArray(run.tools) && run.tools.length > 0) return run.run_id;
+    }
+    return null;
+  }, [draftRunVisible, runDraft, messages, runFootnotes]);
+
+  const toggleToolActivity = useCallback((runId: string) => {
+    setExpandedToolRuns((previous) => ({ ...previous, [runId]: !previous[runId] }));
+  }, []);
+
+  useEffect(() => {
+    if (!thread) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "t" && event.code !== "KeyT") return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[role="dialog"]') || document.querySelector('[role="dialog"]')) return;
+      const focusedRunId = target?.closest<HTMLElement>("[data-tool-run-id]")?.dataset.toolRunId;
+      const targetRunId = focusedRunId || ctrlTTargetRunId;
+      if (!targetRunId) return;
+      event.preventDefault();
+      toggleToolActivity(targetRunId);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [thread?.thread_id, ctrlTTargetRunId, toggleToolActivity]);
+
   const attachFile = async (file: File) => {
     if (!thread) return;
     try {
@@ -824,15 +939,12 @@ export function ThreadsView({
     );
   }
 
-  const draftRunVisible = Boolean(runDraft && !messages.some((message) => message.role === "assistant" && message.metadata?.run_id === runDraft.run_id));
   const activeStatus = activeRun
     ? RUN_STATUS_LABEL[activeRun.status] ?? activeRun.status
     : lastRun
       ? RUN_STATUS_LABEL[lastRun.status] ?? lastRun.status
       : null;
   const threadStatus = thread.status.charAt(0).toUpperCase() + thread.status.slice(1);
-  const runFootnotes = new Map(runRecords.map((record) => [record.run_id, record]));
-  if (lastRun) runFootnotes.set(lastRun.run_id, lastRun);
   const visibleWorkers = runDraft?.subagents ?? lastRun?.subagents ?? [];
   const runningWorkers = activeSubagents(visibleWorkers);
   const totalRunningWorkers = runningWorkers.length + orchestratedWorkers;
@@ -900,6 +1012,15 @@ export function ThreadsView({
                     </span>
                     <span className="assistant-identity">{assistantName} / {assistantModel}</span>
                   </div>
+                  {run && Array.isArray(run.tools) && run.tools.length > 0 ? (
+                    <ToolActivity
+                      tools={run.tools}
+                      runId={run.run_id}
+                      expanded={Boolean(expandedToolRuns[run.run_id])}
+                      onToggle={() => toggleToolActivity(run.run_id)}
+                      showShortcutHint={ctrlTTargetRunId === run.run_id}
+                    />
+                  ) : null}
                   <AssistantText text={message.content} />
                   {run ? (
                     <div className="run-footnote">
@@ -958,7 +1079,13 @@ export function ThreadsView({
                     </button>
                   )
                 ) : null}
-                <ToolActivity tools={runDraft.tools} />
+                <ToolActivity
+                  tools={runDraft.tools}
+                  runId={runDraft.run_id}
+                  expanded={Boolean(expandedToolRuns[runDraft.run_id])}
+                  onToggle={() => toggleToolActivity(runDraft.run_id)}
+                  showShortcutHint={ctrlTTargetRunId === runDraft.run_id}
+                />
                 {runDraft.text ? <AssistantText text={runDraft.text} /> : ACTIVE_RUN_STATUSES.has(runDraft.status) ? <div className="thinking-line"><span /><span /><span /></div> : null}
                 {runDraft.error ? <p className="run-error" role="alert"><CircleAlert size={14} /> {runDraft.error}</p> : null}
                 {ACTIVE_RUN_STATUSES.has(runDraft.status) ? (
