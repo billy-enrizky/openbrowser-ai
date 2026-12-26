@@ -499,6 +499,46 @@ def test_sync_scrape_404_matches_async(owned_client_server, monkeypatch):
     assert str(sync_error.value) == str(async_error.value)
 
 
+def test_http_status_error_is_surfaced_with_status_code(owned_client_server, monkeypatch):
+    from openbrowser.scrape import http as http_module
+
+    url = f"{owned_client_server}/missing"
+    with pytest.raises(http_module.HttpScrapeStatusError) as sync_error:
+        http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
+    assert isinstance(sync_error.value, RuntimeError)
+    assert sync_error.value.status_code == 404
+    assert str(sync_error.value) == f"HTTP scrape failed for {url} (HTTP 404)"
+    monkeypatch.setattr(http_module, "_sync_scrape_http", lambda *args, **kwargs: http_module._SYNC_FALLBACK)
+    with pytest.raises(http_module.HttpScrapeStatusError) as async_error:
+        http_module.run_http_scrape_sync(**_sync_kwargs(url, "markdown"))
+    assert str(async_error.value) == str(sync_error.value)
+
+    batch = asyncio.run(
+        http_module.scrape_http_batch(
+            [url, f"{owned_client_server}/article"],
+            concurrency=2,
+            format="markdown",
+            engine="http",
+            timeout_ms=5000,
+        )
+    )
+    assert batch[0]["ok"] is False
+    assert "HTTP 404" in batch[0]["error"]
+    assert batch[1]["ok"] is True
+
+    automatic = asyncio.run(
+        http_module.scrape_http(
+            url,
+            format="markdown",
+            selector=None,
+            extract_links=False,
+            timeout_ms=5000,
+            engine="auto",
+        )
+    )
+    assert automatic is None
+
+
 def test_sync_scrape_auto_thin_returns_none(owned_client_server, monkeypatch):
     from openbrowser.scrape import http as http_module
 
