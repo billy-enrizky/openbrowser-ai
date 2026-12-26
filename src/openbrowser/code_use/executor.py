@@ -101,6 +101,11 @@ _MISSING_NAME_SUGGESTIONS = {
     "visit": "use `await navigate(url)`",
     "find": "use `await evaluate(...)` or `await click_selector(selector)`",
     "query": "use `await evaluate(...)` or `await click_selector(selector)`",
+    "get_url": "use `await evaluate('location.href')` to read the current URL",
+    "page_url": "use `await evaluate('location.href')` to read the current URL",
+    "get_title": "use `await evaluate('document.title')` to read the page title",
+    "current_page_title": "use `await evaluate('document.title')` to read the page title",
+    "get_text": "use `await evaluate('document.body.innerText')` to read visible page text",
 }
 
 _CORE_HELPERS = (
