@@ -2522,6 +2522,74 @@ def test_lane_rejects_phase_artifact_reuse_across_rows(tmp_path):
     assert not warm.lane_valid(records, terminal)
 
 
+def test_quantized_cpu_counters_yield_zero_worker_delta(tmp_path):
+    class QuantizedCpuSampler(FakeSampler):
+        def result(self):
+            value = super().result()
+            if len(self.values) == 1:
+                value["observed_tree_cpu_seconds"] = 1.4200000000000002
+                value["observed_child_cpu_seconds"] = 1.26
+            else:
+                value["observed_tree_cpu_seconds"] = 2.6799999999999997
+                value["observed_child_cpu_seconds"] = 2.52
+            return value
+
+    def factory(pid, marker):
+        return QuantizedCpuSampler(
+            [{"cpu": 1.26, "rss": 100, "footprint": 50}, {"cpu": 2.52, "rss": 120, "footprint": 60}]
+        )
+
+    output, records, _ = run_lane(tmp_path, arms=("a",), sampler_factory=factory)
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert records[0]["warm_task_tree_cpu_delta_seconds"] == 1.26
+    assert records[0]["warm_worker_task_cpu_delta_seconds"] == 0.0
+    assert terminal["valid"] is True
+    assert warm.lane_valid(records, terminal) is True
+
+
+def test_lane_accepts_quantized_counters_through_row_validation(valid_lane_bundle):
+    records, terminal = copy.deepcopy(valid_lane_bundle)
+    row = records[0]
+    row["warm_baseline_resources"].update(observed_tree_cpu_seconds=1.4200000000000002, observed_child_cpu_seconds=1.26)
+    row["warm_final_resources"].update(observed_tree_cpu_seconds=2.6799999999999997, observed_child_cpu_seconds=2.52)
+    row["warm_task_tree_cpu_delta_seconds"] = 1.26
+    row["warm_worker_task_cpu_delta_seconds"] = 0.0
+    assert warm.lane_valid(records, terminal)
+
+    row["warm_final_resources"]["observed_tree_cpu_seconds"] = 2.681
+    row["warm_task_tree_cpu_delta_seconds"] = 1.26
+    row["warm_worker_task_cpu_delta_seconds"] = 0.001
+    assert warm.lane_valid(records, terminal)
+
+    row["warm_worker_task_cpu_delta_seconds"] = 0.0
+    assert not warm.lane_valid(records, terminal)
+
+
+def test_cpu_counter_helpers_remove_residue_and_keep_real_deltas():
+    assert warm._cpu_counter_delta(2.6799999999999997, 1.4200000000000002) == 1.26
+    assert warm._worker_cpu_delta(2.6799999999999997, 1.4200000000000002, 2.52, 1.26) == 0.0
+    assert warm._worker_cpu_delta(2.681, 1.42, 2.52, 1.26) == 0.001
+    assert warm._worker_cpu_delta(1.97, 1.36, 1.97, 1.21) == -0.15
+
+
+@pytest.mark.parametrize("field,value", [("warm_worker_task_cpu_delta_seconds", -1e-06)])
+def test_lane_rejects_genuine_negative_worker_delta(valid_lane_bundle, field, value):
+    records, terminal = copy.deepcopy(valid_lane_bundle)
+    records[0][field] = value
+    assert not warm.lane_valid(records, terminal)
+
+
+def test_lane_rejects_genuine_negative_worker_counters(valid_lane_bundle):
+    records, terminal = copy.deepcopy(valid_lane_bundle)
+    row = records[0]
+    row["warm_baseline_resources"].update(observed_tree_cpu_seconds=1.36, observed_child_cpu_seconds=1.21)
+    row["warm_final_resources"].update(observed_tree_cpu_seconds=1.97, observed_child_cpu_seconds=1.97)
+    row["warm_task_tree_cpu_delta_seconds"] = 0.76
+    row["warm_worker_task_cpu_delta_seconds"] = -0.15
+    assert not warm.lane_valid(records, terminal)
+
+
 @pytest.mark.parametrize(
     "field,value",
     [

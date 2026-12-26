@@ -78,6 +78,32 @@ _POPEN_ARMS = _MCP_ARMS | {"ego-lite"}
 _FILE_SERVICE_ARMS = frozenset({"openbrowser-fast", "agent-browser", "browser-use"})
 _OPENBROWSER_ARMS = frozenset({"openbrowser-fast", "openbrowser-mcp-fast"})
 _NODE_ARMS = frozenset({"playwright-mcp", "playwright-cli", "chrome-devtools-mcp"})
+CPU_COUNTER_PRECISION = 9
+
+
+def _cpu_counter_delta(final: int | float, baseline: int | float) -> float:
+    """Return a CPU counter difference without float cancellation residue.
+
+    psutil reports CPU seconds at microsecond to clock-tick resolution. When a
+    worker uses no extra CPU between the warm baseline and the final snapshot,
+    the difference of two differences can leave a one-ulp residue such as
+    ``-4.44e-16``. Round to nanosecond precision so real counter changes stay
+    exact and representation noise collapses to zero.
+    """
+    return round(float(final) - float(baseline), CPU_COUNTER_PRECISION)
+
+
+def _worker_cpu_delta(
+    final_tree: int | float,
+    baseline_tree: int | float,
+    final_child: int | float,
+    baseline_child: int | float,
+) -> float:
+    """Return worker-only CPU growth between two snapshots, without residue."""
+    return round(
+        _cpu_counter_delta(final_tree, baseline_tree) - _cpu_counter_delta(final_child, baseline_child),
+        CPU_COUNTER_PRECISION,
+    )
 
 
 def _valid_service_time(value: object) -> bool:
@@ -1450,7 +1476,7 @@ def run_warm_lane(
                             and math.isfinite(float(baseline_cpu))
                             and final_cpu >= baseline_cpu
                         ):
-                            cpu_delta = float(final_cpu) - float(baseline_cpu)
+                            cpu_delta = _cpu_counter_delta(final_cpu, baseline_cpu)
                             cpu_error = None
                         else:
                             cpu_delta = None
@@ -1472,8 +1498,8 @@ def run_warm_lane(
                             and final_tree_cpu >= final_cpu
                             and baseline_tree_cpu >= baseline_cpu
                         ):
-                            worker_cpu_delta = (float(final_tree_cpu) - float(final_cpu)) - (
-                                float(baseline_tree_cpu) - float(baseline_cpu)
+                            worker_cpu_delta = _worker_cpu_delta(
+                                final_tree_cpu, baseline_tree_cpu, final_cpu, baseline_cpu
                             )
                             worker_cpu_error = None
                         else:
@@ -1900,8 +1926,8 @@ def _warm_resource_row_valid(row: dict, ready: object) -> bool:
         _finite_counter(value) and value >= child for value, child in zip(tree_counters, child_counters, strict=True)
     ):
         assert isinstance(tree_counters[0], (int, float)) and isinstance(tree_counters[1], (int, float))
-        expected_worker_delta = (float(tree_counters[1]) - float(child_counters[1])) - (
-            float(tree_counters[0]) - float(child_counters[0])
+        expected_worker_delta = _worker_cpu_delta(
+            tree_counters[1], tree_counters[0], child_counters[1], child_counters[0]
         )
         if worker_error is not None or not _finite_counter(worker_delta) or worker_delta != expected_worker_delta:
             return False
@@ -1910,7 +1936,7 @@ def _warm_resource_row_valid(row: dict, ready: object) -> bool:
     return (
         _finite_counter(delta)
         and final["observed_child_cpu_seconds"] >= baseline["observed_child_cpu_seconds"]
-        and delta == float(final["observed_child_cpu_seconds"]) - float(baseline["observed_child_cpu_seconds"])
+        and delta == _cpu_counter_delta(final["observed_child_cpu_seconds"], baseline["observed_child_cpu_seconds"])
     )
 
 
