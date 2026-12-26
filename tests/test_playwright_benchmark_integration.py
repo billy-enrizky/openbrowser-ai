@@ -50,11 +50,15 @@ def test_factory_uses_the_official_native_adapter(monkeypatch, arm, module_name,
     assert isinstance(make_arm(arm), NativeAdapter)
 
 
-def test_default_resource_and_warm_cohorts_cover_all_eight_native_paths():
+def test_default_resource_and_warm_cohorts_cover_all_seven_default_native_paths():
     from benchmarks.interactive import resource_compare, warm_benchmark
 
-    assert tuple(resource_compare.DEFAULT_ARMS) == EXPECTED_CANONICAL
-    assert tuple(warm_benchmark.DEFAULT_ARMS) == EXPECTED_CANONICAL
+    expected_default = tuple(name for name in EXPECTED_CANONICAL if name != "ego-lite")
+    assert tuple(resource_compare.DEFAULT_ARMS) == expected_default
+    assert tuple(warm_benchmark.DEFAULT_ARMS) == expected_default
+    assert "ego-lite" not in resource_compare.DEFAULT_ARMS
+    assert "ego-lite" not in warm_benchmark.DEFAULT_ARMS
+    assert "ego-lite" in warm_benchmark.SUPPORTED_ARMS
     assert set(warm_benchmark.SUPPORTED_ARMS) == set(EXPECTED_CANONICAL) | {"openbrowser", "openbrowser-mcp"}
     assert warm_benchmark.WARM_TASKS == ("wizard", "modal", "download", "tabs")
 

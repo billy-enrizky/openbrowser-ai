@@ -32,6 +32,10 @@ _SPECS = (
 )
 ARM_SPECS = MappingProxyType({spec.name: spec for spec in _SPECS})
 CANONICAL_ARMS = tuple(spec.name for spec in _SPECS if spec.canonical)
+# ego lite is supported but opt-in for benchmark execution. Its measured
+# numbers and version remain in historical manifests, plots, the docs
+# comparison, and the video reference bars.
+DEFAULT_ARMS = tuple(name for name in CANONICAL_ARMS if name != "ego-lite")
 SUPPORTED_ARMS = tuple(ARM_SPECS)
 
 # The visible ego lite app has no mock-keychain flag. Its keychain check is

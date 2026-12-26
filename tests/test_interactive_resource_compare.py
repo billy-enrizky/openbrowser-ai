@@ -6,6 +6,7 @@ import importlib
 import json
 import math
 import os
+import shutil
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -39,6 +40,8 @@ def _no_native_io(monkeypatch):
     monkeypatch.setattr(module.subprocess, "run", forbidden)
     monkeypatch.setattr(socket, "socket", forbidden)
     monkeypatch.setattr(socket, "create_connection", forbidden)
+    monkeypatch.setattr(module, "_original_clock_reading", module._clock_reading, raising=False)
+    monkeypatch.setattr(module, "_clock_reading", lambda: (1000.0, 500.0, 400.0))
 
 
 def test_native_io_guard_is_not_swallowed_by_identity_probe():
@@ -117,6 +120,7 @@ def test_duplicate_process_readings_are_not_double_counted():
 class FakeProcess:
     def __init__(self, pid, created_at, rss=100, cpu=0.1):
         self.pid = pid
+        self._ppid = 1
         self.created_at = created_at
         self.rss = rss
         self.cpu = cpu
@@ -136,6 +140,9 @@ class FakeProcess:
     def status(self):
         return self.state
 
+    def ppid(self):
+        return self._ppid
+
     def name(self):
         return self.name_value or self.executable
 
@@ -147,6 +154,9 @@ class FakeProcess:
 
     def children(self, recursive=True):
         assert recursive
+        for child in self.descendants:
+            if hasattr(child, "_ppid"):
+                child._ppid = self.pid
         return self.descendants
 
     def memory_info(self):
@@ -160,14 +170,28 @@ class FakeProcess:
 
 
 class DiscoveryProcess:
-    def __init__(self, pid, command, created_at: Any = 1.0, uids_value: Any = None, ppid_value: Any = 1):
+    def __init__(
+        self,
+        pid,
+        command,
+        created_at: Any = 1.0,
+        uids_value: Any = None,
+        ppid_value: Any = 1,
+        *,
+        status_value: Any = "running",
+        running_value: Any = True,
+    ):
         self.pid = pid
         self._command = command
         self._created_at = created_at
         self._uids_value = uids_value
         self._ppid_value = ppid_value
+        self._status_value = status_value
+        self._running_value = running_value
+        self.cmdline_calls = 0
 
     def cmdline(self):
+        self.cmdline_calls += 1
         if callable(self._command):
             return self._command()
         return list(self._command)
@@ -191,6 +215,33 @@ class DiscoveryProcess:
         if isinstance(value, int):
             return SimpleNamespace(effective=value)
         return value
+
+    def status(self):
+        if callable(self._status_value):
+            return self._status_value()
+        return self._status_value
+
+    def is_running(self):
+        if callable(self._running_value):
+            return self._running_value()
+        return self._running_value
+
+
+def valid_resource_observation(module, **overrides):
+    values = {
+        "peak_tree_rss_bytes": 100,
+        "fatal_read_errors": 0,
+        "unverified_processes": 0,
+        "cleanup_unverified_processes": 0,
+        "sampler_method_version": module.SAMPLER_METHOD_VERSION,
+        "children_exit_races": 0,
+        "children_exit_reconciled": 0,
+        "children_exit_unreconciled": 0,
+        "observed_child_processes": 1,
+        "observed_browser_during_native_run": 1,
+    }
+    values.update(overrides)
+    return values
 
 
 def fake_sampler(module, processes, root=10, marker=None):
@@ -456,6 +507,12 @@ def test_parent_preserves_oracles_and_rejects_unobserved_product_work(
                 "observed_browser_during_native_run": browser_count,
                 "read_errors": 0,
                 "fatal_read_errors": 0,
+                "unverified_processes": 0,
+                "cleanup_unverified_processes": 0,
+                "sampler_method_version": module.SAMPLER_METHOD_VERSION,
+                "children_exit_races": 0,
+                "children_exit_reconciled": 0,
+                "children_exit_unreconciled": 0,
             }
 
     monkeypatch.setattr(module.subprocess, "Popen", Worker)
@@ -665,6 +722,88 @@ def test_cleanup_samples_termination_work_and_new_descendants(monkeypatch):
     )
 
 
+def test_cleanup_does_not_signal_a_reused_identity(monkeypatch):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+    sampler.sample()
+    processes.pop(10)
+
+    replacement = FakeProcess(20, 99.0)
+    replacement.terminate = lambda: pytest.fail("reused identity must not be terminated")
+    replacement.kill = lambda: pytest.fail("reused identity must not be killed")
+    original_live = sampler.live_processes
+    calls = 0
+
+    def racing_live(*, phase="native_run"):
+        nonlocal calls
+        calls += 1
+        live = original_live(phase=phase)
+        if calls == 1:
+            processes[20] = replacement
+            return {(20, 2.0): child}
+        return live
+
+    sampler.live_processes = racing_live
+    fake_clock(monkeypatch, module)
+
+    result = module.cleanup_owned(sampler, interval=0.1, timeout=0.2)
+
+    assert result["verified"] is False
+    assert any(
+        item["pid"] == 20 and item["reason"] == "pid_reused"
+        for item in sampler.result()["cleanup_uncertain_identities"]
+    )
+    assert result["remaining"] == []
+    assert result["unverified_processes"] == 1
+    assert sampler.result()["cleanup_uncertain_identities"] == [{"pid": 20, "created_at": 2.0, "reason": "pid_reused"}]
+
+
+def test_cleanup_revalidates_identity_before_the_kill_signal(monkeypatch):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+    sampler.sample()
+    processes.pop(10)
+    child.terminate = lambda: None
+    child.kill = lambda: pytest.fail("kill must not run after identity is reused")
+
+    revalidations = []
+
+    def revalidate(identity):
+        revalidations.append(identity)
+        if len(revalidations) == 1:
+            return child, "match"
+        return None, "reused"
+
+    sampler.revalidate_identity = revalidate
+    original_live = sampler.live_processes
+    live_calls = 0
+
+    def stale_live(*, phase="native_run"):
+        nonlocal live_calls
+        live_calls += 1
+        if live_calls <= 2:
+            return {(20, 2.0): child}
+        return original_live(phase=phase)
+
+    sampler.live_processes = stale_live
+    fake_clock(monkeypatch, module)
+
+    result = module.cleanup_owned(sampler, interval=0.1, timeout=0.2)
+
+    assert revalidations == [(20, 2.0), (20, 2.0)]
+    assert result["verified"] is False
+    assert result["errors"] == ["reused"]
+    assert sampler.result()["cleanup_uncertain_identities"] == [{"pid": 20, "created_at": 2.0, "reason": "reused"}]
+
+
 def test_lane_persists_a_parent_failure_and_stops_if_cleanup_is_unverified(monkeypatch, tmp_path):
     module = resource_module()
     output = tmp_path / "failed.jsonl"
@@ -709,7 +848,9 @@ def test_spawn_failure_is_a_durable_failed_attempt_without_live_measurements(mon
     record = module.run_sample("tabs", "a", 0, workdir=tmp_path, interval=0.02, worker_timeout=1)
 
     assert record["ok"] is False
-    assert record["cleanup"]["verified"] is True
+    assert record["cleanup"]["verified"] is False
+    assert record["cleanup"]["unverified_processes"] == 0
+    assert record["cleanup"]["errors"] == ["worker_unavailable"]
     assert record["resource_ok"] is False
     assert "FileNotFoundError" in record["error"]
 
@@ -807,7 +948,7 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
-    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 8
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 16
     assert first["configuration_digest"] == second["configuration_digest"]
     assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
@@ -823,6 +964,7 @@ def test_cleanup_finds_a_marked_orphan_created_as_its_parent_exits(monkeypatch):
     root.descendants = [child]
     processes = {10: root, 20: child, 40: unrelated}
     sampler = fake_sampler(module, processes, marker=marker)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
     sampler.sample()
     processes.pop(10)
 
@@ -891,7 +1033,12 @@ def test_discover_orphans_latches_iterator_oserror_as_unknown(monkeypatch):
     second = sampler.result()
     assert second["fatal_read_errors"] == 1
     assert second["unverified_processes"] == 1
-    assert second["cleanup_unverified_processes"] == 0
+    assert second["cleanup_unverified_processes"] == 1
+
+    sampler.discover_orphans()
+    third = sampler.result()
+    assert third["fatal_read_errors"] == 1
+    assert third["cleanup_unverified_processes"] == 1
 
 
 def test_discover_orphans_records_cmdline_oserror_with_known_pid(monkeypatch):
@@ -952,9 +1099,9 @@ def test_discover_orphans_records_owned_create_time_failure(monkeypatch):
 def test_discover_orphans_accepts_only_marker_matches(monkeypatch):
     module = resource_module()
     marker = "/tmp/resource-owned-abcdef/runs"
-    sampler = fake_sampler(module, {}, root=10, marker=marker)
     matched = DiscoveryProcess(40, ["Chrome", f"--user-data-dir={marker}"], 4.5)
     unrelated = DiscoveryProcess(41, ["Chrome", "--user-data-dir=/other"], 5.0)
+    sampler = fake_sampler(module, {40: matched, 41: unrelated}, root=10, marker=marker)
     monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [matched, unrelated])
 
     sampler.discover_orphans()
@@ -967,6 +1114,35 @@ def test_discover_orphans_accepts_only_marker_matches(monkeypatch):
     assert result["unverified_processes"] == 0
     assert result["cleanup_unverified_processes"] == 0
     assert result["discovery_uid_stats"]["same_uid"] == 2
+
+
+def test_discover_orphans_rejects_a_longer_marker_prefix(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+    prefixed = DiscoveryProcess(42, ["Chrome", f"--user-data-dir={marker}-other"], 5.0)
+    nested_prefix = DiscoveryProcess(43, ["Chrome", f"--user-data-dir=/prefix/{marker}"], 6.0)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [prefixed, nested_prefix])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert (42, 5.0) not in sampler._known
+    assert (43, 6.0) not in sampler._known
+    assert prefixed.cmdline_calls == 1
+    assert nested_prefix.cmdline_calls == 1
+    assert result["fatal_read_errors"] == 0
+
+
+def test_command_line_marker_requires_a_bounded_path_token():
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+
+    assert module._command_line_has_marker(["Chrome", f"--user-data-dir={marker}"], marker) is True
+    assert module._command_line_has_marker(["Chrome", marker], marker) is True
+    assert module._command_line_has_marker(["Chrome", f"--user-data-dir={marker}/profile"], marker) is True
+    assert module._command_line_has_marker(["Chrome", f"--user-data-dir={marker}-other"], marker) is False
+    assert module._command_line_has_marker(["Chrome", f"--user-data-dir=/prefix/{marker}"], marker) is False
 
 
 def test_discover_orphans_skips_exact_integer_pid_zero(monkeypatch):
@@ -1073,13 +1249,13 @@ def test_discover_orphans_unknown_uid_is_fatal(monkeypatch, uids_value, error_ty
 def test_discover_orphans_keeps_conservative_policy_off_posix(monkeypatch):
     module = resource_module()
     marker = "/tmp/resource-owned-abcdef/runs"
-    sampler = fake_sampler(module, {}, root=10, marker=marker)
     process = DiscoveryProcess(
         80,
         ["Chrome", f"--user-data-dir={marker}"],
         8.5,
         lambda: pytest.fail("non-POSIX discovery must not read uids"),
     )
+    sampler = fake_sampler(module, {80: process}, root=10, marker=marker)
     monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
     monkeypatch.setattr(module.os, "name", "nt")
 
@@ -1133,6 +1309,267 @@ def test_discover_orphans_same_uid_cmdline_denied_is_fatal(monkeypatch):
     assert detail["resolution_source"] == "discovery_scan"
 
 
+def test_discover_orphans_skips_proven_precohort_unreadable_process(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, 40.0)
+    candidate_identity.state = "idle"
+    sampler = fake_sampler(module, {10: root, 50: candidate_identity}, root=10, marker=marker)
+
+    def fail_cmdline():
+        raise module.psutil.AccessDenied(50)
+
+    process = DiscoveryProcess(50, fail_cmdline, 40.0, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+    assert result["read_error_details"] == []
+    assert result["discovery_root_created_at"] == 100.0
+    assert result["discovery_ownership_stats"]["root_boundary_available"] == 1
+    assert result["discovery_ownership_stats"]["precohort_skipped"] == 1
+    assert result["discovery_ownership_stats"]["cohort_or_newer"] == 0
+    assert 50 not in sampler._marker_unverified
+
+
+@pytest.mark.parametrize("candidate_created_at", [100.0, 100.001])
+def test_discover_orphans_keeps_equal_or_postcohort_unreadable_process_fatal(monkeypatch, candidate_created_at):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, candidate_created_at)
+    sampler = fake_sampler(module, {10: root, 50: candidate_identity}, root=10, marker=marker)
+
+    def fail_cmdline():
+        raise module.psutil.AccessDenied(50)
+
+    process = DiscoveryProcess(50, fail_cmdline, candidate_created_at, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["discovery_ownership_stats"]["cohort_or_newer"] == 1
+    assert result["discovery_ownership_stats"]["precohort_skipped"] == 0
+
+
+@pytest.mark.parametrize("identity_fault", ["invalid_time", "denied_status"])
+def test_discover_orphans_keeps_incomplete_identity_unreadable_process_fatal(monkeypatch, identity_fault):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, 40.0)
+    if identity_fault == "invalid_time":
+        candidate_identity.created_at = None
+    else:
+        candidate_identity.status = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(50))
+    sampler = fake_sampler(module, {10: root, 50: candidate_identity}, root=10, marker=marker)
+
+    def fail_cmdline():
+        raise module.psutil.AccessDenied(50)
+
+    process = DiscoveryProcess(50, fail_cmdline, 40.0, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["discovery_ownership_stats"]["identity_unknown"] == 1
+    assert result["discovery_ownership_stats"]["precohort_skipped"] == 0
+
+
+def test_discover_orphans_does_not_precohort_skip_known_parent_contradiction(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, 40.0)
+    sampler = fake_sampler(module, {10: root, 50: candidate_identity}, root=10, marker=marker)
+
+    def fail_cmdline():
+        raise module.psutil.AccessDenied(50)
+
+    process = DiscoveryProcess(50, fail_cmdline, 40.0, ppid_value=10)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [root, process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert process.cmdline_calls == 1
+    assert result["discovery_ownership_stats"]["known_parent_precohort"] == 1
+    assert result["discovery_ownership_stats"]["precohort_skipped"] == 0
+
+
+def test_clock_boundary_rejects_wall_drift_boot_change_and_monotonic_regression():
+    module = resource_module()
+    anchor = (1000.0, 500.0, 400.0)
+
+    assert module._CLOCK_BOUNDARY_TOLERANCE_SECONDS == 0.05
+    assert module._clock_boundary_stable(anchor, (1000.01, 500.01, 400.0)) is True
+    assert module._clock_boundary_stable(anchor, (1000.049999, 500.0, 400.0)) is True
+    assert module._clock_boundary_stable(anchor, (1000.05, 500.0, 400.0)) is True
+    assert module._clock_boundary_stable(anchor, (1000.050001, 500.0, 400.0)) is False
+    assert module._clock_boundary_stable(anchor, (999.95, 500.0, 400.0)) is True
+    assert module._clock_boundary_stable(anchor, (999.949999, 500.0, 400.0)) is False
+    assert module._clock_boundary_stable(anchor, (999.0, 500.1, 400.0)) is False
+    assert module._clock_boundary_stable(anchor, (1000.1, 500.1, 399.0)) is False
+    assert module._clock_boundary_stable(anchor, (999.9, 499.9, 400.0)) is False
+    assert module._clock_boundary_stable(anchor, None) is False
+
+
+@pytest.mark.parametrize(
+    "clock_after",
+    [
+        (990.0, 510.0, 400.0),
+        (1000.0, 500.0, 399.0),
+        None,
+    ],
+)
+def test_discover_orphans_does_not_precohort_skip_when_clock_boundary_changes(monkeypatch, clock_after):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, 40.0)
+    candidate_identity.state = "idle"
+    sampler = fake_sampler(module, {10: root, 50: candidate_identity}, root=10, marker=marker)
+    monkeypatch.setattr(module, "_clock_reading", lambda: clock_after)
+
+    def fail_cmdline():
+        raise module.psutil.AccessDenied(50)
+
+    process = DiscoveryProcess(50, fail_cmdline, 40.0, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 2
+    assert result["discovery_clock_boundary_stable"] is False
+    assert result["discovery_ownership_stats"]["root_boundary_available"] == 0
+    assert result["discovery_ownership_stats"]["clock_boundary_unavailable"] >= 1
+    assert result["discovery_ownership_stats"]["precohort_skipped"] == 0
+
+
+def test_discover_orphans_marks_lane_unverified_when_clock_changes_with_readable_process(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, 40.0)
+    sampler = fake_sampler(module, {10: root, 50: candidate_identity}, root=10, marker=marker)
+    monkeypatch.setattr(module, "_clock_reading", lambda: (999.0, 500.1, 400.0))
+
+    cmdline_calls = []
+    process = DiscoveryProcess(
+        50,
+        lambda: cmdline_calls.append(1) or ["python", "--unrelated"],
+        40.0,
+        ppid_value=1,
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert len(cmdline_calls) == 1
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 1
+    assert result["cleanup_unverified_processes"] == 1
+    assert result["discovery_clock_boundary_stable"] is False
+    assert result["discovery_ownership_stats"]["clock_boundary_unavailable"] >= 1
+    assert result["discovery_ownership_stats"]["precohort_skipped"] == 0
+
+
+def test_clock_fault_latches_across_discovery_and_cleanup(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, 100.5)
+    processes = {10: root, 50: candidate_identity}
+    sampler = fake_sampler(module, processes, root=10, marker=marker)
+    stable = (1000.0, 500.0, 400.0)
+    drifted = (990.0, 500.1, 400.0)
+    readings = iter([stable, drifted])
+
+    def next_reading():
+        return next(readings, drifted)
+
+    monkeypatch.setattr(module, "_clock_reading", next_reading)
+    process = DiscoveryProcess(50, ["python", "--unrelated"], 100.5, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+    sampler.discover_orphans()
+    first = sampler.result()
+    assert first["clock_boundary_fault_latched"] is True
+    assert first["unverified_processes"] == 1
+    assert first["cleanup_unverified_processes"] == 1
+
+    monkeypatch.setattr(module, "_clock_reading", lambda: stable)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    sampler.discover_orphans()
+    second = sampler.result()
+    assert second["clock_boundary_fault_latched"] is True
+    assert second["discovery_clock_boundary_stable"] is False
+    assert second["unverified_processes"] == 1
+    assert second["cleanup_unverified_processes"] == 1
+
+    processes.clear()
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+    assert cleanup["unverified_processes"] == 1
+
+
+def test_discover_orphans_detects_clock_drift_only_at_endpoint(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, 40.0)
+    sampler = fake_sampler(module, {10: root, 50: candidate_identity}, root=10, marker=marker)
+    stable = (1000.0, 500.0, 400.0)
+    drifted = (990.0, 500.1, 400.0)
+    readings = iter([stable, stable, stable, drifted])
+    monkeypatch.setattr(module, "_clock_reading", lambda: next(readings, drifted))
+    process = DiscoveryProcess(50, ["python", "--unrelated"], 40.0, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert process.cmdline_calls == 0
+    assert result["discovery_ownership_stats"]["precohort_skipped"] == 1
+    assert result["discovery_ownership_stats"]["clock_boundary_unavailable"] == 1
+    assert result["discovery_clock_boundary_stable"] is False
+    assert result["clock_boundary_fault_latched"] is True
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 1
+
+
+def test_discover_orphans_still_discovers_postcohort_marked_orphan(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, 100.001)
+    sampler = fake_sampler(module, {10: root, 50: candidate_identity}, root=10, marker=marker)
+    process = DiscoveryProcess(50, ["Chrome", f"--user-data-dir={marker}"], 100.001, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert (50, 100.001) in sampler._known
+    assert result["fatal_read_errors"] == 0
+    assert result["discovery_ownership_stats"]["cohort_or_newer"] == 1
+    assert result["discovery_ownership_stats"]["precohort_skipped"] == 0
+
+
 def test_discover_orphans_skips_child_of_live_non_run_parent_before_cmdline(monkeypatch):
     module = resource_module()
     marker = "/tmp/resource-owned-abcdef/runs"
@@ -1154,6 +1591,34 @@ def test_discover_orphans_skips_child_of_live_non_run_parent_before_cmdline(monk
     assert result["unverified_processes"] == 0
     assert result["cleanup_unverified_processes"] == 0
     assert 50 not in sampler._marker_unverified
+
+
+@pytest.mark.parametrize(
+    ("parent_options", "expected_cmdline_calls"),
+    [
+        ({"uids_value": None, "status_value": "running", "running_value": True}, 0),
+        ({"uids_value": os.geteuid() + 1, "status_value": "running", "running_value": True}, 1),
+        ({"uids_value": None, "status_value": "zombie", "running_value": True}, 1),
+        ({"uids_value": None, "status_value": "running", "running_value": False}, 1),
+    ],
+)
+def test_live_parent_guard_requires_a_live_same_uid_non_zombie_parent(
+    monkeypatch, parent_options, expected_cmdline_calls
+):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {}, root=10, marker=marker)
+    parent = DiscoveryProcess(60, ["Google Chrome"], 0.5, **parent_options)
+    child = DiscoveryProcess(50, ["Chrome", "--user-data-dir=/other"], 2.0, ppid_value=60)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [parent, child])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert child.cmdline_calls == expected_cmdline_calls
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+    assert result["cleanup_unverified_processes"] == 0
 
 
 def test_discover_orphans_scans_when_the_parent_is_absent_from_the_snapshot(monkeypatch):
@@ -1182,10 +1647,16 @@ def test_discover_orphans_skips_known_processes_before_cmdline(monkeypatch):
     child = FakeProcess(20, 2.0)
     root.descendants = [child]
     sampler = fake_sampler(module, {10: root, 20: child}, root=10, marker=marker)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
     sampler.sample()
     assert (20, 2.0) in sampler._known
 
-    known = DiscoveryProcess(20, lambda: pytest.fail("known process cmdline must not be read"), 2.0, ppid_value=10)
+    known = DiscoveryProcess(
+        20,
+        lambda: pytest.fail("known process cmdline must not be read"),
+        2.0,
+        ppid_value=lambda: pytest.fail("known process ppid must not be read"),
+    )
     monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [known])
 
     sampler.discover_orphans()
@@ -1194,6 +1665,33 @@ def test_discover_orphans_skips_known_processes_before_cmdline(monkeypatch):
     assert result["read_errors"] == 0
     assert result["fatal_read_errors"] == 0
     assert result["unverified_processes"] == 0
+
+
+def test_discover_orphans_does_not_skip_reused_known_pid_before_marker_read(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    old_child = FakeProcess(20, 2.0)
+    root.descendants = [old_child]
+    processes = {10: root, 20: old_child}
+    sampler = fake_sampler(module, processes, root=10, marker=marker)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    sampler.sample()
+    assert (20, 2.0) in sampler._known
+
+    replacement = FakeProcess(20, 99.0)
+    processes[20] = replacement
+    candidate = DiscoveryProcess(20, ["Chrome", f"--user-data-dir={marker}"], 99.0, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert candidate.cmdline_calls == 1
+    assert (20, 2.0) not in sampler._known
+    assert (20, 99.0) in sampler._known
+    assert result["fatal_read_errors"] == 0
+    assert result["pruned_known_identities"] == [{"pid": 20, "created_at": 2.0, "reason": "pid_reused"}]
 
 
 def test_discover_orphans_ppid_denial_is_fatal(monkeypatch):
@@ -1539,7 +2037,7 @@ def test_discovery_oserror_cause_tag_and_errno_are_preserved(monkeypatch):
     assert "EIO" not in payload
 
 
-def test_diagnostic_probe_denied_does_not_change_primary_success(monkeypatch):
+def test_diagnostic_probe_denied_fails_closed_under_identity_fence(monkeypatch):
     module = resource_module()
     marker = "/tmp/resource-owned-abcdef/runs"
     iterator_process = DiscoveryProcess(
@@ -1566,11 +2064,11 @@ def test_diagnostic_probe_denied_does_not_change_primary_success(monkeypatch):
     sampler.discover_orphans()
 
     result = sampler.result()
-    assert (90, 3.0) in sampler._known
-    assert result["read_errors"] == 0
-    assert result["fatal_read_errors"] == 0
-    assert result["unverified_processes"] == 0
-    assert result["cleanup_unverified_processes"] == 0
+    assert (90, 3.0) not in sampler._known
+    assert result["read_errors"] == 1
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["cleanup_unverified_processes"] == 1
     assert result["discovery_end_fences"] == []
 
 
@@ -1582,7 +2080,7 @@ def test_discovery_end_fence_is_linked_and_can_show_gone(monkeypatch):
         [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
     )
     sampler.set_capture_phase("final")
-    clock = iter([100.123456789, 100.987654321])
+    clock = iter([99.0, 100.123456789, 100.987654321])
     monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
     sampler.discover_orphans()
     probe = sampler.result()["read_error_details"][0]["discovery_probe"]
@@ -2196,9 +2694,11 @@ def test_short_worker_layout_stays_inside_macos_socket_budget_for_all_pilot_task
 
 
 @pytest.mark.parametrize("layout", ["direct", "nested"])
-def test_service_pid_file_is_observed_in_short_run_home(layout):
+def test_service_pid_file_is_observed_in_short_run_home(layout, monkeypatch):
     module = resource_module()
     from benchmarks.interactive.adapters.base import openbrowser_pid_path, openbrowser_socket_path
+
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
 
     with tempfile.TemporaryDirectory(prefix="obc-", dir="/tmp") as directory:
         marker = Path(directory).resolve() / "r-short"
@@ -2210,6 +2710,7 @@ def test_service_pid_file_is_observed_in_short_run_home(layout):
         pid_path.write_text("73")
         worker = FakeProcess(10, 1.0)
         service = FakeProcess(73, 2.0, rss=250)
+        service.environ = lambda: {"HOME": str(home)}
         processes = {10: worker, 73: service}
         sampler = module.ProcessTreeSampler(
             10,
@@ -2231,6 +2732,8 @@ def test_service_pid_file_uses_the_private_fallback_socket_for_long_homes(monkey
     module = resource_module()
     from benchmarks.interactive.adapters import base
 
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+
     with (
         tempfile.TemporaryDirectory(prefix="obf-", dir="/tmp") as short_root,
         tempfile.TemporaryDirectory(prefix="obl-", dir="/tmp") as long_root,
@@ -2246,6 +2749,7 @@ def test_service_pid_file_uses_the_private_fallback_socket_for_long_homes(monkey
         pid_path.write_text("73")
         worker = FakeProcess(10, 1.0)
         service = FakeProcess(73, 2.0, rss=250)
+        service.environ = lambda: {"HOME": str(home)}
         processes = {10: worker, 73: service}
         sampler = module.ProcessTreeSampler(
             10,
@@ -2264,6 +2768,8 @@ def test_service_pid_file_uses_the_private_fallback_socket_for_long_homes(monkey
 def test_service_pid_file_rejects_untrusted_fallback_directory(monkeypatch):
     module = resource_module()
     from benchmarks.interactive.adapters import base
+
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
 
     with (
         tempfile.TemporaryDirectory(prefix="obf-", dir="/tmp") as short_root,
@@ -2286,12 +2792,18 @@ def test_service_pid_file_rejects_untrusted_fallback_directory(monkeypatch):
 
         sampler.sample()
 
-        assert sampler.result()["service_identity_observed"] is False
+        result = sampler.result()
+        assert result["service_identity_observed"] is False
+        assert result["fatal_read_errors"] == 1
+        assert result["read_error_details"][0]["operation"] == "service_pid_file"
+        assert result["cleanup_unverified_processes"] >= 1
 
 
-def test_service_pid_file_does_not_follow_symlinks_or_escape_the_marker():
+def test_service_pid_file_does_not_follow_symlinks_or_escape_the_marker(monkeypatch):
     module = resource_module()
     from benchmarks.interactive.adapters.base import openbrowser_pid_path
+
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
 
     with tempfile.TemporaryDirectory(prefix="obc-", dir="/tmp") as directory:
         base_root = Path(directory).resolve()
@@ -2312,7 +2824,10 @@ def test_service_pid_file_does_not_follow_symlinks_or_escape_the_marker():
         )
 
         sampler.sample()
-        assert sampler.result()["service_identity_observed"] is False
+        first = sampler.result()
+        assert first["service_identity_observed"] is False
+        assert first["fatal_read_errors"] == 1
+        assert first["read_error_details"][0]["operation"] == "service_pid_file"
 
         pid_path.unlink()
         outside_home = base_root / "outside-home"
@@ -2324,9 +2839,11 @@ def test_service_pid_file_does_not_follow_symlinks_or_escape_the_marker():
 
 
 @pytest.mark.parametrize("payload", [b"", b"0", b"-1", b"73x", b"999999999999999999999999", b"\xd9\xa3"])
-def test_service_pid_file_rejects_malformed_records(payload):
+def test_service_pid_file_rejects_malformed_records(payload, monkeypatch):
     module = resource_module()
     from benchmarks.interactive.adapters.base import openbrowser_pid_path
+
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
 
     with tempfile.TemporaryDirectory(prefix="obc-", dir="/tmp") as directory:
         marker = Path(directory).resolve() / "r-short"
@@ -2366,7 +2883,7 @@ def test_sampler_skips_cmdline_for_non_browser_processes():
     result = sampler.result()
     assert calls == []
     assert result["fatal_read_errors"] == 0
-    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 8
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 16
 
 
 def test_sampler_skips_cmdline_for_helper_and_crashpad():
@@ -2846,7 +3363,7 @@ def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
     raw = [json.loads(line) for line in output.read_text().splitlines()]
 
     assert raw[0]["expected_observations"] == 4
-    assert raw[-1]["sampler_method_version"] == 8
+    assert raw[-1]["sampler_method_version"] == 16
     assert raw[-1]["expected_observations"] == 4
     assert raw[-1]["observations"] == 4
     assert raw[-1]["valid"] is True
@@ -2906,15 +3423,211 @@ def test_cleanup_verifies_after_fatal_read_identity_is_gone():
 
 def test_observation_ok_rejects_fatal_read_even_with_verified_cleanup():
     module = resource_module()
-    resources = {
-        "peak_tree_rss_bytes": 100,
-        "fatal_read_errors": 1,
-        "observed_child_processes": 1,
-        "observed_browser_during_native_run": 1,
-    }
+    resources = valid_resource_observation(module, fatal_read_errors=1)
 
     assert module.observation_ok(resources, {"verified": True}) is False
     assert module.observation_ok({**resources, "fatal_read_errors": 0}, {"verified": True}) is True
+
+
+def test_observation_ok_rejects_unreconciled_children_exit_with_verified_cleanup():
+    module = resource_module()
+    resources = valid_resource_observation(module, children_exit_races=1, children_exit_unreconciled=1)
+
+    assert module.observation_ok(resources, {"verified": True}) is False
+    assert (
+        module.observation_ok(
+            {**resources, "children_exit_reconciled": 1, "children_exit_unreconciled": 0},
+            {"verified": True},
+        )
+        is True
+    )
+
+
+def test_children_value_error_with_gone_parent_is_an_expected_exit_race():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    processes = {10: root}
+
+    def children(recursive=True):
+        processes.pop(10)
+        raise ValueError("children result is malformed")
+
+    root.children = children
+    sampler = fake_sampler(module, processes)
+
+    live = sampler.live_processes()
+
+    assert live == {}
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    assert result["read_error_details"][0]["operation"] == "children"
+    assert result["read_error_details"][0]["resolution"] == "gone"
+    assert result["children_exit_races"] == 1
+    assert result["children_exit_unreconciled"] == 1
+    assert (10, 1.0) not in sampler._child_identity_unverified
+
+
+def test_children_value_error_with_live_parent_latches():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    processes = {10: root}
+    root.children = lambda recursive=True: (_ for _ in ()).throw(ValueError("children result is malformed"))
+    sampler = fake_sampler(module, processes)
+
+    sampler.live_processes()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["children_exit_races"] == 0
+    assert result["children_exit_unreconciled"] == 0
+    assert (10, 1.0) in sampler._child_identity_unverified
+
+
+def test_sample_defers_children_exit_race_reconciliation_until_measured(tmp_path, monkeypatch):
+    module = resource_module()
+    marker = str(tmp_path / "owned-run")
+    root = FakeProcess(10, 1.0)
+    orphan = FakeProcess(60, 10.0, rss=1_000_000)
+    orphan.executable = "Google Chrome"
+    unrelated = FakeProcess(61, 2.0)
+    processes = {10: root, 60: orphan, 61: unrelated}
+    visible = {"items": []}
+
+    def children(recursive=True):
+        processes.pop(10, None)
+        visible["items"] = [
+            DiscoveryProcess(60, ["Chrome", f"--user-data-dir={marker}"], created_at=10.0, ppid_value=1),
+            DiscoveryProcess(61, ["python", "--unrelated"], created_at=2.0, ppid_value=1),
+        ]
+        raise module.psutil.NoSuchProcess(10)
+
+    root.children = children
+    sampler = fake_sampler(module, processes, marker=marker)
+    fake_clock(monkeypatch, module)
+    calls = {"count": 0}
+    original = module.ProcessTreeSampler.discover_orphans
+
+    def spy(self):
+        calls["count"] += 1
+        return original(self)
+
+    monkeypatch.setattr(module.ProcessTreeSampler, "discover_orphans", spy)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: list(visible["items"]))
+
+    sampler.sample()
+
+    first = sampler.result()
+    assert calls["count"] == 1
+    assert (60, 10.0) not in sampler._known
+    assert first["children_exit_races"] == 1
+    assert first["children_exit_reconciled"] == 0
+    assert first["children_exit_unreconciled"] == 1
+    assert first["cleanup_unverified_processes"] == 1
+    assert module.observation_ok(first, {"verified": True}) is False
+
+    sampler.sample()
+
+    second = sampler.result()
+    assert calls["count"] == 2
+    assert (60, 10.0) in sampler._known
+    assert second["children_exit_races"] == 1
+    assert second["children_exit_reconciled"] == 1
+    assert second["children_exit_unreconciled"] == 0
+    assert second["cleanup_unverified_processes"] == 0
+    assert second["observed_child_processes"] == 1
+    assert second["peak_tree_rss_bytes"] == 1_000_000
+    assert module.observation_ok(second, {"verified": True}) is True
+
+
+def test_sample_discovers_and_measures_mid_run_marked_orphan(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0, rss=100)
+    orphan = FakeProcess(30, 3.0, rss=1_000_000)
+    orphan.executable = "Google Chrome"
+    processes = {10: root}
+    visible = {"items": []}
+    sampler = fake_sampler(module, processes, root=10, marker=marker)
+    clock = fake_clock(monkeypatch, module)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: list(visible["items"]))
+
+    sampler.sample()
+    assert sampler.result()["peak_tree_rss_bytes"] == 100
+
+    processes[30] = orphan
+    visible["items"] = [DiscoveryProcess(30, ["Chrome", f"--user-data-dir={marker}"], created_at=3.0, ppid_value=1)]
+    clock[0] += module._DISCOVERY_CADENCE_SECONDS
+    sampler.sample()
+
+    result = sampler.result()
+    assert (30, 3.0) in sampler._known
+    assert result["peak_tree_rss_bytes"] == 1_000_100
+    assert result["observed_browser_during_native_run"] == 1
+    assert result["children_exit_unreconciled"] == 0
+    assert result["fatal_read_errors"] == 0
+    orphan_reading = next(item for item in result["processes"] if item["pid"] == 30)
+    assert orphan_reading["observed_during_native_run"] is True
+    assert module.observation_ok(result, {"verified": True}) is True
+
+
+def test_final_sample_discovers_and_measures_marked_orphan_before_ledger(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0, rss=100)
+    orphan = FakeProcess(30, 3.0, rss=2_000_000)
+    orphan.executable = "Google Chrome"
+    processes = {10: root}
+    visible = {"items": []}
+    sampler = fake_sampler(module, processes, root=10, marker=marker)
+    fake_clock(monkeypatch, module)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: list(visible["items"]))
+
+    sampler.sample()
+    processes[30] = orphan
+    visible["items"] = [DiscoveryProcess(30, ["Chrome", f"--user-data-dir={marker}"], created_at=3.0, ppid_value=1)]
+    sampler.sample(phase="final")
+
+    result = sampler.result()
+    assert result["samples"] == 2
+    assert (30, 3.0) in sampler._known
+    assert result["peak_tree_rss_bytes"] == 2_000_100
+    orphan_reading = next(item for item in result["processes"] if item["pid"] == 30)
+    assert orphan_reading["observed_during_native_run"] is False
+    assert result["fatal_read_errors"] == 0
+
+
+def test_sample_discovery_cadence_and_phase_overrides(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root}, root=10, marker=marker)
+    clock = fake_clock(monkeypatch, module)
+    calls = {"count": 0}
+
+    def process_iter(attrs):
+        calls["count"] += 1
+        return []
+
+    monkeypatch.setattr(module.psutil, "process_iter", process_iter)
+
+    assert sampler._sample_discovery_due(phase="native_run") is True
+    sampler.sample(phase="native_run")
+    assert calls["count"] == 1
+    clock[0] += module._DISCOVERY_CADENCE_SECONDS / 2
+    sampler.sample(phase="native_run")
+    assert calls["count"] == 1
+    clock[0] += module._DISCOVERY_CADENCE_SECONDS / 2
+    sampler.sample(phase="native_run")
+    assert calls["count"] == 2
+    sampler.sample(phase="final")
+    assert calls["count"] == 3
+    sampler.sample(phase="cleanup")
+    assert calls["count"] == 4
+    sampler._children_exit_races = 1
+    clock[0] += 0.000001
+    sampler.sample(phase="native_run")
+    assert calls["count"] == 5
 
 
 @pytest.mark.parametrize("changed_key", ["backend_entry_sha", "native_manifest_sha", "native_source_digest", "target"])
@@ -3300,8 +4013,8 @@ def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
     sampler.record_discovery_end_fences()
 
     result = sampler.result()
-    assert module.SAMPLER_METHOD_VERSION == 8
-    assert result["sampler_method_version"] == 8
+    assert module.SAMPLER_METHOD_VERSION == 16
+    assert result["sampler_method_version"] == 16
     assert result["raw_fatal_read_errors"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["fatal_read_identities"] == []
@@ -3675,13 +4388,7 @@ def test_sampler7_cold_finalizer_orders_phase_sample_end():
 
 def test_sampler7_observation_ok_uses_effective_count():
     module = resource_module()
-    resources = {
-        "peak_tree_rss_bytes": 1,
-        "fatal_read_errors": 0,
-        "raw_fatal_read_errors": 1,
-        "observed_child_processes": 1,
-        "observed_browser_during_native_run": 1,
-    }
+    resources = valid_resource_observation(module, raw_fatal_read_errors=1)
     assert module.observation_ok(resources, {"verified": True})
     resources["fatal_read_errors"] = 1
     assert not module.observation_ok(resources, {"verified": True})
@@ -3771,6 +4478,10 @@ def test_sampler7_run_sample_calls_final_barrier_before_cleanup(monkeypatch, tmp
                 "fatal_read_errors": 0,
                 "unverified_processes": 0,
                 "cleanup_unverified_processes": 0,
+                "sampler_method_version": module.SAMPLER_METHOD_VERSION,
+                "children_exit_races": 0,
+                "children_exit_reconciled": 0,
+                "children_exit_unreconciled": 0,
             }
 
     monkeypatch.setattr(module.subprocess, "Popen", Worker)
@@ -4112,9 +4823,11 @@ def enrolled_sampler(tmp_path, *, worker_created=1.0, service_created=7.3, contr
     return sampler, processes, controller, service
 
 
-def test_explicit_reparented_service_contributes_native_child_cost(tmp_path):
+def test_explicit_reparented_service_contributes_native_child_cost(tmp_path, monkeypatch):
+    module = resource_module()
     sampler, _, controller, service = enrolled_sampler(tmp_path)
     sampler.enroll_native_service(service, controller=controller)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
     sampler.sample()
     result = sampler.result()
     assert result["peak_child_tree_rss_bytes"] == 300
@@ -4126,11 +4839,13 @@ def test_explicit_reparented_service_contributes_native_child_cost(tmp_path):
     assert result["native_service_roots"][0]["observed"] is True
 
 
-def test_service_seen_through_ancestry_and_enrollment_counts_once(tmp_path):
+def test_service_seen_through_ancestry_and_enrollment_counts_once(tmp_path, monkeypatch):
+    module = resource_module()
     sampler, processes, controller, service = enrolled_sampler(tmp_path)
     processes[10].descendants = [processes[73]]
     sampler.enroll_native_service(service, controller=controller)
     sampler.enroll_native_service(service, controller=controller)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
     sampler.sample()
     result = sampler.result()
     assert result["peak_tree_rss_bytes"] == 400
@@ -4138,11 +4853,13 @@ def test_service_seen_through_ancestry_and_enrollment_counts_once(tmp_path):
     assert len(result["native_service_roots"]) == 1
 
 
-def test_controller_cannot_enter_traversal_accounting_or_cleanup(tmp_path):
+def test_controller_cannot_enter_traversal_accounting_or_cleanup(tmp_path, monkeypatch):
+    module = resource_module()
     sampler, processes, controller, service = enrolled_sampler(tmp_path)
     processes[10].descendants = [processes[90]]
     processes[73].descendants = [processes[90]]
     sampler.enroll_native_service(service, controller=controller)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
     sampler.sample()
     result = sampler.result()
     assert result["peak_tree_rss_bytes"] == 400
@@ -4151,8 +4868,10 @@ def test_controller_cannot_enter_traversal_accounting_or_cleanup(tmp_path):
     assert result["native_controller_excluded"] is True
 
 
-def test_unenrolled_sampler_never_claims_complete_native_roots(tmp_path):
+def test_unenrolled_sampler_never_claims_complete_native_roots(tmp_path, monkeypatch):
+    module = resource_module()
     sampler, _, _, _ = enrolled_sampler(tmp_path)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
     sampler.sample()
     assert sampler.result()["native_service_roots_observed"] is False
     assert sampler.result()["native_service_roots"] == []
@@ -4185,9 +4904,11 @@ def test_invalid_worker_identity_blocks_native_enrollment(tmp_path):
         sampler.enroll_native_service(service, controller=controller)
 
 
-def test_enrollment_public_metadata_has_no_executable_or_scope_paths(tmp_path):
+def test_enrollment_public_metadata_has_no_executable_or_scope_paths(tmp_path, monkeypatch):
+    module = resource_module()
     sampler, _, controller, service = enrolled_sampler(tmp_path)
     sampler.enroll_native_service(service, controller=controller)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
     sampler.sample()
     public = json.dumps(sampler.result()["native_service_roots"])
     assert str(tmp_path) not in public
@@ -4251,8 +4972,8 @@ def test_cleanup_never_signals_excluded_controller(tmp_path, monkeypatch):
     sampler, processes, controller, service = enrolled_sampler(tmp_path)
     processes[10].descendants = [processes[73], processes[90]]
     sampler.enroll_native_service(service, controller=controller)
-    sampler.sample()
     monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    sampler.sample()
     for pid in (10, 73):
         processes[pid].terminate = lambda pid=pid: setattr(processes[pid], "state", module.psutil.STATUS_ZOMBIE)
     processes[90].terminate = lambda: pytest.fail("Controller was signaled")
@@ -4290,6 +5011,28 @@ def test_native_enrollment_rejects_malformed_live_executable(tmp_path, value):
     processes[73].executable = value
     with pytest.raises(ValueError, match="native_service_executable"):
         sampler.enroll_native_service(service, controller=controller)
+
+
+@pytest.mark.parametrize("value", [False, 1, None])
+def test_native_enrollment_rejects_malformed_is_running(tmp_path, value):
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+    processes[73].is_running = lambda: value
+    with pytest.raises(ValueError, match="native_service_identity"):
+        sampler.enroll_native_service(service, controller=controller)
+    assert sampler.result()["native_service_roots"] == []
+
+
+def test_native_enrollment_rejects_is_running_exception(tmp_path):
+    module = resource_module()
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+
+    def fail():
+        raise module.psutil.AccessDenied(73)
+
+    processes[73].is_running = fail
+    with pytest.raises(ValueError, match="native_service_unavailable"):
+        sampler.enroll_native_service(service, controller=controller)
+    assert sampler.result()["native_service_roots"] == []
 
 
 @pytest.mark.parametrize("value", [None, True, [], {}, "garbage", "stopped", "zombie", "dead"])
@@ -4446,7 +5189,8 @@ def test_memory_task_second_factory_failure_serializes_memory_probe(exception_na
     assert result["expected_exit_races"] == 1
     assert detail["resolution"] == resolution
     assert detail["resolution_source"] == "identity_fence"
-    assert detail["memory_task_verification"] == "not_run"
+    expected_verification = "no_such_process" if exception_name == "NoSuchProcess" else "zombie_process"
+    assert detail["memory_task_verification"] == expected_verification
     assert identity_probe["stage"] == "identity"
     assert identity_probe["resolution"] == "alive"
     assert memory_probe["stage"] == "memory"
@@ -4494,7 +5238,7 @@ def test_factory_pid_mismatch_is_recorded_without_extra_query():
     assert probe["factory_pid_valid"] is True
     assert probe["factory_pid_match"] is False
     assert probe["expected_pid"] == 20
-    assert probe["resolution"] == "alive"
+    assert probe["resolution"] == "unknown"
     assert detail["memory_probe"] is None
 
 
@@ -4590,7 +5334,8 @@ def test_memory_task_second_create_time_failure_serializes_memory_probe(exceptio
     assert result["expected_exit_races"] == 1
     assert detail["resolution"] == resolution
     assert detail["resolution_source"] == "identity_fence"
-    assert detail["memory_task_verification"] == "not_run"
+    expected_verification = "no_such_process" if exception_name == "NoSuchProcess" else "zombie_process"
+    assert detail["memory_task_verification"] == expected_verification
     assert identity_probe["stage"] == "identity"
     assert identity_probe["resolution"] == "alive"
     assert memory_probe["stage"] == "memory"
@@ -4672,7 +5417,7 @@ def test_memory_task_proof_preserves_raw_large_ctime_equality():
     assert memory_probe["verification"] == "success"
 
 
-def test_identity_resolution_continues_when_factory_pid_metadata_fails():
+def test_identity_resolution_fails_closed_when_factory_pid_metadata_fails():
     module = resource_module()
     root = FakeProcess(10, 1.0)
 
@@ -4713,16 +5458,16 @@ def test_identity_resolution_continues_when_factory_pid_metadata_fails():
 
     detail = sampler.result()["read_error_details"][0]
     probe = detail["resolution_probe"]
-    assert detail["resolution"] == "alive"
+    assert detail["resolution"] == "unknown"
     assert probe["factory_pid"] is None
     assert probe["factory_pid_present"] is False
     assert probe["factory_pid_valid"] is False
     assert probe["factory_pid_match"] is None
-    assert probe["resolution"] == "alive"
-    assert broken.calls == ["is_running", "create_time", "status"]
+    assert probe["resolution"] == "unknown"
+    assert broken.calls == []
 
 
-def test_memory_task_proof_continues_when_second_factory_pid_metadata_fails():
+def test_memory_task_proof_fails_closed_when_second_factory_pid_metadata_fails():
     module = resource_module()
     root = FakeProcess(10, 1.0)
     child = FakeProcess(20, 2.0)
@@ -4766,12 +5511,12 @@ def test_memory_task_proof_continues_when_second_factory_pid_metadata_fails():
 
     detail = sampler.result()["read_error_details"][0]
     memory_probe = detail["memory_probe"]
-    assert detail["resolution"] == "alive"
-    assert detail["memory_task_verification"] == "success"
+    assert detail["resolution"] == "unknown"
+    assert detail["memory_task_verification"] == "malformed_identity"
     assert memory_probe["factory_pid_present"] is False
-    assert memory_probe["operation"] == "memory_info"
-    assert memory_probe["verification"] == "success"
-    assert broken.calls == ["create_time"]
+    assert memory_probe["operation"] == "factory_pid"
+    assert memory_probe["verification"] == "malformed_identity"
+    assert broken.calls == []
 
 
 class DeadStatusProcess:
@@ -4855,3 +5600,3220 @@ def test_memory_task_does_not_run_second_phase_for_dead_first_identity():
     assert detail["resolution_source"] == "identity_fence"
     assert detail["memory_task_verification"] == "not_run"
     assert detail["memory_probe"] is None
+
+
+def test_cleanup_nonmatch_states_are_never_signaled_and_record_uncertainty(monkeypatch):
+    module = resource_module()
+    states = (
+        "invalid_identity",
+        "unverified:pid_mismatch",
+        "unverified:invalid_running",
+        "unverified:invalid_create_time",
+        "unverified:invalid_status",
+        "reused",
+        "unverified:OSError",
+    )
+    for state in states:
+        root = FakeProcess(10, 1.0)
+        child = FakeProcess(20, 2.0)
+        root.descendants = [child]
+        processes = {10: root, 20: child}
+        sampler = fake_sampler(module, processes)
+        sampler.sample()
+        processes.pop(10)
+        child.terminate = lambda state=state: pytest.fail(f"{state} must not terminate")
+        child.kill = lambda state=state: pytest.fail(f"{state} must not kill")
+        sampler.revalidate_identity = lambda identity, value=state: (None, value)
+        fake_clock(monkeypatch, module)
+
+        cleanup = module.cleanup_owned(sampler, interval=0.05, timeout=0.2)
+        result = sampler.result()
+
+        assert cleanup["verified"] is False
+        assert cleanup["errors"] == [state]
+        assert result["cleanup_uncertain_identities"] == [{"pid": 20, "created_at": 2.0, "reason": state}]
+
+
+def test_revalidate_identity_covers_every_predicate_and_exception_path():
+    module = resource_module()
+    cases = (
+        ("valid_running", (20, 2.0), None, None, "match", None),
+        ("valid_idle", (20, 2.0), lambda process: setattr(process, "state", "idle"), None, "match", None),
+        ("invalid_pid", (True, 2.0), None, None, "invalid_identity", None),
+        ("invalid_expected_ctime", (20, None), None, None, "invalid_identity", None),
+        ("pid_mismatch", (20, 2.0), lambda process: setattr(process, "pid", 21), None, "unverified:pid_mismatch", None),
+        (
+            "running_malformed",
+            (20, 2.0),
+            lambda process: setattr(process, "is_running", lambda: 1),
+            None,
+            "unverified:invalid_running",
+            None,
+        ),
+        (
+            "running_false",
+            (20, 2.0),
+            lambda process: setattr(process, "is_running", lambda: False),
+            None,
+            "unverified:ValueError",
+            None,
+        ),
+        (
+            "invalid_create_none",
+            (20, 2.0),
+            lambda process: setattr(process, "create_time", lambda: None),
+            None,
+            "unverified:invalid_create_time",
+            None,
+        ),
+        (
+            "invalid_create_nan",
+            (20, 2.0),
+            lambda process: setattr(process, "create_time", lambda: math.nan),
+            None,
+            "unverified:invalid_create_time",
+            None,
+        ),
+        (
+            "reused_create_time",
+            (20, 2.0),
+            lambda process: setattr(process, "create_time", lambda: 99.0),
+            None,
+            "reused",
+            "pid_reused",
+        ),
+        (
+            "invalid_status",
+            (20, 2.0),
+            lambda process: setattr(process, "status", lambda: "not-a-status"),
+            None,
+            "unverified:invalid_status",
+            None,
+        ),
+        (
+            "zombie",
+            (20, 2.0),
+            lambda process: setattr(process, "status", lambda: "zombie"),
+            None,
+            "gone",
+            "gone",
+        ),
+        (
+            "dead",
+            (20, 2.0),
+            lambda process: setattr(process, "status", lambda: "dead"),
+            None,
+            "gone",
+            "gone",
+        ),
+        (
+            "running_error",
+            (20, 2.0),
+            lambda process: setattr(
+                process,
+                "is_running",
+                lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20)),
+            ),
+            None,
+            "unverified:AccessDenied",
+            None,
+        ),
+        (
+            "create_error",
+            (20, 2.0),
+            lambda process: setattr(
+                process,
+                "create_time",
+                lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20)),
+            ),
+            None,
+            "unverified:AccessDenied",
+            None,
+        ),
+        (
+            "status_error",
+            (20, 2.0),
+            lambda process: setattr(
+                process,
+                "status",
+                lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20)),
+            ),
+            None,
+            "unverified:AccessDenied",
+            None,
+        ),
+        ("factory_no_such", (20, 2.0), None, "NoSuchProcess", "gone", "gone"),
+        ("factory_zombie", (20, 2.0), None, "ZombieProcess", "gone", "gone"),
+        ("factory_oserror", (20, 2.0), None, "OSError", "unverified:OSError", None),
+    )
+    for name, identity, mutate, factory_error, expected_state, expected_prune in cases:
+        root = FakeProcess(10, 1.0)
+        process = FakeProcess(20, 2.0)
+        if mutate is not None:
+            mutate(process)
+
+        def factory(pid: int, root=root, factory_error=factory_error, process=process):
+            if pid == 10:
+                return root
+            if pid == 20:
+                if factory_error == "NoSuchProcess":
+                    raise module.psutil.NoSuchProcess(20)
+                if factory_error == "ZombieProcess":
+                    raise module.psutil.ZombieProcess(20)
+                if factory_error == "OSError":
+                    raise OSError(0, "probe unavailable")
+                return process
+            raise module.psutil.NoSuchProcess(pid)
+
+        sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_supported=False)
+        sampler._known.add((20, 2.0))
+        returned, state = sampler.revalidate_identity(identity)
+        if expected_state == "match":
+            assert returned is process, name
+        else:
+            assert returned is None, name
+        assert state == expected_state, name
+        if expected_prune is None:
+            assert (20, 2.0) in sampler._known, name
+            assert (20, 2.0) not in sampler._pruned_known, name
+        else:
+            assert (20, 2.0) not in sampler._known, name
+            assert sampler._pruned_known[(20, 2.0)] == expected_prune, name
+
+
+def test_live_parent_guard_handles_introspection_errors_and_malformed_state(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    bad_cases = (
+        ("uid_error", lambda: (_ for _ in ()).throw(OSError(0, "uid unavailable")), None, None),
+        ("uid_invalid", lambda: SimpleNamespace(effective=None), None, None),
+        ("status_error", None, lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(60)), None),
+        ("status_invalid", None, "not-a-status", None),
+        ("status_dead", None, "dead", None),
+        ("running_error", None, None, lambda: (_ for _ in ()).throw(OSError(0, "running unavailable"))),
+        ("running_malformed", None, None, 1),
+        ("running_false", None, None, False),
+    )
+    for name, bad_uid, bad_status, bad_running in bad_cases:
+        seen = {"uid": True, "status": True, "running": True}
+
+        def uid_value(seen=seen, bad_uid=bad_uid):
+            if seen["uid"] and bad_uid is not None:
+                seen["uid"] = False
+                return bad_uid()
+            return SimpleNamespace(effective=os.geteuid())
+
+        def status_value(seen=seen, bad_status=bad_status):
+            if seen["status"] and bad_status is not None:
+                seen["status"] = False
+                if callable(bad_status):
+                    return bad_status()
+                return bad_status
+            return "running"
+
+        def running_value(seen=seen, bad_running=bad_running):
+            if seen["running"] and bad_running is not None:
+                seen["running"] = False
+                if callable(bad_running):
+                    return bad_running()
+                return bad_running
+            return True
+
+        sampler = fake_sampler(module, {}, root=10, marker=marker)
+        parent = DiscoveryProcess(
+            60,
+            ["Google Chrome"],
+            0.5,
+            uids_value=uid_value,
+            status_value=status_value,
+            running_value=running_value,
+        )
+        child = DiscoveryProcess(50, ["Chrome", "--user-data-dir=/other"], 2.0, ppid_value=60)
+        monkeypatch.setattr(module.psutil, "process_iter", lambda attrs, child=child, parent=parent: [child, parent])
+
+        sampler.discover_orphans()
+
+        assert child.cmdline_calls == 1, name
+
+
+def test_discovery_fatal_latch_survives_readable_rescan_and_same_alive_fence(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-latch"
+    root = FakeProcess(10, 1.0)
+
+    def build(final: bool = False):
+        candidate_identity = FakeProcess(50, 2.0)
+
+        def factory(pid: int):
+            if pid == 10:
+                return root
+            if pid == 50:
+                return candidate_identity
+            raise module.psutil.NoSuchProcess(pid)
+
+        sampler = module.ProcessTreeSampler(
+            10,
+            process_factory=factory,
+            footprint_supported=False,
+            ownership_marker=marker,
+        )
+        if final:
+            sampler.set_capture_phase("final")
+        return sampler
+
+    def denied():
+        raise module.psutil.AccessDenied(50)
+
+    for final in (False, True):
+        sampler = build(final=final)
+        process = DiscoveryProcess(50, denied, 2.0, ppid_value=1)
+        monkeypatch.setattr(module.psutil, "process_iter", lambda attrs, process=process: [process])
+        sampler.discover_orphans()
+        if final:
+            sampler.record_discovery_end_fences()
+        process._command = ["Chrome", "--user-data-dir=/other"]
+        sampler.discover_orphans()
+        result = sampler.result()
+        assert result["fatal_read_errors"] == 1
+        assert result["cleanup_unverified_processes"] >= 1
+        assert 50 in sampler._marker_unverified
+
+
+def test_validated_final_exit_fence_resolves_discovery_fatal(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-latch"
+    root = FakeProcess(10, 1.0)
+    alive = {"value": True}
+
+    def factory(pid: int):
+        if pid == 10:
+            return root
+        if pid == 50:
+            if alive["value"]:
+                return FakeProcess(50, 2.0)
+            raise module.psutil.NoSuchProcess(50)
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_supported=False,
+        ownership_marker=marker,
+    )
+    sampler.set_capture_phase("final")
+    process = DiscoveryProcess(
+        50,
+        lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(50)),
+        2.0,
+        ppid_value=1,
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [process])
+
+    sampler.discover_orphans()
+    assert sampler.result()["fatal_read_errors"] == 1
+    alive["value"] = False
+    sampler.record_discovery_end_fences()
+    result = sampler.result()
+
+    assert result["raw_fatal_read_errors"] == 1
+    assert result["fatal_read_errors"] == 0
+    assert len(result["discovery_lifecycle_resolutions"]) == 1
+    assert result["cleanup_unverified_processes"] == 0
+    assert 50 not in sampler._marker_unverified
+
+
+def test_marker_delimiter_matrix_and_repeated_occurrences():
+    module = resource_module()
+    marker = "/tmp/resource-owned-delimiter"
+    before_allowed = ("", "=", ":", "'", '"')
+    after_allowed = ("", "/", ":", "'", '"')
+    for before in before_allowed:
+        for after in after_allowed:
+            left = "" if before == "" else f"--flag{before}"
+            right = "" if after == "" else f"{after}tail"
+            assert module._command_line_has_marker(["python", f"{left}{marker}{right}"], marker) is True
+    for before in ("/", "x", "-", "_"):
+        assert module._command_line_has_marker(["python", f"--flag{before}{marker}"], marker) is False
+    for after in ("-", "x", "_"):
+        assert module._command_line_has_marker(["python", f"{marker}{after}tail"], marker) is False
+    assert module._command_line_has_marker(["python", f"{marker}-bad:{marker}"], marker) is True
+    assert module._command_line_has_marker(["python", f"{marker}-bad{marker}-bad"], marker) is False
+
+
+def test_pruned_known_registry_is_bounded_and_counts_evictions():
+    module = resource_module()
+    sampler = fake_sampler(module, {}, root=10, marker="/tmp/resource-owned-pruned")
+    for index in range(64):
+        identity = (1000 + index, 10.0 + index)
+        sampler._known.add(identity)
+        sampler._prune_known(identity, "pid_reused")
+    assert len(sampler._pruned_known) == 64
+    assert sampler._pruned_known_dropped == 0
+
+    extra = (2000, 20.0)
+    sampler._known.add(extra)
+    sampler._prune_known(extra, "pid_reused")
+    result = sampler.result()
+
+    assert len(sampler._pruned_known) == 64
+    assert sampler._pruned_known_dropped == 1
+    assert (1000, 10.0) not in sampler._pruned_known
+    assert extra in sampler._pruned_known
+    assert len(result["pruned_known_identities"]) == 64
+    assert result["pruned_known_identities_dropped"] == 1
+
+
+def test_marker_replacement_between_probe_and_create_time_never_signals_replacement(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    old = FakeProcess(50, 2.0)
+    candidate = DiscoveryProcess(50, ["Chrome", f"--user-data-dir={marker}"], 99.0, ppid_value=1)
+    replacement = DiscoveryProcess(50, ["Chrome", "--user-data-dir=/other"], 99.0, ppid_value=1)
+    replacement.terminate = lambda: pytest.fail("replacement must not be terminated")
+    replacement.kill = lambda: pytest.fail("replacement must not be killed")
+    root_live = [True]
+    switched = [False]
+
+    def factory(pid):
+        if pid == 10:
+            if root_live[0]:
+                return root
+            raise module.psutil.NoSuchProcess(10)
+        if pid == 50:
+            return replacement if switched[0] else old
+        raise module.psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(
+        module.psutil,
+        "process_iter",
+        lambda attrs: [replacement if switched[0] else candidate],
+    )
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=marker,
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert (50, 99.0) not in sampler._known
+    assert (50, 2.0) not in sampler._known
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "create_time"
+    assert 50 in sampler._marker_unverified
+
+    root_live[0] = False
+    switched[0] = True
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+    assert replacement.terminate is not None
+
+
+def _assert_child_change_not_adopted(module, old_ppid, old_create_time):
+    root = FakeProcess(10, 1.0)
+    old = FakeProcess(20, 2.0)
+    replacement = FakeProcess(20, 99.0)
+    root.descendants = [old]
+    processes = {10: root, 20: old}
+    sampler = fake_sampler(module, processes)
+    old.ppid = old_ppid
+    old.create_time = old_create_time
+
+    sampler.sample()
+
+    assert (20, 2.0) not in sampler._known
+    assert (20, 99.0) not in sampler._known
+    processes.pop(10)
+    processes[20] = replacement
+    replacement.terminate = lambda: pytest.fail("replacement must not be terminated")
+    replacement.kill = lambda: pytest.fail("replacement must not be killed")
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert sampler.result()["fatal_read_errors"] >= 1
+    assert (20, 2.0) not in sampler._known
+    assert (20, 99.0) not in sampler._known
+
+
+@pytest.mark.parametrize("initial_ppid", [None, "10", True, -1, 10.0])
+def test_child_initial_ppid_malformed_latches(initial_ppid):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.ppid = lambda: initial_ppid
+    root.descendants = [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "child_identity"
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert (20, 2.0) not in sampler._known
+
+
+def test_child_ppid_change_alone_is_not_adopted_or_signaled():
+    module = resource_module()
+    ppid_values = iter([10, 1])
+    _assert_child_change_not_adopted(module, lambda: next(ppid_values, 1), lambda: 2.0)
+
+
+def test_child_create_time_change_alone_is_not_adopted_or_signaled():
+    module = resource_module()
+    ctime_values = iter([2.0, 99.0])
+    _assert_child_change_not_adopted(module, lambda: 10, lambda: next(ctime_values, 99.0))
+
+
+@pytest.mark.parametrize("exception_type", [TypeError, ValueError], ids=["type_error", "value_error"])
+def test_child_ppid_error_latches_and_blocks_cleanup(exception_type):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.ppid = lambda: (_ for _ in ()).throw(exception_type("ppid unavailable"))
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+
+    sampler.sample()
+    first = sampler.result()
+    assert first["fatal_read_errors"] == 1
+    assert first["read_error_details"][0]["operation"] == "child_identity"
+    assert (20, -1.0) in sampler._child_identity_unverified
+
+    processes.pop(10)
+    processes.pop(20)
+    sampler.sample()
+    second = sampler.result()
+    assert second["cleanup_unverified_processes"] >= 1
+    assert (20, -1.0) in sampler._child_identity_unverified
+
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+@pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
+def test_live_processes_child_mismatched_exit_exception_pid_latches(exception_name):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+
+    def fail_ppid():
+        raise getattr(module.psutil, exception_name)(99)
+
+    child.ppid = fail_ppid
+    root.descendants = [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.live_processes()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "child_identity"
+    assert (20, -1.0) in sampler._child_identity_unverified
+
+
+@pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
+def test_discover_orphans_mismatched_exit_exception_pid_is_fatal(monkeypatch, exception_name):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    live = FakeProcess(50, 2.0)
+
+    def fail_cmdline():
+        raise getattr(module.psutil, exception_name)(51)
+
+    candidate = DiscoveryProcess(50, fail_cmdline, 2.0, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+    sampler = fake_sampler(module, {10: root, 50: live}, root=10, marker=marker)
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "cmdline"
+    assert detail["error_type"] == exception_name
+    assert detail["error_pid"] == 51
+    assert detail["error_pid_match"] is False
+    assert detail["resolution"] == "unknown"
+
+
+@pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
+def test_discover_orphans_uids_mismatched_exit_exception_pid_is_fatal(monkeypatch, exception_name):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    live = FakeProcess(50, 2.0)
+
+    def fail_uids():
+        raise getattr(module.psutil, exception_name)(51)
+
+    candidate = DiscoveryProcess(
+        50,
+        lambda: pytest.fail("mismatched UID exit must not reach cmdline"),
+        2.0,
+        uids_value=fail_uids,
+        ppid_value=1,
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+    sampler = fake_sampler(module, {10: root, 50: live}, root=10, marker=marker)
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "uids"
+    assert detail["error_type"] == exception_name
+    assert detail["error_pid"] == 51
+    assert detail["error_pid_match"] is False
+    assert detail["resolution"] == "unknown"
+
+
+@pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
+def test_discover_orphans_ppid_mismatched_exit_exception_pid_is_fatal(monkeypatch, exception_name):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    live = FakeProcess(50, 2.0)
+
+    def fail_ppid():
+        raise getattr(module.psutil, exception_name)(51)
+
+    candidate = DiscoveryProcess(50, ["Chrome"], 2.0, ppid_value=fail_ppid)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+    sampler = fake_sampler(module, {10: root, 50: live}, root=10, marker=marker)
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "ppid"
+    assert detail["error_type"] == exception_name
+    assert detail["error_pid"] == 51
+    assert detail["error_pid_match"] is False
+    assert detail["resolution"] == "unknown"
+
+
+@pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
+def test_revalidate_identity_mismatched_exit_exception_pid_is_unverified(exception_name):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        raise getattr(module.psutil, exception_name)(21)
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_supported=False)
+    sampler._known.add((20, 2.0))
+
+    returned, state = sampler.revalidate_identity((20, 2.0))
+
+    assert returned is None
+    assert state == f"unverified:{exception_name}"
+    assert (20, 2.0) in sampler._known
+    assert (20, 2.0) not in sampler._pruned_known
+
+
+@pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
+def test_memory_task_proof_mismatched_factory_exit_pid_stays_fatal(exception_name):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    calls = []
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        calls.append(pid)
+        if len(calls) == 1:
+            return child
+        raise getattr(module.psutil, exception_name)(21)
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_supported=False)
+    calls.clear()
+    sampler._note_read_error(
+        module.psutil.AccessDenied(20),
+        identity=(20, 2.0),
+        operation="memory_info",
+        phase="native_run",
+        sample_index=0,
+    )
+
+    result = sampler.result()
+    detail = result["read_error_details"][0]
+    assert calls == [20, 20]
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    assert detail["resolution"] == "unknown"
+    assert detail["memory_task_verification"] == "pid_mismatch"
+    assert detail["memory_probe"]["operation"] == "factory"
+    assert detail["memory_probe"]["error_pid"] == 21
+    assert detail["memory_probe"]["error_pid_match"] is False
+
+
+def test_factory_wrong_pid_fails_before_create_time_classification():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    wrong = FakeProcess(21, 99.0)
+    wrong.create_time = lambda: pytest.fail("wrong factory pid must not reach create_time classification")
+    sampler = fake_sampler(module, {10: root, 20: wrong})
+
+    resolution, error = sampler._identity_resolution((20, 2.0))
+
+    assert resolution == "unknown"
+    assert isinstance(error, ValueError)
+    assert str(error) == "factory pid mismatch"
+
+
+def test_record_discovery_end_fences_latches_clock_discontinuity(monkeypatch):
+    module = resource_module()
+    sampler, _calls = discovery_probe_sampler(
+        module,
+        monkeypatch,
+        [FakeProcess(90, 2.0), FakeProcess(90, 2.0), module.psutil.NoSuchProcess(90)],
+    )
+    sampler.set_capture_phase("final")
+    sampler.discover_orphans()
+    anchor = sampler._clock_anchor
+    assert anchor is not None
+    drifted = (anchor[0] - 100.0, anchor[1], anchor[2])
+    readings = iter([anchor, drifted, anchor, anchor])
+    monkeypatch.setattr(module, "_clock_reading", lambda: next(readings, anchor))
+
+    sampler.record_discovery_end_fences()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["clock_boundary_fault_latched"] is True
+    assert result["discovery_clock_boundary_stable"] is False
+    assert result["cleanup_unverified_processes"] >= 1
+    assert result["discovery_lifecycle_resolutions"][0]["validated_exit"] is True
+
+
+@pytest.mark.parametrize("exception_name", ["NoSuchProcess", "ZombieProcess"])
+def test_discover_orphans_matching_cmdline_exit_is_nonfatal_with_live_identity(monkeypatch, exception_name):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    live = FakeProcess(50, 2.0)
+
+    def fail_cmdline():
+        raise getattr(module.psutil, exception_name)(50)
+
+    candidate = DiscoveryProcess(50, fail_cmdline, 2.0, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+    sampler = fake_sampler(module, {10: root, 50: live}, root=10, marker=marker)
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["read_errors"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert 50 not in sampler._marker_unverified
+    assert (50, 2.0) not in sampler._known
+
+
+def test_live_processes_returns_newly_adopted_children_in_same_call():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    live = sampler.live_processes()
+
+    assert live == {(10, 1.0): root, (20, 2.0): child}
+    assert (20, 2.0) in sampler._known
+    assert sampler.result()["children_exit_races"] == 0
+
+
+def test_live_processes_discards_children_when_parent_closing_fence_is_replaced():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 10
+    replacement = FakeProcess(10, 99.0)
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+
+    def children(recursive=True):
+        assert recursive
+        processes[10] = replacement
+        return [child]
+
+    root.children = children
+
+    live = sampler.live_processes()
+
+    assert live == {}
+    assert (10, 1.0) not in sampler._known
+    assert sampler._pruned_known[(10, 1.0)] == "pid_reused"
+    assert (20, 2.0) not in sampler._known
+    result = sampler.result()
+    assert result["children_exit_races"] == 1
+    assert result["children_exit_unreconciled"] == 1
+
+
+@pytest.mark.parametrize(
+    ("case_name", "expected_fatal", "expected_service_identities"),
+    [
+        ("wrong_factory_pid", 1, []),
+        ("mismatched_exit_pid", 1, []),
+        ("invalid_create_time", 1, []),
+        ("matching_exit", 0, []),
+        ("matching_live", 0, [{"pid": 50, "created_at": 2.0}]),
+    ],
+)
+def test_observe_service_pid_file_fails_closed_on_mismatched_identity(
+    tmp_path, case_name, expected_fatal, expected_service_identities
+):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    _write_service_pid(marker / "home", "50")
+    root = FakeProcess(10, 1.0)
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid != 50:
+            raise module.psutil.NoSuchProcess(pid)
+        if case_name == "wrong_factory_pid":
+            return FakeProcess(51, 2.0)
+        if case_name == "mismatched_exit_pid":
+            raise module.psutil.NoSuchProcess(51)
+        if case_name == "invalid_create_time":
+            return FakeProcess(50, None)
+        if case_name == "matching_exit":
+            raise module.psutil.NoSuchProcess(50)
+        service = FakeProcess(50, 2.0)
+        service.environ = lambda: {"HOME": str(marker / "home")}
+        return service
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == expected_fatal
+    assert result["service_identities"] == expected_service_identities
+    if expected_fatal:
+        assert result["read_error_details"][0]["operation"] == "service_pid_file"
+
+
+@pytest.mark.parametrize(
+    ("root_created", "service_created", "expected_fatal", "expected_services"),
+    [
+        (100.0, 2.0, 1, []),
+        (100.0, 100.5, 0, [{"pid": 50, "created_at": 100.5}]),
+    ],
+    ids=["precohort", "current"],
+)
+def test_observe_service_pid_file_first_observation_respects_cohort_root(
+    tmp_path, monkeypatch, root_created, service_created, expected_fatal, expected_services
+):
+    module = resource_module()
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    marker = tmp_path / "owned-run"
+    _write_service_pid(marker / "home", "50")
+    root = FakeProcess(10, root_created)
+    service = FakeProcess(50, service_created)
+    service.environ = lambda: {"HOME": str(marker / "home")}
+    service.terminate = lambda: pytest.fail("pre-cohort service must not be terminated")
+    service.kill = lambda: pytest.fail("pre-cohort service must not be killed")
+    state = {"root_alive": True}
+
+    def factory(pid):
+        if pid == 10:
+            if state["root_alive"]:
+                return root
+            raise module.psutil.NoSuchProcess(10)
+        if pid == 50:
+            return service
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+    sampler._observe_service_pid_file()
+    result = sampler.result()
+    assert result["fatal_read_errors"] == expected_fatal
+    assert result["service_identities"] == expected_services
+    assert ((50, service_created) in sampler._known) == (expected_fatal == 0)
+    if expected_fatal:
+        assert result["read_error_details"][0]["operation"] == "service_pid_file"
+        assert any(
+            item["pid"] == 50 and item["reason"] == "service_identity_conflict"
+            for item in result["cleanup_uncertain_identities"]
+        )
+        state["root_alive"] = False
+        cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+        assert cleanup["verified"] is False
+
+
+def test_child_identity_failure_latches_across_rescan_and_blocks_cleanup():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.create_time = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20))
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+
+    sampler.sample()
+    first = sampler.result()
+    assert first["fatal_read_errors"] == 1
+    assert first["read_error_details"][0]["operation"] == "child_identity"
+
+    processes.pop(10)
+    processes.pop(20)
+    sampler.sample()
+    second = sampler.result()
+    assert second["cleanup_unverified_processes"] >= 1
+    assert (20, -1.0) in sampler._child_identity_unverified
+
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+def test_service_pid_reuse_between_samples_fails_closed_and_never_signals_replacement(tmp_path, monkeypatch):
+    module = resource_module()
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    marker = tmp_path / "owned-run"
+    _write_service_pid(marker / "home", "50")
+    root = FakeProcess(10, 1.0)
+    first = FakeProcess(50, 2.0)
+    first.environ = lambda: {"HOME": str(marker / "home")}
+    replacement = FakeProcess(50, 99.0)
+    replacement.environ = lambda: {"HOME": str(marker / "home")}
+    replacement.terminate = lambda: pytest.fail("replacement service must not be terminated")
+    replacement.kill = lambda: pytest.fail("replacement service must not be killed")
+    state = {"service": first, "root_alive": True}
+
+    def factory(pid):
+        if pid == 10:
+            if state["root_alive"]:
+                return root
+            raise module.psutil.NoSuchProcess(10)
+        if pid == 50:
+            return state["service"]
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+    sampler.sample()
+    assert sampler.result()["service_identities"] == [{"pid": 50, "created_at": 2.0}]
+
+    state["service"] = replacement
+    sampler.sample()
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert (50, 99.0) not in sampler._known
+    assert any(
+        item["pid"] == 50 and item["reason"] == "service_identity_conflict"
+        for item in result["cleanup_uncertain_identities"]
+    )
+
+    state["root_alive"] = False
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "yes", []])
+def test_identity_resolution_malformed_running_is_unknown_not_gone(value):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.is_running = lambda: value
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    resolution, error = sampler._identity_resolution((20, 2.0))
+
+    assert resolution == "unknown"
+    assert isinstance(error, ValueError)
+
+
+@pytest.mark.parametrize("value", [None, 0, 1])
+def test_live_processes_malformed_running_is_unverified_not_pruned(value):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    root.is_running = lambda: value
+    sampler = fake_sampler(module, {10: root})
+
+    live = sampler.live_processes()
+
+    assert live == {}
+    assert (10, 1.0) in sampler._known
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "is_running"
+    assert result["unverified_processes"] == 1
+    assert result["cleanup_unverified_processes"] == 1
+
+
+def test_sample_malformed_running_on_recheck_records_read_error():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    calls = {"count": 0}
+
+    def running():
+        calls["count"] += 1
+        if calls["count"] <= 2:
+            return True
+        return None
+
+    root.is_running = running
+    sampler = fake_sampler(module, {10: root})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "identity_recheck"
+    assert detail["error_type"] == "ValueError"
+
+
+def test_marker_closing_identity_recheck_mismatch_is_fatal_and_not_adopted(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    candidate = DiscoveryProcess(50, ["Chrome", f"--user-data-dir={marker}"], 2.0, ppid_value=1)
+    probes = [FakeProcess(50, 2.0), FakeProcess(50, 123.0)]
+    state = {"root_alive": True, "probe": 0}
+
+    def factory(pid):
+        if pid == 10:
+            if state["root_alive"]:
+                return root
+            raise module.psutil.NoSuchProcess(10)
+        if pid == 50:
+            index = min(state["probe"], len(probes) - 1)
+            state["probe"] += 1
+            return probes[index]
+        raise module.psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=marker,
+    )
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "identity_recheck"
+    assert (50, 2.0) not in sampler._known
+    assert (50, 123.0) not in sampler._known
+    assert 50 in sampler._marker_unverified
+    assert result["cleanup_unverified_processes"] >= 1
+
+    state["root_alive"] = False
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+def test_reused_identity_pruned_before_cleanup_blocks_verification():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+    sampler.sample()
+    assert (20, 2.0) in sampler._known
+
+    replacement = FakeProcess(20, 99.0)
+    replacement.terminate = lambda: pytest.fail("replacement must not be terminated")
+    replacement.kill = lambda: pytest.fail("replacement must not be killed")
+    processes[20] = replacement
+    root.descendants = []
+
+    live = sampler.live_processes()
+
+    assert (20, 99.0) not in live
+    assert (20, 2.0) not in sampler._known
+    result = sampler.result()
+    assert {"pid": 20, "created_at": 2.0, "reason": "pid_reused"} in result["cleanup_uncertain_identities"]
+    assert result["cleanup_unverified_processes"] >= 1
+
+    processes.pop(10)
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+def test_ownership_counters_are_cumulative_across_scans_and_cleanup(monkeypatch):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 100.0)
+    candidate_identity = FakeProcess(50, 40.0)
+    state = {"root_alive": True}
+
+    def factory(pid):
+        if pid == 10:
+            if state["root_alive"]:
+                return root
+            raise module.psutil.NoSuchProcess(10)
+        if pid == 50:
+            return candidate_identity
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=marker,
+    )
+    candidate = DiscoveryProcess(
+        50,
+        lambda: pytest.fail("pre-cohort candidate must not be read"),
+        40.0,
+        ppid_value=1,
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+
+    sampler.discover_orphans()
+    sampler.discover_orphans()
+    two = sampler.result()
+    assert two["discovery_ownership_stats"]["precohort_skipped"] == 2
+    assert two["discovery_ownership_stats"]["root_boundary_available"] == 2
+    assert two["discovery_uid_stats"]["same_uid"] == 2
+
+    state["root_alive"] = False
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is True
+    after = sampler.result()
+    assert after["discovery_ownership_stats"]["precohort_skipped"] >= 2
+    assert after["discovery_uid_stats"]["same_uid"] >= 2
+
+
+@pytest.mark.parametrize("exception_type", [TypeError, ValueError], ids=["type_error", "value_error"])
+def test_discover_orphans_ppid_error_is_fatal_and_scan_continues(monkeypatch, exception_type):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    sampler = fake_sampler(module, {10: FakeProcess(10, 1.0), 51: FakeProcess(51, 3.0)}, root=10, marker=marker)
+
+    def fail_ppid():
+        raise exception_type("ppid unavailable")
+
+    bad = DiscoveryProcess(50, ["Chrome"], 2.0, ppid_value=fail_ppid)
+    good = DiscoveryProcess(51, ["Chrome", f"--user-data-dir={marker}"], 3.0, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [bad, good])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "ppid"
+    assert (51, 3.0) in sampler._known
+
+
+@pytest.mark.parametrize("status_value", ["stopped", "tracing-stop", "wake-kill", "suspended"])
+def test_excluded_native_service_identity_skips_before_cmdline_for_every_live_status(monkeypatch, status_value):
+    module = resource_module()
+    marker = "/tmp/resource-owned-abcdef/runs"
+    root = FakeProcess(10, 1.0)
+    excluded = FakeProcess(50, 2.0)
+    excluded.state = status_value
+    sampler = fake_sampler(module, {10: root, 50: excluded}, root=10, marker=marker)
+    sampler._excluded_identities.add((50, 2.0))
+    candidate = DiscoveryProcess(
+        50,
+        lambda: pytest.fail("excluded native-service identity must skip before cmdline"),
+        2.0,
+        ppid_value=1,
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+
+    sampler.discover_orphans()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert (50, 2.0) not in sampler._known
+
+
+# ---------------------------------------------------------------------------
+# Round 7: service PID file, lifetime uncertainty, marker paths, warmups
+# ---------------------------------------------------------------------------
+
+
+_CREATED_SERVICE_PID_FILES: list[Path] = []
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_service_pid_files():
+    yield
+    while _CREATED_SERVICE_PID_FILES:
+        path = _CREATED_SERVICE_PID_FILES.pop()
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+
+
+def _service_pid_path_for(home: Path) -> Path:
+    from benchmarks.interactive.adapters.base import openbrowser_pid_path
+
+    home.mkdir(parents=True, exist_ok=True)
+    path = openbrowser_pid_path(home)
+    if path.parent.name == f"openbrowser-{os.geteuid()}":
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+    if path not in _CREATED_SERVICE_PID_FILES:
+        _CREATED_SERVICE_PID_FILES.append(path)
+    return path
+
+
+def _write_service_pid(home: Path, text: str) -> Path:
+    pid_path = _service_pid_path_for(home)
+    pid_path.parent.mkdir(parents=True, exist_ok=True)
+    pid_path.write_text(text)
+    return pid_path
+
+
+def _service_pid_marker(tmp_path: Path) -> Path:
+    marker = tmp_path / "owned-run"
+    _write_service_pid(marker / "home", "50")
+    return marker
+
+
+def _service_sampler(module, marker: Path, processes: dict):
+    def lookup(pid):
+        if pid not in processes:
+            raise module.psutil.NoSuchProcess(pid)
+        return processes[pid]
+
+    return module.ProcessTreeSampler(
+        10,
+        process_factory=lookup,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+
+
+@pytest.mark.parametrize(
+    "raw_text",
+    [
+        "",
+        "   \n",
+        "abc",
+        "\u0665\u0660",
+        "\u00b2",
+        "0",
+        "-5",
+        "+50",
+        "50_0",
+        "5 0",
+        "12.5",
+        str(2**31),
+        str(2**63),
+        "9" * 100,
+        "9" * 5000,
+        None,
+    ],
+    ids=[
+        "empty",
+        "whitespace",
+        "nonnumeric",
+        "arabic_indic_digits",
+        "superscript_digit",
+        "zero",
+        "negative",
+        "leading_plus",
+        "underscore",
+        "embedded_space",
+        "decimal",
+        "int32_overflow",
+        "int63_overflow",
+        "hundred_digit_pid",
+        "over_int_digit_limit",
+        "none_content",
+    ],
+)
+def test_service_pid_file_malformed_values_fail_closed(tmp_path, monkeypatch, raw_text):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    pid_path = _service_pid_path_for(marker / "home")
+    if raw_text is None:
+        pid_path.parent.mkdir(parents=True, exist_ok=True)
+        pid_path.write_text("placeholder")
+        original = module.read_bounded_pid_file
+
+        def fake_read_bounded(path, limit):
+            if path == pid_path:
+                return None
+            return original(path, limit)
+
+        monkeypatch.setattr(module, "read_bounded_pid_file", fake_read_bounded)
+    else:
+        _write_service_pid(marker / "home", raw_text)
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"]
+    assert result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert result["service_identities"] == []
+    assert (50, 200.0) not in sampler._known
+    assert result["cleanup_unverified_processes"] >= 1
+    assert result["cleanup_uncertain_identities"]
+
+
+@pytest.mark.parametrize("mode", ["directory", "permission_error"])
+def test_service_pid_file_read_error_fails_closed(tmp_path, monkeypatch, mode):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    pid_path = _service_pid_path_for(marker / "home")
+    if mode == "directory":
+        pid_path.mkdir(parents=True)
+    else:
+        pid_path.parent.mkdir(parents=True, exist_ok=True)
+        pid_path.write_text("50")
+        original = module.read_bounded_pid_file
+
+        def fake_read_bounded(path, limit):
+            if path == pid_path:
+                raise PermissionError("denied")
+            return original(path, limit)
+
+        monkeypatch.setattr(module, "read_bounded_pid_file", fake_read_bounded)
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert result["service_identities"] == []
+    assert (50, 200.0) not in sampler._known
+    assert result["cleanup_unverified_processes"] >= 1
+
+
+@pytest.mark.parametrize(
+    "conflict_case",
+    [
+        "known",
+        "service",
+        "pruned",
+        "cleanup_uncertain",
+        "excluded",
+        "marker_unverified",
+        "child_unverified",
+        "ledger_details",
+        "browser_roles",
+        "pruned_dropped",
+    ],
+)
+def test_service_pid_file_reuse_evidence_conflicts_fail_closed(tmp_path, monkeypatch, conflict_case):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    service.terminate = lambda: pytest.fail("conflicting service must not be terminated")
+    service.kill = lambda: pytest.fail("conflicting service must not be killed")
+    processes = {10: root, 50: service}
+    sampler = _service_sampler(module, marker, processes)
+    if conflict_case == "known":
+        sampler._known.add((50, 199.0))
+    elif conflict_case == "service":
+        sampler._service_identities.add((50, 199.0))
+    elif conflict_case == "pruned":
+        sampler._pruned_known[(50, 199.0)] = "pid_reused"
+    elif conflict_case == "cleanup_uncertain":
+        sampler._cleanup_uncertain[(50, 199.0)] = "pid_reused"
+    elif conflict_case == "excluded":
+        sampler._excluded_identities.add((50, 199.0))
+    elif conflict_case == "marker_unverified":
+        sampler._marker_unverified.add(50)
+    elif conflict_case == "child_unverified":
+        sampler._child_identity_unverified.add((50, -1.0))
+    elif conflict_case == "ledger_details":
+        sampler._ledger.observe([module.ProcessReading(50, 199.0, 100, 0.1, None)])
+    elif conflict_case == "browser_roles":
+        sampler._browser_roles[(50, 199.0)] = True
+    elif conflict_case == "pruned_dropped":
+        sampler._pruned_known_dropped = 1
+    else:
+        raise AssertionError(conflict_case)
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert {"pid": 50, "created_at": 200.0} not in result["service_identities"]
+    assert (50, 200.0) not in sampler._known
+    assert (50, 200.0) not in sampler._service_identities
+    assert any(item["reason"] == "service_identity_conflict" for item in result["cleanup_uncertain_identities"])
+    processes.pop(10)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+def test_service_pid_file_malformed_value_does_not_escape_sample(tmp_path, monkeypatch):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    _write_service_pid(marker / "home", "\u00b2")
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert result["service_identities"] == []
+    assert (50, 200.0) not in sampler._known
+
+
+def test_service_pid_file_observed_after_parent_exit_is_registered(tmp_path, monkeypatch):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    service.environ = lambda: {"HOME": str(marker / "home")}
+    processes = {10: root, 50: service}
+    sampler = _service_sampler(module, marker, processes)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+
+    processes.pop(10)
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["service_identities"] == [{"pid": 50, "created_at": 200.0}]
+    assert (50, 200.0) in sampler._known
+    assert sampler._pruned_known.get((10, 100.0)) == "gone"
+
+
+def test_service_pid_file_exact_known_and_service_identities_are_idempotent(tmp_path):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    service.environ = lambda: {"HOME": str(marker / "home")}
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+    sampler._known.add((50, 200.0))
+    sampler._service_identities.add((50, 200.0))
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["service_identities"] == [{"pid": 50, "created_at": 200.0}]
+    assert result["cleanup_unverified_processes"] == 0
+
+
+def test_service_pid_file_rejects_root_and_controller_pids(tmp_path, monkeypatch):
+    module = resource_module()
+    from benchmarks.interactive.adapters.service_roots import ServiceIdentity
+
+    marker = _service_pid_marker(tmp_path)
+    _write_service_pid(marker / "home", "10")
+    root = FakeProcess(10, 100.0)
+    sampler = _service_sampler(module, marker, {10: root})
+    sampler._observe_service_pid_file()
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["service_identities"] == []
+    assert (10, 100.0) not in sampler._service_identities
+
+    _write_service_pid(marker / "home", "50")
+    service = FakeProcess(50, 200.0)
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=lambda pid: {10: root, 50: service}[pid],
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+        controller_identity=ServiceIdentity(50, 200.0),
+    )
+    sampler._observe_service_pid_file()
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["service_identities"] == []
+    assert (50, 200.0) not in sampler._known
+
+
+@pytest.mark.parametrize(
+    ("root_created", "service_created", "accepted"),
+    [
+        (100.0, 100.0, True),
+        (100.0, 100.5, True),
+        (100.0, 99.999, False),
+        (None, 100.0, False),
+        (0.0, 100.0, False),
+        (-1.0, 100.0, False),
+        (math.nan, 100.0, False),
+        (math.inf, 100.0, False),
+    ],
+)
+def test_service_pid_file_strict_cohort_root_boundary(tmp_path, root_created, service_created, accepted):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    root = FakeProcess(10, root_created)
+    service = FakeProcess(50, service_created)
+    service.environ = lambda: {"HOME": str(marker / "home")}
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    if accepted:
+        assert result["fatal_read_errors"] == 0
+        assert result["service_identities"] == [{"pid": 50, "created_at": service_created}]
+        assert (50, service_created) in sampler._known
+    else:
+        assert result["fatal_read_errors"] == 1
+        assert result["service_identities"] == []
+        assert (50, service_created) not in sampler._known
+        assert any(item["reason"] == "service_identity_conflict" for item in result["cleanup_uncertain_identities"])
+
+
+@pytest.mark.parametrize(
+    ("case_name", "expected_fatal", "expected_registered"),
+    [
+        ("matching_exit_nosuch", 0, False),
+        ("matching_exit_zombie", 0, False),
+        ("mismatched_exit_nosuch", 1, False),
+        ("mismatched_exit_zombie", 1, False),
+        ("wrong_factory_pid", 1, False),
+        ("invalid_create_time", 1, False),
+        ("not_running", 1, False),
+        ("zombie_status", 0, False),
+        ("dead_status", 0, False),
+        ("malformed_running", 1, False),
+        ("malformed_status", 1, False),
+        ("running_error", 1, False),
+        ("status_error", 1, False),
+        ("create_time_error", 1, False),
+    ],
+)
+def test_service_pid_file_live_and_identity_guards(tmp_path, case_name, expected_fatal, expected_registered):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    if case_name == "not_running":
+        service.is_running = lambda: False
+    elif case_name == "zombie_status":
+        service.state = "zombie"
+    elif case_name == "dead_status":
+        service.state = "dead"
+    elif case_name == "malformed_running":
+        service.is_running = lambda: 1
+    elif case_name == "malformed_status":
+        service.state = "bogus"
+    elif case_name == "running_error":
+        service.is_running = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(50))
+    elif case_name == "status_error":
+        service.status = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(50))
+    elif case_name == "create_time_error":
+        service.create_time = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(50))
+    elif case_name == "invalid_create_time":
+        service.created_at = None
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid == 50:
+            if case_name == "matching_exit_nosuch":
+                raise module.psutil.NoSuchProcess(50)
+            if case_name == "matching_exit_zombie":
+                raise module.psutil.ZombieProcess(50)
+            if case_name == "mismatched_exit_nosuch":
+                raise module.psutil.NoSuchProcess(51)
+            if case_name == "mismatched_exit_zombie":
+                raise module.psutil.ZombieProcess(51)
+            if case_name == "wrong_factory_pid":
+                return FakeProcess(51, 200.0)
+            return service
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == expected_fatal
+    assert result["service_identities"] == []
+    assert ((50, 200.0) in sampler._known) is expected_registered
+    if expected_fatal:
+        assert result["read_error_details"][0]["operation"] == "service_pid_file"
+        assert result["cleanup_unverified_processes"] >= 1
+        assert result["cleanup_uncertain_identities"]
+    else:
+        assert result["cleanup_unverified_processes"] == 0
+
+
+@pytest.mark.parametrize(
+    "failure_mode",
+    [
+        "access_denied",
+        "type_error",
+        "children_none",
+        "children_scalar",
+        "children_bad_item",
+        "children_raising_iter",
+    ],
+)
+def test_live_processes_children_failure_latches_after_parent_exit(monkeypatch, failure_mode):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    if failure_mode == "access_denied":
+        root.children = lambda recursive=True: (_ for _ in ()).throw(module.psutil.AccessDenied(10))
+    elif failure_mode == "type_error":
+        root.children = lambda recursive=True: (_ for _ in ()).throw(TypeError("children unavailable"))
+    elif failure_mode == "children_none":
+        root.children = lambda recursive=True: None
+    elif failure_mode == "children_scalar":
+        root.children = lambda recursive=True: "not-children"
+    elif failure_mode == "children_bad_item":
+        root.children = lambda recursive=True: [None]
+    elif failure_mode == "children_raising_iter":
+
+        class RaisingIter:
+            def __iter__(self):
+                raise RuntimeError("iterator failed")
+
+        root.children = lambda recursive=True: RaisingIter()
+    else:
+        raise AssertionError(failure_mode)
+    processes = {10: root}
+    sampler = fake_sampler(module, processes)
+
+    first_live = sampler.live_processes()
+    first = sampler.result()
+    assert first["fatal_read_errors"] >= 1
+    assert first["read_error_details"][0]["operation"] in {"children", "child_identity"}
+    assert sampler._child_identity_unverified
+    if failure_mode in {"access_denied", "type_error", "children_none", "children_scalar", "children_raising_iter"}:
+        assert first_live == {}
+
+    processes.pop(10)
+    second_live = sampler.live_processes()
+    second = sampler.result()
+    assert second_live == {}
+    assert second["cleanup_unverified_processes"] >= 1
+    assert sampler._child_identity_unverified
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+def test_live_processes_parent_recheck_and_exit_failures_latch(monkeypatch):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    closing = FakeProcess(10, 1.0)
+    closing.state = "bogus"
+    calls = {"count": 0}
+
+    def factory(pid):
+        if pid == 10:
+            calls["count"] += 1
+            return root if calls["count"] == 1 else closing
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_reader=None, footprint_supported=False)
+    live = sampler.live_processes()
+
+    assert live == {}
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert (10, 1.0) in sampler._child_identity_unverified
+    assert result["cleanup_unverified_processes"] >= 1
+
+    module.psutil.process_iter = lambda attrs: []
+    sampler._known.clear()
+    sampler.live_processes()
+    result = sampler.result()
+    assert result["cleanup_unverified_processes"] >= 1
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+@pytest.mark.parametrize("mode", ["mismatched_nosuch", "mismatched_zombie", "generic_error"])
+def test_live_processes_parent_lookup_exit_failures_latch(monkeypatch, mode):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    if mode == "mismatched_nosuch":
+        root.is_running = lambda: (_ for _ in ()).throw(module.psutil.NoSuchProcess(99))
+    elif mode == "mismatched_zombie":
+        root.is_running = lambda: (_ for _ in ()).throw(module.psutil.ZombieProcess(99))
+    else:
+        root.is_running = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(10))
+    processes = {10: root}
+    sampler = fake_sampler(module, processes)
+
+    sampler.live_processes()
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert (10, 1.0) in sampler._child_identity_unverified
+
+    processes.pop(10)
+    sampler.live_processes()
+    result = sampler.result()
+    assert result["cleanup_unverified_processes"] >= 1
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+@pytest.mark.parametrize("clock_mode", ["none", "drifted", "raises"])
+def test_constructor_clock_fault_latches_cleanup_uncertainty(monkeypatch, clock_mode):
+    module = resource_module()
+    stable = (1000.0, 500.0, 400.0)
+    drifted = (990.0, 500.0, 400.0)
+    if clock_mode == "none":
+        monkeypatch.setattr(module, "_clock_reading", lambda: None)
+    elif clock_mode == "drifted":
+        readings = iter([stable, drifted])
+        monkeypatch.setattr(module, "_clock_reading", lambda: next(readings, drifted))
+    else:
+        monkeypatch.setattr(module, "_clock_reading", lambda: (_ for _ in ()).throw(OSError("clock unavailable")))
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=lambda pid: FakeProcess(10, 1.0),
+        footprint_reader=None,
+        footprint_supported=False,
+    )
+
+    result = sampler.result()
+    assert result["clock_boundary_fault_latched"] is True
+    assert result["discovery_clock_boundary_stable"] is False
+    assert result["cleanup_unverified_processes"] >= 1
+    assert result["unverified_processes"] >= 1
+
+
+def test_clock_reading_returns_none_on_introspection_failure(monkeypatch):
+    module = resource_module()
+    original = module._original_clock_reading
+    monkeypatch.setattr(module.time, "time", lambda: (_ for _ in ()).throw(OSError("clock unavailable")))
+    assert original() is None
+
+
+def test_revalidate_identity_clock_note_and_strict_types(monkeypatch):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    process = FakeProcess(20, 2.0)
+    sampler = fake_sampler(module, {10: root, 20: process})
+    anchor = sampler._clock_anchor
+    assert anchor is not None
+    monkeypatch.setattr(module, "_clock_reading", lambda: (anchor[0] - 100.0, anchor[1], anchor[2]))
+
+    returned, state = sampler.revalidate_identity((20, 2.0))
+    assert returned is process
+    assert state == "match"
+    assert sampler._clock_fault_latched is True
+    assert sampler.result()["cleanup_unverified_processes"] >= 1
+
+    class IntPid(int):
+        pass
+
+    class StrStatus(str):
+        pass
+
+    sampler2 = fake_sampler(module, {10: root, 20: process})
+    returned, state = sampler2.revalidate_identity((IntPid(20), 2.0))
+    assert returned is None
+    assert state == "invalid_identity"
+
+    process.state = StrStatus("running")
+    sampler3 = fake_sampler(module, {10: root, 20: process})
+    returned, state = sampler3.revalidate_identity((20, 2.0))
+    assert returned is None
+    assert state == "unverified:invalid_status"
+
+
+@pytest.mark.parametrize("value", [True, False, 0, -1, 2**31, 2**63, "20", 20.0])
+def test_valid_pid_rejects_malformed_and_oversized_values(value):
+    module = resource_module()
+    assert module._valid_pid(value) is False
+
+
+def test_marker_matcher_handles_tmp_aliases_symlinks_and_malformed_paths(monkeypatch):
+    module = resource_module()
+    root = Path(tempfile.mkdtemp(prefix="ob-r7-marker-", dir="/tmp"))
+    try:
+        deep = root / "a" / "b" / "c" / "owned-run"
+        deep.mkdir(parents=True)
+        real_deep = Path(module.os.path.realpath(deep))
+        alias = root / "alias"
+        alias.symlink_to(deep, target_is_directory=True)
+
+        assert module._command_line_has_marker(["python", f"--user-data-dir={deep}"], str(deep)) is True
+        assert module._command_line_has_marker(["python", f"--user-data-dir={deep}"], str(real_deep)) is True
+        assert module._command_line_has_marker(["python", f"--user-data-dir={real_deep}"], str(deep)) is True
+        assert module._command_line_has_marker(["python", f"--user-data-dir={alias}"], str(deep)) is True
+        assert module._command_line_has_marker(["python", f"--user-data-dir={deep}"], str(alias)) is True
+        assert module._command_line_has_marker(["python", f"--user-data-dir={alias}/profile"], str(deep)) is True
+        assert module._command_line_has_marker(["python", f"--flag=/prefix{deep}"], str(deep)) is False
+        assert module._command_line_has_marker(["python", f"--flag={deep}-other"], str(deep)) is False
+        assert module._command_line_has_marker(["python", f"--flag={deep}\x00bad"], str(deep)) is False
+        assert module._command_line_has_marker(["python", 123], str(deep)) is False
+
+        calls = []
+        original_realpath = module.os.path.realpath
+
+        def spy(value):
+            calls.append(value)
+            return original_realpath(value)
+
+        monkeypatch.setattr(module.os.path, "realpath", spy)
+        assert (
+            module._command_line_has_marker(
+                ["python", "--ratio=1/2", "https://example.com/a/b", "relative/path"], str(deep)
+            )
+            is False
+        )
+        assert "--ratio=1/2" not in calls
+        assert "https://example.com/a/b" not in calls
+        assert "relative/path" not in calls
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Round 8: exact native-service identity, parent/child races, service proof
+# ---------------------------------------------------------------------------
+
+
+def _discovery_fence(module, pid: int, created: float, *, probe_pid: int | None = None):
+    return module._DiscoveryEndFence(
+        probe_id=1,
+        pid=pid,
+        capture_phase="final",
+        sample_index=0,
+        elapsed_s=0.0,
+        same_identity=True,
+        state="alive",
+        fence=module._IdentityProbe(
+            ctime=created,
+            status="running",
+            running=True,
+            error_type=None,
+            errno=None,
+            pid=pid if probe_pid is None else probe_pid,
+        ),
+        barrier_phase="final",
+        barrier_sample_index=0,
+        barrier_epoch=0,
+        validated_exit=False,
+        exit_signal="none",
+        error_type="AccessDenied",
+        error_pid=None,
+        error_pid_present=False,
+        error_pid_valid=False,
+        error_pid_match=None,
+        effective_uid=None,
+        current_effective_uid=None,
+    )
+
+
+def test_enrolled_native_service_exact_identity_is_not_a_conflict(tmp_path, monkeypatch):
+    module = resource_module()
+    sampler, _processes, controller, service = enrolled_sampler(tmp_path)
+    sampler.enroll_native_service(service, controller=controller)
+    _write_service_pid(tmp_path / "home", "73")
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert {"pid": 73, "created_at": 7.3} in result["service_identities"]
+    assert result["native_service_roots_observed"] is True
+
+
+def test_enrolled_native_service_same_pid_replacement_conflicts(tmp_path):
+    sampler, processes, controller, service = enrolled_sampler(tmp_path)
+    sampler.enroll_native_service(service, controller=controller)
+    _write_service_pid(tmp_path / "home", "73")
+    replacement = FakeProcess(73, 8.0)
+    replacement.environ = lambda: {"HOME": str(tmp_path / "home")}
+    replacement.terminate = lambda: pytest.fail("replacement must not be terminated")
+    replacement.kill = lambda: pytest.fail("replacement must not be killed")
+    processes[73] = replacement
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert (73, 8.0) not in sampler._known
+    assert {"pid": 73, "created_at": 8.0} not in result["service_identities"]
+    assert any(
+        item["pid"] == 73 and item["reason"] == "service_identity_conflict"
+        for item in result["cleanup_uncertain_identities"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure_mode", "prune_reason"),
+    [
+        ("children_nosuch_gone", "gone"),
+        ("children_nosuch_replaced", "pid_reused"),
+        ("children_zombie", "gone"),
+        ("children_value_error_gone", "gone"),
+        ("children_malformed_none_gone", "gone"),
+        ("closing_gone", "gone"),
+        ("closing_gone_reparented", "gone"),
+        ("closing_reused", "pid_reused"),
+        ("closing_reused_error", "pid_reused"),
+    ],
+)
+def test_parent_children_enumeration_exit_race_reconciles(failure_mode, prune_reason, tmp_path, monkeypatch):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 10
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes, marker=str(tmp_path / "owned-run"))
+
+    if failure_mode == "children_nosuch_gone":
+
+        def children(recursive=True):
+            processes.pop(10, None)
+            raise module.psutil.NoSuchProcess(10)
+
+        root.children = children
+    elif failure_mode == "children_nosuch_replaced":
+
+        def children(recursive=True):
+            processes[10] = FakeProcess(10, 99.0)
+            raise module.psutil.NoSuchProcess(10)
+
+        root.children = children
+    elif failure_mode == "children_zombie":
+
+        def children(recursive=True):
+            root.state = module.psutil.STATUS_ZOMBIE
+            raise module.psutil.ZombieProcess(10)
+
+        root.children = children
+    elif failure_mode == "children_value_error_gone":
+
+        def children(recursive=True):
+            processes.pop(10, None)
+            raise ValueError("children result is malformed")
+
+        root.children = children
+    elif failure_mode == "children_malformed_none_gone":
+
+        def children(recursive=True):
+            processes.pop(10, None)
+            return None
+
+        root.children = children
+    elif failure_mode in {"closing_gone", "closing_gone_reparented"}:
+
+        def children(recursive=True):
+            processes.pop(10, None)
+            if failure_mode == "closing_gone_reparented":
+                child._ppid = 1
+            return [child]
+
+        root.children = children
+    elif failure_mode == "closing_reused":
+
+        def children(recursive=True):
+            processes[10] = FakeProcess(10, 99.0)
+            return [child]
+
+        root.children = children
+    else:
+
+        def children(recursive=True):
+            replacement = FakeProcess(10, 99.0)
+            replacement.status = lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(10))
+            processes[10] = replacement
+            return [child]
+
+        root.children = children
+
+    live = sampler.live_processes()
+
+    assert live == {}
+    assert (20, 2.0) not in sampler._known
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] >= 1
+    assert result["read_error_details"][0]["operation"] == "children"
+    assert result["read_error_details"][0]["resolution"] in {"gone", "zombie", "replaced"}
+    assert (10, 1.0) not in sampler._child_identity_unverified
+    assert sampler._pruned_known[(10, 1.0)] == prune_reason
+    assert result["children_exit_races"] == 1
+    assert result["children_exit_reconciled"] == 0
+    assert result["children_exit_unreconciled"] == 1
+    if prune_reason == "pid_reused":
+        assert (10, 1.0) in sampler._cleanup_uncertain
+
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    sampler.discover_orphans()
+    assert sampler.result()["children_exit_unreconciled"] == 1
+
+    benign = DiscoveryProcess(60, ["python", "--unrelated"], created_at=2.0, ppid_value=1)
+    processes[60] = FakeProcess(60, 2.0)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [benign])
+    sampler.discover_orphans()
+    reconciled = sampler.result()
+    assert reconciled["children_exit_reconciled"] == 1
+    assert reconciled["children_exit_unreconciled"] == 0
+
+
+@pytest.mark.parametrize(
+    "failure_mode",
+    [
+        "children_nosuch_live",
+        "children_value_error_live",
+        "children_malformed_none_live",
+        "closing_invalid",
+    ],
+)
+def test_parent_children_race_with_live_or_ambiguous_parent_latches(failure_mode):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 10
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+    if failure_mode == "children_nosuch_live":
+        root.children = lambda recursive=True: (_ for _ in ()).throw(module.psutil.NoSuchProcess(10))
+    elif failure_mode == "children_value_error_live":
+        root.children = lambda recursive=True: (_ for _ in ()).throw(ValueError("malformed children"))
+    elif failure_mode == "children_malformed_none_live":
+        root.children = lambda recursive=True: None
+    else:
+
+        def children(recursive=True):
+            root.state = "bogus"
+            return [child]
+
+        root.children = children
+
+    sampler.live_processes()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] >= 1
+    assert result["children_exit_races"] == 0
+    assert (20, 2.0) not in sampler._known
+    assert (10, 1.0) in sampler._child_identity_unverified
+
+
+def test_parent_children_two_exit_races_reconcile_together(tmp_path, monkeypatch):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    second = FakeProcess(30, 3.0)
+    processes = {10: root, 30: second}
+
+    def gone_root(recursive=True):
+        processes.pop(10, None)
+        raise module.psutil.NoSuchProcess(10)
+
+    def gone_second(recursive=True):
+        processes.pop(30, None)
+        raise module.psutil.NoSuchProcess(30)
+
+    root.children = gone_root
+    second.children = gone_second
+    sampler = fake_sampler(module, processes, marker=str(tmp_path / "owned-run"))
+    sampler._known.add((30, 3.0))
+    sampler.live_processes()
+    assert sampler.result()["children_exit_races"] == 2
+    assert sampler.result()["children_exit_unreconciled"] == 2
+
+    benign = DiscoveryProcess(60, ["python", "--unrelated"], created_at=2.0, ppid_value=1)
+    processes[60] = FakeProcess(60, 2.0)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [benign])
+    sampler.discover_orphans()
+    result = sampler.result()
+    assert result["children_exit_reconciled"] == 2
+    assert result["children_exit_unreconciled"] == 0
+
+
+def test_discovery_scan_with_read_error_does_not_reconcile_children_exit_races(tmp_path, monkeypatch):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    processes = {10: root}
+
+    def children(recursive=True):
+        processes.pop(10, None)
+        raise module.psutil.NoSuchProcess(10)
+
+    root.children = children
+    sampler = fake_sampler(module, processes, marker=str(tmp_path / "owned-run"))
+    sampler.live_processes()
+    assert sampler.result()["children_exit_unreconciled"] == 1
+
+    processes[60] = FakeProcess(60, 10.0)
+    candidate = DiscoveryProcess(
+        60,
+        lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(60)),
+        created_at=10.0,
+        ppid_value=1,
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [candidate])
+    sampler.discover_orphans()
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["children_exit_reconciled"] == 0
+    assert result["children_exit_unreconciled"] == 1
+
+
+def test_observation_ok_requires_current_typed_method_and_reconciliation():
+    module = resource_module()
+    valid = valid_resource_observation(module)
+    assert module.observation_ok(valid, {"verified": True}) is True
+    missing_version = dict(valid)
+    missing_version.pop("sampler_method_version")
+    assert module.observation_ok(missing_version, {"verified": True}) is False
+    assert module.observation_ok({**valid, "sampler_method_version": 10}, {"verified": True}) is False
+    missing_counter = dict(valid)
+    missing_counter.pop("children_exit_unreconciled")
+    assert module.observation_ok(missing_counter, {"verified": True}) is False
+    assert module.observation_ok({**valid, "children_exit_unreconciled": False}, {"verified": True}) is False
+    assert (
+        module.observation_ok(
+            {**valid, "children_exit_races": 2, "children_exit_reconciled": 1, "children_exit_unreconciled": 0},
+            {"verified": True},
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize("closing_ppid", [None, "1", True, -1, 99])
+def test_child_closing_ppid_mismatch_or_malformed_latches(closing_ppid):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    values = iter([10, closing_ppid])
+    child.ppid = lambda: next(values, closing_ppid)
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] >= 1
+    assert result["read_error_details"][0]["operation"] == "child_identity"
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert (20, 2.0) not in sampler._known
+    processes.clear()
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+@pytest.mark.parametrize("closing_ctime", [None, math.inf, math.nan, True, -1, 99.0])
+def test_child_closing_create_time_mismatch_or_malformed_latches(closing_ctime):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    values = iter([2.0, closing_ctime])
+    child.create_time = lambda: next(values, closing_ctime)
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] >= 1
+    assert result["read_error_details"][0]["operation"] == "child_identity"
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert (20, 2.0) not in sampler._known
+    processes.clear()
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        None,
+        {},
+        {"HOME": "/outside"},
+        {"HOME": "relative/path"},
+        {"HOME": "\x00"},
+        {"HOME": 123},
+        ["HOME"],
+    ],
+)
+def test_first_service_observation_requires_run_scoped_environment(tmp_path, environment):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+
+    def environ():
+        if environment is None:
+            raise module.psutil.AccessDenied(50)
+        return environment
+
+    service.environ = environ
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert result["service_identities"] == []
+    assert (50, 200.0) not in sampler._known
+    assert any(
+        item["pid"] == 50 and item["reason"] == "service_identity_conflict"
+        for item in result["cleanup_uncertain_identities"]
+    )
+
+
+def test_first_service_observation_accepts_run_scoped_config_dir(tmp_path):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    service.environ = lambda: {"OPENBROWSER_CONFIG_DIR": str(marker / "config")}
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["service_identities"] == [{"pid": 50, "created_at": 200.0}]
+
+
+def test_first_service_observation_rejected_after_latched_clock_fault(tmp_path, monkeypatch):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    stable = (1000.0, 500.0, 400.0)
+    drifted = (990.0, 500.0, 400.0)
+    readings = iter([stable, drifted])
+    monkeypatch.setattr(module, "_clock_reading", lambda: next(readings, drifted))
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    service.environ = lambda: {"HOME": str(marker / "home")}
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+    assert sampler._clock_fault_latched is True
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert result["service_identities"] == []
+    assert (50, 200.0) not in sampler._known
+
+
+@pytest.mark.parametrize(
+    "conflict_case",
+    [
+        "native_service",
+        "fatal_identity",
+        "raw_fatal_identity",
+        "discovery_fence_pid",
+        "discovery_fence_probe_pid",
+        "discovery_unresolved",
+        "unverified",
+        "service_unavailable",
+    ],
+)
+def test_service_pid_file_round8_reuse_evidence_conflicts_fail_closed(tmp_path, monkeypatch, conflict_case):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    service.environ = lambda: {"HOME": str(marker / "home")}
+    service.terminate = lambda: pytest.fail("conflicting service must not be terminated")
+    service.kill = lambda: pytest.fail("conflicting service must not be killed")
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+    if conflict_case == "native_service":
+        from benchmarks.interactive.adapters.service_roots import NativeServiceProof, ServiceIdentity, ServiceSource
+
+        sampler._native_services[(50, 199.0)] = NativeServiceProof(
+            ServiceIdentity(50, 199.0), "/usr/bin/python3", str(marker), ServiceSource.PID_FILE
+        )
+    elif conflict_case == "fatal_identity":
+        sampler._ledger.fatal_read_identities.add((50, 199.0))
+    elif conflict_case == "raw_fatal_identity":
+        sampler._ledger.raw_fatal_read_identities.add((50, 199.0))
+    elif conflict_case == "discovery_fence_pid":
+        sampler._discovery_end_fences.append(_discovery_fence(module, 50, 199.0, probe_pid=999))
+    elif conflict_case == "discovery_fence_probe_pid":
+        sampler._discovery_end_fences.append(_discovery_fence(module, 999, 199.0, probe_pid=50))
+    elif conflict_case == "discovery_unresolved":
+        sampler._discovery_pid_unresolved_counts[50] = 1
+    elif conflict_case == "unverified":
+        sampler._unverified.add((50, 199.0))
+    elif conflict_case == "service_unavailable":
+        sampler._service_pid_unavailable.add(50)
+    else:
+        raise AssertionError(conflict_case)
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert result["service_identities"] == []
+    assert (50, 200.0) not in sampler._known
+    assert any(item["reason"] == "service_identity_conflict" for item in result["cleanup_uncertain_identities"])
+
+
+def test_scored_cleanup_with_remaining_processes_aborts_lane(monkeypatch, tmp_path):
+    module = resource_module()
+    output = tmp_path / "scored-leftover.jsonl"
+    calls = []
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        calls.append(sample)
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": {
+                "verified": True,
+                "remaining": [{"pid": 1, "created_at": 1.0}],
+                "unverified_processes": 0,
+                "errors": [],
+            },
+            "worker_timed_out": False,
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+
+    module.run_lane(["a"], ["tabs"], 2, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1)
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert calls == [0]
+    assert terminal["aborted"] is True
+    assert terminal["cleanup_verified"] is False
+    assert terminal["valid"] is False
+
+
+def test_service_pid_file_nested_context_layout_is_observed(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    home = marker / "20261225T055841Z" / "tabs-openbrowser-fast-s0" / "home"
+    _write_service_pid(home, "50")
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    service.environ = lambda: {"HOME": str(home)}
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["service_identities"] == [{"pid": 50, "created_at": 200.0}]
+    assert (50, 200.0) in sampler._known
+
+
+def test_service_pid_file_one_star_context_layout_is_observed(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    home = marker / "ch-20261225T055841Z" / "home"
+    _write_service_pid(home, "50")
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, 200.0)
+    service.environ = lambda: {"HOME": str(home)}
+    sampler = _service_sampler(module, marker, {10: root, 50: service})
+
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["service_identities"] == [{"pid": 50, "created_at": 200.0}]
+    assert (50, 200.0) in sampler._known
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["not_running", "zombie", "dead", "matching_nosuch", "matching_zombie"],
+)
+def test_service_pid_file_unavailable_target_latches_against_later_reuse(tmp_path, monkeypatch, mode):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    root = FakeProcess(10, 100.0)
+    first = FakeProcess(50, 200.0)
+    first.environ = lambda: {"HOME": str(marker / "home")}
+    if mode == "not_running":
+        first.is_running = lambda: False
+    elif mode == "zombie":
+        first.state = "zombie"
+    elif mode == "dead":
+        first.state = "dead"
+    replacement = FakeProcess(50, 300.0)
+    replacement.environ = lambda: {"HOME": str(marker / "home")}
+    replacement.terminate = lambda: pytest.fail("replacement must not be terminated")
+    replacement.kill = lambda: pytest.fail("replacement must not be killed")
+    phase = {"value": 1, "root_alive": True}
+    service_probes = {"n": 0}
+
+    def factory(pid):
+        if pid == 10:
+            if phase["root_alive"]:
+                return root
+            raise module.psutil.NoSuchProcess(10)
+        if pid != 50:
+            raise module.psutil.NoSuchProcess(pid)
+        if phase["value"] == 1:
+            service_probes["n"] += 1
+            if mode == "matching_nosuch":
+                raise module.psutil.NoSuchProcess(50)
+            if mode == "matching_zombie":
+                raise module.psutil.ZombieProcess(50)
+            if mode == "not_running" and service_probes["n"] > 1:
+                raise module.psutil.NoSuchProcess(50)
+            return first
+        return replacement
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+    sampler._observe_service_pid_file()
+    first_result = sampler.result()
+    assert first_result["fatal_read_errors"] == 0
+    assert first_result["service_identities"] == []
+    assert first_result["service_pid_unavailable"] == [50]
+
+    phase["value"] = 2
+    sampler._observe_service_pid_file()
+    second_result = sampler.result()
+    assert second_result["fatal_read_errors"] == 1
+    assert second_result["read_error_details"][0]["operation"] == "service_pid_file"
+    assert second_result["service_identities"] == []
+    assert (50, 300.0) not in sampler._known
+    assert any(
+        item["pid"] == 50 and item["reason"] == "service_identity_conflict"
+        for item in second_result["cleanup_uncertain_identities"]
+    )
+    phase["root_alive"] = False
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert cleanup["verified"] is False
+
+
+def test_service_pid_file_latched_unavailable_pid_does_not_block_new_pid(tmp_path):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    pid_path = _service_pid_path_for(marker / "home")
+    root = FakeProcess(10, 100.0)
+    gone = FakeProcess(50, 200.0)
+    gone.environ = lambda: {"HOME": str(marker / "home")}
+    gone.state = "zombie"
+    fresh = FakeProcess(60, 300.0)
+    fresh.environ = lambda: {"HOME": str(marker / "home")}
+    processes = {10: root, 50: gone}
+    sampler = _service_sampler(module, marker, processes)
+    sampler._observe_service_pid_file()
+    assert sampler.result()["service_pid_unavailable"] == [50]
+
+    pid_path.write_text("60")
+    processes[60] = fresh
+    sampler._observe_service_pid_file()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["service_identities"] == [{"pid": 60, "created_at": 300.0}]
+    assert result["service_pid_unavailable"] == [50]
+
+
+def test_recursive_descendants_are_adopted_from_the_enumerated_tree():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    grandchild = FakeProcess(30, 3.0)
+    child._ppid = 10
+    grandchild._ppid = 20
+    root.children = lambda recursive=True: [child, grandchild]
+    sampler = fake_sampler(module, {10: root, 20: child, 30: grandchild})
+
+    sampler.sample()
+    live = sampler.live_processes()
+
+    assert set(live) == {(10, 1.0), (20, 2.0), (30, 3.0)}
+    assert (20, 2.0) in sampler._known and (30, 3.0) in sampler._known
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+    assert result["observed_child_processes"] == 2
+
+
+def test_reparented_grandchild_latches_when_intermediate_exits_during_identity_read():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    grandchild = FakeProcess(30, 3.0)
+    child._ppid = 10
+    grandchild._ppid = 20
+    child.create_time = lambda: (_ for _ in ()).throw(module.psutil.NoSuchProcess(20))
+    root.children = lambda recursive=True: [child, grandchild]
+    sampler = fake_sampler(module, {10: root, 20: child, 30: grandchild})
+
+    live = sampler.live_processes()
+
+    assert (10, 1.0) in live
+    assert (30, 3.0) not in live
+    assert (30, 3.0) not in sampler._known
+    assert (30, -1.0) in sampler._child_identity_unverified
+    result = sampler.result()
+    assert result["fatal_read_errors"] >= 1
+    assert result["unverified_processes"] >= 1
+    assert result["cleanup_unverified_processes"] >= 1
+    assert module.observation_ok(result, {"verified": True}) is False
+
+
+def test_out_of_tree_child_parent_latches_instead_of_silent_skip():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 1
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    live = sampler.live_processes()
+
+    assert set(live) == {(10, 1.0)}
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert sampler.result()["fatal_read_errors"] >= 1
+
+
+def test_cleanup_verification_blocked_by_reconciliation_debt_until_clean_scan(tmp_path, monkeypatch):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    processes = {10: root}
+
+    def children(recursive=True):
+        processes.pop(10)
+        raise module.psutil.NoSuchProcess(10)
+
+    root.children = children
+    marker = tmp_path / "owned-run"
+    sampler = fake_sampler(module, processes, marker=str(marker))
+    sampler.live_processes()
+    assert sampler.result()["children_exit_unreconciled"] == 1
+
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [])
+    first_cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert first_cleanup["verified"] is False
+    assert first_cleanup["unverified_processes"] >= 1
+
+    benign = DiscoveryProcess(60, ["python", "--unrelated"], created_at=2.0, ppid_value=1)
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: [benign])
+    sampler.discover_orphans()
+    reconciled = sampler.result()
+    assert reconciled["children_exit_reconciled"] == 1
+    assert reconciled["children_exit_unreconciled"] == 0
+    assert reconciled["cleanup_unverified_processes"] == 0
+
+    second_cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    assert second_cleanup["verified"] is True
+    assert second_cleanup["unverified_processes"] == 0
+
+
+def test_observation_ok_requires_strict_evidence_types_and_zero_unverified():
+    module = resource_module()
+    valid = valid_resource_observation(module)
+    assert module.observation_ok(valid, {"verified": True}) is True
+
+    bad_resources = [
+        {**valid, "fatal_read_errors": False},
+        {**valid, "fatal_read_errors": 0.0},
+        {**valid, "peak_tree_rss_bytes": float("nan")},
+        {**valid, "peak_tree_rss_bytes": True},
+        {**valid, "peak_tree_rss_bytes": "100"},
+        {**valid, "peak_tree_rss_bytes": -1},
+        {**valid, "observed_child_processes": 0},
+        {**valid, "observed_browser_during_native_run": 0},
+        {**valid, "unverified_processes": 1},
+        {**valid, "unverified_processes": False},
+        {**valid, "cleanup_unverified_processes": 1},
+        {**valid, "cleanup_unverified_processes": False},
+        {**valid, "observed_child_processes": True},
+        {**valid, "observed_browser_during_native_run": True},
+        {**valid, "sampler_method_version": float(module.SAMPLER_METHOD_VERSION)},
+        {**valid, "children_exit_reconciled": False},
+        {k: v for k, v in valid.items() if k != "children_exit_reconciled"},
+        {k: v for k, v in valid.items() if k != "unverified_processes"},
+        {k: v for k, v in valid.items() if k != "cleanup_unverified_processes"},
+    ]
+    for resources in bad_resources:
+        assert module.observation_ok(resources, {"verified": True}) is False
+
+    for cleanup in ({"verified": 1}, {"verified": "yes"}, {}, None):
+        assert module.observation_ok(valid, cleanup) is False
+
+
+def test_reused_identity_with_is_running_false_is_pid_reused_everywhere():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root})
+    root.created_at = 99.0
+    root.is_running = lambda: False
+
+    live = sampler.live_processes()
+    assert live == {}
+    assert sampler._pruned_known[(10, 1.0)] == "pid_reused"
+    assert (10, 1.0) in sampler._cleanup_uncertain
+
+    resolution, _error = sampler._identity_resolution((10, 1.0))
+    assert resolution == "replaced"
+
+    root2 = FakeProcess(20, 2.0)
+    sampler2 = fake_sampler(module, {20: root2}, root=20)
+    root2.created_at = 88.0
+    root2.is_running = lambda: False
+    process, state = sampler2.revalidate_identity((20, 2.0))
+    assert process is None
+    assert state == "reused"
+    assert sampler2._pruned_known[(20, 2.0)] == "pid_reused"
+    assert (20, 2.0) in sampler2._cleanup_uncertain
+
+
+def test_sample_recheck_uses_fresh_probe_for_reused_identity():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    cached = FakeProcess(10, 1.0)
+    cached.is_running = lambda: False
+    replacement = FakeProcess(10, 99.0)
+    calls = {"n": 0}
+
+    def factory(pid):
+        if pid != 10:
+            raise module.psutil.NoSuchProcess(pid)
+        calls["n"] += 1
+        if calls["n"] <= 3:
+            return root
+        if calls["n"] == 4:
+            return cached
+        return replacement
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_reader=None, footprint_supported=False)
+    sampler.sample()
+    result = sampler.result()
+
+    assert calls["n"] == 5
+    assert sampler._pruned_known[(10, 1.0)] == "pid_reused"
+    assert (10, 1.0) in sampler._cleanup_uncertain
+    assert result["samples"] == 1
+    assert result["observed_processes"] == 0
+    assert result["fatal_read_errors"] == 0
+    assert result["children_exit_races"] == 0
+    assert result["cleanup_unverified_processes"] >= 1
+
+
+class _CachedCreateTimeProcess(FakeProcess):
+    """Mimic psutil.Process.create_time caching the first observed value."""
+
+    def create_time(self):
+        if not hasattr(self, "_cached_create_time"):
+            self._cached_create_time = super().create_time()
+        return self._cached_create_time
+
+
+def test_sample_recheck_fresh_probe_sees_reuse_when_cached_object_cannot():
+    module = resource_module()
+    cached = _CachedCreateTimeProcess(10, 1.0)
+    assert cached.create_time() == 1.0
+    cached.created_at = 99.0
+    assert cached.create_time() == 1.0
+    fresh = FakeProcess(10, 99.0)
+    calls = {"n": 0}
+
+    def factory(pid):
+        if pid != 10:
+            raise module.psutil.NoSuchProcess(pid)
+        calls["n"] += 1
+        return cached if calls["n"] <= 3 else fresh
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_reader=None, footprint_supported=False)
+    sampler.sample()
+    result = sampler.result()
+
+    assert calls["n"] == 4
+    assert sampler._pruned_known[(10, 1.0)] == "pid_reused"
+    assert (10, 1.0) in sampler._cleanup_uncertain
+    assert result["samples"] == 1
+    assert result["observed_processes"] == 0
+
+
+def test_sample_recheck_unchanged_false_running_is_gone():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    calls = {"n": 0}
+
+    def running():
+        calls["n"] += 1
+        return calls["n"] <= 2
+
+    def status():
+        return "zombie" if calls["n"] >= 3 else "running"
+
+    root.is_running = running
+    root.status = status
+    sampler = fake_sampler(module, {10: root})
+    sampler.sample()
+    result = sampler.result()
+
+    assert sampler._pruned_known[(10, 1.0)] == "gone"
+    assert (10, 1.0) not in sampler._cleanup_uncertain
+    assert result["samples"] == 1
+    assert result["observed_processes"] == 0
+    assert result["fatal_read_errors"] == 0
+
+
+def test_child_adoption_fresh_probe_detects_reused_create_time():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 10
+    fresh = FakeProcess(20, 99.0)
+    fresh._ppid = 10
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: fresh})
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert set(live) == {(10, 1.0)}
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] >= 1
+
+
+def test_child_adoption_fresh_probe_detects_changed_parent():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 10
+    fresh = FakeProcess(20, 2.0)
+    fresh._ppid = 1
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: fresh})
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert set(live) == {(10, 1.0)}
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] >= 1
+
+
+def test_child_adoption_fresh_probe_unchanged_identity_adopts():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 10
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert set(live) == {(10, 1.0), (20, 2.0)}
+    assert (20, 2.0) in sampler._known
+    assert result["fatal_read_errors"] == 0
+
+
+def test_live_processes_closing_probe_running_false_prunes_parent():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 10
+    zombie = FakeProcess(10, 1.0)
+    zombie.state = "zombie"
+    state = {"closing": False, "calls": 0}
+
+    def children(recursive=True):
+        state["closing"] = True
+        root.is_running = lambda: False
+        return [child]
+
+    root.children = children
+
+    def factory(pid):
+        if pid == 10:
+            if state["closing"]:
+                state["calls"] += 1
+                return root if state["calls"] == 1 else zombie
+            return root
+        if pid == 20:
+            return child
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(10, process_factory=factory, footprint_reader=None, footprint_supported=False)
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert live == {}
+    assert (20, 2.0) not in sampler._known
+    assert result["children_exit_races"] == 1
+    assert result["children_exit_unreconciled"] == 1
+    assert sampler._pruned_known[(10, 1.0)] == "gone"
+    assert (20, -1.0) not in sampler._child_identity_unverified
+    assert (10, 1.0) not in sampler._child_identity_unverified
+
+
+def test_lineage_cycle_guard_latches_and_terminates():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    first = FakeProcess(20, 2.0)
+    second = FakeProcess(30, 3.0)
+    first._ppid = 30
+    second._ppid = 20
+    root.children = lambda recursive=True: [first, second]
+    sampler = fake_sampler(module, {10: root, 20: first, 30: second})
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert set(live) == {(10, 1.0)}
+    assert (20, 2.0) not in sampler._known
+    assert (30, 3.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert (30, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] >= 1
+
+
+class _CachedFalseRunningReuseProcess:
+    """Model psutil's cached create_time followed by false is_running on PID reuse."""
+
+    def __init__(self, pid: int, cached_ctime: float):
+        self.pid = pid
+        self._cached_ctime = cached_ctime
+        self.state = "running"
+
+    def create_time(self):
+        return self._cached_ctime
+
+    def status(self):
+        return self.state
+
+    def is_running(self):
+        return False
+
+
+def test_probe_identity_reclassifies_false_running_pid_reuse_as_reused():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root})
+    cached = _CachedFalseRunningReuseProcess(10, 1.0)
+    fresh = FakeProcess(10, 99.0)
+    calls = {"n": 0}
+
+    def factory(pid):
+        assert pid == 10
+        calls["n"] += 1
+        return cached if calls["n"] == 1 else fresh
+
+    sampler._process = factory
+    probe = sampler._probe_identity(10)
+
+    assert calls["n"] == 2
+    assert probe.ctime == 99.0
+    assert probe.running is False
+    assert probe.error_type is None
+    assert module._identity_state(module._IdentityProbe(1.0, "running", True, None, None), probe) == (False, "reused")
+    assert module._validated_discovery_close(module._IdentityProbe(1.0, "running", True, None, None), probe) == (
+        True,
+        "replaced",
+    )
+
+
+def test_false_running_pid_reuse_is_not_gone_in_sampler_paths():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+
+    def make_sampler(sequence):
+        calls = {"n": 0}
+
+        def factory(pid):
+            assert pid == 10
+            calls["n"] += 1
+            return sequence[min(calls["n"] - 1, len(sequence) - 1)]
+
+        sampler = module.ProcessTreeSampler(
+            10,
+            process_factory=lambda pid: root,
+            footprint_reader=None,
+            footprint_supported=False,
+        )
+        sampler._process = factory
+        return sampler, calls
+
+    cached = _CachedFalseRunningReuseProcess(10, 1.0)
+    fresh = FakeProcess(10, 99.0)
+
+    live_sampler, live_calls = make_sampler([cached, fresh])
+    assert live_sampler.live_processes() == {}
+    assert live_calls["n"] == 2
+    assert live_sampler._pruned_known[(10, 1.0)] == "pid_reused"
+    assert (10, 1.0) in live_sampler._cleanup_uncertain
+
+    resolution_sampler, resolution_calls = make_sampler([cached, fresh])
+    resolution, _error = resolution_sampler._identity_resolution((10, 1.0))
+    assert resolution == "replaced"
+    assert resolution_calls["n"] == 2
+
+    revalidate_sampler, revalidate_calls = make_sampler([cached, fresh])
+    process, state = revalidate_sampler.revalidate_identity((10, 1.0))
+    assert process is None
+    assert state == "reused"
+    assert revalidate_calls["n"] == 2
+    assert revalidate_sampler._pruned_known[(10, 1.0)] == "pid_reused"
+    assert (10, 1.0) in revalidate_sampler._cleanup_uncertain
+
+
+def test_service_pid_file_false_running_pid_reuse_is_conflict(tmp_path):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    _write_service_pid(marker / "home", "50")
+    root = FakeProcess(10, 100.0)
+    cached = _CachedFalseRunningReuseProcess(50, 200.0)
+    fresh = FakeProcess(50, 300.0)
+    calls = {"n": 0}
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid == 50:
+            calls["n"] += 1
+            return cached if calls["n"] == 1 else fresh
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+
+    sampler._observe_service_pid_file()
+    result = sampler.result()
+
+    assert calls["n"] == 2
+    assert result["fatal_read_errors"] == 1
+    assert result["service_identities"] == []
+    assert (50, 200.0) not in sampler._known
+    assert any(
+        item["pid"] == 50 and item["reason"] == "service_identity_conflict"
+        for item in result["cleanup_uncertain_identities"]
+    )
+
+
+def test_mixed_child_adoption_adopts_valid_sibling_and_latches_invalid(tmp_path):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    valid = FakeProcess(20, 2.0)
+    invalid = FakeProcess(21, 3.0)
+    valid._ppid = 10
+    invalid._ppid = 1
+    root.children = lambda recursive=True: [valid, invalid]
+    sampler = fake_sampler(
+        module,
+        {10: root, 20: valid, 21: invalid},
+        marker=str(tmp_path / "owned-run"),
+    )
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert set(live) == {(10, 1.0), (20, 2.0)}
+    assert (20, 2.0) in sampler._known
+    assert (21, 3.0) not in sampler._known
+    assert (21, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] >= 1
+    assert result["cleanup_unverified_processes"] >= 1
+    assert module.observation_ok(result, {"verified": True}) is False
+
+
+def test_cleanup_measures_orphan_recovered_by_final_sample_children_race(tmp_path, monkeypatch):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    root = FakeProcess(10, 1.0, rss=100)
+    baseline_browser = FakeProcess(20, 2.0, rss=200)
+    baseline_browser._ppid = 10
+    baseline_browser.name_value = "Google Chrome"
+    baseline_browser.cmdline = lambda: ["Google Chrome", f"--user-data-dir={marker}"]
+    root.descendants = [baseline_browser]
+
+    orphan = FakeProcess(60, 3.0, rss=1_000_000)
+    orphan.name_value = "Google Chrome"
+    orphan.cmdline = lambda: ["Google Chrome", f"--user-data-dir={marker}"]
+    processes = {10: root, 20: baseline_browser}
+    visible = {"items": []}
+
+    def factory(pid):
+        if pid in processes:
+            return processes[pid]
+        raise module.psutil.NoSuchProcess(pid)
+
+    def terminate_orphan():
+        processes.pop(60, None)
+        visible["items"] = []
+
+    orphan.terminate = terminate_orphan
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: list(visible["items"]))
+
+    sampler.sample()
+    processes.pop(20)
+    root.descendants = []
+
+    def children(recursive=True):
+        processes.pop(10, None)
+        processes[60] = orphan
+        visible["items"] = [
+            DiscoveryProcess(
+                60,
+                ["Google Chrome", f"--user-data-dir={marker}"],
+                created_at=3.0,
+                ppid_value=1,
+            )
+        ]
+        raise module.psutil.NoSuchProcess(10)
+
+    root.children = children
+    module.finalize_resource_capture(sampler)
+    after_final = sampler.result()
+    assert after_final["children_exit_unreconciled"] == 1
+    assert after_final["peak_tree_rss_bytes"] == 300
+
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    result = sampler.result()
+
+    assert cleanup["verified"] is True
+    assert result["children_exit_unreconciled"] == 0
+    assert result["peak_tree_rss_bytes"] == 1_000_000
+    assert any(item["pid"] == 60 and item["peak_rss_bytes"] == 1_000_000 for item in result["processes"])
+    assert module.observation_ok(result, cleanup) is True
+
+
+def test_confirm_not_running_fails_closed_on_invalid_or_inconsistent_probe():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root})
+
+    def check(fresh_factory, expected_state, expect_error):
+        sampler._process = fresh_factory
+        state, _ctime, error = sampler._confirm_not_running(10, 1.0)
+        assert state == expected_state
+        assert (error is not None) is expect_error
+
+    invalid_status = FakeProcess(10, 1.0)
+    invalid_status.status = lambda: []
+    invalid_status.is_running = lambda: False
+    check(lambda pid: invalid_status, "unknown", True)
+
+    live_false_running = FakeProcess(10, 1.0)
+    live_false_running.is_running = lambda: False
+    check(lambda pid: live_false_running, "unknown", True)
+
+    invalid_create_time = FakeProcess(10, 1.0)
+    invalid_create_time.create_time = lambda: float("nan")
+    check(lambda pid: invalid_create_time, "unknown", True)
+
+    wrong_pid = FakeProcess(10, 1.0)
+    wrong_pid.pid = 11
+    check(lambda pid: wrong_pid, "unknown", True)
+
+    nonboolean_running = FakeProcess(10, 1.0)
+    nonboolean_running.is_running = lambda: 1
+    check(lambda pid: nonboolean_running, "unknown", True)
+
+    zombie = FakeProcess(10, 1.0)
+    zombie.state = "zombie"
+    zombie.is_running = lambda: False
+    check(lambda pid: zombie, "gone", False)
+
+    def denied(pid):
+        raise module.psutil.AccessDenied(pid)
+
+    check(denied, "unknown", True)
+
+    def gone(pid):
+        raise module.psutil.NoSuchProcess(pid)
+
+    check(gone, "gone", False)
+
+
+def test_discover_orphans_prunes_incomplete_false_running_reuse(tmp_path, monkeypatch):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root}, marker=str(marker))
+    sampler._known.add((20, 2.0))
+    cached = _CachedFalseRunningReuseProcess(20, 2.0)
+    fresh = FakeProcess(20, 99.0)
+    calls = {"n": 0}
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid == 20:
+            calls["n"] += 1
+            return cached if calls["n"] == 1 else fresh
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler._process = factory
+    visible = [DiscoveryProcess(20, ["python", "--other"], created_at=99.0)]
+    monkeypatch.setattr(module.psutil, "process_iter", lambda attrs: list(visible))
+
+    sampler.discover_orphans()
+    result = sampler.result()
+
+    assert calls["n"] == 2
+    assert sampler._pruned_known[(20, 2.0)] == "pid_reused"
+    assert (20, 2.0) in sampler._cleanup_uncertain
+    assert result["fatal_read_errors"] == 0
+    assert result["cleanup_unverified_processes"] >= 1
+
+
+def test_cleanup_owned_never_scans_outside_a_measured_sample():
+    module = resource_module()
+    events = []
+
+    class ProcessHandle:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def terminate(self):
+            events.append(("terminate", self.pid))
+
+        def kill(self):
+            events.append(("kill", self.pid))
+
+    class FakeSampler:
+        def __init__(self):
+            self.sample_calls = 0
+            self.live = {(10, 1.0): ProcessHandle(10)}
+
+        def sample(self, *, phase="native_run"):
+            self.sample_calls += 1
+            if self.sample_calls == 2:
+                events.append(("measured", 60))
+                self.live = {(60, 3.0): ProcessHandle(60)}
+            elif self.sample_calls >= 3:
+                self.live = {}
+
+        def live_processes(self, *, phase="native_run"):
+            return dict(self.live)
+
+        def discover_orphans(self):
+            raise AssertionError("cleanup must not scan outside sample")
+
+        def revalidate_identity(self, identity):
+            return ProcessHandle(identity[0]), "match"
+
+        def mark_cleanup_uncertain(self, identity, reason):
+            raise AssertionError(f"unexpected uncertainty {identity} {reason}")
+
+        def result(self):
+            return {"cleanup_unverified_processes": 0}
+
+    cleanup = module.cleanup_owned(FakeSampler(), interval=0.0, timeout=2.0)
+
+    assert cleanup["verified"] is True
+    assert events == [("terminate", 10), ("measured", 60), ("terminate", 60)]
+
+
+def test_service_invalid_create_time_with_false_running_is_conflict(tmp_path):
+    module = resource_module()
+    marker = _service_pid_marker(tmp_path)
+    _write_service_pid(marker / "home", "50")
+    root = FakeProcess(10, 100.0)
+    service = FakeProcess(50, None)
+    service.environ = lambda: {"HOME": str(marker / "home")}
+    service.is_running = lambda: False
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid == 50:
+            return service
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+    sampler._observe_service_pid_file()
+    result = sampler.result()
+
+    assert result["fatal_read_errors"] == 1
+    assert result["service_pid_unavailable"] == []
+    assert result["service_identities"] == []
+    assert any(
+        item["pid"] == 50 and item["reason"] == "service_identity_conflict"
+        for item in result["cleanup_uncertain_identities"]
+    )

@@ -33,7 +33,7 @@ from .adapters.browser_use import BrowserUseArm
 from .adapters.chrome_devtools import ChromeDevToolsArm
 from .adapters.openbrowser import OpenBrowserArm
 from .adapters.openbrowser_mcp import OpenBrowserMcpArm
-from .arms import CANONICAL_ARMS
+from .arms import DEFAULT_ARMS
 from .comparator_pins import check_pins, default_pins, write_report
 from .engine_preflight import configured_engine_pin
 from .engine_session import EngineSession
@@ -362,7 +362,7 @@ def main() -> int:
     parser.add_argument(
         "--arms",
         nargs="+",
-        default=list(CANONICAL_ARMS),
+        default=list(DEFAULT_ARMS),
     )
     parser.add_argument("--tasks", nargs="+", default=list(TASKS))
     parser.add_argument("--samples", type=int, default=1)

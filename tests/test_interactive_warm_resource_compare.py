@@ -520,11 +520,11 @@ def test_all_four_warm_tasks_record_eligible_metrics(tmp_path):
     assert terminal["cleanup_verified"] is True
     assert terminal["provenance_verified"] is True
     assert terminal["observations"] == 8
-    assert terminal["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 8
+    assert terminal["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 16
     assert terminal["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
-    assert lines[0]["sampler_method_version"] == 8
+    assert lines[0]["sampler_method_version"] == 16
     assert lines[0]["native_service_method_version"] == 1
-    assert all(record["sampler_method_version"] == 8 for record in records)
+    assert all(record["sampler_method_version"] == 16 for record in records)
     assert all(record["native_service_method_version"] == 1 for record in records)
     assert all(session.closed for session in sessions)
 
@@ -545,7 +545,7 @@ def canonical_ready(arm: str) -> dict:
     return {"session": f"s{index}", "native": native, "binary": f"/fake/{arm}"}
 
 
-def test_all_eight_native_roots_follow_ready_protocol(tmp_path):
+def test_all_default_native_roots_follow_ready_protocol(tmp_path):
     roots = []
 
     def native_factory(*args):
@@ -564,8 +564,10 @@ def test_all_eight_native_roots_follow_ready_protocol(tmp_path):
     lines = [json.loads(line) for line in output.read_text().splitlines()]
     terminal = lines[-1]
 
-    assert len(records) == 8
+    assert len(warm.DEFAULT_RESOURCE_ARMS) == 7
+    assert len(records) == 7
     assert {root.arm for root in roots} == set(warm.DEFAULT_RESOURCE_ARMS)
+    assert "ego-lite" not in warm.DEFAULT_RESOURCE_ARMS
     assert all(root.controller == ServiceIdentity(999, 999.0) for root in roots)
     assert all(root.worker.pid > 0 and root.worker.created_at == float(root.worker.pid) for root in roots)
     assert all(record["resource_ok"] is True for record in records)
@@ -585,6 +587,36 @@ def test_all_eight_native_roots_follow_ready_protocol(tmp_path):
         samples=1,
     )
     assert all(session.closed for session in sessions)
+
+
+def test_paired_compare_accepts_explicit_ego_lite_opt_in(tmp_path, monkeypatch):
+    from benchmarks.interactive import paired_compare
+
+    def parsed(*args, **kwargs):
+        raise RuntimeError("paired compare parsed explicit ego lite opt-in")
+
+    monkeypatch.setattr(paired_compare, "make_arm", parsed)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "paired-compare",
+            "--arms",
+            "ego-lite",
+            "browser-use",
+            "--task",
+            "tabs",
+            "--samples",
+            "2",
+            "--workdir",
+            str(tmp_path / "runs"),
+            "--output",
+            str(tmp_path / "paired.jsonl"),
+        ],
+    )
+
+    with pytest.raises(RuntimeError, match="parsed explicit ego lite opt-in"):
+        paired_compare.main()
 
 
 def test_private_native_evidence_retains_distinct_before_and_after(tmp_path):
@@ -972,7 +1004,7 @@ def test_warm_header_keeps_warm_method_when_source_manifest_returns_cold_method(
     header = json.loads(output.read_text().splitlines()[0])
 
     assert header["method"] == warm.METHOD == "warm-session-resources-v3"
-    assert header["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 8
+    assert header["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 16
     assert header["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
 
 
@@ -1001,10 +1033,10 @@ def test_preflight_failure_writes_terminal_footer(tmp_path, monkeypatch):
     lines = [json.loads(line) for line in output.read_text().splitlines()]
     assert lines[0]["preflight_error"] == "RuntimeError"
     assert lines[0]["method"] == warm.METHOD == "warm-session-resources-v3"
-    assert lines[0]["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 8
+    assert lines[0]["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 16
     assert lines[0]["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
     assert lines[-1]["valid"] is False
-    assert lines[-1]["sampler_method_version"] == 8
+    assert lines[-1]["sampler_method_version"] == 16
     assert lines[-1]["native_service_method_version"] == 1
 
 
@@ -1197,6 +1229,9 @@ def test_preallocated_marker_cleans_reparented_descendant(tmp_path, monkeypatch)
         def status(self):
             return "running" if self.alive else "zombie"
 
+        def ppid(self):
+            return 1
+
         def children(self, recursive=True):
             return []
 
@@ -1207,6 +1242,9 @@ def test_preallocated_marker_cleans_reparented_descendant(tmp_path, monkeypatch)
             return SimpleNamespace(user=0.0, system=0.0)
 
         def name(self):
+            return "chrome-headless-shell"
+
+        def exe(self):
             return "chrome-headless-shell"
 
         def cmdline(self):

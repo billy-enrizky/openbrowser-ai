@@ -22,9 +22,9 @@ from pathlib import Path
 from typing import Any
 
 from .adapters.openbrowser import _write_config
+from .arms import SUPPORTED_ARMS
 from .tasks import ORACLES
 from .warm_benchmark import (
-    DEFAULT_ARMS,
     DEFAULT_COLD_RESULTS,
     DEFAULT_WORKDIR,
     clean_downloads,
@@ -87,7 +87,7 @@ def _summarize(records: list[dict[str, Any]], arms: list[str], task: str) -> dic
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--arms", nargs=2, required=True, choices=list(DEFAULT_ARMS))
+    parser.add_argument("--arms", nargs=2, required=True, choices=list(SUPPORTED_ARMS))
     parser.add_argument("--task", required=True, choices=sorted(ORACLES))
     parser.add_argument("--samples", type=int, default=10)
     parser.add_argument("--output", type=Path, required=True)
