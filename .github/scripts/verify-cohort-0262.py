@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the pinned 0.1.262 seven-arm cohort toolchain on a Linux runner.
+"""Verify the pinned 0.1.263 seven-arm cohort toolchain on a Linux runner.
 
 Writes a preflight receipt: host fingerprint, per-tool version probes with the
 exact command output, SHA-256 for the resolved binaries, the Chrome SUID sandbox
@@ -27,7 +27,7 @@ EXPECT = {
     "playwright_cli": "0.1.27",
     "playwright_mcp": "0.0.88",
     "browser_use": "1.0.12",
-    "openbrowser": "0.1.262",
+    "openbrowser": "0.1.263",
     "lightpanda": "1.0.11",
     "firecrawl_local": "0.1.1",
 }
