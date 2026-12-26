@@ -1,4 +1,4 @@
-name: Cohort 0.1.262 run
+name: Cohort 0.1.263 run
 
 on:
   push:
@@ -13,7 +13,7 @@ env:
 
 jobs:
   gates:
-    name: Native gates 1-2 (0.1.262)
+    name: Native gates 1-2 (0.1.263)
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -29,13 +29,13 @@ jobs:
           mkdir -p run-gates
           "$BENCH_PYTHON" -m benchmarks.interactive.m2_ir_capture \
             --binary "$OPENBROWSER_BIN" \
-            --artifact run-gates/m2-ir-goldens-0.1.262.json
+            --artifact run-gates/m2-ir-goldens-0.1.263.json
       - name: Gate 2 native pins capture
         run: |
           set -euo pipefail
           source .github/scripts/cohort-0262-env.sh
           BIN_SHA="$(sha256sum "$OPENBROWSER_BIN" | awk '{print $1}')"
-          mapfile -t NATIVE_TEMPLATE_FLAGS < <("$BENCH_PYTHON" .github/scripts/cohort-0262-native-template-flags.py run-gates/m2-ir-goldens-0.1.262.json)
+          mapfile -t NATIVE_TEMPLATE_FLAGS < <("$BENCH_PYTHON" .github/scripts/cohort-0262-native-template-flags.py run-gates/m2-ir-goldens-0.1.263.json)
           "$BENCH_PYTHON" -m benchmarks.interactive.run_benchmark \
             --arms openbrowser-fast openbrowser-mcp-fast \
             --tasks wizard modal download tabs auth \
@@ -44,11 +44,11 @@ jobs:
             "${NATIVE_TEMPLATE_FLAGS[@]}" \
             --native-binary-sha256 "$BIN_SHA" \
             --native-recognizer-version native-program-v2 \
-            --native-goldens run-gates/m2-ir-goldens-0.1.262.json \
-            --native-pin-capture run-gates/native-pins-0.1.262.json \
+            --native-goldens run-gates/m2-ir-goldens-0.1.263.json \
+            --native-pin-capture run-gates/native-pins-0.1.263.json \
             --native-require-all \
             --workdir /tmp/ob-native-gates \
-            --output run-gates/native-mixed-0.1.262.jsonl
+            --output run-gates/native-mixed-0.1.263.jsonl
       - name: Upload gates artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -82,7 +82,7 @@ jobs:
           "$BENCH_PYTHON" -m benchmarks.interactive.run_benchmark \
             --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
             --tasks wizard modal download tabs auth --samples 5 --warmups 1 --rotate-arms \
-            --native-mixed --native-cells "$NATIVE_CELLS" --native-pins run-gates/native-pins-0.1.262.json --native-require-all \
+            --native-mixed --native-cells "$NATIVE_CELLS" --native-pins run-gates/native-pins-0.1.263.json --native-require-all \
             --workdir /tmp/ob-cold --output run/cold.jsonl
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json cold
       - name: Cold resources lane
@@ -93,7 +93,7 @@ jobs:
           "$BENCH_PYTHON" -m benchmarks.interactive.resource_compare \
             --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
             --tasks wizard modal download tabs auth --samples 5 --warmups 1 \
-            --native-mixed --native-cells "$NATIVE_CELLS" --native-pins run-gates/native-pins-0.1.262.json --native-require-all \
+            --native-mixed --native-cells "$NATIVE_CELLS" --native-pins run-gates/native-pins-0.1.263.json --native-require-all \
             --interval 0.02 --workdir /tmp/ob-cold-res --output run/cold-resource.jsonl
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json cold_resources
       - name: Warm lane

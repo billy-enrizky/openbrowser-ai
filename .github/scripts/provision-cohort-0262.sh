@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Provision the pinned 0.1.262 seven-arm benchmark toolchain on a clean Ubuntu 24.04 runner.
+# Provision the pinned 0.1.263 seven-arm benchmark toolchain on a clean Ubuntu 24.04 runner.
 # Mirrors the macOS cache layout under ~/.cache/openbrowser-interactive-bench.
 set -euo pipefail
 
@@ -81,12 +81,12 @@ python_stage() {
     "$ROOT/uv/uv" venv --python 3.12 "$ROOT/browser-use-venv" >/tmp/cohort-venv.log 2>&1
     "$ROOT/uv/uv" pip install --python "$ROOT/browser-use-venv/bin/python" browser-use==1.0.12 >>/tmp/cohort-venv.log 2>&1
   fi
-  if [ ! -x "$ROOT/release-0.1.262-venv/bin/openbrowser-ai" ]; then
-    "$ROOT/uv/uv" venv --python 3.12 "$ROOT/release-0.1.262-venv" >>/tmp/cohort-venv.log 2>&1
-    "$ROOT/uv/uv" pip install --python "$ROOT/release-0.1.262-venv/bin/python" "openbrowser-ai[mcp]==0.1.262" >>/tmp/cohort-venv.log 2>&1
+  if [ ! -x "$ROOT/release-0.1.263-venv/bin/openbrowser-ai" ]; then
+    "$ROOT/uv/uv" venv --python 3.12 "$ROOT/release-0.1.263-venv" >>/tmp/cohort-venv.log 2>&1
+    "$ROOT/uv/uv" pip install --python "$ROOT/release-0.1.263-venv/bin/python" "openbrowser-ai[mcp]==0.1.263" >>/tmp/cohort-venv.log 2>&1
   fi
   "$ROOT/browser-use-venv/bin/browser-use" --version
-  "$ROOT/release-0.1.262-venv/bin/openbrowser-ai" --version
+  "$ROOT/release-0.1.263-venv/bin/openbrowser-ai" --version
 }
 
 bench_env_stage() {
