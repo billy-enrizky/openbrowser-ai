@@ -15,6 +15,15 @@ from typing import Any
 _HTTP_USER_AGENT = "OpenBrowser (+https://openbrowser.me)"
 
 
+class HttpScrapeStatusError(RuntimeError):
+    """An explicit HTTP scrape received an HTTP error status."""
+
+    def __init__(self, url: str, status_code: int) -> None:
+        self.url = url
+        self.status_code = status_code
+        super().__init__(f"HTTP scrape failed for {url} (HTTP {status_code})")
+
+
 class _NoCookieJar(CookieJar):
     """A cookie jar that neither sends nor stores cookies."""
 
@@ -145,6 +154,8 @@ def _http_result_from_response(
     from openbrowser.dom.fast_html import apply_content_filters, parse_document
 
     if response.status_code >= 400:
+        if engine == "http":
+            raise HttpScrapeStatusError(str(response.url), response.status_code)
         return None
 
     content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
