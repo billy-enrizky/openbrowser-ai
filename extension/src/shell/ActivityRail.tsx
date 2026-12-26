@@ -1,7 +1,7 @@
-import { Blocks, Bot, FolderGit2, History, Home, MessagesSquare, Plug, Search, Settings } from "lucide-react";
+import { ArchiveRestore, Blocks, Bot, FolderGit2, History, Home, MessagesSquare, Package, Plug, Puzzle, Search, Settings, SquareKanban, StickyNote } from "lucide-react";
 import type { ReactNode } from "react";
 
-export type ViewId = "home" | "threads" | "projects" | "automations" | "connectors" | "skills" | "imports" | "search" | "settings";
+export type ViewId = "home" | "threads" | "projects" | "automations" | "connectors" | "artifacts" | "skills" | "plugins" | "boards" | "imports" | "session-vault" | "search" | "notes" | "settings";
 
 const ITEMS: Array<{ id: ViewId; label: string; icon: ReactNode }> = [
   { id: "home", label: "Home", icon: <Home size={16} strokeWidth={1.75} /> },
@@ -9,9 +9,14 @@ const ITEMS: Array<{ id: ViewId; label: string; icon: ReactNode }> = [
   { id: "projects", label: "Workspaces and Projects", icon: <FolderGit2 size={16} strokeWidth={1.75} /> },
   { id: "automations", label: "Automations and Bots", icon: <Bot size={16} strokeWidth={1.75} /> },
   { id: "connectors", label: "Connectors", icon: <Plug size={16} strokeWidth={1.75} /> },
+  { id: "artifacts", label: "Artifacts", icon: <Package size={16} strokeWidth={1.75} /> },
   { id: "skills", label: "Skills, Extensions, Plugins", icon: <Blocks size={16} strokeWidth={1.75} /> },
+  { id: "plugins", label: "Plugins", icon: <Puzzle size={16} strokeWidth={1.75} /> },
+  { id: "boards", label: "Boards", icon: <SquareKanban size={16} strokeWidth={1.75} /> },
   { id: "imports", label: "Imports", icon: <History size={16} strokeWidth={1.75} /> },
+  { id: "session-vault", label: "Session Vault", icon: <ArchiveRestore size={16} strokeWidth={1.75} /> },
   { id: "search", label: "Search", icon: <Search size={16} strokeWidth={1.75} /> },
+  { id: "notes", label: "Notes and Snapshots", icon: <StickyNote size={16} strokeWidth={1.75} /> },
   { id: "settings", label: "Settings", icon: <Settings size={16} strokeWidth={1.75} /> },
 ];
 

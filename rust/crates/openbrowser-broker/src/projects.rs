@@ -1,7 +1,7 @@
 use crate::store::{ensure_private_dir, new_id, now_ms, read_versioned, write_versioned};
 use openbrowser_broker_core::git_policy::{
-    is_protected_branch, is_secret_filename, validate_git_write_action, BoundedLinksCache,
-    GitWriteGuardInput,
+    is_protected_branch, is_secret_filename, secret_exclude_pathspecs, secret_include_pathspecs,
+    validate_git_write_action, BoundedLinksCache, GitWriteGuardInput, MAX_LINKS_ITEMS,
 };
 use openbrowser_broker_core::protocol::sha256_hex;
 use openbrowser_broker_core::workspace_stores::{
@@ -11,8 +11,37 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+pub const SKIP_DIRS: [&str; 8] = [
+    ".git",
+    "node_modules",
+    ".venv",
+    "dist",
+    "build",
+    "__pycache__",
+    ".next",
+    ".worktrees",
+];
+
+pub const MAX_SNAPSHOTS_PER_PROJECT: usize = 20;
+pub const MAX_NOTE_TITLE_CHARS: usize = 200;
+pub const MAX_NOTE_BODY_CHARS: usize = 200_000;
+pub const MAX_SNAPSHOT_LABEL_CHARS: usize = 200;
+
+const GIT_SAFE_GLOBAL_ARGS: [&str; 9] = [
+    "--no-pager",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "submodule.recurse=false",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectRecord {
@@ -57,34 +86,261 @@ pub struct NoteRecord {
     pub updated_at_ms: i64,
 }
 
+/// EX31: Separate bounded caches so links, issues, workflow runs, and checks never overwrite each other.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LinksCaches {
+    pub links: BoundedLinksCache,
+    pub issues: BoundedLinksCache,
+    pub workflow_runs: BoundedLinksCache,
+    pub checks: BoundedLinksCache,
+}
+
 pub struct ProjectManager {
     pub default_root: PathBuf,
     projects_path: PathBuf,
     notes_path: PathBuf,
     snapshots_path: PathBuf,
-    #[allow(dead_code)]
     links_path: PathBuf,
+    effects_path: PathBuf,
+    pub archives_dir: PathBuf,
     pub projects: BTreeMap<String, ProjectRecord>,
     pub notes: BTreeMap<String, NoteRecord>,
     pub snapshots: BTreeMap<String, SnapshotRecord>,
-    pub links_cache: BoundedLinksCache,
+    pub links_caches: LinksCaches,
+    pub effects: BTreeMap<String, Value>,
 }
 
+fn git_failure(args: &[&str], out: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if stderr.is_empty() {
+        format!("git {:?} exited {}", args, out.status)
+    } else {
+        stderr
+    }
+}
+
+/// Read-only git invocation. Mirrors the Python broker's safe env and never prompts.
 fn git_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
+        .args(GIT_SAFE_GLOBAL_ARGS)
         .args(args)
         .current_dir(cwd)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "/bin/false")
+        .env("GIT_EXTERNAL_DIFF", "")
+        .env("GIT_PAGER", "cat")
+        .env("LC_ALL", "C")
         .output()
         .map_err(|e| format!("git failed: {e}"))?;
     if !out.status.success() {
+        return Err(git_failure(args, &out));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Write git invocation. Disables repository hooks while keeping the user's local identity and
+/// credential helper configuration available for commit, push, and worktree operations.
+fn git_write_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(GIT_SAFE_GLOBAL_ARGS)
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "/bin/false")
+        .env("GIT_PAGER", "cat")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| format!("git failed: {e}"))?;
+    if !out.status.success() {
+        return Err(git_failure(args, &out));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn gh_reason(err: String) -> String {
+    let trimmed = err.trim();
+    if trimmed.starts_with("gh_unavailable:") {
+        "GitHub CLI is not installed".to_string()
+    } else if trimmed.is_empty() {
+        "No pull request for this branch".to_string()
+    } else {
+        trimmed.chars().take(1000).collect()
+    }
+}
+
+/// Runs the GitHub CLI with prompts disabled. Never passes or logs provider tokens.
+fn run_gh(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("gh")
+        .args(args)
+        .current_dir(cwd)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "gh_unavailable: GitHub CLI is not installed".to_string()
+            } else {
+                format!("gh_unavailable: {e}")
+            }
+        })?;
+    if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            format!("git {:?} exited {}", args, out.status)
+            format!("gh {:?} exited {}", args, out.status)
         } else {
             stderr
         });
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_private_dir(parent)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn validate_branch_name(branch: &str) -> Result<(), String> {
+    if branch.is_empty()
+        || branch.len() > 120
+        || branch.contains("..")
+        || branch.starts_with('/')
+        || branch.ends_with('/')
+        || branch.starts_with('-')
+        || branch.ends_with(".lock")
+    {
+        return Err(format!("branch name is invalid: {branch}"));
+    }
+    if !branch
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+    {
+        return Err(format!("branch name is invalid: {branch}"));
+    }
+    Ok(())
+}
+
+/// Ensures `.worktrees/` is ignored before creating a managed worktree, using the repository's
+/// shared `info/exclude` file so the working copy stays clean for every worktree.
+fn ensure_worktrees_ignored(root: &Path) -> Result<(), String> {
+    if git_cmd(root, &["check-ignore", "-q", ".worktrees/"]).is_ok() {
+        return Ok(());
+    }
+    let common = git_cmd(root, &["rev-parse", "--git-common-dir"])
+        .map_err(|e| format!(".worktrees/ cannot be ignored: {e}"))?;
+    let mut dir = PathBuf::from(common.trim());
+    if !dir.is_absolute() {
+        dir = root.join(dir);
+    }
+    let exclude = dir.join("info").join("exclude");
+    if let Some(parent) = exclude.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let content = fs::read_to_string(&exclude).unwrap_or_default();
+    if !content.lines().any(|line| line.trim() == ".worktrees/") {
+        let prefix = if content.is_empty() || content.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let next = format!("{content}{prefix}.worktrees/\n");
+        fs::write(&exclude, next).map_err(|e| format!(".worktrees/ cannot be ignored: {e}"))?;
+    }
+    if git_cmd(root, &["check-ignore", "-q", ".worktrees/"]).is_err() {
+        return Err(".worktrees/ is not ignored; refusing to create a worktree".into());
+    }
+    Ok(())
+}
+
+fn checks_from_rollup(pull_request: &Value) -> Vec<Value> {
+    let mut checks = Vec::new();
+    let Some(items) = pull_request
+        .get("statusCheckRollup")
+        .and_then(Value::as_array)
+    else {
+        return checks;
+    };
+    for item in items.iter().take(MAX_LINKS_ITEMS) {
+        let obj = item.as_object();
+        let name = obj
+            .and_then(|o| o.get("name").or_else(|| o.get("context")))
+            .and_then(Value::as_str)
+            .unwrap_or("check");
+        let status = obj
+            .and_then(|o| o.get("status").or_else(|| o.get("state")))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let conclusion = obj
+            .and_then(|o| o.get("conclusion"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let url = obj
+            .and_then(|o| o.get("detailsUrl").or_else(|| o.get("targetUrl")))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let workflow = obj
+            .and_then(|o| o.get("workflowName"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let kind = obj
+            .and_then(|o| o.get("__typename"))
+            .and_then(Value::as_str)
+            .unwrap_or("CheckRun");
+        checks.push(json!({
+            "id": format!("{kind}:{name}"),
+            "kind": kind,
+            "name": name,
+            "status": status,
+            "conclusion": conclusion,
+            "url": url,
+            "workflow": workflow,
+        }));
+    }
+    checks
+}
+
+fn cache_items_key(kind: &str) -> &'static str {
+    match kind {
+        "workflow_runs" => "runs",
+        "checks" => "checks",
+        _ => "items",
+    }
+}
+
+fn cache_envelope(cache: &BoundedLinksCache, kind: &str) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(cache_items_key(kind).to_string(), Value::Array(cache.items.clone()));
+    map.insert("state".into(), json!(cache.state));
+    map.insert("stale".into(), json!(cache.stale));
+    map.insert("fetched_at_ms".into(), json!(cache.fetched_at_ms));
+    map.insert(
+        "error".into(),
+        cache
+            .last_error
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    );
+    Value::Object(map)
 }
 
 fn safe_slug(raw: &str) -> Result<String, String> {
@@ -106,6 +362,136 @@ fn safe_slug(raw: &str) -> Result<String, String> {
     Ok(trimmed)
 }
 
+const ALLOWED_EDITORS: [&str; 4] = ["code", "cursor", "zed", "nvim"];
+
+fn is_executable_editor_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn editor_candidate_paths(editor: &str, dir: &Path) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        // Only native binaries are resolved so launching an editor never needs a shell.
+        ["exe", "com"]
+            .into_iter()
+            .map(|ext| dir.join(format!("{editor}.{ext}")))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        vec![dir.join(editor)]
+    }
+}
+
+/// Resolves an allowlisted editor from the loaded shell environment PATH.
+/// This lets GUI Chrome find editors configured only in `~/.zshrc`, Linux shell
+/// profiles, or Windows user environment variables without consulting a shell.
+pub fn resolve_allowlisted_editor(editor: &str, search_path: &str) -> Option<PathBuf> {
+    if !ALLOWED_EDITORS.contains(&editor) {
+        return None;
+    }
+    for raw in std::env::split_paths(search_path) {
+        let text = raw.to_string_lossy();
+        let trimmed = text.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let dir = PathBuf::from(trimmed);
+        for candidate in editor_candidate_paths(editor, &dir) {
+            if is_executable_editor_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_optional_project_ref(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn safe_restore_target(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let clean = validate_contained_relative_path(relative)?;
+    if clean.split('/').any(|segment| segment == ".git") {
+        return Err("path_traversal_save: snapshot restore cannot write inside .git".into());
+    }
+    let target = root.join(&clean);
+    let mut cursor = root.to_path_buf();
+    for component in Path::new(&clean).components() {
+        cursor.push(component.as_os_str());
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(
+                        "symlink_escape_save: snapshot restore target traverses a symlink".into(),
+                    );
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err("symlink_escape_save: snapshot restore target is a symlink".into());
+        }
+        let canon = target.canonicalize().map_err(|e| e.to_string())?;
+        if !canon.starts_with(root) {
+            return Err("symlink_escape_save: snapshot restore target escapes project root".into());
+        }
+    } else if let Some(parent) = target.parent() {
+        if let Some(existing) = parent.ancestors().find(|candidate| candidate.exists()) {
+            let canon = existing.canonicalize().map_err(|e| e.to_string())?;
+            if !canon.starts_with(root) {
+                return Err(
+                    "symlink_escape_save: snapshot restore parent escapes project root".into(),
+                );
+            }
+        }
+    }
+    Ok(target)
+}
+
+pub fn prune_snapshots_for_project(
+    snapshots: &mut BTreeMap<String, SnapshotRecord>,
+    project_id: &str,
+    keep_id: &str,
+    limit: usize,
+) -> Vec<String> {
+    let keep = limit.max(1);
+    let mut ids: Vec<(i64, String)> = snapshots
+        .values()
+        .filter(|snapshot| snapshot.project_id == project_id && snapshot.snapshot_id != keep_id)
+        .map(|snapshot| (snapshot.created_at_ms, snapshot.snapshot_id.clone()))
+        .collect();
+    let allowed_old = keep.saturating_sub(1);
+    if ids.len() <= allowed_old {
+        return Vec::new();
+    }
+    ids.sort();
+    let excess = ids.len() - allowed_old;
+    let mut pruned = Vec::with_capacity(excess);
+    for (_, id) in ids.into_iter().take(excess) {
+        snapshots.remove(&id);
+        pruned.push(id);
+    }
+    pruned
+}
+
 impl ProjectManager {
     pub fn open(default_root: PathBuf, data_dir: &Path) -> Result<Self, String> {
         ensure_private_dir(data_dir)?;
@@ -113,6 +499,8 @@ impl ProjectManager {
         let notes_path = data_dir.join("notes.json");
         let snapshots_path = data_dir.join("snapshots.json");
         let links_path = data_dir.join("links.json");
+        let effects_path = data_dir.join("effects.json");
+        let archives_dir = data_dir.join("archives");
 
         let (_, raw_projects) = read_versioned(&projects_path)?;
         let mut projects: BTreeMap<String, ProjectRecord> = raw_projects
@@ -150,8 +538,26 @@ impl ProjectManager {
             .1
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
-        let links_cache = read_versioned(&links_path)?
-            .1
+        let links_caches = read_versioned(&links_path)
+            .ok()
+            .and_then(|(_, v)| v)
+            .map(|v| {
+                serde_json::from_value::<LinksCaches>(v.clone())
+                    .ok()
+                    .or_else(|| {
+                        serde_json::from_value::<BoundedLinksCache>(v)
+                            .ok()
+                            .map(|cache| LinksCaches {
+                                links: cache,
+                                ..Default::default()
+                            })
+                    })
+            })
+            .flatten()
+            .unwrap_or_default();
+        let effects = read_versioned(&effects_path)
+            .ok()
+            .and_then(|(_, v)| v)
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
 
@@ -161,10 +567,13 @@ impl ProjectManager {
             notes_path,
             snapshots_path,
             links_path,
+            effects_path,
+            archives_dir,
             projects,
             notes,
             snapshots,
-            links_cache,
+            links_caches,
+            effects,
         })
     }
 
@@ -186,13 +595,45 @@ impl ProjectManager {
             &serde_json::to_value(&self.snapshots).map_err(|e| e.to_string())?,
         )
     }
+    fn save_links_caches(&self) -> Result<(), String> {
+        write_versioned(
+            &self.links_path,
+            &serde_json::to_value(&self.links_caches).map_err(|e| e.to_string())?,
+        )
+    }
+    fn save_effects(&self) -> Result<(), String> {
+        write_versioned(
+            &self.effects_path,
+            &serde_json::to_value(&self.effects).map_err(|e| e.to_string())?,
+        )
+    }
 
+    /// Accepts a registered project id (preferred) or a registered canonical project path.
     pub fn resolve_project(&self, project_id: Option<&str>) -> Result<&ProjectRecord, String> {
         match project_id {
-            Some(id) => self
-                .projects
-                .get(id)
-                .ok_or_else(|| format!("unknown project: {id}")),
+            Some(id_or_path) => {
+                if let Some(found) = self.projects.get(id_or_path) {
+                    return Ok(found);
+                }
+                let raw = id_or_path.trim();
+                if raw.is_empty() {
+                    return Err("unknown project: empty project identifier".into());
+                }
+                let requested_canon = Path::new(raw).canonicalize().ok();
+                self.projects
+                    .values()
+                    .find(|p| {
+                        p.path == raw
+                            || requested_canon
+                                .as_ref()
+                                .map(|canon| {
+                                    Path::new(&p.path).canonicalize().ok().as_deref()
+                                        == Some(canon.as_path())
+                                })
+                                .unwrap_or(false)
+                    })
+                    .ok_or_else(|| format!("unknown project: {id_or_path}"))
+            }
             None => self
                 .projects
                 .values()
@@ -201,18 +642,85 @@ impl ProjectManager {
         }
     }
 
-    /// T3-GAP-03: Environment popover metadata (project, host, branch, worktree, editors).
-    pub fn project_environment(&self, project_id: Option<&str>, host_name: &str) -> Result<Value, String> {
-        let project = self.resolve_project(project_id)?;
-        let editors: Vec<&str> = ["code", "cursor", "zed", "nvim"]
-            .into_iter()
-            .filter(|cmd| {
-                Command::new("which")
-                    .arg(cmd)
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false)
+    /// Canonical project listing used by the workspace and parity UI.
+    pub fn list_projects(&self) -> Vec<Value> {
+        let default_canon = self.default_root.canonicalize().ok();
+        self.projects
+            .values()
+            .map(|p| {
+                let root = Path::new(&p.path);
+                let branch = git_cmd(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|_| p.branch.clone());
+                let head = git_cmd(root, &["rev-parse", "HEAD"])
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let status = git_cmd(root, &["status", "--porcelain=v1"]).ok();
+                let dirty = status.as_ref().map(|s| !s.trim().is_empty());
+                let changed_files = status
+                    .as_ref()
+                    .map(|s| s.lines().filter(|line| !line.trim().is_empty()).count());
+                let is_default = p.id == "default"
+                    || default_canon
+                        .as_ref()
+                        .map(|canon| {
+                            root.canonicalize().ok().as_deref() == Some(canon.as_path())
+                        })
+                        .unwrap_or(false);
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "path": p.path,
+                    "branch": branch,
+                    "head": head,
+                    "dirty": dirty,
+                    "changed_files": changed_files,
+                    "is_default": is_default,
+                    "source_kind": p.source_kind,
+                    "worktrees": p.worktrees,
+                    "created_at_ms": p.created_at_ms,
+                })
             })
+            .collect()
+    }
+
+    pub fn find_worktree(&self, worktree_id: &str) -> Option<(String, WorktreeRecord)> {
+        for (pid, project) in &self.projects {
+            if let Some(wt) = project.worktrees.iter().find(|w| w.id == worktree_id) {
+                return Some((pid.clone(), wt.clone()));
+            }
+        }
+        None
+    }
+
+    fn resolve_target_cwd(
+        &self,
+        project_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        let project = self.resolve_project(project_id)?;
+        match worktree_id.filter(|value| !value.trim().is_empty()) {
+            Some(wid) => project
+                .worktrees
+                .iter()
+                .find(|w| w.id == wid)
+                .map(|w| PathBuf::from(&w.path))
+                .ok_or_else(|| format!("unknown worktree: {wid}")),
+            None => Ok(PathBuf::from(&project.path)),
+        }
+    }
+
+    /// T3-GAP-03: Environment popover metadata (project, host, branch, worktree, editors).
+    pub fn project_environment(
+        &self,
+        project_id: Option<&str>,
+        host_name: &str,
+        search_path: &str,
+    ) -> Result<Value, String> {
+        let project = self.resolve_project(project_id)?;
+        let editors: Vec<&str> = ALLOWED_EDITORS
+            .into_iter()
+            .filter(|cmd| resolve_allowlisted_editor(cmd, search_path).is_some())
             .collect();
         Ok(json!({
             "project_id": project.id,
@@ -227,33 +735,39 @@ impl ProjectManager {
     }
 
     /// T3-GAP-03: Open the project root in an allowlisted local editor without a shell.
-    pub fn open_editor(&self, project_id: Option<&str>, editor: &str) -> Result<Value, String> {
-        const ALLOWLIST: [&str; 4] = ["code", "cursor", "zed", "nvim"];
-        if !ALLOWLIST.contains(&editor) {
-            return Err(format!("editor_not_allowed: {editor} is not an allowlisted editor"));
+    pub fn open_editor(
+        &self,
+        project_id: Option<&str>,
+        editor: &str,
+        search_path: &str,
+    ) -> Result<Value, String> {
+        if !ALLOWED_EDITORS.contains(&editor) {
+            return Err(format!(
+                "editor_not_allowed: {editor} is not an allowlisted editor"
+            ));
         }
-        let available = Command::new("which")
-            .arg(editor)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if !available {
-            return Err(format!("editor_unavailable: {editor} was not found on PATH"));
-        }
+        let executable = resolve_allowlisted_editor(editor, search_path).ok_or_else(|| {
+            format!("editor_unavailable: {editor} was not found on the resolved shell PATH")
+        })?;
         let project = self.resolve_project(project_id)?;
-        let child = Command::new(editor)
+        let mut child = Command::new(&executable)
             .arg(&project.path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|err| format!("editor_spawn_failed: {err}"))?;
+        let pid = child.id();
+        // Reap the launcher so a CLI editor that hands off to a GUI process never leaves a zombie.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(json!({
             "project_id": project.id,
             "path": project.path,
             "editor": editor,
             "spawned": true,
-            "pid": child.id(),
+            "pid": pid,
         }))
     }
 
@@ -341,6 +855,13 @@ impl ProjectManager {
         if !canon.is_dir() {
             return Err("target must be a directory".into());
         }
+        if let Some(existing) = self
+            .projects
+            .values()
+            .find(|p| Path::new(&p.path).canonicalize().ok().as_deref() == Some(canon.as_path()))
+        {
+            return Ok(existing.clone());
+        }
         let name = payload
             .get("name")
             .and_then(Value::as_str)
@@ -369,6 +890,7 @@ impl ProjectManager {
         Ok(rec)
     }
 
+    /// Flat `git ls-files` listing used by snapshots; secret-named files are always excluded.
     pub fn list_files(&self, project_id: Option<&str>, limit: usize) -> Result<Vec<String>, String> {
         let project = self.resolve_project(project_id)?;
         let root = Path::new(&project.path);
@@ -382,6 +904,91 @@ impl ProjectManager {
         Ok(files)
     }
 
+    /// Directory listing matching the Python broker's `project.files` contract:
+    /// `{root, path, entries: [{name, path, type, bytes}], truncated}`.
+    pub fn list_files_entries(
+        &self,
+        project_id: Option<&str>,
+        relative: &str,
+    ) -> Result<Value, String> {
+        let project = self.resolve_project(project_id)?;
+        let root = Path::new(&project.path)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let clean = if relative.trim().is_empty() {
+            String::new()
+        } else {
+            validate_contained_relative_path(relative)?
+        };
+        let target = if clean.is_empty() {
+            root.clone()
+        } else {
+            root.join(&clean)
+                .canonicalize()
+                .map_err(|_| "directory not found".to_string())?
+        };
+        if !target.starts_with(&root) {
+            return Err("permission_denied: directory is outside the project root".into());
+        }
+        if !target.is_dir() {
+            return Err("permission_denied: target is not a directory".into());
+        }
+        let mut candidates: Vec<(bool, String, PathBuf)> = Vec::new();
+        for entry in fs::read_dir(&target).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let is_dir = meta.file_type().is_dir();
+            candidates.push((!is_dir, name.to_lowercase(), path));
+        }
+        candidates.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let mut entries: Vec<Value> = Vec::new();
+        let mut truncated = false;
+        for (_, _, path) in candidates {
+            if entries.len() >= 500 {
+                truncated = true;
+                break;
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let entry_type = if meta.file_type().is_symlink() {
+                "symlink"
+            } else if meta.is_dir() {
+                "directory"
+            } else {
+                "file"
+            };
+            let rel = path
+                .strip_prefix(&root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| name.clone());
+            entries.push(json!({
+                "name": name,
+                "path": rel,
+                "type": entry_type,
+                "bytes": meta.len(),
+            }));
+        }
+        Ok(json!({
+            "project_id": project.id,
+            "root": root.to_string_lossy(),
+            "path": clean,
+            "entries": entries,
+            "truncated": truncated,
+        }))
+    }
+
     pub fn read_file(&self, project_id: Option<&str>, relative: &str) -> Result<Value, String> {
         let project = self.resolve_project(project_id)?;
         let clean_rel = validate_contained_relative_path(relative)?;
@@ -391,7 +998,10 @@ impl ProjectManager {
         let root = Path::new(&project.path)
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        let target = root.join(&clean_rel).canonicalize().map_err(|_| "file not found".to_string())?;
+        let target = root
+            .join(&clean_rel)
+            .canonicalize()
+            .map_err(|_| "file not found".to_string())?;
         if !target.starts_with(&root) {
             return Err("permission_denied: path escapes project root".into());
         }
@@ -400,11 +1010,18 @@ impl ProjectManager {
             return Err("file exceeds 512 KiB editor read limit".into());
         }
         let sha = sha256_hex(&bytes);
-        let content = String::from_utf8_lossy(&bytes).into_owned();
+        let binary = std::str::from_utf8(&bytes).is_err();
+        let content = if binary {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
         Ok(json!({
             "project_id": project.id,
+            "root": root.to_string_lossy(),
             "path": clean_rel,
             "content": content,
+            "binary": binary,
             "sha256": sha,
             "bytes": bytes.len(),
         }))
@@ -453,26 +1070,72 @@ impl ProjectManager {
         }))
     }
 
-    pub fn diff(&self, project_id: Option<&str>) -> Result<Value, String> {
+    pub fn diff(
+        &self,
+        project_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Result<Value, String> {
         let project = self.resolve_project(project_id)?;
-        let root = Path::new(&project.path);
-        let raw = git_cmd(root, &["diff", "--no-color"]).unwrap_or_default();
+        let (cwd, branch, wt_id) = match worktree_id.filter(|value| !value.trim().is_empty()) {
+            Some(wid) => {
+                let wt = project
+                    .worktrees
+                    .iter()
+                    .find(|w| w.id == wid)
+                    .ok_or_else(|| format!("unknown worktree: {wid}"))?;
+                (PathBuf::from(&wt.path), wt.branch.clone(), Some(wt.id.clone()))
+            }
+            None => (
+                PathBuf::from(&project.path),
+                project.branch.clone(),
+                None,
+            ),
+        };
+        let mut args: Vec<String> = vec![
+            "diff".into(),
+            "HEAD".into(),
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
+            "--unified=3".into(),
+            "--".into(),
+            ".".into(),
+        ];
+        args.extend(secret_exclude_pathspecs());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let raw = git_cmd(&cwd, &refs).unwrap_or_default();
         let truncated: String = raw.chars().take(128 * 1024).collect();
+        let status = git_cmd(&cwd, &["status", "--porcelain=v1"]).unwrap_or_default();
         Ok(json!({
             "project_id": project.id,
-            "branch": project.branch,
+            "worktree_id": wt_id,
+            "branch": branch,
+            "status": status,
             "diff": truncated,
             "truncated": raw.len() > truncated.len(),
         }))
     }
 
-    pub fn git_status(&self, project_id: Option<&str>) -> Result<Value, String> {
+    pub fn git_status(
+        &self,
+        project_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Result<Value, String> {
         let project = self.resolve_project(project_id)?;
-        let root = Path::new(&project.path);
-        let branch = git_cmd(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        let (cwd, fallback_branch) = match worktree_id.filter(|value| !value.trim().is_empty()) {
+            Some(wid) => {
+                let wt = project
+                    .worktrees
+                    .iter()
+                    .find(|w| w.id == wid)
+                    .ok_or_else(|| format!("unknown worktree: {wid}"))?;
+                (PathBuf::from(&wt.path), wt.branch.clone())
+            }
+            None => (PathBuf::from(&project.path), project.branch.clone()),
+        };
+        let branch = git_cmd(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
             .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| project.branch.clone());
-        let porcelain = git_cmd(root, &["status", "--porcelain=v1"]).unwrap_or_default();
+            .unwrap_or(fallback_branch);
+        let porcelain = git_cmd(&cwd, &["status", "--porcelain=v1"]).unwrap_or_default();
         let entries: Vec<Value> = porcelain
             .lines()
             .filter(|l| l.len() >= 4)
@@ -488,6 +1151,7 @@ impl ProjectManager {
             .collect();
         Ok(json!({
             "project_id": project.id,
+            "worktree_id": worktree_id.filter(|value| !value.trim().is_empty()),
             "branch": branch,
             "protected_branch": is_protected_branch(&branch),
             "entries": entries,
@@ -500,6 +1164,7 @@ impl ProjectManager {
         project_id: Option<&str>,
         name: &str,
         branch: Option<&str>,
+        base: Option<&str>,
     ) -> Result<WorktreeRecord, String> {
         let project = self.resolve_project(project_id)?.clone();
         let slug = safe_slug(name)?;
@@ -510,28 +1175,63 @@ impl ProjectManager {
         if wt_dir.is_symlink() {
             return Err("symlink_parent_escape: .worktrees cannot be a symlink".into());
         }
-        fs::create_dir_all(&wt_dir).map_err(|e| e.to_string())?;
-        let target = wt_dir.join(&slug);
         let wt_branch = branch
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("task/{slug}"));
+        validate_branch_name(&wt_branch)?;
         if is_protected_branch(&wt_branch) {
             return Err("refusing to create task worktree on a protected branch".into());
         }
-        git_cmd(
+        let base_ref = base
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .unwrap_or("HEAD");
+        if git_cmd(&root, &["rev-parse", "--verify", base_ref]).is_err() {
+            return Err(format!("base ref is invalid: {base_ref}"));
+        }
+        fs::create_dir_all(&wt_dir).map_err(|e| e.to_string())?;
+        ensure_worktrees_ignored(&root)?;
+        let target = wt_dir.join(&slug);
+        let target_text = target.to_string_lossy().to_string();
+        if let Some(existing) = project
+            .worktrees
+            .iter()
+            .find(|w| w.path == target_text && w.branch == wt_branch)
+        {
+            if target.is_dir() {
+                return Ok(existing.clone());
+            }
+        }
+        if target.exists() || target.is_symlink() {
+            return Err("worktree path already exists and is not the requested worktree".into());
+        }
+        let branch_exists = git_cmd(
             &root,
             &[
-                "worktree",
-                "add",
-                "-b",
-                &wt_branch,
-                &target.to_string_lossy(),
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{wt_branch}"),
             ],
-        )?;
+        )
+        .is_ok();
+        if branch_exists {
+            git_write_cmd(&root, &["worktree", "add", &target_text, &wt_branch])?;
+        } else {
+            git_write_cmd(
+                &root,
+                &["worktree", "add", "-b", &wt_branch, &target_text, base_ref],
+            )?;
+        }
+        if !target.is_dir() || target.canonicalize().map(|p| !p.starts_with(&root)).unwrap_or(true) {
+            return Err("symlink_parent_escape: created worktree escapes the managed directory".into());
+        }
         let rec = WorktreeRecord {
             id: new_id(),
             slug,
-            path: target.to_string_lossy().into_owned(),
+            path: target_text,
             branch: wt_branch,
             owned: true,
             pushed: false,
@@ -545,7 +1245,295 @@ impl ProjectManager {
         Ok(rec)
     }
 
+    /// Worktree cleanup: archive dirty work, quarantine secrets, remove the worktree, keep the branch.
+    pub fn cleanup_worktree(
+        &mut self,
+        project_id: Option<&str>,
+        target_raw: &str,
+        active_terminal: bool,
+    ) -> Result<Value, String> {
+        let project = self.resolve_project(project_id)?.clone();
+        let root = Path::new(&project.path)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let worktrees_root = root.join(".worktrees");
+        if worktrees_root.is_symlink() {
+            return Err("symlink_parent_escape: .worktrees cannot be a symlink".into());
+        }
+        if !worktrees_root.is_dir() {
+            return Err(
+                "permission_denied: cleanup target is outside the managed worktrees directory"
+                    .into(),
+            );
+        }
+        let worktrees_canon = worktrees_root.canonicalize().map_err(|e| e.to_string())?;
+        let raw = PathBuf::from(target_raw.trim());
+        if raw.as_os_str().is_empty() {
+            return Err("cleanup target path is required".into());
+        }
+        let candidate = if raw.is_absolute() {
+            raw
+        } else {
+            root.join(raw)
+        };
+        let link_meta = fs::symlink_metadata(&candidate).ok();
+        if let Some(meta) = &link_meta {
+            if meta.file_type().is_symlink() {
+                return Err("permission_denied: cleanup target must not be a symlink".into());
+            }
+        }
+        let target = if candidate.exists() {
+            candidate.canonicalize().map_err(|e| e.to_string())?
+        } else {
+            let parent = candidate
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .ok_or_else(|| {
+                    "permission_denied: cleanup target is outside the managed worktrees directory"
+                        .to_string()
+                })?;
+            parent.join(candidate.file_name().unwrap_or_default())
+        };
+        if target == worktrees_canon || !target.starts_with(&worktrees_canon) {
+            return Err(
+                "permission_denied: cleanup target is outside the managed worktrees directory"
+                    .into(),
+            );
+        }
+        if active_terminal {
+            return Err("permission_denied: worktree has an active terminal".into());
+        }
+        let record_idx = project
+            .worktrees
+            .iter()
+            .position(|w| {
+                Path::new(&w.path).canonicalize().ok().as_deref() == Some(target.as_path())
+                    || Path::new(&w.path) == target
+            })
+            .ok_or_else(|| {
+                "permission_denied: cleanup target is not a registered owned worktree".to_string()
+            })?;
+        if !target.exists() {
+            if let Some(p) = self.projects.get_mut(&project.id) {
+                if record_idx < p.worktrees.len() {
+                    p.worktrees.remove(record_idx);
+                }
+            }
+            self.save_projects()?;
+            return Ok(json!({
+                "removed": true,
+                "already_absent": true,
+                "path": target.to_string_lossy(),
+                "branch_preserved": true,
+            }));
+        }
+
+        let status = git_cmd(&target, &["status", "--porcelain=v1"])
+            .map_err(|e| format!("worktree status failed: {e}"))?;
+        let untracked = git_cmd(&target, &["ls-files", "--others", "--exclude-standard"])
+            .map_err(|e| format!("git ls-files failed while archiving worktree: {e}"))?;
+        let untracked_paths: Vec<String> = untracked
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect();
+        let mut include_args: Vec<String> = vec![
+            "ls-files".into(),
+            "--others".into(),
+            "--ignored".into(),
+            "--exclude-standard".into(),
+            "--".into(),
+        ];
+        include_args.extend(secret_include_pathspecs());
+        let include_refs: Vec<&str> = include_args.iter().map(String::as_str).collect();
+        let ignored_secret_raw = git_cmd(&target, &include_refs).unwrap_or_default();
+        let ignored_secret_paths: Vec<String> = ignored_secret_raw
+            .lines()
+            .map(str::trim_end)
+            .filter(|p| !p.is_empty() && is_secret_filename(p))
+            .map(str::to_string)
+            .collect();
+        let dirty = !status.trim().is_empty() || !ignored_secret_paths.is_empty();
+
+        let mut archive_out: Option<String> = None;
+        let mut quarantined_secrets: Vec<String> = Vec::new();
+        if dirty {
+            if self.archives_dir.is_symlink() {
+                return Err("permission_denied: archive directory must not be a symbolic link".into());
+            }
+            ensure_private_dir(&self.archives_dir)?;
+            let stamp = now_ms();
+            let slug = target
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "worktree".into());
+            let archive_path = self.archives_dir.join(format!("{slug}-{stamp}"));
+            if archive_path.exists() || archive_path.is_symlink() {
+                return Err("archive path already exists".into());
+            }
+            ensure_private_dir(&archive_path)?;
+
+            let mut patch_args: Vec<String> = vec![
+                "diff".into(),
+                "HEAD".into(),
+                "--binary".into(),
+                "--no-ext-diff".into(),
+                "--no-textconv".into(),
+                "--".into(),
+                ".".into(),
+            ];
+            patch_args.extend(secret_exclude_pathspecs());
+            let patch_refs: Vec<&str> = patch_args.iter().map(String::as_str).collect();
+            let patch = match git_cmd(&target, &patch_refs) {
+                Ok(text) => text,
+                Err(_) => {
+                    let mut fallback: Vec<String> = vec![
+                        "diff".into(),
+                        "--binary".into(),
+                        "--no-ext-diff".into(),
+                        "--no-textconv".into(),
+                        "--".into(),
+                        ".".into(),
+                    ];
+                    fallback.extend(secret_exclude_pathspecs());
+                    let refs: Vec<&str> = fallback.iter().map(String::as_str).collect();
+                    git_cmd(&target, &refs)
+                        .map_err(|e| format!("git diff failed while archiving worktree: {e}"))?
+                }
+            };
+            write_private_file(&archive_path.join("changes.patch"), patch.as_bytes())?;
+            write_private_file(&archive_path.join("status.txt"), status.as_bytes())?;
+            let mut archived_files: Vec<String> = vec![
+                "changes.patch".to_string(),
+                "status.txt".to_string(),
+            ];
+
+            let changed = git_cmd(&target, &["diff", "--name-only", "HEAD"]).unwrap_or_default();
+            let changed_paths: Vec<String> = changed
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect();
+            let mut excluded: Vec<String> = Vec::new();
+            for path in changed_paths
+                .iter()
+                .chain(untracked_paths.iter())
+                .chain(ignored_secret_paths.iter())
+            {
+                if is_secret_filename(path) && !excluded.contains(path) {
+                    excluded.push(path.clone());
+                }
+            }
+            excluded.sort();
+
+            for rel in &excluded {
+                let Ok(clean) = validate_contained_relative_path(rel) else {
+                    continue;
+                };
+                let source = target.join(&clean);
+                let Ok(meta) = fs::symlink_metadata(&source) else {
+                    continue;
+                };
+                let destination = archive_path.join("secrets").join(&clean);
+                if meta.file_type().is_symlink() {
+                    if let Ok(link_target) = fs::read_link(&source) {
+                        if let Some(parent) = destination.parent() {
+                            let _ = ensure_private_dir(parent);
+                        }
+                        #[cfg(unix)]
+                        let written = std::os::unix::fs::symlink(&link_target, &destination).is_ok();
+                        #[cfg(not(unix))]
+                        let written = write_private_file(
+                            &destination,
+                            link_target.to_string_lossy().as_bytes(),
+                        )
+                        .is_ok();
+                        if written {
+                            quarantined_secrets.push(format!("secrets/{clean}"));
+                        }
+                    }
+                } else if meta.is_file() {
+                    if let Ok(bytes) = fs::read(&source) {
+                        if write_private_file(&destination, &bytes).is_ok() {
+                            quarantined_secrets.push(format!("secrets/{clean}"));
+                        }
+                    }
+                }
+            }
+            quarantined_secrets.sort();
+
+            for rel in &untracked_paths {
+                if is_secret_filename(rel) {
+                    continue;
+                }
+                let Ok(clean) = validate_contained_relative_path(rel) else {
+                    continue;
+                };
+                let source = target.join(&clean);
+                let Ok(meta) = fs::symlink_metadata(&source) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.file_type().is_symlink() {
+                    continue;
+                }
+                if let Ok(bytes) = fs::read(&source) {
+                    let destination = archive_path.join("untracked").join(&clean);
+                    if write_private_file(&destination, &bytes).is_ok() {
+                        archived_files.push(format!("untracked/{clean}"));
+                    }
+                }
+            }
+            archived_files.sort();
+
+            let manifest = json!({
+                "source": target.to_string_lossy(),
+                "archived_at_ms": stamp,
+                "dirty": true,
+                "excluded": excluded,
+                "excluded_secrets": excluded,
+                "excluded_secret_paths": excluded,
+                "quarantined_secrets": quarantined_secrets,
+                "archived_files": archived_files,
+                "directory_mode": "0700",
+                "file_mode": "0600",
+                "branch_preserved": true,
+            });
+            let manifest_text = format!(
+                "{}\n",
+                serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?
+            );
+            write_private_file(&archive_path.join("manifest.json"), manifest_text.as_bytes())?;
+            archive_out = Some(archive_path.to_string_lossy().into_owned());
+        }
+
+        git_write_cmd(
+            &root,
+            &["worktree", "remove", "--force", &target.to_string_lossy()],
+        )
+        .map_err(|e| format!("worktree remove failed: {e}"))?;
+        if target.exists() {
+            return Err("worktree remove reported success but the directory still exists".into());
+        }
+        if let Some(p) = self.projects.get_mut(&project.id) {
+            if record_idx < p.worktrees.len() {
+                p.worktrees.remove(record_idx);
+            }
+        }
+        self.save_projects()?;
+        Ok(json!({
+            "removed": true,
+            "path": target.to_string_lossy(),
+            "dirty": dirty,
+            "archive": archive_out,
+            "quarantined_secrets": quarantined_secrets,
+            "branch_preserved": true,
+        }))
+    }
+
     /// EX30: Guarded Git write action (stage / commit / push / pr_create) on an owned worktree.
+    #[allow(clippy::too_many_arguments)]
     pub fn execute_git_write(
         &mut self,
         worktree_id: &str,
@@ -556,6 +1544,7 @@ impl ProjectManager {
         paths: Vec<String>,
         commit_message: Option<&str>,
         pr_title: Option<&str>,
+        pr_body: Option<&str>,
     ) -> Result<Value, String> {
         let mut located: Option<(String, usize, WorktreeRecord)> = None;
         for (pid, proj) in &self.projects {
@@ -581,47 +1570,135 @@ impl ProjectManager {
             paths: paths.clone(),
             push_succeeded: wt.pushed,
         })?;
-        let wt_path = Path::new(&wt.path);
+        let wt_path = PathBuf::from(&wt.path);
         match action {
             "stage" => {
                 if paths.is_empty() {
                     return Err("paths are required for git.stage".into());
                 }
-                let mut args = vec!["add", "--"];
-                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-                args.extend(refs);
-                git_cmd(wt_path, &args)?;
-                Ok(json!({"action": "stage", "worktree_id": worktree_id, "staged": paths, "state": "staging"}))
+                let mut args: Vec<String> = vec!["add".into(), "--".into()];
+                args.extend(paths.iter().cloned());
+                args.extend(secret_exclude_pathspecs());
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                git_write_cmd(&wt_path, &refs)?;
+                let staged = git_cmd(&wt_path, &["diff", "--cached", "--name-only"]).unwrap_or_default();
+                let staged_paths: Vec<String> = staged
+                    .lines()
+                    .map(str::trim_end)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let secret_staged: Vec<String> = staged_paths
+                    .iter()
+                    .filter(|p| is_secret_filename(p))
+                    .cloned()
+                    .collect();
+                if !secret_staged.is_empty() {
+                    let mut reset_args: Vec<String> =
+                        vec!["reset".into(), "-q".into(), "--".into()];
+                    reset_args.extend(secret_staged.iter().cloned());
+                    let refs: Vec<&str> = reset_args.iter().map(String::as_str).collect();
+                    let _ = git_write_cmd(&wt_path, &refs);
+                    return Err(format!(
+                        "stage_secret_file: refusing to stage secret file '{}'",
+                        secret_staged[0]
+                    ));
+                }
+                Ok(json!({
+                    "action": "stage",
+                    "worktree_id": worktree_id,
+                    "staged": paths,
+                    "staged_files": staged_paths,
+                    "state": "staging",
+                }))
             }
             "commit" => {
                 let msg = commit_message
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "commit_message is required".to_string())?;
-                let out = git_cmd(wt_path, &["commit", "-m", msg])?;
-                let head = git_cmd(wt_path, &["rev-parse", "HEAD"]).unwrap_or_default();
-                Ok(json!({"action": "commit", "worktree_id": worktree_id, "commit": head.trim(), "output": out.trim(), "state": "committing"}))
+                let staged = git_cmd(&wt_path, &["diff", "--cached", "--name-only"]).unwrap_or_default();
+                if let Some(secret) = staged.lines().find(|line| is_secret_filename(line)) {
+                    return Err(format!(
+                        "stage_secret_file: refusing to commit secret file '{secret}'"
+                    ));
+                }
+                let out = git_write_cmd(&wt_path, &["commit", "-m", msg])?;
+                let head = git_cmd(&wt_path, &["rev-parse", "HEAD"])
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if let Some(proj) = self.projects.get_mut(&pid) {
+                    if let Some(w) = proj.worktrees.get_mut(idx) {
+                        w.pushed = false;
+                    }
+                }
+                self.save_projects()?;
+                Ok(json!({
+                    "action": "commit",
+                    "worktree_id": worktree_id,
+                    "commit": head,
+                    "output": out.trim().chars().take(4000).collect::<String>(),
+                    "state": "committed",
+                }))
             }
             "push" => {
-                let out = git_cmd(wt_path, &["push", "-u", "origin", &wt.branch])?;
+                let out = git_write_cmd(&wt_path, &["push", "-u", "origin", &wt.branch])?;
                 if let Some(proj) = self.projects.get_mut(&pid) {
                     if let Some(w) = proj.worktrees.get_mut(idx) {
                         w.pushed = true;
                     }
                 }
                 self.save_projects()?;
-                Ok(json!({"action": "push", "worktree_id": worktree_id, "branch": wt.branch, "pushed": true, "output": out.trim(), "state": "pushing"}))
+                Ok(json!({
+                    "action": "push",
+                    "worktree_id": worktree_id,
+                    "branch": wt.branch,
+                    "pushed": true,
+                    "output": out.trim().chars().take(4000).collect::<String>(),
+                    "state": "pushed",
+                }))
             }
             "pr_create" => {
                 let title = pr_title
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "pr title is required".to_string())?;
+                let body = pr_body.map(str::trim).unwrap_or("");
+                let out = run_gh(
+                    &wt_path,
+                    &["pr", "create", "--title", title, "--body", body],
+                )
+                .map_err(|err| format!("pr_create_failed: {}", gh_reason(err)))?;
+                let url = out
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|line| line.starts_with("http"))
+                    .map(str::to_string)
+                    .or_else(|| {
+                        run_gh(&wt_path, &["pr", "view", "--json", "url"])
+                            .ok()
+                            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                            .and_then(|value| {
+                                value.get("url").and_then(Value::as_str).map(str::to_string)
+                            })
+                    })
+                    .ok_or_else(|| {
+                        "pr_create_failed: GitHub CLI did not return a pull request URL".to_string()
+                    })?;
+                if let Some(proj) = self.projects.get_mut(&pid) {
+                    if let Some(w) = proj.worktrees.get_mut(idx) {
+                        w.pr_url = Some(url.clone());
+                    }
+                }
+                self.save_projects()?;
                 Ok(json!({
                     "action": "pr_create",
                     "worktree_id": worktree_id,
                     "branch": wt.branch,
                     "title": title,
+                    "url": url,
+                    "pr_url": url,
                     "pushed_verified": true,
                     "state": "pr_created",
                 }))
@@ -630,10 +1707,255 @@ impl ProjectManager {
         }
     }
 
+    /// Real PR inspection through the GitHub CLI at the selected worktree or project root.
+    pub fn pull_request(
+        &self,
+        project_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let cwd = self.resolve_target_cwd(project_id, worktree_id)?;
+        match run_gh(
+            &cwd,
+            &[
+                "pr",
+                "view",
+                "--json",
+                "number,title,state,url,headRefName,baseRefName,reviewDecision,statusCheckRollup",
+            ],
+        ) {
+            Ok(out) => match serde_json::from_str::<Value>(&out) {
+                Ok(parsed) => Ok(json!({"available": true, "pull_request": parsed})),
+                Err(_) => Ok(json!({
+                    "available": false,
+                    "reason": "GitHub CLI returned invalid JSON",
+                })),
+            },
+            Err(err) => Ok(json!({"available": false, "reason": gh_reason(err)})),
+        }
+    }
+
+    /// EX31: Structured PR checks with a bounded cache that preserves last good data on failure.
+    pub fn refresh_checks(
+        &mut self,
+        project_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Value {
+        let cwd = match self.resolve_target_cwd(project_id, worktree_id) {
+            Ok(cwd) => cwd,
+            Err(err) => return self.cache_failure("checks", err),
+        };
+        match run_gh(&cwd, &["pr", "view", "--json", "statusCheckRollup"]) {
+            Ok(out) => match serde_json::from_str::<Value>(&out) {
+                Ok(pull_request) => {
+                    let checks = checks_from_rollup(&pull_request);
+                    match self.cache_success("checks", checks) {
+                        Ok(envelope) => envelope,
+                        Err(err) => self.cache_failure("checks", err),
+                    }
+                }
+                Err(_) => {
+                    self.cache_failure("checks", "GitHub CLI returned invalid JSON".to_string())
+                }
+            },
+            Err(err) => self.cache_failure("checks", gh_reason(err)),
+        }
+    }
+
+    /// EX31: Linked issues via `gh issue list`, bounded and cached.
+    pub fn refresh_issues(
+        &mut self,
+        project_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Value {
+        let cwd = match self.resolve_target_cwd(project_id, worktree_id) {
+            Ok(cwd) => cwd,
+            Err(err) => return self.cache_failure("issues", err),
+        };
+        match run_gh(
+            &cwd,
+            &[
+                "issue",
+                "list",
+                "--json",
+                "number,title,state,url,labels",
+                "--limit",
+                "50",
+            ],
+        ) {
+            Ok(out) => match serde_json::from_str::<Value>(&out) {
+                Ok(parsed) => {
+                    let items: Vec<Value> = parsed
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .take(MAX_LINKS_ITEMS)
+                        .map(|issue| {
+                            json!({
+                                "id": format!("issue-{}", issue.get("number").and_then(Value::as_u64).unwrap_or(0)),
+                                "kind": "issue",
+                                "number": issue.get("number"),
+                                "title": issue.get("title").and_then(Value::as_str).unwrap_or(""),
+                                "state": issue.get("state").and_then(Value::as_str).unwrap_or(""),
+                                "url": issue.get("url").and_then(Value::as_str).unwrap_or(""),
+                                "labels": issue.get("labels").cloned().unwrap_or(json!([])),
+                            })
+                        })
+                        .collect();
+                    match self.cache_success("issues", items) {
+                        Ok(envelope) => envelope,
+                        Err(err) => self.cache_failure("issues", err),
+                    }
+                }
+                Err(_) => {
+                    self.cache_failure("issues", "GitHub CLI returned invalid JSON".to_string())
+                }
+            },
+            Err(err) => self.cache_failure("issues", gh_reason(err)),
+        }
+    }
+
+    /// EX31: Workflow runs via `gh run list`, bounded and cached.
+    pub fn refresh_workflow_runs(
+        &mut self,
+        project_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Value {
+        let cwd = match self.resolve_target_cwd(project_id, worktree_id) {
+            Ok(cwd) => cwd,
+            Err(err) => return self.cache_failure("workflow_runs", err),
+        };
+        match run_gh(
+            &cwd,
+            &[
+                "run",
+                "list",
+                "--json",
+                "databaseId,name,status,conclusion,headBranch,url,createdAt",
+                "--limit",
+                "20",
+            ],
+        ) {
+            Ok(out) => match serde_json::from_str::<Value>(&out) {
+                Ok(parsed) => {
+                    let runs: Vec<Value> = parsed
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .take(MAX_LINKS_ITEMS)
+                        .map(|run| {
+                            json!({
+                                "id": run.get("databaseId").and_then(Value::as_u64).unwrap_or(0).to_string(),
+                                "name": run.get("name").and_then(Value::as_str).unwrap_or(""),
+                                "status": run.get("status").and_then(Value::as_str).unwrap_or(""),
+                                "conclusion": run.get("conclusion").and_then(Value::as_str).unwrap_or(""),
+                                "branch": run.get("headBranch").and_then(Value::as_str).unwrap_or(""),
+                                "url": run.get("url").and_then(Value::as_str).unwrap_or(""),
+                                "created_at": run.get("createdAt").and_then(Value::as_str).unwrap_or(""),
+                            })
+                        })
+                        .collect();
+                    match self.cache_success("workflow_runs", runs) {
+                        Ok(envelope) => envelope,
+                        Err(err) => self.cache_failure("workflow_runs", err),
+                    }
+                }
+                Err(_) => self.cache_failure(
+                    "workflow_runs",
+                    "GitHub CLI returned invalid JSON".to_string(),
+                ),
+            },
+            Err(err) => self.cache_failure("workflow_runs", gh_reason(err)),
+        }
+    }
+
+    pub fn cache_success(&mut self, kind: &str, items: Vec<Value>) -> Result<Value, String> {
+        let envelope = {
+            let cache = match kind {
+                "links" => &mut self.links_caches.links,
+                "issues" => &mut self.links_caches.issues,
+                "workflow_runs" => &mut self.links_caches.workflow_runs,
+                "checks" => &mut self.links_caches.checks,
+                other => return Err(format!("unknown cache kind: {other}")),
+            };
+            cache.apply_success(items, now_ms())?;
+            cache_envelope(cache, kind)
+        };
+        self.save_links_caches()?;
+        Ok(envelope)
+    }
+
+    pub fn cache_failure(&mut self, kind: &str, error: String) -> Value {
+        let envelope = {
+            let cache = match kind {
+                "links" => &mut self.links_caches.links,
+                "issues" => &mut self.links_caches.issues,
+                "workflow_runs" => &mut self.links_caches.workflow_runs,
+                "checks" => &mut self.links_caches.checks,
+                _ => {
+                    return json!({
+                        "state": "failed",
+                        "stale": false,
+                        "fetched_at_ms": 0,
+                        "error": error,
+                        "items": [],
+                    })
+                }
+            };
+            cache.apply_failure(error);
+            cache_envelope(cache, kind)
+        };
+        let _ = self.save_links_caches();
+        envelope
+    }
+
+    /// Caller-stable operation ids let retried effects return the recorded receipt instead of repeating.
+    pub fn effect_lookup(&self, operation_id: &str) -> Option<Value> {
+        if operation_id.is_empty() {
+            return None;
+        }
+        self.effects.get(operation_id).cloned()
+    }
+
+    pub fn effect_record(&mut self, operation_id: &str, result: &Value) -> Result<(), String> {
+        if operation_id.is_empty() {
+            return Ok(());
+        }
+        if !self.effects.contains_key(operation_id) && self.effects.len() >= 500 {
+            if let Some(first) = self.effects.keys().next().cloned() {
+                self.effects.remove(&first);
+            }
+        }
+        self.effects
+            .insert(operation_id.to_string(), result.clone());
+        self.save_effects()
+    }
+
     // --- EX33 Notes & Snapshots ---
 
-    pub fn list_notes(&self) -> Vec<NoteRecord> {
-        self.notes.values().cloned().collect()
+    pub fn list_notes(&self, project_id: Option<&str>) -> Result<Vec<NoteRecord>, String> {
+        let filter = match normalize_optional_project_ref(project_id) {
+            Some(raw) => Some(self.resolve_project(Some(raw))?.id.clone()),
+            None => None,
+        };
+        let mut notes: Vec<NoteRecord> = self
+            .notes
+            .values()
+            .filter(|note| {
+                filter
+                    .as_deref()
+                    .map(|pid| note.project_id.as_deref() == Some(pid))
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect();
+        notes.sort_by(|a, b| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| a.note_id.cmp(&b.note_id))
+        });
+        Ok(notes)
     }
 
     pub fn save_note(
@@ -643,11 +1965,59 @@ impl ProjectManager {
         title: String,
         body: String,
     ) -> Result<NoteRecord, String> {
-        let id = note_id.unwrap_or_else(new_id);
+        let title = title.trim().to_string();
+        if title.chars().count() > MAX_NOTE_TITLE_CHARS {
+            return Err(format!(
+                "note title exceeds {MAX_NOTE_TITLE_CHARS} characters"
+            ));
+        }
+        if body.chars().count() > MAX_NOTE_BODY_CHARS {
+            return Err(format!(
+                "note body exceeds {MAX_NOTE_BODY_CHARS} characters"
+            ));
+        }
+        if title.is_empty() && body.trim().is_empty() {
+            return Err("note title or body is required".into());
+        }
+        let requested_project = match normalize_optional_project_ref(project_id.as_deref()) {
+            Some(raw) => Some(self.resolve_project(Some(raw))?.id.clone()),
+            None => None,
+        };
+        let resolved_title = if title.is_empty() {
+            "Untitled note".to_string()
+        } else {
+            title
+        };
+        if let Some(id) = note_id {
+            let existing = self
+                .notes
+                .get(&id)
+                .ok_or_else(|| "note_not_found: unknown note_id".to_string())?;
+            if let Some(existing_project) = existing.project_id.as_deref() {
+                if requested_project.as_deref() != Some(existing_project) {
+                    return Err(
+                        "workspace_mismatch: note update requires the matching workspace id".into(),
+                    );
+                }
+            }
+            let effective_project = existing.project_id.clone().or(requested_project);
+            let rec = NoteRecord {
+                note_id: id.clone(),
+                project_id: effective_project,
+                title: resolved_title,
+                sha256: sha256_hex(body.as_bytes()),
+                body,
+                updated_at_ms: now_ms(),
+            };
+            self.notes.insert(id, rec.clone());
+            self.save_notes()?;
+            return Ok(rec);
+        }
+        let id = new_id();
         let rec = NoteRecord {
             note_id: id.clone(),
-            project_id,
-            title,
+            project_id: requested_project,
+            title: resolved_title,
             sha256: sha256_hex(body.as_bytes()),
             body,
             updated_at_ms: now_ms(),
@@ -657,35 +2027,138 @@ impl ProjectManager {
         Ok(rec)
     }
 
-    pub fn create_snapshot(&mut self, project_id: Option<&str>, label: &str) -> Result<SnapshotRecord, String> {
-        let project = self.resolve_project(project_id)?;
-        let files_list = self.list_files(Some(&project.id), 100)?;
-        let root = Path::new(&project.path);
+    pub fn delete_note(
+        &mut self,
+        note_id: &str,
+        project_id: Option<&str>,
+        explicit_approval: bool,
+    ) -> Result<Value, String> {
+        if !explicit_approval {
+            return Err(
+                "save_without_approval: deleting a note requires explicit confirmation".into(),
+            );
+        }
+        let note = self
+            .notes
+            .get(note_id)
+            .cloned()
+            .ok_or_else(|| "note_not_found: unknown note_id".to_string())?;
+        let requested_project = match normalize_optional_project_ref(project_id) {
+            Some(raw) => Some(self.resolve_project(Some(raw))?.id.clone()),
+            None => None,
+        };
+        if requested_project != note.project_id {
+            return Err(
+                "workspace_mismatch: note delete requires the matching workspace id".into(),
+            );
+        }
+        self.notes.remove(note_id);
+        self.save_notes()?;
+        Ok(json!({
+            "deleted": true,
+            "note_id": note.note_id,
+            "project_id": note.project_id,
+            "sha256": note.sha256,
+            "deleted_at_ms": now_ms(),
+        }))
+    }
+
+    pub fn create_snapshot(
+        &mut self,
+        project_id: Option<&str>,
+        label: &str,
+        snapshots_enabled: bool,
+    ) -> Result<(SnapshotRecord, Vec<String>), String> {
+        if !snapshots_enabled {
+            return Err(
+                "snapshots_disabled: enable snapshots in Settings before creating one".into(),
+            );
+        }
+        let (project_id, project_path) = {
+            let project = self.resolve_project(project_id)?;
+            let root = PathBuf::from(&project.path)
+                .canonicalize()
+                .map_err(|e| e.to_string())?;
+            (project.id.clone(), root)
+        };
+        let label = label.trim();
+        if label.chars().count() > MAX_SNAPSHOT_LABEL_CHARS {
+            return Err(format!(
+                "snapshot label exceeds {MAX_SNAPSHOT_LABEL_CHARS} characters"
+            ));
+        }
+        let label = if label.is_empty() {
+            "Snapshot".to_string()
+        } else {
+            label.to_string()
+        };
+        let files_list = self.list_files(Some(&project_id), 100)?;
+        let root = Path::new(&project_path);
         let mut captured = BTreeMap::new();
         for rel in files_list.into_iter().take(25) {
-            if let Ok(bytes) = fs::read(root.join(&rel)) {
+            let Ok(clean) = validate_contained_relative_path(&rel) else {
+                continue;
+            };
+            if is_secret_filename(&clean) {
+                continue;
+            }
+            let Ok(target) = safe_restore_target(root, &clean) else {
+                continue;
+            };
+            let Ok(meta) = fs::symlink_metadata(&target) else {
+                continue;
+            };
+            if !meta.file_type().is_file() || meta.len() > 64 * 1024 {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&target) {
                 if bytes.len() <= 64 * 1024 {
-                    captured.insert(rel, String::from_utf8_lossy(&bytes).into_owned());
+                    captured.insert(clean, String::from_utf8_lossy(&bytes).into_owned());
                 }
             }
         }
         let digest = sha256_hex(serde_json::to_string(&captured).unwrap_or_default().as_bytes());
         let snap = SnapshotRecord {
             snapshot_id: new_id(),
-            project_id: project.id.clone(),
-            label: label.to_string(),
+            project_id: project_id.clone(),
+            label,
             files: captured,
             digest_sha256: digest,
             created_at_ms: now_ms(),
         };
         self.snapshots.insert(snap.snapshot_id.clone(), snap.clone());
+        let pruned = prune_snapshots_for_project(
+            &mut self.snapshots,
+            &project_id,
+            &snap.snapshot_id,
+            MAX_SNAPSHOTS_PER_PROJECT,
+        );
         self.save_snapshots()?;
-        Ok(snap)
+        Ok((snap, pruned))
     }
 
-    pub fn list_snapshots(&self) -> Vec<Value> {
-        self.snapshots
+    pub fn list_snapshots(&self, project_id: Option<&str>) -> Result<Vec<Value>, String> {
+        let filter = match normalize_optional_project_ref(project_id) {
+            Some(raw) => Some(self.resolve_project(Some(raw))?.id.clone()),
+            None => None,
+        };
+        let mut snapshots: Vec<&SnapshotRecord> = self
+            .snapshots
             .values()
+            .filter(|snapshot| {
+                filter
+                    .as_deref()
+                    .map(|pid| snapshot.project_id == pid)
+                    .unwrap_or(true)
+            })
+            .collect();
+        snapshots.sort_by(|a, b| {
+            b.created_at_ms
+                .cmp(&a.created_at_ms)
+                .then_with(|| a.snapshot_id.cmp(&b.snapshot_id))
+        });
+        Ok(snapshots
+            .into_iter()
             .map(|s| {
                 json!({
                     "snapshot_id": s.snapshot_id,
@@ -696,36 +2169,108 @@ impl ProjectManager {
                     "created_at_ms": s.created_at_ms,
                 })
             })
-            .collect()
+            .collect())
     }
 
-    pub fn restore_snapshot(&self, snapshot_id: &str, explicit_approval: bool) -> Result<Value, String> {
+    pub fn delete_snapshot(
+        &mut self,
+        snapshot_id: &str,
+        project_id: Option<&str>,
+        explicit_approval: bool,
+    ) -> Result<Value, String> {
+        if !explicit_approval {
+            return Err(
+                "save_without_approval: deleting a snapshot requires explicit confirmation".into(),
+            );
+        }
+        let snapshot = self
+            .snapshots
+            .get(snapshot_id)
+            .cloned()
+            .ok_or_else(|| "snapshot_not_found: unknown snapshot_id".to_string())?;
+        let requested_project = match normalize_optional_project_ref(project_id) {
+            Some(raw) => Some(self.resolve_project(Some(raw))?.id.clone()),
+            None => None,
+        };
+        if requested_project.as_deref() != Some(snapshot.project_id.as_str()) {
+            return Err(
+                "workspace_mismatch: snapshot delete requires the matching workspace id".into(),
+            );
+        }
+        self.snapshots.remove(snapshot_id);
+        self.save_snapshots()?;
+        Ok(json!({
+            "deleted": true,
+            "snapshot_id": snapshot.snapshot_id,
+            "project_id": snapshot.project_id,
+            "label": snapshot.label,
+            "digest_sha256": snapshot.digest_sha256,
+            "deleted_at_ms": now_ms(),
+        }))
+    }
+
+    pub fn restore_snapshot(
+        &self,
+        snapshot_id: &str,
+        project_id: Option<&str>,
+        explicit_approval: bool,
+        snapshots_enabled: bool,
+    ) -> Result<Value, String> {
+        if !snapshots_enabled {
+            return Err(
+                "snapshots_disabled: enable snapshots in Settings before restoring one".into(),
+            );
+        }
         if !explicit_approval {
             return Err("save_without_approval: restoring a snapshot requires write approval".into());
         }
         let snap = self
             .snapshots
             .get(snapshot_id)
-            .ok_or_else(|| "unknown snapshot_id".to_string())?;
+            .ok_or_else(|| "snapshot_not_found: unknown snapshot_id".to_string())?;
+        let requested_project = match normalize_optional_project_ref(project_id) {
+            Some(raw) => Some(self.resolve_project(Some(raw))?.id.clone()),
+            None => None,
+        };
+        if requested_project.as_deref() != Some(snap.project_id.as_str()) {
+            return Err(
+                "workspace_mismatch: snapshot restore requires the matching workspace id".into(),
+            );
+        }
         let project = self.resolve_project(Some(&snap.project_id))?;
         let root = Path::new(&project.path)
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        let mut restored = 0usize;
+        let mut planned: Vec<(PathBuf, &str)> = Vec::new();
         for (rel, content) in &snap.files {
             let clean = validate_contained_relative_path(rel)?;
             if is_secret_filename(&clean) {
                 continue;
             }
-            let target = root.join(&clean);
+            let target = safe_restore_target(&root, &clean)?;
+            if let Ok(meta) = fs::symlink_metadata(&target) {
+                if meta.file_type().is_symlink() {
+                    return Err(
+                        "symlink_escape_save: snapshot restore target is a symlink".into(),
+                    );
+                }
+                if meta.is_dir() {
+                    return Err("invalid_request: snapshot restore target is a directory".into());
+                }
+            }
+            planned.push((target, content.as_str()));
+        }
+        let mut restored = 0usize;
+        for (target, content) in planned {
             if let Some(parent) = target.parent() {
-                let _ = fs::create_dir_all(parent);
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             fs::write(&target, content.as_bytes()).map_err(|e| e.to_string())?;
             restored += 1;
         }
         Ok(json!({
             "snapshot_id": snap.snapshot_id,
+            "project_id": snap.project_id,
             "restored_files": restored,
             "digest_sha256": snap.digest_sha256,
         }))
@@ -755,14 +2300,454 @@ impl ProjectManager {
             "stale": false,
         })
     }
+}
 
-    #[allow(dead_code)]
-    pub fn refresh_links_cache(&mut self, items: Vec<Value>) -> Result<Value, String> {
-        self.links_cache.apply_success(items, now_ms())?;
-        let _ = write_versioned(
-            &self.links_path,
-            &serde_json::to_value(&self.links_cache).map_err(|e| e.to_string())?,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_editor_uses_supplied_shell_path_and_allowlist() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("ob-editor-resolve-{}", new_id()));
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let code = bin.join("code");
+        fs::write(&code, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut perms = fs::metadata(&code).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&code, perms).unwrap();
+        fs::create_dir_all(bin.join("cursor")).unwrap();
+
+        let path = bin.to_string_lossy().to_string();
+        assert_eq!(resolve_allowlisted_editor("code", &path), Some(code));
+        assert_eq!(resolve_allowlisted_editor("cursor", &path), None);
+        assert_eq!(resolve_allowlisted_editor("bash", &path), None);
+        assert_eq!(resolve_allowlisted_editor("code", ""), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_projects_by_id_and_path_and_lists_canonical_fields() {
+        let root = std::env::temp_dir().join(format!("ob-project-resolve-{}", new_id()));
+        let project = root.join("repo");
+        fs::create_dir_all(&project).unwrap();
+        let manager = ProjectManager::open(project.clone(), &root.join("data")).unwrap();
+        let by_id = manager.resolve_project(Some("default")).unwrap();
+        assert_eq!(by_id.id, "default");
+        let by_path = manager
+            .resolve_project(Some(project.to_string_lossy().as_ref()))
+            .unwrap();
+        assert_eq!(by_path.id, "default");
+        let canon = project.canonicalize().unwrap();
+        let by_canon = manager
+            .resolve_project(Some(canon.to_string_lossy().as_ref()))
+            .unwrap();
+        assert_eq!(by_canon.id, "default");
+        assert!(manager.resolve_project(Some("/no/such/project")).is_err());
+
+        let listed = manager.list_projects();
+        assert_eq!(listed.len(), 1);
+        let row = &listed[0];
+        assert_eq!(row["id"], "default");
+        assert!(row.get("head").is_some());
+        assert!(row.get("dirty").is_some());
+        assert_eq!(row["is_default"], true);
+        assert!(row["worktrees"].is_array());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn caches_are_separate_and_failures_preserve_last_good_data() {
+        let root = std::env::temp_dir().join(format!("ob-project-caches-{}", new_id()));
+        let project = root.join("repo");
+        fs::create_dir_all(&project).unwrap();
+        let mut manager = ProjectManager::open(project, &root.join("data")).unwrap();
+        manager
+            .cache_success("links", vec![json!({"id": "thread-1"})])
+            .unwrap();
+        manager
+            .cache_success("checks", vec![json!({"id": "check-1"})])
+            .unwrap();
+        let links = manager.cache_failure("links", "offline".into());
+        assert_eq!(links["items"].as_array().unwrap().len(), 1);
+        assert_eq!(links["stale"], true);
+        assert_eq!(links["state"], "stale");
+        let checks = manager
+            .cache_success("checks", vec![json!({"id": "check-2"})])
+            .unwrap();
+        assert_eq!(checks["checks"][0]["id"], "check-2");
+        let runs = manager.cache_failure("workflow_runs", "gh missing".into());
+        assert!(runs["runs"].as_array().unwrap().is_empty());
+        assert_eq!(runs["state"], "failed");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_rejects_targets_outside_managed_worktrees() {
+        let root = std::env::temp_dir().join(format!("ob-project-cleanup-{}", new_id()));
+        let project = root.join("repo");
+        fs::create_dir_all(&project).unwrap();
+        let mut manager = ProjectManager::open(project.clone(), &root.join("data")).unwrap();
+        let err = manager
+            .cleanup_worktree(
+                Some("default"),
+                project.join("not-a-worktree").to_string_lossy().as_ref(),
+                false,
+            )
+            .unwrap_err();
+        assert!(err.contains("outside the managed worktrees directory"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn effect_ledger_replays_recorded_receipts() {
+        let root = std::env::temp_dir().join(format!("ob-project-effects-{}", new_id()));
+        let project = root.join("repo");
+        fs::create_dir_all(&project).unwrap();
+        let mut manager = ProjectManager::open(project, &root.join("data")).unwrap();
+        assert!(manager.effect_lookup("op-1").is_none());
+        manager
+            .effect_record("op-1", &json!({"action": "push", "pushed": true}))
+            .unwrap();
+        assert_eq!(
+            manager.effect_lookup("op-1").unwrap()["action"],
+            "push"
         );
-        serde_json::to_value(&self.links_cache).map_err(|e| e.to_string())
+        let reloaded = ProjectManager::open(root.join("repo"), &root.join("data")).unwrap();
+        assert_eq!(reloaded.effect_lookup("op-1").unwrap()["pushed"], true);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn notes_enforce_workspace_binding_and_confirmation() {
+        let root = std::env::temp_dir().join(format!("ob-notes-scope-{}", new_id()));
+        let repo_a = root.join("repo-a");
+        let repo_b = root.join("repo-b");
+        fs::create_dir_all(&repo_a).unwrap();
+        fs::create_dir_all(&repo_b).unwrap();
+        let mut manager = ProjectManager::open(repo_a.clone(), &root.join("data")).unwrap();
+        let added_b = manager
+            .add_source_commit(&json!({
+                "source_kind": "local_folder",
+                "target": repo_b.to_string_lossy(),
+                "confirmed": true,
+            }))
+            .unwrap();
+        let rec = manager
+            .save_note(
+                None,
+                Some("default".into()),
+                "Scoped note".into(),
+                "first body".into(),
+            )
+            .unwrap();
+        assert_eq!(rec.project_id.as_deref(), Some("default"));
+        let mismatch = manager
+            .save_note(
+                Some(rec.note_id.clone()),
+                Some(added_b.id.clone()),
+                "Wrong".into(),
+                "body".into(),
+            )
+            .unwrap_err();
+        assert!(mismatch.contains("workspace_mismatch"), "{mismatch}");
+        let unapproved = manager
+            .delete_note(&rec.note_id, Some("default"), false)
+            .unwrap_err();
+        assert!(unapproved.contains("save_without_approval"), "{unapproved}");
+        let wrong_workspace = manager
+            .delete_note(&rec.note_id, Some(&added_b.id), true)
+            .unwrap_err();
+        assert!(wrong_workspace.contains("workspace_mismatch"), "{wrong_workspace}");
+        assert_eq!(manager.list_notes(Some("default")).unwrap().len(), 1);
+        assert!(manager.list_notes(Some(&added_b.id)).unwrap().is_empty());
+        let deleted = manager
+            .delete_note(&rec.note_id, Some("default"), true)
+            .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        let reloaded = ProjectManager::open(repo_a, &root.join("data")).unwrap();
+        assert!(reloaded.notes.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snapshot_retention_keeps_newest_twenty_per_project() {
+        let root = std::env::temp_dir().join(format!("ob-snapshot-retention-{}", new_id()));
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let mut manager = ProjectManager::open(repo, &root.join("data")).unwrap();
+        for index in 1..=20 {
+            let id = format!("snap-{index:02}");
+            manager.snapshots.insert(
+                id.clone(),
+                SnapshotRecord {
+                    snapshot_id: id,
+                    project_id: "default".into(),
+                    label: format!("old {index}"),
+                    files: BTreeMap::new(),
+                    digest_sha256: "digest".into(),
+                    created_at_ms: index,
+                },
+            );
+        }
+        manager.snapshots.insert(
+            "other-project".into(),
+            SnapshotRecord {
+                snapshot_id: "other-project".into(),
+                project_id: "other".into(),
+                label: "other".into(),
+                files: BTreeMap::new(),
+                digest_sha256: "digest".into(),
+                created_at_ms: 0,
+            },
+        );
+        let (created, pruned) = manager
+            .create_snapshot(Some("default"), "newest", true)
+            .unwrap();
+        assert_eq!(pruned, vec!["snap-01".to_string()]);
+        assert_eq!(
+            manager
+                .snapshots
+                .values()
+                .filter(|item| item.project_id == "default")
+                .count(),
+            20
+        );
+        assert!(manager.snapshots.contains_key(&created.snapshot_id));
+        assert!(manager.snapshots.contains_key("other-project"));
+        let listed = manager.list_snapshots(Some("default")).unwrap();
+        assert_eq!(listed.len(), 20);
+        assert_eq!(listed[0]["snapshot_id"], created.snapshot_id);
+        assert_eq!(listed.last().unwrap()["snapshot_id"], "snap-02");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snapshot_delete_restore_and_enablement_contracts() {
+        let root = std::env::temp_dir().join(format!("ob-snapshot-contract-{}", new_id()));
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("README.md"), "v2\n").unwrap();
+        let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        let disabled = manager
+            .create_snapshot(Some("default"), "blocked", false)
+            .unwrap_err();
+        assert!(disabled.contains("snapshots_disabled"), "{disabled}");
+        let mut files = BTreeMap::new();
+        files.insert("README.md".to_string(), "v1\n".to_string());
+        manager.snapshots.insert(
+            "snap-1".into(),
+            SnapshotRecord {
+                snapshot_id: "snap-1".into(),
+                project_id: "default".into(),
+                label: "before edit".into(),
+                files,
+                digest_sha256: "digest".into(),
+                created_at_ms: 1,
+            },
+        );
+        let off = manager
+            .restore_snapshot("snap-1", Some("default"), true, false)
+            .unwrap_err();
+        assert!(off.contains("snapshots_disabled"), "{off}");
+        let unapproved = manager
+            .restore_snapshot("snap-1", Some("default"), false, true)
+            .unwrap_err();
+        assert!(unapproved.contains("save_without_approval"), "{unapproved}");
+        let wrong_workspace = manager
+            .restore_snapshot("snap-1", None, true, true)
+            .unwrap_err();
+        assert!(wrong_workspace.contains("workspace_mismatch"), "{wrong_workspace}");
+        let restored = manager
+            .restore_snapshot("snap-1", Some("default"), true, true)
+            .unwrap();
+        assert_eq!(restored["restored_files"], 1);
+        assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "v1\n");
+        let delete_unapproved = manager
+            .delete_snapshot("snap-1", Some("default"), false)
+            .unwrap_err();
+        assert!(delete_unapproved.contains("save_without_approval"), "{delete_unapproved}");
+        let delete_wrong = manager
+            .delete_snapshot("snap-1", None, true)
+            .unwrap_err();
+        assert!(delete_wrong.contains("workspace_mismatch"), "{delete_wrong}");
+        let deleted = manager
+            .delete_snapshot("snap-1", Some("default"), true)
+            .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert!(manager
+            .delete_snapshot("snap-1", Some("default"), true)
+            .unwrap_err()
+            .contains("snapshot_not_found"));
+
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let link = repo.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        #[cfg(unix)]
+        {
+            let mut escape_files = BTreeMap::new();
+            escape_files.insert("link/escape.txt".to_string(), "bad\n".to_string());
+            manager.snapshots.insert(
+                "snap-escape".into(),
+                SnapshotRecord {
+                    snapshot_id: "snap-escape".into(),
+                    project_id: "default".into(),
+                    label: "escape".into(),
+                    files: escape_files,
+                    digest_sha256: "digest".into(),
+                    created_at_ms: 2,
+                },
+            );
+            let escaped = manager
+                .restore_snapshot("snap-escape", Some("default"), true, true)
+                .unwrap_err();
+            assert!(escaped.contains("symlink_escape_save"), "{escaped}");
+            assert!(!outside.join("escape.txt").exists());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn editor_write_requires_approval_conflict_and_containment() {
+        let root = std::env::temp_dir().join(format!("ob-editor-write-{}", new_id()));
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("README.md"), "base\n").unwrap();
+        let manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        let file = manager.read_file(Some("default"), "README.md").unwrap();
+        let base_sha = file["sha256"].as_str().unwrap().to_string();
+        let no_approval = manager
+            .write_file(Some("default"), "README.md", "next\n", &base_sha, false)
+            .unwrap_err();
+        assert!(no_approval.contains("save_without_approval"), "{no_approval}");
+        let conflict = manager
+            .write_file(Some("default"), "README.md", "next\n", "stale", true)
+            .unwrap_err();
+        assert!(conflict.contains("overwrite_external_edit"), "{conflict}");
+        let traversal = manager
+            .write_file(Some("default"), "../escape.txt", "next\n", &base_sha, true)
+            .unwrap_err();
+        assert!(traversal.contains("path_traversal_save"), "{traversal}");
+        let secret = manager
+            .write_file(Some("default"), ".env", "next\n", &base_sha, true)
+            .unwrap_err();
+        assert!(secret.contains("permission_denied"), "{secret}");
+        let saved = manager
+            .write_file(Some("default"), "README.md", "next\n", &base_sha, true)
+            .unwrap();
+        assert_eq!(saved["state"], "saved");
+        assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "next\n");
+        #[cfg(unix)]
+        {
+            let outside = root.join("outside.txt");
+            fs::write(&outside, "outside\n").unwrap();
+            std::os::unix::fs::symlink(&outside, repo.join("link.txt")).unwrap();
+            let outside_sha = sha256_hex(b"outside\n");
+            let escaped = manager
+                .write_file(Some("default"), "link.txt", "bad\n", &outside_sha, true)
+                .unwrap_err();
+            assert!(escaped.contains("symlink_escape_save"), "{escaped}");
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "outside\n");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snapshot_retention_protects_new_snapshot_on_timestamp_tie() {
+        let mut snapshots = BTreeMap::new();
+        for index in 0..20 {
+            let id = format!("a-{index:02}");
+            snapshots.insert(
+                id.clone(),
+                SnapshotRecord {
+                    snapshot_id: id,
+                    project_id: "default".into(),
+                    label: "old".into(),
+                    files: BTreeMap::new(),
+                    digest_sha256: "digest".into(),
+                    created_at_ms: 100,
+                },
+            );
+        }
+        snapshots.insert(
+            "z-protected".into(),
+            SnapshotRecord {
+                snapshot_id: "z-protected".into(),
+                project_id: "default".into(),
+                label: "new".into(),
+                files: BTreeMap::new(),
+                digest_sha256: "digest".into(),
+                created_at_ms: 100,
+            },
+        );
+        let pruned = prune_snapshots_for_project(&mut snapshots, "default", "z-protected", 20);
+        assert_eq!(pruned, vec!["a-00".to_string()]);
+        assert!(snapshots.contains_key("z-protected"));
+        assert_eq!(snapshots.len(), 20);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_capture_skips_symlinks_and_restore_preflights_all_targets() {
+        let root = std::env::temp_dir().join(format!("ob-snapshot-containment-{}", new_id()));
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("README.md"), "inside\n").unwrap();
+        let outside = root.join("outside.txt");
+        fs::write(&outside, "outside-sensitive\n").unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("escape.txt")).unwrap();
+        git_write_cmd(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        git_write_cmd(&repo, &["add", "README.md", "escape.txt"]).unwrap();
+        git_write_cmd(
+            &repo,
+            &[
+                "-c",
+                "user.name=OpenBrowser Test",
+                "-c",
+                "user.email=test@openbrowser.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "seed",
+            ],
+        )
+        .unwrap();
+        let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        let (snap, _) = manager
+            .create_snapshot(Some("default"), "capture", true)
+            .unwrap();
+        assert!(snap.files.contains_key("README.md"));
+        assert!(!snap.files.contains_key("escape.txt"));
+
+        let outside_dir = root.join("outside-dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        std::os::unix::fs::symlink(&outside_dir, repo.join("link")).unwrap();
+        let mut files = BTreeMap::new();
+        files.insert("a-good.txt".to_string(), "should not be written\n".to_string());
+        files.insert("link/escape.txt".to_string(), "bad\n".to_string());
+        manager.snapshots.insert(
+            "snap-atomic".into(),
+            SnapshotRecord {
+                snapshot_id: "snap-atomic".into(),
+                project_id: "default".into(),
+                label: "atomic".into(),
+                files,
+                digest_sha256: "digest".into(),
+                created_at_ms: 1,
+            },
+        );
+        let escaped = manager
+            .restore_snapshot("snap-atomic", Some("default"), true, true)
+            .unwrap_err();
+        assert!(escaped.contains("symlink_escape_save"), "{escaped}");
+        assert!(!repo.join("a-good.txt").exists());
+        assert!(!outside_dir.join("escape.txt").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

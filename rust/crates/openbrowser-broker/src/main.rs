@@ -2,11 +2,13 @@ mod auth;
 mod harnesses;
 mod imports;
 mod projects;
+mod remote_transport;
 mod secrets;
 mod server;
 mod state_stores;
 mod store;
 mod terminal;
+mod tls;
 
 use clap::Parser;
 use openbrowser_broker_core::protocol::{is_loopback_host, valid_extension_id};
@@ -15,6 +17,7 @@ use server::{run_server, write_pairing_renewal, BrokerConfig, BrokerState};
 use std::fs;
 use std::path::{Path, PathBuf};
 use store::{token_urlsafe, write_atomic_0600};
+use tls::{load_server_material, pin_from_cert_file};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -59,6 +62,15 @@ struct Args {
     ready_file: Option<PathBuf>,
 
     #[arg(long)]
+    tls_cert: Option<PathBuf>,
+
+    #[arg(long)]
+    tls_key: Option<PathBuf>,
+
+    #[arg(long)]
+    print_tls_pin: bool,
+
+    #[arg(long)]
     print_pairing_code: bool,
 
     #[arg(long)]
@@ -89,13 +101,39 @@ async fn main() {
         .data_dir
         .unwrap_or_else(|| home.join(".openbrowser").join("broker"));
 
+    if args.print_tls_pin {
+        let Some(cert_path) = args.tls_cert.as_deref() else {
+            eprintln!("--print-tls-pin requires --tls-cert");
+            std::process::exit(2);
+        };
+        match pin_from_cert_file(cert_path) {
+            Ok(pin) => {
+                println!("{}", json!({"tls_pin_sha256": pin}));
+                return;
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let tls_scheme = match (args.tls_cert.as_ref(), args.tls_key.as_ref()) {
+        (Some(_), Some(_)) => "wss",
+        (None, None) => "ws",
+        _ => {
+            eprintln!("--tls-cert and --tls-key must be provided together");
+            std::process::exit(2);
+        }
+    };
+
     if args.renew_pairing_code {
         match write_pairing_renewal(&data_dir, args.pairing_ttl_seconds) {
             Ok(grant) => {
                 println!(
                     "{}",
                     json!({
-                        "url": format!("ws://{}:{}", args.host, args.port),
+                        "url": format!("{tls_scheme}://{}:{}", args.host, args.port),
                         "data_dir": data_dir.to_string_lossy(),
                         "request_id": grant["request_id"],
                         "pairing_code": grant["pairing_code"],
@@ -111,8 +149,18 @@ async fn main() {
         }
     }
 
-    if !is_loopback_host(&args.host) {
-        eprintln!("--host must be a loopback address; remote TLS control plane requires explicit WSS opt-in");
+    let tls = match (args.tls_cert.as_deref(), args.tls_key.as_deref()) {
+        (Some(cert_path), Some(key_path)) => Some(
+            load_server_material(cert_path, key_path).unwrap_or_else(|err| {
+                eprintln!("broker TLS startup failed: {err}");
+                std::process::exit(1);
+            }),
+        ),
+        (None, None) => None,
+        _ => unreachable!("TLS flag pairing was validated above"),
+    };
+    if !is_loopback_host(&args.host) && tls.is_none() {
+        eprintln!("--host requires a loopback address unless --tls-cert and --tls-key are provided");
         std::process::exit(2);
     }
     let ext_id = match args.extension_id {
@@ -133,6 +181,23 @@ async fn main() {
 
     let harness_home = args.harness_home.unwrap_or_else(|| home.clone());
     let skill_source_root = args.skill_source_root.unwrap_or_else(|| {
+        let mut roots = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                roots.push(dir.to_path_buf());
+            }
+        }
+        for start in roots {
+            for anc in start.ancestors() {
+                let candidate = anc.join("plugin").join("skills");
+                if candidate.is_dir() {
+                    return candidate;
+                }
+            }
+        }
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
             .join("plugin")
@@ -161,6 +226,7 @@ async fn main() {
         skill_target_roots,
         pairing_ttl_seconds: args.pairing_ttl_seconds,
         auto_import: !args.no_auto_import,
+        tls,
     };
 
     let (state, terminals) = BrokerState::open(config).unwrap_or_else(|e| {
@@ -173,7 +239,7 @@ async fn main() {
         println!(
             "{}",
             json!({
-                "url": format!("ws://{}:{}", args.host, args.port),
+                "url": format!("{tls_scheme}://{}:{}", args.host, args.port),
                 "pairing_code": s.pairing_secret,
                 "host_id": s.host_id,
                 "expires_at_ms": s.pairing_expires_at_ms,

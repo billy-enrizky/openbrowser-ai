@@ -5,14 +5,133 @@ import type { BrokerClient } from "../lib/protocol";
 import { EnvironmentPopover } from "./EnvironmentPopover";
 import { ParityWorkbenchPanel } from "./ParityViews";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
+import { DiffPanel, PullRequestPanel } from "./RightInspector";
 import { SettingsModal } from "./SettingsModal";
+import { ThreadList } from "./ThreadList";
+import { ThreadsView } from "./Views";
+import { useWorkspaceStore } from "../state/store";
+import type { Capabilities, HarnessCapability, Selection } from "../lib/protocol";
+import type { AgentRun, Project, Thread as WorkspaceThread, ThreadQueueState } from "../lib/workspace-types";
+
+
+function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
+  const proto =
+    el instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : el instanceof HTMLSelectElement
+        ? HTMLSelectElement.prototype
+        : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
 
 function makeMockBroker(handler: (method: string, params?: Record<string, unknown>) => Promise<any>) {
   return {
     status: "connected",
     request: vi.fn(handler),
-  } as unknown as BrokerClient & { request: ReturnType<typeof vi.fn> };
+    requestWithOperation: vi.fn(async (method: string, _key: string, params?: Record<string, unknown>) => handler(method, params)),
+    onEvent: vi.fn(() => () => undefined),
+  } as unknown as BrokerClient & { request: ReturnType<typeof vi.fn>; requestWithOperation: ReturnType<typeof vi.fn> };
 }
+
+async function settle(ms = 10) {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
+
+const testHarness: HarnessCapability = {
+  id: "codex",
+  name: "Codex CLI",
+  kind: "local",
+  available: true,
+  models: [
+    { id: "gpt-5-codex", name: "GPT-5 Codex", provider: "openai", efforts: [{ id: "high", name: "High" }], image_support: false },
+  ],
+  permission_modes: [
+    { id: "supervised", name: "Supervised", terminal: "supervised" },
+    { id: "full-access", name: "Full access", terminal: "full-access" },
+  ],
+  supports: { agent_run: true },
+  rate_limits: {},
+};
+
+const testCapabilities: Capabilities = {
+  protocol: 1,
+  host: { id: "host-1", name: "test-host", platform: "darwin", release: "test", pid: 1, default_cwd: "/tmp", broker_rss_bytes: 1 },
+  harnesses: [testHarness],
+  providers: {},
+};
+
+const testSelection: Selection = {
+  harness_id: "codex",
+  model_id: "gpt-5-codex",
+  effort_id: "high",
+  permission_mode: "supervised",
+  provider_id: "openai",
+};
+
+function makeThread(overrides: Partial<WorkspaceThread> = {}): WorkspaceThread {
+  return {
+    thread_id: "t-1",
+    title: "Fix queue drain",
+    project: "openbrowser",
+    branch: "feat/queue",
+    worktree: "/tmp/worktrees/queue",
+    pr_url: "",
+    harness_id: "codex",
+    model_id: "gpt-5-codex",
+    effort_id: "high",
+    permission_mode: "supervised",
+    status: "working",
+    pinned: false,
+    snoozed_until_ms: null,
+    archived: false,
+    created_at_ms: 1,
+    updated_at_ms: Date.now() - 60_000,
+    pending_queue_count: 0,
+    draft: false,
+    ...overrides,
+  };
+}
+
+const activeRunFixture: AgentRun = {
+  run_id: "r-1",
+  thread_id: "t-1",
+  harness_id: "codex",
+  model_id: "gpt-5-codex",
+  effort_id: "high",
+  permission_mode: "supervised",
+  provider_id: "openai",
+  cwd: "/tmp",
+  prompt_sha256: "0".repeat(64),
+  prompt_chars: 5,
+  provenance: {},
+  command_preview: [],
+  status: "streaming",
+  created_at_ms: 1,
+  updated_at_ms: 2,
+  started_at_ms: 1,
+  finished_at_ms: null,
+  terminal_id: "term-1",
+  pid: 100,
+  pgid: 100,
+  exit_code: null,
+  assistant_text: "",
+  assistant_chars: 0,
+  assistant_sha256: null,
+  raw_output: "",
+  output_truncated: false,
+  tools: [],
+  subagents: [],
+  usage: {},
+  harness_session_id: null,
+  error: null,
+  receipt: null,
+  assistant_message_id: null,
+};
 
 describe("Parity modals and workbench surfaces", () => {
   let container: HTMLDivElement;
@@ -38,10 +157,12 @@ describe("Parity modals and workbench surfaces", () => {
       root.unmount();
     });
     container.remove();
+    useWorkspaceStore.setState({ status: "disconnected", capabilities: null, selection: null, host: null });
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  it("renders SettingsModal searchable rail, honest Voice/People NA, and MCP redacted diff with Escape close", async () => {
+  it("renders SettingsModal searchable rail, honest Voice/People NA, and the MCP pane with Escape close", async () => {
     const onClose = vi.fn();
     const broker = makeMockBroker(async (method) => {
       if (method === "settings.get") {
@@ -58,17 +179,6 @@ describe("Parity modals and workbench surfaces", () => {
       }
       if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
       if (method === "mcp.inspect") return { targets: [] };
-      if (method === "mcp.diff") {
-        return {
-          harness_id: "claude-code",
-          relative_path: ".claude.json",
-          base_sha256: "abc123",
-          next_sha256: "def456",
-          preserved_unknown_keys: ["preservedUserOption"],
-          redacted_after: { preservedUserOption: true, mcpServers: { openbrowser: { command: "openbrowser-ai" } } },
-          changed: true,
-        };
-      }
       return {};
     });
 
@@ -102,11 +212,8 @@ describe("Parity modals and workbench surfaces", () => {
     await act(async () => {
       mcpBtn.click();
     });
-    const previewBtn = container.querySelector("[data-testid=mcp-preview-diff]") as HTMLButtonElement;
-    await act(async () => {
-      previewBtn.click();
-    });
-    expect(container.querySelector("[data-testid=mcp-diff-output]")?.textContent).toContain("preservedUserOption");
+    await settle();
+    expect(container.querySelector("[data-testid=settings-mcp-pane]")?.textContent).toContain("No MCP configuration targets");
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -333,36 +440,1100 @@ describe("Parity modals and workbench surfaces", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("reverts optimistic board layout move when broker persistence fails (EX36)", async () => {
+  it("keeps Boards and Session Vault out of the workbench after moving them to rail destinations", async () => {
+    const broker = makeMockBroker(async () => ({}));
+    await act(async () => {
+      root.render(<ParityWorkbenchPanel broker={broker} />);
+    });
+    expect(container.querySelector("[data-testid=parity-tab-orchestrator]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=parity-tab-notes]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=parity-tab-ports]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=parity-tab-board]")).toBeNull();
+    expect(container.querySelector("[data-testid=parity-tab-vault]")).toBeNull();
+    expect(container.querySelector("[data-testid=parity-tab-artifacts]")).toBeNull();
+    expect(container.querySelector("[data-testid=parity-tab-plugins]")).toBeNull();
+  });
+
+  it("requires an explicit second confirmation before restoring a snapshot (EX33)", async () => {
     const broker = makeMockBroker(async (method) => {
-      if (method === "boards.get") {
+      if (method === "settings.get") return { preferences: { snapshots_enabled: true } };
+      if (method === "notes.list") return { notes: [] };
+      if (method === "project.list") {
+        return { projects: [{ id: "proj-1", name: "openbrowser", path: "/tmp/openbrowser" }] };
+      }
+      if (method === "snapshots.list") {
         return {
-          board: {
-            workspace_id: "default",
-            columns: { backlog: ["task-1"], in_progress: [], review: [], done: [] },
-            version: 1,
-          },
+          snapshots: [
+            {
+              snapshot_id: "snap-1",
+              project_id: "proj-1",
+              label: "Before edit",
+              digest_sha256: "1234567890abcdef",
+              file_count: 1,
+            },
+          ],
+          retention_limit: 20,
         };
       }
-      if (method === "boards.layout.set") {
-        throw new Error("simulated conflict");
-      }
+      if (method === "snapshots.restore") return { restored_files: 1 };
       return {};
     });
 
     await act(async () => {
       root.render(<ParityWorkbenchPanel broker={broker} />);
     });
-
-    const moveBtn = container.querySelector('button[aria-label="Move task-1 to in_progress"]') as HTMLButtonElement;
-    expect(moveBtn).not.toBeNull();
-
     await act(async () => {
-      moveBtn.click();
+      (container.querySelector("[data-testid=parity-tab-notes]") as HTMLButtonElement).click();
+    });
+    expect((container.querySelector("[data-testid=snapshot-project-select]") as HTMLSelectElement).value).toBe("proj-1");
+    expect(container.textContent).toContain("1 files");
+    expect(container.textContent).toContain("Notes (0)");
+    expect(container.textContent).toContain("Verified snapshots (1)");
+    await act(async () => {
+      (container.querySelector("[data-testid=snapshot-restore-snap-1]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).not.toHaveBeenCalledWith("snapshots.restore", expect.anything());
+    await act(async () => {
+      (container.querySelector("[data-testid=snapshot-restore-confirm-snap-1]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).toHaveBeenCalledWith("snapshots.restore", {
+      snapshot_id: "snap-1",
+      project_id: "proj-1",
+      approved: true,
+    });
+  });
+
+  it("saves notes with the selected project and confirms note and snapshot deletion in the parity pane", async () => {
+    const notes: any[] = [
+      { note_id: "note-1", project_id: "proj-1", title: "Existing note", body: "Existing body" },
+    ];
+    const snapshots: any[] = [
+      {
+        snapshot_id: "snap-1",
+        project_id: "proj-1",
+        label: "Before edit",
+        digest_sha256: "1234567890abcdef",
+        file_count: 1,
+      },
+    ];
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "settings.get") return { preferences: { snapshots_enabled: true } };
+      if (method === "notes.list") return { notes: [...notes] };
+      if (method === "snapshots.list") return { snapshots: [...snapshots], retention_limit: 20 };
+      if (method === "project.list") return { projects: [{ id: "proj-1", name: "openbrowser" }] };
+      if (method === "notes.save") {
+        const saved = {
+          note_id: "note-2",
+          project_id: params?.project_id,
+          title: params?.title,
+          body: params?.body,
+        };
+        notes.unshift(saved);
+        return { note: saved };
+      }
+      if (method === "notes.delete") {
+        const payload = params as any;
+        const index = notes.findIndex((note) => note.note_id === payload.note_id);
+        if (index >= 0) notes.splice(index, 1);
+        return { deleted: true };
+      }
+      if (method === "snapshots.delete") return { deleted: true };
+      return {};
     });
 
-    // Card must revert back to backlog after save failure
-    expect(container.textContent).toContain("backlog (1)");
-    expect(container.textContent).toContain("in_progress (0)");
+    await act(async () => {
+      root.render(<ParityWorkbenchPanel broker={broker} />);
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=parity-tab-notes]") as HTMLButtonElement).click();
+    });
+    expect(container.textContent).toContain("Notes (1)");
+    expect(container.textContent).toContain("Verified snapshots (1)");
+
+    await act(async () => {
+      setNativeValue(container.querySelector("[data-testid=parity-note-title]") as HTMLInputElement, "Quick note");
+      setNativeValue(container.querySelector("[data-testid=parity-note-body]") as HTMLInputElement, "Small detail");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).toHaveBeenCalledWith("notes.save", {
+      project_id: "proj-1",
+      title: "Quick note",
+      body: "Small detail",
+    });
+    expect(container.querySelector("[data-testid=parity-note-row-note-2]")?.textContent).toContain("Quick note");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=parity-note-delete-note-1]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).not.toHaveBeenCalledWith("notes.delete", expect.anything());
+    await act(async () => {
+      (container.querySelector("[data-testid=parity-note-delete-confirm-note-1]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).toHaveBeenCalledWith("notes.delete", {
+      note_id: "note-1",
+      project_id: "proj-1",
+      approved: true,
+    });
+
+    await act(async () => {
+      (container.querySelector("[data-testid=snapshot-delete-snap-1]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).not.toHaveBeenCalledWith("snapshots.delete", expect.anything());
+    await act(async () => {
+      (container.querySelector("[data-testid=snapshot-delete-confirm-snap-1]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).toHaveBeenCalledWith("snapshots.delete", {
+      snapshot_id: "snap-1",
+      project_id: "proj-1",
+      approved: true,
+    });
+  });
+
+  it("creates a settings snapshot for the selected project and restores only after explicit confirmation (EX33)", async () => {
+    const broker = makeMockBroker(async (method) => {
+      if (method === "settings.get") return { preferences: { snapshots_enabled: true }, usage: {} };
+      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "project.list") {
+        return {
+          projects: [
+            { id: "proj-1", name: "openbrowser" },
+            { id: "proj-2", name: "other" },
+          ],
+        };
+      }
+      if (method === "snapshots.list") {
+        return {
+          snapshots: [
+            {
+              snapshot_id: "snap-1",
+              project_id: "proj-1",
+              label: "Before edit",
+              digest_sha256: "1234567890abcdef",
+              file_count: 2,
+            },
+          ],
+          retention_limit: 12,
+        };
+      }
+      if (method === "snapshots.create") return { snapshot: { snapshot_id: "snap-2", project_id: "proj-2" } };
+      if (method === "snapshots.restore") return { restored_files: 2 };
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-snapshots]") as HTMLButtonElement).click();
+    });
+    const select = container.querySelector("[data-testid=settings-snapshot-project-select]") as HTMLSelectElement;
+    expect(select.value).toBe("proj-1");
+    expect(container.textContent).toContain("2 files");
+    expect(container.textContent).toContain("digest 1234567890ab");
+    expect(container.querySelector("[data-testid=settings-snapshot-retention]")?.textContent).toContain("12");
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-snapshot-restore-snap-1]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).not.toHaveBeenCalledWith("snapshots.restore", expect.anything());
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-snapshot-restore-confirm-snap-1]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).toHaveBeenCalledWith("snapshots.restore", {
+      snapshot_id: "snap-1",
+      project_id: "proj-1",
+      approved: true,
+    });
+
+    await act(async () => {
+      setNativeValue(select, "proj-2");
+    });
+    expect(container.querySelector("[data-testid=settings-snapshot-row-snap-1]")).toBeNull();
+    expect(container.textContent).toContain("No saved snapshots for this workspace.");
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).toHaveBeenCalledWith(
+      "snapshots.create",
+      expect.objectContaining({ project_id: "proj-2" }),
+    );
+    expect(container.querySelector("[data-testid=settings-snapshot-row-snap-2]")).not.toBeNull();
+  });
+
+  it("shows disabled snapshot controls, reacts to the toggle immediately, and keeps delete available", async () => {
+    let resolvePatch!: (value: unknown) => void;
+    const patchPromise = new Promise((resolve) => {
+      resolvePatch = resolve;
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "settings.get") return { preferences: { snapshots_enabled: false }, usage: {} };
+      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "project.list") return { projects: [{ id: "proj-1", name: "openbrowser" }] };
+      if (method === "snapshots.list") {
+        return {
+          snapshots: [
+            {
+              snapshot_id: "snap-1",
+              project_id: "proj-1",
+              label: "Before edit",
+              digest_sha256: "1234567890abcdef",
+              file_count: 1,
+            },
+          ],
+          retention_limit: 5,
+        };
+      }
+      if (method === "settings.patch") return patchPromise;
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-snapshots]") as HTMLButtonElement).click();
+    });
+
+    expect(container.querySelector("[data-testid=settings-snapshots-disabled]")?.textContent).toContain("Snapshots are disabled");
+    expect(container.querySelector("[data-testid=settings-snapshot-retention]")?.textContent).toContain("5");
+    expect((container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid=settings-snapshot-restore-snap-1]") as HTMLButtonElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid=settings-snapshot-delete-snap-1]") as HTMLButtonElement).disabled).toBe(false);
+
+    const toggle = container.querySelector("[data-testid=snapshots-enabled-toggle]") as HTMLInputElement;
+    await act(async () => {
+      toggle.click();
+    });
+    expect(toggle.checked).toBe(true);
+    expect(container.querySelector("[data-testid=settings-snapshots-disabled]")).toBeNull();
+    expect((container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).disabled).toBe(false);
+    expect((container.querySelector("[data-testid=settings-snapshot-restore-snap-1]") as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => {
+      resolvePatch({ preferences: { snapshots_enabled: true } });
+      await patchPromise;
+    });
+    expect(broker.request).toHaveBeenCalledWith("settings.patch", { snapshots_enabled: true });
+  });
+
+  it("serializes settings.patch and keeps the newest local edit over stale server snapshots (settings race)", async () => {
+    let resolvePatch: Array<(value: any) => void> = [];
+    const patchCalls: Array<Record<string, unknown>> = [];
+    let listener: ((event: { event: string; payload?: unknown }) => void) | null = null;
+    const broker = {
+      status: "connected",
+      request: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "settings.get") {
+          return { preferences: { max_parallel_workers: 4, default_permission_mode: "supervised" }, usage: {} };
+        }
+        if (method === "snapshots.list") return { snapshots: [], retention_limit: 20 };
+        if (method === "project.list") return { projects: [] };
+        if (method === "settings.patch") {
+          patchCalls.push(params ?? {});
+          return await new Promise((resolve) => {
+            resolvePatch.push(resolve);
+          });
+        }
+        return {};
+      }),
+      onEvent: vi.fn((fn: (event: any) => void) => {
+        listener = fn;
+        return () => undefined;
+      }),
+    } as unknown as BrokerClient;
+
+    await act(async () => {
+      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-threads]") as HTMLButtonElement).click();
+    });
+    const workersInput = () => container.querySelector("[data-testid=orchestration-max-workers-input]") as HTMLInputElement;
+    const permissionSelect = () => container.querySelector("[data-testid=threads-default-permission-select]") as HTMLSelectElement;
+    expect(workersInput().value).toBe("4");
+
+    await act(async () => {
+      setNativeValue(permissionSelect(), "auto");
+    });
+    expect(patchCalls).toEqual([{ default_permission_mode: "auto" }]);
+
+    await act(async () => {
+      setNativeValue(workersInput(), "6");
+    });
+    expect(workersInput().value).toBe("6");
+    expect(patchCalls).toHaveLength(1);
+
+    await act(async () => {
+      listener?.({ event: "settings.updated", payload: { default_permission_mode: "auto", max_parallel_workers: 4 } });
+    });
+    expect(workersInput().value).toBe("6");
+
+    await act(async () => {
+      resolvePatch[0]?.({ preferences: { default_permission_mode: "auto", max_parallel_workers: 4 } });
+    });
+    await settle();
+    expect(workersInput().value).toBe("6");
+    expect(patchCalls).toEqual([
+      { default_permission_mode: "auto" },
+      { max_parallel_workers: 6 },
+    ]);
+
+    await act(async () => {
+      resolvePatch[1]?.({ preferences: { default_permission_mode: "auto", max_parallel_workers: 6 } });
+    });
+    await settle();
+    expect(workersInput().value).toBe("6");
+
+    await act(async () => {
+      setNativeValue(workersInput(), "4");
+    });
+    await settle();
+    expect(patchCalls).toHaveLength(3);
+    expect(patchCalls[2]).toEqual({ max_parallel_workers: 4 });
+    await act(async () => {
+      resolvePatch[2]?.({ preferences: { default_permission_mode: "auto", max_parallel_workers: 4 } });
+    });
+    await settle();
+    expect(workersInput().value).toBe("4");
+  });
+
+  it("reverts only the failed patch keys and keeps a newer pending edit (settings error path)", async () => {
+    const patchSettlers: Array<{ resolve: (value: any) => void; reject: (error: Error) => void }> = [];
+    const patchCalls: Array<Record<string, unknown>> = [];
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "settings.get") {
+        return { preferences: { max_parallel_workers: 4, default_permission_mode: "supervised" }, usage: {} };
+      }
+      if (method === "snapshots.list") return { snapshots: [], retention_limit: 20 };
+      if (method === "project.list") return { projects: [] };
+      if (method === "settings.patch") {
+        patchCalls.push(params ?? {});
+        return await new Promise((resolve, reject) => {
+          patchSettlers.push({ resolve, reject });
+        });
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-threads]") as HTMLButtonElement).click();
+    });
+    const workersInput = () => container.querySelector("[data-testid=orchestration-max-workers-input]") as HTMLInputElement;
+    const permissionSelect = () => container.querySelector("[data-testid=threads-default-permission-select]") as HTMLSelectElement;
+
+    await act(async () => {
+      setNativeValue(permissionSelect(), "auto");
+    });
+    await act(async () => {
+      setNativeValue(workersInput(), "6");
+    });
+    expect(patchCalls).toHaveLength(1);
+    expect(workersInput().value).toBe("6");
+
+    await act(async () => {
+      patchSettlers[0]?.reject(new Error("patch failed"));
+    });
+    await settle();
+    expect(permissionSelect().value).toBe("supervised");
+    expect(workersInput().value).toBe("6");
+    expect(patchCalls).toEqual([
+      { default_permission_mode: "auto" },
+      { max_parallel_workers: 6 },
+    ]);
+
+    await act(async () => {
+      patchSettlers[1]?.resolve({ preferences: { default_permission_mode: "supervised", max_parallel_workers: 6 } });
+    });
+    await settle();
+    expect(permissionSelect().value).toBe("supervised");
+    expect(workersInput().value).toBe("6");
+  });
+
+  it("requires confirmation before deleting a snapshot in Settings and sends the project id", async () => {
+    const snapshots: any[] = [
+      {
+        snapshot_id: "snap-1",
+        project_id: "proj-1",
+        label: "Before edit",
+        digest_sha256: "1234567890abcdef",
+        file_count: 1,
+      },
+    ];
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "settings.get") return { preferences: { snapshots_enabled: true }, usage: {} };
+      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "project.list") return { projects: [{ id: "proj-1", name: "openbrowser" }] };
+      if (method === "snapshots.list") return { snapshots: [...snapshots], retention_limit: 20 };
+      if (method === "snapshots.delete") {
+        const payload = params as any;
+        const index = snapshots.findIndex((snapshot) => snapshot.snapshot_id === payload.snapshot_id);
+        if (index >= 0) snapshots.splice(index, 1);
+        return { deleted: true, snapshot_id: payload.snapshot_id, project_id: payload.project_id };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-snapshots]") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-snapshot-delete-snap-1]") as HTMLButtonElement).click();
+    });
+    expect(broker.request).not.toHaveBeenCalledWith("snapshots.delete", expect.anything());
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-snapshot-delete-confirm-snap-1]") as HTMLButtonElement).click();
+    });
+    await settle();
+
+    expect(broker.request).toHaveBeenCalledWith("snapshots.delete", {
+      snapshot_id: "snap-1",
+      project_id: "proj-1",
+      approved: true,
+    });
+    expect(container.querySelector("[data-testid=settings-snapshot-row-snap-1]")).toBeNull();
+  });
+
+  it("gates worktree Git actions on an owned worktree, requires approval, and sends project and worktree ids (T3-GAP-08)", async () => {
+    const project: Project = {
+      id: "proj-1",
+      path: "/tmp/openbrowser",
+      name: "openbrowser",
+      branch: "main",
+      head: "abcdef0123456789",
+      dirty: false,
+      changed_files: 0,
+      is_default: true,
+      worktrees: [
+        { id: "wt-1", slug: "task-one", path: "/tmp/openbrowser/.worktrees/task-one", branch: "agent/task-one", owned: true, pushed: false, pr_url: null, created_at_ms: 1 },
+        { id: "wt-2", slug: "task-two", path: "/tmp/openbrowser/.worktrees/task-two", branch: "agent/task-two", owned: true, pushed: true, pr_url: "https://example.test/pr/2", created_at_ms: 2 },
+      ],
+    };
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.diff") return { diff: "diff --git a/a b/a" };
+      if (method === "project.list") return { projects: [project] };
+      if (method === "git.stage") return { staged: true };
+      if (method === "git.pr.create") return { url: "https://example.test/pr/1" };
+      return {};
+    });
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await act(async () => {
+      root.render(<DiffPanel broker={broker} project={project} />);
+    });
+    const select = container.querySelector("[data-testid=diff-worktree-select]") as HTMLSelectElement;
+    expect(select.value).toBe("wt-1");
+    expect(container.querySelector("[data-testid=git-write-empty]")).toBeNull();
+    expect((container.querySelector("[data-testid=git-stage-btn]") as HTMLButtonElement).disabled).toBe(false);
+    expect((container.querySelector("[data-testid=git-pr-btn]") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      (container.querySelector("[data-testid=git-stage-btn]") as HTMLButtonElement).click();
+    });
+    expect(broker.requestWithOperation).not.toHaveBeenCalled();
+    expect(confirmSpy).toHaveBeenCalled();
+    confirmSpy.mockReturnValue(true);
+    await act(async () => {
+      (container.querySelector("[data-testid=git-stage-btn]") as HTMLButtonElement).click();
+    });
+    expect(broker.requestWithOperation).toHaveBeenCalledWith(
+      "git.stage",
+      expect.stringContaining("proj-1"),
+      expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-1", path: project.worktrees?.[0]?.path, approved: true }),
+    );
+    await act(async () => {
+      setNativeValue(select, "wt-2");
+    });
+    expect((container.querySelector("[data-testid=git-pr-btn]") as HTMLButtonElement).disabled).toBe(false);
+    expect(container.querySelector("[data-testid=diff-target-meta]")?.textContent).toContain("Pushed");
+    expect(container.querySelector("[data-testid=diff-target-meta] a")?.getAttribute("href")).toBe("https://example.test/pr/2");
+    await act(async () => {
+      (container.querySelector("[data-testid=git-pr-btn]") as HTMLButtonElement).click();
+    });
+    expect(broker.requestWithOperation).toHaveBeenCalledWith(
+      "git.pr.create",
+      expect.stringContaining("wt-2"),
+      expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-2", approved: true }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-testid=git-pr-url]")?.textContent).toContain("https://example.test/pr/1");
+  });
+
+  it("ignores a stale main-checkout diff response after worktree selection (T3-GAP-08)", async () => {
+    const project: Project = {
+      id: "proj-race",
+      path: "/tmp/openbrowser-race",
+      name: "openbrowser",
+      branch: "main",
+      head: "abcdef0123456789",
+      dirty: false,
+      changed_files: 0,
+      is_default: true,
+      worktrees: [
+        { id: "wt-race", slug: "race-wt", path: "/tmp/openbrowser-race/.worktrees/race-wt", branch: "agent/race-wt", owned: true, pushed: false, pr_url: null, created_at_ms: 1 },
+      ],
+    };
+    let resolveMain: (value: unknown) => void = () => undefined;
+    let mainRequest: Promise<unknown> | null = null;
+    const broker = makeMockBroker((method, params) => {
+      if (method !== "project.diff") return Promise.resolve({});
+      if (!(params as any)?.worktree_id) {
+        mainRequest = new Promise((resolve) => {
+          resolveMain = resolve;
+        });
+        return mainRequest;
+      }
+      return Promise.resolve({ diff: "diff --git a/README.md b/README.md\n+worktree change" });
+    });
+    await act(async () => {
+      root.render(<DiffPanel broker={broker} project={project} />);
+    });
+    expect(mainRequest).not.toBeNull();
+    await settle();
+    expect(container.querySelector(".diff-view")?.textContent).toContain("worktree change");
+    await act(async () => {
+      resolveMain({ diff: "" });
+      await Promise.resolve();
+    });
+    await settle();
+    expect(container.querySelector(".diff-view")?.textContent).toContain("worktree change");
+    expect(container.querySelector("[data-testid=diff-empty-view]")).toBeNull();
+  });
+
+  it("ignores a stale main-checkout pull request response after worktree selection (T3-GAP-07)", async () => {
+    const project: Project = {
+      id: "proj-pr-race",
+      path: "/tmp/openbrowser-pr-race",
+      name: "openbrowser",
+      branch: "main",
+      head: "abcdef0123456789",
+      dirty: false,
+      changed_files: 0,
+      is_default: true,
+      worktrees: [
+        { id: "wt-pr", slug: "pr-wt", path: "/tmp/openbrowser-pr-race/.worktrees/pr-wt", branch: "agent/pr-wt", owned: true, pushed: true, pr_url: "https://example.test/pr/2", created_at_ms: 1 },
+      ],
+    };
+    let resolveMain: (value: unknown) => void = () => undefined;
+    let mainRequest: Promise<unknown> | null = null;
+    const pr = (number: number) => ({
+      available: true,
+      pull_request: { number, title: `Worktree PR ${number}`, state: "OPEN", headRefName: "agent/pr-wt", baseRefName: "main", url: `https://example.test/pr/${number}`, statusCheckRollup: [] },
+    });
+    const broker = makeMockBroker((method, params) => {
+      if (method === "project.pull_request") {
+        if (!(params as any)?.worktree_id) {
+          mainRequest = new Promise((resolve) => {
+            resolveMain = resolve;
+          });
+          return mainRequest;
+        }
+        return Promise.resolve(pr(2));
+      }
+      if (method === "git.pr.checks") return Promise.resolve({ checks: [], state: "ok", stale: false, error: null });
+      if (method === "links.list") return Promise.resolve({ items: [], state: "ok", stale: false, error: null });
+      if (method === "issues.list") return Promise.resolve({ items: [], state: "ok", stale: false, error: null });
+      if (method === "workflow_runs.list") return Promise.resolve({ runs: [], state: "ok", stale: false, error: null });
+      return Promise.resolve({});
+    });
+    await act(async () => {
+      root.render(<PullRequestPanel broker={broker} project={project} />);
+    });
+    expect(mainRequest).not.toBeNull();
+    await settle();
+    expect(container.querySelector("[data-testid=pr-card]")?.textContent).toContain("#2 Worktree PR 2");
+    await act(async () => {
+      resolveMain(pr(1));
+      await Promise.resolve();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=pr-card]")?.textContent).toContain("#2 Worktree PR 2");
+    expect(container.querySelector("[data-testid=pr-card]")?.textContent).not.toContain("#1");
+  });
+
+  it("keeps the main checkout read-only when no worktree is selected (T3-GAP-08)", async () => {
+    const project: Project = {
+      id: "proj-1",
+      path: "/tmp/openbrowser",
+      name: "openbrowser",
+      branch: "main",
+      head: "abcdef0123456789",
+      dirty: false,
+      changed_files: 0,
+      is_default: true,
+      worktrees: [],
+    };
+    const broker = makeMockBroker(async (method) => (method === "project.diff" ? { diff: "" } : {}));
+    await act(async () => {
+      root.render(<DiffPanel broker={broker} project={project} />);
+    });
+    expect((container.querySelector("[data-testid=diff-worktree-select]") as HTMLSelectElement).value).toBe("");
+    expect((container.querySelector("[data-testid=git-write-empty]") as HTMLElement).textContent).toContain("No worktree yet");
+    for (const id of ["git-stage-btn", "git-commit-btn", "git-push-btn", "git-pr-btn"]) {
+      expect((container.querySelector(`[data-testid=${id}]`) as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+
+  it("renders pull request, checks, linked threads, linked issues, and workflow runs with stale notes (T3-GAP-07)", async () => {
+    const project: Project = {
+      id: "proj-1",
+      path: "/tmp/openbrowser",
+      name: "openbrowser",
+      branch: "main",
+      head: "abcdef0123456789",
+      dirty: false,
+      changed_files: 0,
+      is_default: true,
+      worktrees: [
+        { id: "wt-2", slug: "task-two", path: "/tmp/openbrowser/.worktrees/task-two", branch: "agent/task-two", owned: true, pushed: true, pr_url: "https://example.test/pr/2", created_at_ms: 2 },
+      ],
+    };
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.pull_request") {
+        return {
+          available: true,
+          pull_request: { number: 2, title: "Add agent workspace", state: "OPEN", headRefName: "agent/task-two", baseRefName: "main", url: "https://example.test/pr/2", statusCheckRollup: [] },
+        };
+      }
+      if (method === "git.pr.checks") {
+        return {
+          checks: [{ id: "c1", name: "unit-tests", status: "completed", conclusion: "success", url: "https://example.test/check/1" }],
+          state: "ok",
+          stale: false,
+          error: null,
+        };
+      }
+      if (method === "links.list") {
+        return { items: [{ id: "t-1", title: "Agent workspace thread", status: "working" }], state: "ok", stale: false, error: null };
+      }
+      if (method === "issues.list") {
+        return { items: [{ number: 7, title: "Worktree cleanup", state: "open", url: "https://example.test/issues/7" }], state: "stale", stale: true, error: "gh unavailable: rate limited" };
+      }
+      if (method === "workflow_runs.list") {
+        return { runs: [{ id: "r-1", name: "Tests", status: "completed", conclusion: "success", url: "https://example.test/runs/1" }], state: "ok", stale: false, error: null };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(<PullRequestPanel broker={broker} project={project} />);
+    });
+    expect(container.querySelector("[data-testid=pr-card]")?.textContent).toContain("#2 Add agent workspace");
+    expect(container.querySelector("[data-testid=pr-checks-card]")?.textContent).toContain("unit-tests");
+    expect(container.querySelector("[data-testid=pr-links-card]")?.textContent).toContain("Agent workspace thread");
+    expect(container.querySelector("[data-testid=pr-issues-card]")?.textContent).toContain("Worktree cleanup");
+    expect(container.querySelector("[data-testid=pr-issues-note]")?.textContent).toContain("Stale: gh unavailable");
+    expect(container.querySelector("[data-testid=pr-runs-card]")?.textContent).toContain("Tests");
+    expect((container.querySelector("[data-testid=pr-worktree-select]") as HTMLSelectElement).value).toBe("wt-2");
+  });
+
+  it("shows thread list loading, empty, no-results, and error states with retry (T3-GAP-05)", async () => {
+    const onSearch = vi.fn();
+    const onRetry = vi.fn();
+    const base = {
+      threads: [] as WorkspaceThread[],
+      activeThreadId: null,
+      query: "",
+      onSelect: vi.fn(),
+      onCreate: vi.fn(),
+      onSearch,
+      onTogglePin: vi.fn(),
+      onDropFile: vi.fn(),
+      approvalThreadIds: new Set<string>(),
+      hidden: false,
+      width: 280,
+      onWidthChange: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<ThreadList {...base} loading />);
+    });
+    expect(container.querySelector("[data-testid=thread-list-skeleton]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=thread-list-empty]")).toBeNull();
+
+    await act(async () => {
+      root.render(<ThreadList {...base} loading={false} />);
+    });
+    expect(container.querySelector("[data-testid=thread-list-empty]")?.textContent).toContain("No threads yet");
+
+    await act(async () => {
+      root.render(<ThreadList {...base} loading={false} query="zzz-no-match" />);
+    });
+    expect(container.querySelector("[data-testid=thread-list-no-results]")?.textContent).toContain("zzz-no-match");
+    await act(async () => {
+      (container.querySelector("[data-testid=thread-list-no-results] button") as HTMLButtonElement).click();
+    });
+    expect(onSearch).toHaveBeenCalledWith("");
+
+    await act(async () => {
+      root.render(<ThreadList {...base} loading={false} error="Could not load threads" onRetry={onRetry} />);
+    });
+    const alert = container.querySelector("[data-testid=thread-list-error]");
+    expect(alert?.getAttribute("role")).toBe("alert");
+    await act(async () => {
+      (container.querySelector("[data-testid=thread-list-retry]") as HTMLButtonElement).click();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders thread row metadata, resolved capability labels, draft badge, and queue badge (T3-GAP-05)", async () => {
+    const onSelect = vi.fn();
+    const thread = makeThread({
+      draft: true,
+      pending_queue_count: 2,
+      pr_url: "https://github.com/example/repo/pull/9",
+    });
+    await act(async () => {
+      root.render(
+        <ThreadList
+          threads={[thread]}
+          activeThreadId="t-1"
+          query=""
+          onSelect={onSelect}
+          onCreate={vi.fn()}
+          onSearch={vi.fn()}
+          onTogglePin={vi.fn()}
+          onDropFile={vi.fn()}
+          approvalThreadIds={new Set<string>()}
+          hidden={false}
+          width={280}
+          onWidthChange={vi.fn()}
+          capabilities={testCapabilities}
+        />,
+      );
+    });
+    const row = container.querySelector("[data-testid=thread-row]") as HTMLElement;
+    expect(row.getAttribute("data-thread-id")).toBe("t-1");
+    expect(row.getAttribute("data-queue-count")).toBe("2");
+    expect(row.getAttribute("data-draft")).toBe("true");
+    expect(row.className).toContain("selected");
+    const text = row.textContent ?? "";
+    expect(text).toContain("openbrowser");
+    expect(text).toContain("feat/queue");
+    expect(text).toContain("/tmp/worktrees/queue");
+    expect(text).toContain("Codex CLI");
+    expect(text).toContain("GPT-5 Codex");
+    expect(text).toContain("High");
+    expect(row.querySelector("[data-testid=thread-status-label]")?.textContent).toBe("working");
+    expect(row.querySelector("[data-testid=thread-draft-badge]")?.textContent).toBe("Draft");
+    expect(row.querySelector("[data-testid=thread-queue-badge]")?.textContent).toContain("2 queued");
+    await act(async () => {
+      row.click();
+    });
+    expect(onSelect).toHaveBeenCalledWith("t-1");
+    await act(async () => {
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders the thread queue panel, blocks send while paused, and resumes or cancels queued messages (T3-SB-03)", async () => {
+    useWorkspaceStore.setState({
+      status: "connected",
+      capabilities: testCapabilities,
+      selection: testSelection,
+      host: testCapabilities.host,
+    });
+    const queue: ThreadQueueState = {
+      thread_id: "t-1",
+      state: "paused",
+      active_run_id: null,
+      active_permission_mode: null,
+      paused: true,
+      next_order_seq: 2,
+      queue: [
+        { queue_id: "q-1", thread_id: "t-1", prompt: "Run the tests", permission_mode: "supervised", order_seq: 1, created_at_ms: 1, status: "queued" },
+      ],
+      steers: [
+        { steer_id: "s-1", run_id: "r-1", thread_id: "t-1", instruction: "Focus on parser", effective_permission_mode: "supervised", created_at_ms: 1 },
+      ],
+      draft: null,
+    };
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue };
+      if (method === "thread.queue.resume") return { resumed: true, run: null };
+      if (method === "thread.queue.cancel") return { cancelled: { queue_id: "q-1" } };
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+      );
+    });
+    await settle();
+
+    const panel = container.querySelector("[data-testid=thread-queue-panel]") as HTMLElement;
+    expect(panel).not.toBeNull();
+    expect(panel.getAttribute("data-paused")).toBe("true");
+    expect(panel.textContent).toContain("Run the tests");
+    expect(panel.textContent).toContain("Focus on parser");
+    expect(panel.textContent).toContain("Paused after stop");
+    expect(container.querySelector("[data-testid=queue-paused-note]")).not.toBeNull();
+
+    await act(async () => {
+      setNativeValue(container.querySelector("#thread-composer") as HTMLTextAreaElement, "Another message");
+    });
+    expect((container.querySelector("[data-testid=send-message]") as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      (container.querySelector("[data-testid=thread-queue-resume]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("thread.queue.resume", { thread_id: "t-1" });
+
+    await act(async () => {
+      (container.querySelector("[data-testid=thread-queue-cancel]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("thread.queue.cancel", { thread_id: "t-1", queue_id: "q-1" });
+  });
+
+  it("restores the server draft, debounces draft saves, and discards empty drafts (T3-SB-04)", async () => {
+    useWorkspaceStore.setState({
+      status: "connected",
+      capabilities: testCapabilities,
+      selection: testSelection,
+      host: testCapabilities.host,
+    });
+    let serverDraft = "Draft from server";
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") {
+        return {
+          queue: {
+            thread_id: "t-1",
+            state: "idle",
+            active_run_id: null,
+            active_permission_mode: null,
+            paused: false,
+            next_order_seq: 1,
+            queue: [],
+            steers: [],
+            draft: serverDraft ? { thread_id: "t-1", content: serverDraft, harness_id: "codex", model_id: "gpt-5-codex", effort_id: "high", permission_mode: "supervised", updated_at_ms: 1 } : null,
+          },
+        };
+      }
+      if (method === "thread.draft.save") {
+        serverDraft = String(params?.content ?? "");
+        return { draft: { thread_id: "t-1", content: serverDraft } };
+      }
+      if (method === "thread.draft.discard") {
+        serverDraft = "";
+        return { discarded: true };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+      );
+    });
+    await settle();
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Draft from server");
+    expect(container.querySelector("[data-testid=thread-draft-status]")?.textContent).toBe("Draft saved");
+
+    await act(async () => {
+      setNativeValue(textarea, "Edited draft");
+    });
+    await settle(620);
+    expect(broker.request).toHaveBeenCalledWith("thread.draft.save", {
+      thread_id: "t-1",
+      content: "Edited draft",
+      harness_id: "codex",
+      model_id: "gpt-5-codex",
+      effort_id: "high",
+      permission_mode: "supervised",
+    });
+    expect(container.querySelector("[data-testid=thread-draft-status]")?.textContent).toBe("Draft saved");
+
+    await act(async () => {
+      setNativeValue(textarea, "");
+    });
+    await settle(520);
+    expect(broker.request).toHaveBeenCalledWith("thread.draft.discard", { thread_id: "t-1" });
+    expect(container.querySelector("[data-testid=thread-draft-status]")).toBeNull();
+  });
+
+  it("sends prompt and instruction payloads for queue follow-up and steer while a run is active (T3-SB-05)", async () => {
+    useWorkspaceStore.setState({
+      status: "connected",
+      capabilities: testCapabilities,
+      selection: testSelection,
+      host: testCapabilities.host,
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [activeRunFixture] };
+      if (method === "run.get") return { run: activeRunFixture };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      if (method === "thread.queue.add") return { queued: { queue_id: "q-1" } };
+      if (method === "thread.queue.steer") return { steer: { steer_id: "s-1" } };
+      if (method === "thread.draft.discard") return { discarded: true };
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+      );
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=run-state]")?.getAttribute("data-status")).toBe("streaming");
+
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    await act(async () => {
+      setNativeValue(textarea, "Follow up task");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=queue-followup]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("thread.queue.add", {
+      thread_id: "t-1",
+      prompt: "Follow up task",
+      harness_id: "codex",
+      model_id: "gpt-5-codex",
+      effort_id: "high",
+      permission_mode: "supervised",
+    });
+
+    await act(async () => {
+      setNativeValue(textarea, "Steer now");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=steer-run]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("thread.queue.steer", {
+      thread_id: "t-1",
+      instruction: "Steer now",
+      permission_mode: "supervised",
+    });
+  });
+
+  it("keeps the newest thread load when an older response resolves late (thread load race)", async () => {
+    useWorkspaceStore.setState({
+      status: "connected",
+      capabilities: testCapabilities,
+      selection: testSelection,
+      host: testCapabilities.host,
+    });
+    let resolveStale: ((value: any) => void) | null = null;
+    let threadGetCalls = 0;
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") {
+        threadGetCalls += 1;
+        if (threadGetCalls === 1) {
+          return await new Promise((resolve) => {
+            resolveStale = resolve;
+          });
+        }
+        return {
+          messages: [
+            {
+              message_id: "m-1",
+              thread_id: "t-1",
+              role: "assistant",
+              kind: "chat",
+              content: "Newest assistant reply",
+              metadata: { run_id: "r-1" },
+              ts: 1,
+            },
+          ],
+          queue: null,
+        };
+      }
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+      );
+    });
+    await settle();
+    expect(container.textContent).toContain("Newest assistant reply");
+
+    await act(async () => {
+      resolveStale?.({ messages: [], queue: null });
+    });
+    await settle();
+    expect(container.textContent).toContain("Newest assistant reply");
+  });
+
+  it("persists only the newest selection when choices change quickly (selection race)", async () => {
+    const raceHarness: HarnessCapability = {
+      ...testHarness,
+      models: [
+        { id: "gpt-5-codex", name: "GPT-5 Codex", provider: "openai", efforts: [{ id: "low", name: "Low" }, { id: "high", name: "High" }], image_support: false },
+        { id: "gpt-5-mini", name: "GPT-5 Mini", provider: "openai", efforts: [{ id: "minimal", name: "Minimal" }, { id: "max", name: "Max" }], image_support: false },
+      ],
+    };
+    const raceCapabilities: Capabilities = { ...testCapabilities, harnesses: [raceHarness] };
+    useWorkspaceStore.setState({
+      status: "connected",
+      capabilities: raceCapabilities,
+      selection: { harness_id: "codex", model_id: "gpt-5-codex", effort_id: "high", permission_mode: "supervised", provider_id: "openai" },
+      host: raceCapabilities.host,
+    });
+    let resolveFirstSelectionSet: ((value: any) => void) | null = null;
+    let selectionSetCalls = 0;
+    const broker = makeMockBroker(async (method) => {
+      if (method === "selection.set") {
+        selectionSetCalls += 1;
+        if (selectionSetCalls === 1) {
+          return await new Promise((resolve) => {
+            resolveFirstSelectionSet = resolve;
+          });
+        }
+        return {};
+      }
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <ThreadsView broker={broker} thread={makeThread({ effort_id: "high" })} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+      );
+    });
+    await settle();
+    expect(selectionSetCalls).toBe(0);
+
+    const modelSelect = container.querySelector("[data-testid=thread-model-select]") as HTMLSelectElement;
+    const effortSelect = container.querySelector("[data-testid=thread-effort-select]") as HTMLSelectElement;
+    await act(async () => {
+      setNativeValue(modelSelect, "gpt-5-mini");
+    });
+    await act(async () => {
+      setNativeValue(effortSelect, "max");
+    });
+    await act(async () => {
+      resolveFirstSelectionSet?.({});
+    });
+    await settle();
+
+    const updates = broker.request.mock.calls.filter(([method]) => method === "thread.update");
+    expect(updates.length).toBeGreaterThan(0);
+    expect(updates[updates.length - 1][1]).toMatchObject({
+      thread_id: "t-1",
+      patch: { model_id: "gpt-5-mini", effort_id: "max" },
+    });
+    expect(updates.some(([, params]) => (params as any).patch?.effort_id === "minimal")).toBe(false);
   });
 });

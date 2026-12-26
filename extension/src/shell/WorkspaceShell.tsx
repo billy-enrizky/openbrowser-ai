@@ -1,26 +1,92 @@
 import { Activity, ChevronLeft, ChevronRight, Command, FolderPlus, Layers, Moon, PanelRight, Search, SlidersHorizontal, Sun } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 import { Toaster, toast } from "sonner";
 import { App } from "../App";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { Button } from "../components/ui";
-import { BrokerClient, defaultSelectionForHarness, MAX_ATTACHMENT_CONTENT_CHARS, openSidePanelForWindow, usageTotal, userErrorMessage, type Capabilities, type Selection } from "../lib/protocol";
+import { activeProfileForHarness, BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, openSidePanelForWindow, selectionForProfile, usageTotal, userErrorMessage, type Capabilities, type Selection } from "../lib/protocol";
 import { listTabsAndWindows } from "../lib/chrome";
 import { createAuditedTab } from "../lib/tab-actions";
 import { formatKeybinding, keybindingMatches, resolveKeybindings } from "../lib/keybindings";
 import { initWasmCore } from "../lib/wasm-core";
 import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD_SIDEBAR_DEFAULT, useWorkspaceStore } from "../state/store";
-import type { Project, Thread } from "../lib/workspace-types";
+import type { Orchestrator, Project, Thread } from "../lib/workspace-types";
+import { workerCountsByThread } from "./OrchestratorPanel";
 import { ActivityRail, type ViewId } from "./ActivityRail";
+import { ArtifactsView } from "./ArtifactsView";
+import { BoardsView } from "./BoardsView";
 import { EnvironmentPopover } from "./EnvironmentPopover";
+import { NotesView } from "./NotesView";
+import { PluginsView } from "./PluginsView";
 import { ParityWorkbenchPanel } from "./ParityViews";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
+import { SessionVaultView } from "./SessionVaultView";
 import { SettingsModal } from "./SettingsModal";
 import { ThreadList } from "./ThreadList";
 import { INSPECTOR_TABS, RightInspector, type InspectorTab } from "./RightInspector";
 import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SettingsView, SkillsView, ThreadsView } from "./Views";
 
-const VIEW_IDS: ViewId[] = ["home", "threads", "projects", "automations", "connectors", "skills", "imports", "search", "settings"];
+class ViewErrorBoundary extends Component<
+  { label: string; children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error): { error: Error } {
+    return { error };
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Error is rendered in-view rather than white-screening the workspace.
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="view-stack" role="alert" data-testid="view-error-boundary">
+          <div className="card">
+            <h2>Could not render {this.props.label}</h2>
+            <p className="muted">{this.state.error.message || "Unexpected rendering error."}</p>
+            <div className="button-row">
+              <Button variant="secondary" onClick={() => this.setState({ error: null })}>
+                Retry view
+              </Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const VIEW_IDS: ViewId[] = ["home", "threads", "projects", "automations", "connectors", "artifacts", "skills", "plugins", "boards", "imports", "session-vault", "search", "notes", "settings"];
+
+const ORCHESTRATOR_REFRESH_EVENTS = new Set([
+  "orchestrator.started",
+  "orchestrator.updated",
+  "orchestrator.stopped",
+  "worker.started",
+  "worker.updated",
+  "worker.error",
+]);
+
+const THREAD_REFRESH_EVENTS = new Set([
+  "thread.created",
+  "thread.updated",
+  "thread.message",
+  "thread.draft.saved",
+  "thread.draft.discarded",
+  "thread.queued",
+  "thread.queue.cancelled",
+  "thread.queue.resumed",
+  "thread.queue.failed",
+  "thread.steered",
+  "run.started",
+  "run.completed",
+  "run.failed",
+  "run.stopped",
+]);
 
 function inspectorSlug(tab: InspectorTab): string {
   return tab.toLowerCase().replaceAll(" ", "-");
@@ -59,6 +125,9 @@ export function WorkspaceShell() {
   const [status, setStatus] = useState(broker.status);
   const [activeView, setActiveView] = useState<ViewId>(initialUrl.view);
   const [threads, setThreads] = useState<Thread[]>([]);
+  const [orchestrators, setOrchestrators] = useState<Orchestrator[]>([]);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+  const [threadsError, setThreadsError] = useState<string | null>(null);
   const [approvalThreadIds, setApprovalThreadIds] = useState<Set<string>>(new Set());
   const [activeThreadId, setActiveThreadId] = useState<string | null>(initialUrl.threadId);
   const [threadListOpen, setThreadListOpen] = useState(true);
@@ -81,6 +150,8 @@ export function WorkspaceShell() {
   const [runState, setRunState] = useState<{ status: string; runId?: string; tokens?: number }>({ status: "idle" });
 
   const activeThread = useMemo(() => threads.find((thread) => thread.thread_id === activeThreadId) ?? null, [threads, activeThreadId]);
+  const workerCounts = useMemo(() => workerCountsByThread(orchestrators), [orchestrators]);
+  const activeThreadWorkers = activeThreadId ? workerCounts.get(activeThreadId) ?? 0 : 0;
   const preferences = store.preferences;
   const keybindings = useMemo(() => resolveKeybindings(preferences.keybindings), [preferences.keybindings]);
   const density = preferences.density === "compact" ? "compact" : "comfortable";
@@ -114,10 +185,14 @@ export function WorkspaceShell() {
       if (settings?.preferences) useWorkspaceStore.getState().setPreferences(prefs);
       if (!useWorkspaceStore.getState().selection && capabilities.harnesses.length) {
         const preferredHarness = capabilities.harnesses.find((harness) => harness.id === prefs.default_harness) ?? capabilities.harnesses[0];
-        const base: Selection = defaultSelectionForHarness(preferredHarness);
-        const model = preferredHarness.models.find((item) => item.id === prefs.default_model)
-          ?? preferredHarness.models.find((item) => item.id === base.model_id)
-          ?? preferredHarness.models[0];
+        const preferredProfile = typeof prefs.default_profile === "string"
+          ? activeProfileForHarness(preferredHarness, prefs.default_profile)
+          : activeProfileForHarness(preferredHarness);
+        const base: Selection = selectionForProfile(preferredHarness, preferredProfile?.id);
+        const scopedModels = modelsForProfile(preferredHarness, base.profile_id);
+        const model = scopedModels.find((item) => item.id === prefs.default_model)
+          ?? scopedModels.find((item) => item.id === base.model_id)
+          ?? scopedModels[0];
         const effort = model?.efforts.find((item) => item.id === prefs.default_effort)?.id ?? base.effort_id;
         const permission = preferredHarness.permission_modes.find((item) => item.id === prefs.default_permission_mode)?.id ?? base.permission_mode;
         const selection: Selection = {
@@ -146,18 +221,46 @@ export function WorkspaceShell() {
 
   const loadThreads = useCallback(async (query: string) => {
     if (broker.status !== "connected") return;
+    setThreadsLoading(true);
     try {
       const result = await broker.request(query.trim() ? "thread.search" : "thread.list", query.trim() ? { query } : {});
-      setThreads(result.threads);
+      setThreads(Array.isArray(result.threads) ? result.threads : []);
+      setThreadsError(null);
       await refreshApprovals();
-    } catch {
-      // Preserve the last rendered list when the socket closes mid-refresh.
+    } catch (error) {
+      setThreadsError(userErrorMessage(error, "Could not load threads"));
+    } finally {
+      setThreadsLoading(false);
     }
   }, [broker, refreshApprovals]);
 
   const refreshThreads = useCallback(async () => {
     await loadThreads(threadQuery);
   }, [loadThreads, threadQuery]);
+
+  const refreshOrchestrators = useCallback(async () => {
+    if (broker.status !== "connected") return;
+    try {
+      const result = await broker.request("orchestrator.list");
+      setOrchestrators(Array.isArray(result.orchestrators) ? result.orchestrators : []);
+    } catch {
+      // Keep the current orchestration projection while reconnecting.
+    }
+  }, [broker]);
+
+  const refreshProject = useCallback(async () => {
+    if (broker.status !== "connected") return;
+    try {
+      const result = await broker.request("project.list");
+      setProject((current) => {
+        if (!current) return current;
+        const found = (result.projects ?? []).find((item: Project) => item.path === current.path || (Boolean(current.id) && item.id === current.id));
+        return found ?? current;
+      });
+    } catch {
+      // Keep the current project while reconnecting.
+    }
+  }, [broker, broker.status]);
 
   const navigate = useCallback((view: ViewId) => {
     setActiveView(view);
@@ -247,6 +350,7 @@ export function WorkspaceShell() {
       if (next === "connected") {
         void loadCapabilities();
         void hydrateRunState();
+        void refreshOrchestrators();
       }
     });
     return unsubscribe;
@@ -260,7 +364,12 @@ export function WorkspaceShell() {
       }
       if (event.event === "approval.cancelled") {
         void refreshApprovals();
-      } else if (event.event === "thread.created" || event.event === "thread.updated" || event.event === "thread.message") {
+      }
+      if (THREAD_REFRESH_EVENTS.has(event.event)) {
+        void refreshThreads();
+      }
+      if (ORCHESTRATOR_REFRESH_EVENTS.has(event.event)) {
+        void refreshOrchestrators();
         void refreshThreads();
       }
       if (event.event === "run.requested" || event.event === "run.started" || event.event === "run.completed" || event.event === "run.failed" || event.event === "run.stopped") {
@@ -406,7 +515,7 @@ export function WorkspaceShell() {
       title: "New thread",
       project: project?.path ?? "",
       branch: project?.branch ?? "",
-      worktree: project && !project.is_default ? project.path : "",
+      worktree: project && !project.id && !project.is_default ? project.path : "",
       harness_id: selection?.harness_id ?? "",
       model_id: selection?.model_id ?? "",
       effort_id: selection?.effort_id ?? "",
@@ -474,12 +583,17 @@ export function WorkspaceShell() {
     { id: "projects", label: "Go to Workspaces and Projects", run: () => navigate("projects") },
     { id: "automations", label: "Go to Automations and Bots", run: () => navigate("automations") },
     { id: "connectors", label: "Go to Connectors", run: () => navigate("connectors") },
+    { id: "artifacts", label: "Go to Artifacts", shortcut: formatKeybinding(keybindings.openArtifacts), run: () => navigate("artifacts") },
     { id: "skills", label: "Go to Skills, Extensions, Plugins", run: () => navigate("skills") },
+    { id: "plugins", label: "Go to Plugins", shortcut: formatKeybinding(keybindings.openPlugins), run: () => navigate("plugins") },
+    { id: "boards", label: "Go to Boards", shortcut: formatKeybinding(keybindings.openBoards), run: () => navigate("boards") },
     { id: "imports", label: "Go to Imports", run: () => navigate("imports") },
+    { id: "session-vault", label: "Go to Session Vault", shortcut: formatKeybinding(keybindings.openSessionVault), run: () => navigate("session-vault") },
     { id: "search", label: "Search workspace", shortcut: formatKeybinding(keybindings.searchWorkspace), run: () => navigate("search") },
+    { id: "notes", label: "Go to Notes and Snapshots", run: () => navigate("notes") },
     { id: "settings", label: "Open settings", shortcut: formatKeybinding(keybindings.openSettings), run: () => setSettingsModalOpen(true) },
     { id: "add-project-source", label: "Add project source", run: () => setProjectSourceOpen(true) },
-    { id: "parity-workbench", label: workbenchOpen ? "Hide parity workbench" : "Show parity workbench (Boards, Workers, Artifacts, Plugins, Notes, Vault)", run: () => setWorkbenchOpen((v) => !v) },
+    { id: "parity-workbench", label: workbenchOpen ? "Hide parity workbench" : "Show parity workbench (Workers, Notes, Ports)", run: () => setWorkbenchOpen((v) => !v) },
     { id: "inspector", label: inspectorOpen ? "Hide inspector" : "Show inspector", run: toggleInspector },
     { id: "threads-panel", label: threadListOpen ? "Hide thread list" : "Show thread list", run: () => setThreadListOpen(!threadListOpen) },
     { id: "theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: () => setTheme(theme === "dark" ? "light" : "dark") },
@@ -506,6 +620,26 @@ export function WorkspaceShell() {
       if (keybindingMatches(event, keybindings.searchWorkspace)) {
         event.preventDefault();
         navigate("search");
+        return;
+      }
+      if (keybindingMatches(event, keybindings.openArtifacts)) {
+        event.preventDefault();
+        navigate("artifacts");
+        return;
+      }
+      if (keybindingMatches(event, keybindings.openPlugins)) {
+        event.preventDefault();
+        navigate("plugins");
+        return;
+      }
+      if (keybindingMatches(event, keybindings.openBoards)) {
+        event.preventDefault();
+        navigate("boards");
+        return;
+      }
+      if (keybindingMatches(event, keybindings.openSessionVault)) {
+        event.preventDefault();
+        navigate("session-vault");
         return;
       }
       if (keybindingMatches(event, keybindings.openSettings)) {
@@ -581,7 +715,7 @@ export function WorkspaceShell() {
           <Button variant="ghost" size="icon" aria-label="Add project source" title="Add project source" data-testid="topbar-add-project" onClick={() => setProjectSourceOpen(true)}>
             <FolderPlus size={15} />
           </Button>
-          <Button variant="ghost" size="icon" aria-label="Parity workbench" title="Boards, Workers, Artifacts, Plugins, Notes" data-testid="topbar-workbench" onClick={() => setWorkbenchOpen((v) => !v)}>
+          <Button variant="ghost" size="icon" aria-label="Parity workbench" title="Workers, Notes, Ports" data-testid="topbar-workbench" onClick={() => setWorkbenchOpen((v) => !v)}>
             <Layers size={15} />
           </Button>
           <Button variant="ghost" size="icon" aria-label="Open settings" title="Settings (Ctrl ,)" data-testid="topbar-settings-modal" onClick={() => setSettingsModalOpen(true)}>
@@ -621,31 +755,46 @@ export function WorkspaceShell() {
           hidden={!threadListOpen}
           width={threadListWidth}
           onWidthChange={setThreadListWidth}
+          loading={threadsLoading}
+          error={threadsError}
+          onRetry={() => void refreshThreads()}
+          capabilities={store.capabilities}
+          workerCounts={workerCounts}
         />
         <main className={activeView === "threads" ? "ide-main thread-main" : "ide-main"}>
-          <div className={activeView === "home" ? "view-visible" : "view-hidden"}>
-            <App surface="workspace" embedded broker={broker} manageConnection={false} activeThreadId={activeThreadId} restoring={restoring} />
-          </div>
-          {activeView === "threads" ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onRefresh={refreshThreads} onRunTerminal={() => navigate("home")} onOpenWorkers={() => openInspector("Subagents")} /> : null}
-          {activeView === "projects" ? <ProjectsView broker={broker} onOpenProject={(nextProject, tab) => { setProject(nextProject); openInspector(tab === "files" ? "Files" : "Diff"); }} /> : null}
-          {activeView === "automations" ? <AutomationsView broker={broker} /> : null}
-          {activeView === "connectors" ? <ConnectorsView broker={broker} /> : null}
-          {activeView === "skills" ? <SkillsView broker={broker} /> : null}
-          {activeView === "imports" ? <ImportsView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onRefreshThreads={refreshThreads} /> : null}
-          {activeView === "search" ? <SearchView broker={broker} query={searchQuery} onQueryChange={updateSearchQuery} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
-          {activeView === "settings" ? <SettingsView broker={broker} theme={theme} setTheme={setTheme} /> : null}
-          {workbenchOpen ? (
-            <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
-              <ParityWorkbenchPanel broker={broker} />
+          <ViewErrorBoundary key={activeView} label={activeView}>
+            <div className={activeView === "home" ? "view-visible" : "view-hidden"}>
+              <App surface="workspace" embedded broker={broker} manageConnection={false} activeThreadId={activeThreadId} restoring={restoring} />
             </div>
-          ) : null}
+            {activeView === "threads" ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onRefresh={refreshThreads} onRunTerminal={() => navigate("home")} onOpenWorkers={() => openInspector("Subagents")} orchestratedWorkers={activeThreadWorkers} /> : null}
+            {activeView === "projects" ? <ProjectsView broker={broker} onOpenProject={(nextProject, tab) => { setProject(nextProject); openInspector(tab === "files" ? "Files" : "Diff"); }} /> : null}
+            {activeView === "automations" ? <AutomationsView broker={broker} /> : null}
+            {activeView === "connectors" ? <ConnectorsView broker={broker} /> : null}
+            {activeView === "artifacts" ? <ArtifactsView broker={broker} /> : null}
+            {activeView === "skills" ? <SkillsView broker={broker} /> : null}
+            {activeView === "plugins" ? <PluginsView broker={broker} shortcut={formatKeybinding(keybindings.openPlugins)} /> : null}
+            {activeView === "boards" ? <BoardsView broker={broker} /> : null}
+            {activeView === "imports" ? <ImportsView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onRefreshThreads={refreshThreads} /> : null}
+            {activeView === "session-vault" ? <SessionVaultView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
+            {activeView === "search" ? <SearchView broker={broker} query={searchQuery} onQueryChange={updateSearchQuery} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
+            {activeView === "notes" ? <NotesView broker={broker} onOpenSettings={() => setSettingsModalOpen(true)} /> : null}
+            {activeView === "settings" ? <SettingsView broker={broker} theme={theme} setTheme={setTheme} /> : null}
+            {workbenchOpen ? (
+              <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
+                <ParityWorkbenchPanel broker={broker} />
+              </div>
+            ) : null}
+          </ViewErrorBoundary>
         </main>
-        <RightInspector broker={broker} tab={inspectorTab} onTabChange={openInspector} onClose={closeInspector} project={project} thread={activeThread} focusRequestId={reviewApprovalId} width={inspectorWidth} onWidthChange={setInspectorWidth} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} hidden={!inspectorOpen} />
+        <ViewErrorBoundary key={`inspector-${inspectorTab}`} label="inspector">
+          <RightInspector broker={broker} tab={inspectorTab} onTabChange={openInspector} onClose={closeInspector} project={project} thread={activeThread} focusRequestId={reviewApprovalId} width={inspectorWidth} onWidthChange={setInspectorWidth} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onProjectChanged={refreshProject} hidden={!inspectorOpen} />
+        </ViewErrorBoundary>
       </div>
       <footer className="statusbar" aria-label="Workspace status">
         <span className="statusbar-host">Host: {store.host?.name ?? "none"}</span>
         <span data-testid="connection-status" data-status={status}>Connection: {status}</span>
         <span className="statusbar-optional">Harness: {store.selection?.harness_id ?? "none"}</span>
+        {store.selection?.profile_id ? <span className="statusbar-optional" data-testid="statusbar-profile">Profile: {store.selection.profile_id}</span> : null}
         <span className="statusbar-optional">Model: {store.selection?.model_id ?? "none"}</span>
         <span className="statusbar-optional">Effort: {store.selection?.effort_id ?? "default"}</span>
         <span className="statusbar-optional">Mode: {store.selection?.permission_mode ?? "none"}</span>

@@ -1,14 +1,16 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { toast } from "sonner";
 import { ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, FileText, Folder, Link2, LoaderCircle, Plus, RefreshCw, Search, Sparkles, Users, Wrench, X } from "lucide-react";
-import { Badge, Button, Card, CardHeader, EmptyState, InlineMeta, ShowMore, Skeleton } from "../components/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Select, ShowMore, Skeleton } from "../components/ui";
 import { listDebuggerGrants, listTabsAndWindows, type BrowserTab } from "../lib/chrome";
 import { flushPendingTabAudits } from "../lib/tab-audit";
 import { closeAuditedTab, createAuditedTab, groupAuditedTabs } from "../lib/tab-actions";
-import { userErrorMessage, type BrokerClient } from "../lib/protocol";
+import { userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
 import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type RunSnapshot } from "../state/store";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel } from "../lib/subagents";
-import { eventLabel, type ApprovalRequest, type HostSession, type Project, type RunSubagent, type Thread } from "../lib/workspace-types";
+import { eventLabel, type ApprovalRequest, type HostSession, type Project, type RunSubagent, type Thread, type Worktree } from "../lib/workspace-types";
+import { HostsSettings } from "./HostsSettings";
+import { OrchestratorPanel } from "./OrchestratorPanel";
 
 export type InspectorTab = "Browser" | "Terminal" | "Files" | "Diff" | "Pull Request" | "Subagents" | "Approvals" | "Logs" | "Devices and Hosts" | "Side Chat";
 
@@ -25,6 +27,7 @@ export function RightInspector({
   width,
   onWidthChange,
   onOpenThread,
+  onProjectChanged,
   hidden = false,
 }: {
   broker: BrokerClient;
@@ -37,6 +40,7 @@ export function RightInspector({
   width: number;
   onWidthChange: (width: number) => void;
   onOpenThread: (threadId: string) => void;
+  onProjectChanged?: () => void;
   hidden?: boolean;
 }) {
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; latest: number } | null>(null);
@@ -108,7 +112,7 @@ export function RightInspector({
         {tab === "Browser" ? <BrowserPanel broker={broker} /> : null}
         {tab === "Terminal" ? <TerminalPanel broker={broker} /> : null}
         {tab === "Files" ? <FilesPanel broker={broker} project={project} /> : null}
-        {tab === "Diff" ? <DiffPanel broker={broker} project={project} /> : null}
+        {tab === "Diff" ? <DiffPanel broker={broker} project={project} onProjectChanged={onProjectChanged} /> : null}
         {tab === "Pull Request" ? <PullRequestPanel broker={broker} project={project} /> : null}
         {tab === "Subagents" ? <SubagentsPanel broker={broker} thread={thread} onOpenThread={onOpenThread} /> : null}
         {tab === "Approvals" ? <ApprovalsPanel broker={broker} focusRequestId={focusRequestId ?? null} /> : null}
@@ -308,7 +312,23 @@ function formatBytes(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function FilesPanel({ broker, project }: { broker: BrokerClient; project: Project | null }) {
+function editorErrorMessage(error: unknown, fallback: string): string {
+  if (error && typeof error === "object") {
+    const record = error as { message?: unknown; error?: unknown };
+    for (const candidate of [record.message, record.error]) {
+      if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+    }
+  }
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return userErrorMessage(error, fallback);
+}
+
+function isExternalEditConflict(error: unknown, message: string): boolean {
+  const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
+  return /overwrite_external_edit|external[ _-]?edit|changed externally|changed on disk/i.test(`${message} ${code}`);
+}
+
+export function FilesPanel({ broker, project }: { broker: BrokerClient; project: Project | null }) {
   const [path, setPath] = useState("");
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [file, setFile] = useState<any>(null);
@@ -317,43 +337,117 @@ function FilesPanel({ broker, project }: { broker: BrokerClient; project: Projec
   const [filterOpen, setFilterOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editContent, setEditContent] = useState("");
+  const [approvalOpen, setApprovalOpen] = useState(false);
+  const [conflict, setConflict] = useState("");
+  const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [limit, setLimit] = useState(200);
+  const filterRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const approveButtonRef = useRef<HTMLButtonElement>(null);
+  const reloadButtonRef = useRef<HTMLButtonElement>(null);
 
-  const saveEditedFile = async () => {
-    if (!project || !file) return;
-    if (!window.confirm(`Write changes to ${file.path}?`)) return;
+  const dirty = Boolean(file && editing && !file.binary && editContent !== String(file.content ?? ""));
+
+  const resetEditorState = () => {
+    setEditing(false);
+    setApprovalOpen(false);
+    setConflict("");
+    setSaveError("");
+    setEditContent("");
+  };
+
+  const openSaveApproval = () => {
+    if (!project || !file || !dirty || saving || conflict) return;
+    setSaveError("");
+    setApprovalOpen(true);
+  };
+
+  const cancelSaveApproval = () => {
+    setApprovalOpen(false);
+    saveButtonRef.current?.focus();
+  };
+
+  const approveFileSave = async () => {
+    if (!project || !file || !dirty || saving || conflict) return;
     setSaving(true);
+    setSaveError("");
     try {
       const updated = await broker.request("project.write", {
-        project_id: project.path,
+        project_id: project.id || project.path,
         root: project.path,
         path: file.path,
         content: editContent,
         base_sha256: file.sha256,
         approved: true,
       });
-      setFile({ ...file, content: editContent, sha256: updated?.sha256 ?? file.sha256, bytes: updated?.bytes ?? editContent.length });
+      setFile((current: any) => current ? {
+        ...current,
+        content: editContent,
+        sha256: updated?.sha256 ?? current.sha256,
+        bytes: updated?.bytes ?? utf8ByteLength(editContent),
+      } : current);
       setEditing(false);
+      setApprovalOpen(false);
+      setConflict("");
+      setSaveError("");
+      setEditContent("");
       toast.success(`Saved ${file.path}`);
     } catch (error) {
-      toast.error(userErrorMessage(error, "Could not save file"));
+      const message = editorErrorMessage(error, "Could not save file");
+      setApprovalOpen(false);
+      if (isExternalEditConflict(error, message)) {
+        setConflict("This file changed externally. Your edits are preserved until you reload from disk.");
+        setSaveError("");
+      } else {
+        setConflict("");
+        setSaveError(message);
+      }
     } finally {
       setSaving(false);
     }
   };
-  const [filter, setFilter] = useState("");
-  const [limit, setLimit] = useState(200);
-  const filterRef = useRef<HTMLInputElement>(null);
+
+  const reloadFileFromDisk = async () => {
+    if (!project || !file) return;
+    setReloading(true);
+    setSaveError("");
+    try {
+      const latest = await broker.request("project.read", {
+        project_id: project.id || project.path,
+        root: project.path,
+        path: file.path,
+      });
+      setFile(latest);
+      setEditContent(String(latest?.content ?? ""));
+      setConflict("");
+      setApprovalOpen(false);
+      setSaveError("");
+      textareaRef.current?.focus();
+    } catch (error) {
+      setSaveError(editorErrorMessage(error, "Could not reload file"));
+    } finally {
+      setReloading(false);
+    }
+  };
 
   const load = async (nextPath = path) => {
     if (!project) return;
+    resetEditorState();
+    setFile(null);
     setLoading(true);
     setLoadError("");
     try {
-      const result = await broker.request("project.files", { root: project.path, path: nextPath });
+      const result = await broker.request("project.files", {
+        project_id: project.id || project.path,
+        root: project.path,
+        path: nextPath,
+      });
       setEntries(result.entries ?? []);
       setPath(result.path ?? "");
-      setFile(null);
       setLimit(200);
     } catch (error) {
       setLoadError(userErrorMessage(error, "Could not load files"));
@@ -371,12 +465,25 @@ function FilesPanel({ broker, project }: { broker: BrokerClient; project: Projec
     else filterRef.current?.focus();
   }, [filterOpen]);
 
+  useEffect(() => {
+    if (approvalOpen) approveButtonRef.current?.focus();
+  }, [approvalOpen]);
+
+  useEffect(() => {
+    if (conflict) reloadButtonRef.current?.focus();
+  }, [conflict]);
+
   if (!project) return <EmptyState title="No project selected" />;
 
   const segments = path ? path.split("/") : [];
   const crumbs = segments.map((name, index) => ({ name, path: segments.slice(0, index + 1).join("/") }));
   const needle = filter.trim().toLowerCase();
   const visible = needle ? entries.filter((entry) => entry.name.toLowerCase().includes(needle)) : entries;
+  const footerNote = conflict
+    ? "Reload from disk before saving again."
+    : editing
+      ? "Editing. Saves require explicit approval."
+      : "Read-only preview. Writes require an approved typed intent.";
 
   return (
     <div className="explorer" data-testid="file-explorer">
@@ -433,21 +540,49 @@ function FilesPanel({ broker, project }: { broker: BrokerClient; project: Projec
         </div>
       ) : null}
       {file ? (
-        <div className="editor">
+        <div className="editor" data-testid="file-editor">
           <div className="editor-header">
-            <button type="button" className="explorer-back" aria-label="Back to files" title="Back to files" onClick={() => { setEditing(false); setFile(null); }}>
+            <button
+              type="button"
+              className="explorer-back"
+              aria-label="Back to files"
+              title="Back to files"
+              onClick={() => {
+                resetEditorState();
+                setFile(null);
+                setLoadError("");
+              }}
+            >
               <ChevronLeft size={14} />
             </button>
             <span className="machine-text editor-path">{file.path}</span>
-            <span className="machine-text">{file.binary ? "Binary" : formatBytes(file.bytes)}</span>
+            {file.sha256 ? (
+              <span
+                className="machine-text"
+                data-testid="file-editor-digest"
+                title={`SHA-256 ${file.sha256}`}
+                style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+              >
+                SHA-256 {file.sha256}
+              </span>
+            ) : null}
+            <span className="machine-text" data-testid="file-editor-bytes">{file.binary ? "Binary" : formatBytes(file.bytes)}</span>
             {!file.binary ? (
               <Button
                 size="sm"
                 variant="secondary"
                 data-testid="file-edit-toggle"
+                disabled={saving || reloading}
                 onClick={() => {
-                  if (!editing) setEditContent(String(file.content ?? ""));
-                  setEditing(!editing);
+                  if (editing) {
+                    resetEditorState();
+                    return;
+                  }
+                  setEditContent(String(file.content ?? ""));
+                  setApprovalOpen(false);
+                  setConflict("");
+                  setSaveError("");
+                  setEditing(true);
                 }}
               >
                 {editing ? "Cancel" : "Edit"}
@@ -455,25 +590,88 @@ function FilesPanel({ broker, project }: { broker: BrokerClient; project: Projec
             ) : null}
           </div>
           {editing && !file.binary ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 8 }}>
               <textarea
+                ref={textareaRef}
                 aria-label="Edit file content"
                 data-testid="file-editor-textarea"
                 value={editContent}
-                onChange={(e) => setEditContent(e.target.value)}
+                onChange={(e) => {
+                  setEditContent(e.target.value);
+                  setSaveError("");
+                }}
                 rows={12}
                 style={{ fontFamily: "var(--font-mono)", fontSize: 12, padding: 8, borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit" }}
               />
-              <div>
-                <Button size="sm" variant="secondary" data-testid="file-editor-save" loading={saving} onClick={() => void saveEditedFile()}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                {dirty ? <span className="status-text" role="status" data-testid="file-editor-dirty">Unsaved changes</span> : null}
+                <Button
+                  ref={saveButtonRef}
+                  size="sm"
+                  variant="secondary"
+                  data-testid="file-editor-save"
+                  disabled={!dirty || saving || Boolean(conflict)}
+                  loading={saving}
+                  onClick={openSaveApproval}
+                >
                   Save with approval
                 </Button>
               </div>
+              {approvalOpen ? (
+                <div className="approval-card" role="alert" aria-label="File save approval" data-testid="file-editor-approval">
+                  <div className="approval-request">
+                    <p>Approve save for <code>{file.path}</code></p>
+                    <span>Project/workspace: <strong>{project.name}</strong> <code>{project.path}</code></span>
+                    <span>Writing records an audit event.</span>
+                  </div>
+                  <div className="button-row">
+                    <Button
+                      ref={approveButtonRef}
+                      size="sm"
+                      variant="primary"
+                      data-testid="file-editor-approve-save"
+                      loading={saving}
+                      onClick={() => void approveFileSave()}
+                    >
+                      Approve and save
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="file-editor-cancel-save"
+                      disabled={saving}
+                      onClick={cancelSaveApproval}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+              {conflict ? (
+                <div className="explorer-error" role="alert" aria-label="File save conflict" data-testid="file-editor-conflict">
+                  <span>{conflict}</span>
+                  <Button
+                    ref={reloadButtonRef}
+                    size="sm"
+                    variant="secondary"
+                    data-testid="file-editor-reload"
+                    loading={reloading}
+                    onClick={() => void reloadFileFromDisk()}
+                  >
+                    Reload from disk
+                  </Button>
+                </div>
+              ) : null}
+              {saveError ? (
+                <div className="explorer-error" role="alert" aria-label="File save error" data-testid="file-editor-error">
+                  <span>{saveError}</span>
+                </div>
+              ) : null}
             </div>
           ) : (
-            <pre>{file.binary ? "Binary preview is not available. Run a typed command to inspect it." : file.content}</pre>
+            <pre data-testid="file-editor-preview">{file.binary ? "Binary preview is not available. Run a typed command to inspect it." : file.content}</pre>
           )}
-          <p className="explorer-note">Read-only preview. Writes require an approved typed intent.</p>
+          <p className="explorer-note" data-testid="file-editor-footer">{footerNote}</p>
         </div>
       ) : (
         <>
@@ -501,10 +699,14 @@ function FilesPanel({ broker, project }: { broker: BrokerClient; project: Projec
                   onClick={async () => {
                     if (entry.type === "directory") await load(entry.path);
                     else if (entry.type === "file") {
+                      resetEditorState();
+                      setLoadError("");
                       try {
-                        setFile(await broker.request("project.read", { root: project.path, path: entry.path }));
+                        const nextFile = await broker.request("project.read", { project_id: project.id || project.path, root: project.path, path: entry.path });
+                        setFile(nextFile);
+                        setEditContent(String(nextFile?.content ?? ""));
                       } catch (error) {
-                        setLoadError(userErrorMessage(error, "Could not read the file"));
+                        setLoadError(editorErrorMessage(error, "Could not read the file"));
                       }
                     }
                   }}
@@ -576,7 +778,7 @@ export function buildSplitDiffRows(diffText: string): SplitDiffRow[] {
   return rows;
 }
 
-function DiffPanel({ broker, project }: { broker: BrokerClient; project: Project | null }) {
+export function DiffPanel({ broker, project, onProjectChanged }: { broker: BrokerClient; project: Project | null; onProjectChanged?: () => void }) {
   const store = useWorkspaceStore();
   const diffDefaults = store.preferences.diff_defaults as { layout?: unknown; word_wrap?: unknown } | undefined;
   const layout = diffDefaults?.layout === "split" ? "split" : "unified";
@@ -585,21 +787,55 @@ function DiffPanel({ broker, project }: { broker: BrokerClient; project: Project
   const [loading, setLoading] = useState(true);
   const [commitMessage, setCommitMessage] = useState("");
   const [gitBusy, setGitBusy] = useState(false);
+  const [worktrees, setWorktrees] = useState<Worktree[]>(project?.worktrees ?? []);
+  const [worktreeId, setWorktreeId] = useState("");
+  const [prUrl, setPrUrl] = useState("");
+  const loadSequence = useRef(0);
+
+  useEffect(() => {
+    const next = project?.worktrees ?? [];
+    setWorktrees(next);
+    setWorktreeId((current) => (current && next.some((worktree) => worktree.id === current) ? current : (next[0]?.id ?? "")));
+    setPrUrl("");
+  }, [project?.id, project?.path]);
+
+  const selectedWorktree = worktrees.find((worktree) => worktree.id === worktreeId) ?? null;
+
+  const refreshWorktrees = async () => {
+    if (!project) return;
+    try {
+      const listed = await broker.request("project.list");
+      const found = (listed.projects ?? []).find((item: Project) => item.path === project.path || (Boolean(project.id) && item.id === project.id));
+      if (found) setWorktrees(found.worktrees ?? []);
+    } catch {
+      // Preserve the current worktree list while reconnecting.
+    }
+    onProjectChanged?.();
+  };
 
   const runGitAction = async (method: "git.stage" | "git.commit" | "git.push" | "git.pr.create", extra: Record<string, unknown> = {}) => {
-    if (!project) return;
-    if (!window.confirm(`Approve ${method} on ${project.name} (${project.branch})?`)) return;
+    if (!project || !selectedWorktree) return;
+    if (!window.confirm(`Approve ${method} on ${selectedWorktree.slug} (${selectedWorktree.branch})?`)) return;
     setGitBusy(true);
     try {
-      await broker.request(method, {
-        project_id: project.path,
+      const operationKey = `${method}:${project.id}:${selectedWorktree.id}:${commitMessage.trim()}`;
+      const result = await broker.requestWithOperation(method, operationKey, {
+        project_id: project.id,
+        worktree_id: selectedWorktree.id,
         root: project.path,
-        branch: project.branch,
+        path: selectedWorktree.path,
+        branch: selectedWorktree.branch,
         approved: true,
         ...extra,
       });
-      toast.success(`${method} completed`);
+      if (method === "git.pr.create" && result?.url) {
+        setPrUrl(String(result.url));
+        toast.success(`Pull request created: ${result.url}`);
+      } else {
+        toast.success(`${method} completed`);
+      }
       if (method === "git.commit") setCommitMessage("");
+      await refreshWorktrees();
       await load();
     } catch (error) {
       toast.error(userErrorMessage(error, `${method} failed`));
@@ -609,28 +845,69 @@ function DiffPanel({ broker, project }: { broker: BrokerClient; project: Project
   };
   const load = async () => {
     if (!project) return;
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
-      setDiff(await broker.request("project.diff", { root: project.path }));
+      const next = await broker.request("project.diff", {
+        project_id: project.id || project.path,
+        root: project.path,
+        worktree_id: worktreeId || undefined,
+      });
+      if (sequence === loadSequence.current) setDiff(next);
     } catch {
       // Preserve the last diff while reconnecting.
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   };
   useEffect(() => {
     if (broker.status === "connected" && project) void load();
-    else setLoading(false);
-  }, [broker.status, project?.path]);
+    else {
+      loadSequence.current += 1;
+      setLoading(false);
+    }
+  }, [broker.status, project?.id, worktreeId]);
   if (!project) return <EmptyState title="No project selected" />;
   const text = typeof diff?.diff === "string" ? diff.diff : "";
   const rows = layout === "split" ? buildSplitDiffRows(text) : [];
+  const canWrite = Boolean(selectedWorktree && selectedWorktree.owned);
   return (
     <div className="inspector-stack">
       <div className="inspector-actions">
         <Button size="sm" variant="secondary" onClick={load}>Refresh diff</Button>
         <span className="status-text" data-testid="diff-layout-label">{layout === "split" ? "Split" : "Unified"}</span>
       </div>
+      <Field label="Target worktree" htmlFor="diff-worktree">
+        <Select
+          id="diff-worktree"
+          data-testid="diff-worktree-select"
+          value={worktreeId}
+          onChange={(event) => setWorktreeId(event.target.value)}
+        >
+          <option value="">Main checkout (read-only)</option>
+          {worktrees.map((worktree) => (
+            <option key={worktree.id} value={worktree.id}>
+              {worktree.slug} / {worktree.branch}{worktree.pushed ? " (pushed)" : ""}{worktree.pr_url ? " (PR)" : ""}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {!canWrite ? (
+        <p className="muted" data-testid="git-write-empty">
+          {worktrees.length === 0
+            ? "No worktree yet. Create one in Workspaces and Projects to enable stage, commit, push, and pull request actions."
+            : "Select an owned worktree to stage, commit, push, or create a pull request. The main checkout stays read-only."}
+        </p>
+      ) : null}
+      {selectedWorktree ? (
+        <div className="inspector-meta" data-testid="diff-target-meta">
+          <InlineMeta>
+            <span className="machine-text">{selectedWorktree.path}</span>
+            {selectedWorktree.pushed ? <Badge tone="success">Pushed</Badge> : <Badge tone="warning">Not pushed</Badge>}
+            {selectedWorktree.pr_url ? <a href={selectedWorktree.pr_url} target="_blank" rel="noreferrer">Pull request</a> : null}
+          </InlineMeta>
+        </div>
+      ) : null}
       <div className="inspector-actions" data-testid="git-write-actions" style={{ flexWrap: "wrap", gap: 6 }}>
         <input
           aria-label="Commit message"
@@ -640,11 +917,14 @@ function DiffPanel({ broker, project }: { broker: BrokerClient; project: Project
           data-testid="git-commit-message"
           style={{ flex: "1 1 140px", minWidth: 120, padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit", fontSize: 12 }}
         />
-        <Button size="sm" variant="secondary" disabled={gitBusy} data-testid="git-stage-btn" onClick={() => void runGitAction("git.stage", { paths: ["."] })}>Stage</Button>
-        <Button size="sm" variant="secondary" disabled={gitBusy || !commitMessage.trim()} data-testid="git-commit-btn" onClick={() => void runGitAction("git.commit", { message: commitMessage.trim() })}>Commit</Button>
-        <Button size="sm" variant="secondary" disabled={gitBusy} data-testid="git-push-btn" onClick={() => void runGitAction("git.push")}>Push</Button>
-        <Button size="sm" variant="secondary" disabled={gitBusy} data-testid="git-pr-btn" onClick={() => void runGitAction("git.pr.create", { title: commitMessage.trim() || project.branch })}>Create PR</Button>
+        <Button size="sm" variant="secondary" disabled={gitBusy || !canWrite} data-testid="git-stage-btn" onClick={() => void runGitAction("git.stage", { paths: ["."] })}>Stage</Button>
+        <Button size="sm" variant="secondary" disabled={gitBusy || !canWrite || !commitMessage.trim()} data-testid="git-commit-btn" onClick={() => void runGitAction("git.commit", { message: commitMessage.trim() })}>Commit</Button>
+        <Button size="sm" variant="secondary" disabled={gitBusy || !canWrite} data-testid="git-push-btn" onClick={() => void runGitAction("git.push")}>Push</Button>
+        <Button size="sm" variant="secondary" disabled={gitBusy || !canWrite || !selectedWorktree?.pushed} title={canWrite && !selectedWorktree?.pushed ? "Push the worktree branch first" : undefined} data-testid="git-pr-btn" onClick={() => void runGitAction("git.pr.create", { title: commitMessage.trim() || selectedWorktree?.slug || project.branch })}>Create PR</Button>
       </div>
+      {prUrl ? (
+        <p className="status-text" data-testid="git-pr-url">Pull request: <a href={prUrl} target="_blank" rel="noreferrer">{prUrl}</a></p>
+      ) : null}
       {loading ? <Skeleton rows={8} label="Loading diff" /> : !text ? <div className="diff-view" data-testid="diff-empty-view"><EmptyState title="No diff" /></div> : layout === "split" ? (
         <div className="diff-split" data-testid="diff-split-view" data-diff-layout="split" data-word-wrap={wordWrap ? "on" : "off"}>
           {rows.map((row, index) => row.kind === "meta" ? (
@@ -663,39 +943,106 @@ function DiffPanel({ broker, project }: { broker: BrokerClient; project: Project
   );
 }
 
-function PullRequestPanel({ broker, project }: { broker: BrokerClient; project: Project | null }) {
+type PrMeta = { state?: string; stale?: boolean; error?: string | null };
+
+function rollupChecks(pullRequest: any): Array<{ name: string; status: string; conclusion: string; url: string }> {
+  const rollup = Array.isArray(pullRequest?.statusCheckRollup) ? pullRequest.statusCheckRollup : [];
+  return rollup.map((item: any) => ({
+    name: String(item?.name ?? item?.context ?? "check"),
+    status: String(item?.status ?? item?.state ?? "unknown"),
+    conclusion: String(item?.conclusion ?? ""),
+    url: String(item?.detailsUrl ?? item?.targetUrl ?? ""),
+  }));
+}
+
+export function PullRequestPanel({ broker, project }: { broker: BrokerClient; project: Project | null }) {
   const [result, setResult] = useState<any>(null);
   const [links, setLinks] = useState<any[]>([]);
+  const [issues, setIssues] = useState<any[]>([]);
   const [runs, setRuns] = useState<any[]>([]);
+  const [checks, setChecks] = useState<any[]>([]);
+  const [meta, setMeta] = useState<Record<string, PrMeta>>({});
+  const [worktreeId, setWorktreeId] = useState("");
   const [loading, setLoading] = useState(true);
+  const loadSequence = useRef(0);
+  const worktrees = project?.worktrees ?? [];
+
+  useEffect(() => {
+    const next = project?.worktrees ?? [];
+    setWorktreeId((current) => {
+      if (current && next.some((worktree) => worktree.id === current)) return current;
+      const withPr = next.find((worktree) => worktree.pr_url);
+      return withPr?.id ?? next[0]?.id ?? "";
+    });
+  }, [project?.id, project?.path]);
+
   const load = async () => {
     if (!project) return;
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
-      const [prRes, linksRes, runsRes] = await Promise.all([
-        broker.request("project.pull_request", { root: project.path }).catch(() => null),
-        broker.request("links.list", { project_id: project.path }).catch(() => null),
-        broker.request("workflow_runs.list", { project_id: project.path }).catch(() => null),
+      const base = { project_id: project.id || project.path, root: project.path, worktree_id: worktreeId || undefined };
+      const [prRes, checksRes, linksRes, issuesRes, runsRes] = await Promise.all([
+        broker.request("project.pull_request", base).catch(() => null),
+        broker.request("git.pr.checks", base).catch(() => null),
+        broker.request("links.list", base).catch(() => null),
+        broker.request("issues.list", base).catch(() => null),
+        broker.request("workflow_runs.list", base).catch(() => null),
       ]);
+      if (sequence !== loadSequence.current) return;
       if (prRes) setResult(prRes);
-      if (linksRes && Array.isArray(linksRes.items)) setLinks(linksRes.items);
-      if (runsRes && Array.isArray(runsRes.runs)) setRuns(runsRes.runs);
+      if (checksRes && Array.isArray(checksRes.checks)) {
+        setChecks(checksRes.checks);
+        setMeta((current) => ({ ...current, checks: { stale: checksRes.stale, state: checksRes.state, error: checksRes.error } }));
+      }
+      if (linksRes && Array.isArray(linksRes.items)) {
+        setLinks(linksRes.items);
+        setMeta((current) => ({ ...current, links: { stale: linksRes.stale, state: linksRes.state, error: linksRes.error } }));
+      }
+      if (issuesRes && Array.isArray(issuesRes.items)) {
+        setIssues(issuesRes.items);
+        setMeta((current) => ({ ...current, issues: { stale: issuesRes.stale, state: issuesRes.state, error: issuesRes.error } }));
+      }
+      if (runsRes && Array.isArray(runsRes.runs)) {
+        setRuns(runsRes.runs);
+        setMeta((current) => ({ ...current, runs: { stale: runsRes.stale, state: runsRes.state, error: runsRes.error } }));
+      }
     } catch {
       // Preserve the last pull request while reconnecting.
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   };
   useEffect(() => {
     if (broker.status === "connected" && project) void load();
-    else setLoading(false);
-  }, [broker.status, project?.path]);
+    else {
+      loadSequence.current += 1;
+      setLoading(false);
+    }
+  }, [broker.status, project?.id, worktreeId]);
   if (!project) return <EmptyState title="No project selected" />;
+  const shownChecks = checks.length > 0 ? checks : rollupChecks(result?.available ? result.pull_request : null);
+  const metaNote = (key: string) => {
+    const entry = meta[key];
+    if (!entry?.error) return null;
+    return <p className="muted" data-testid={`pr-${key}-note`}>{entry.stale ? "Stale: " : ""}{entry.error}</p>;
+  };
   return (
     <div className="inspector-stack">
       <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load}>Refresh PR</Button></div>
+      {worktrees.length > 0 ? (
+        <Field label="Pull request target" htmlFor="pr-worktree">
+          <Select id="pr-worktree" data-testid="pr-worktree-select" value={worktreeId} onChange={(event) => setWorktreeId(event.target.value)}>
+            {worktrees.map((worktree) => (
+              <option key={worktree.id} value={worktree.id}>
+                {worktree.slug} / {worktree.branch}{worktree.pr_url ? " (PR)" : ""}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      ) : null}
       {loading ? <Skeleton rows={6} label="Loading pull request" /> : result?.available ? (
-        <Card>
+        <Card data-testid="pr-card">
           <CardHeader title={`#${result.pull_request.number} ${result.pull_request.title}`} />
           <InlineMeta>
             <span className="status-text">{result.pull_request.state}</span>
@@ -703,25 +1050,51 @@ function PullRequestPanel({ broker, project }: { broker: BrokerClient; project: 
             <span>{result.pull_request.baseRefName}</span>
           </InlineMeta>
           <a href={result.pull_request.url} target="_blank" rel="noreferrer">Open pull request</a>
-          <pre className="receipt-inline">{JSON.stringify(result.pull_request.statusCheckRollup ?? [], null, 2)}</pre>
         </Card>
       ) : (
-        <div>
+        <div data-testid="pr-empty">
           <EmptyState title="No pull request" />
-          {result?.reason ? <p className="muted">{result.reason}</p> : null}
+          {result?.reason ? <p className="muted" data-testid="pr-reason">{result.reason}</p> : null}
         </div>
       )}
-      {(links.length > 0 || runs.length > 0) ? (
-        <Card data-testid="linked-items-card">
-          <CardHeader title={`Linked items (${links.length}) and workflow runs (${runs.length})`} />
-          {links.map((item: any, i: number) => (
-            <div key={item.id ?? i} className="muted">{String(item.title ?? item.id ?? "Linked item")}</div>
-          ))}
-          {runs.map((run: any, i: number) => (
-            <div key={run.id ?? i} className="muted">{String(run.name ?? run.id ?? "Workflow run")} ({String(run.status ?? "unknown")})</div>
-          ))}
-        </Card>
-      ) : null}
+      <Card data-testid="pr-checks-card">
+        <CardHeader title={`Checks (${shownChecks.length})`} />
+        {metaNote("checks")}
+        {shownChecks.length === 0 ? <p className="muted">No checks reported.</p> : shownChecks.map((check: any, index: number) => (
+          <div key={check.id ?? index} className="inspector-row">
+            <span>{String(check.name ?? check.context ?? "check")}</span>
+            <span className="status-text">{String(check.conclusion || check.status || "unknown")}</span>
+            {check.url || check.detailsUrl || check.targetUrl ? (
+              <a href={String(check.url ?? check.detailsUrl ?? check.targetUrl)} target="_blank" rel="noreferrer">Details</a>
+            ) : null}
+          </div>
+        ))}
+      </Card>
+      <Card data-testid="pr-links-card">
+        <CardHeader title={`Linked threads (${links.length})`} />
+        {metaNote("links")}
+        {links.length === 0 ? <p className="muted">No linked threads.</p> : links.map((item: any, index: number) => (
+          <div key={item.id ?? index} className="muted">{String(item.title ?? item.id ?? "Linked thread")} ({String(item.status ?? "unknown")})</div>
+        ))}
+      </Card>
+      <Card data-testid="pr-issues-card">
+        <CardHeader title={`Linked issues (${issues.length})`} />
+        {metaNote("issues")}
+        {issues.length === 0 ? <p className="muted">No linked issues.</p> : issues.map((issue: any, index: number) => (
+          <div key={issue.id ?? index} className="muted">
+            {issue.url ? <a href={String(issue.url)} target="_blank" rel="noreferrer">#{String(issue.number ?? index + 1)} {String(issue.title ?? "")}</a> : <span>#{String(issue.number ?? index + 1)} {String(issue.title ?? "")}</span>} ({String(issue.state ?? "unknown")})
+          </div>
+        ))}
+      </Card>
+      <Card data-testid="pr-runs-card">
+        <CardHeader title={`Workflow runs (${runs.length})`} />
+        {metaNote("runs")}
+        {runs.length === 0 ? <p className="muted">No workflow runs.</p> : runs.map((run: any, index: number) => (
+          <div key={run.id ?? index} className="muted">
+            {run.url ? <a href={String(run.url)} target="_blank" rel="noreferrer">{String(run.name ?? run.id ?? "Workflow run")}</a> : String(run.name ?? run.id ?? "Workflow run")} ({String(run.conclusion || run.status || "unknown")})
+          </div>
+        ))}
+      </Card>
     </div>
   );
 }
@@ -729,6 +1102,7 @@ function PullRequestPanel({ broker, project }: { broker: BrokerClient; project: 
 function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient; thread: Thread | null; onOpenThread: (threadId: string) => void }) {
   const store = useWorkspaceStore();
   const shared = store.runSnapshot;
+  const [launchSignal, setLaunchSignal] = useState(0);
   const [loaded, setLoaded] = useState<RunSnapshot | null>(null);
   const [loading, setLoading] = useState(Boolean(thread));
   const [, setClockTick] = useState(0);
@@ -863,12 +1237,22 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
 
   return (
     <div className="worker-panel" data-testid="subagents-panel">
+      <OrchestratorPanel
+        broker={broker}
+        thread={thread}
+        onOpenThread={onOpenThread}
+        launchSignal={launchSignal}
+      />
+      <div className="worker-panel-section-head">
+        <strong>Harness-native workers</strong>
+        <span>Observed from the selected run stream</span>
+      </div>
       <div className="worker-panel-head">
         <div>
           <strong>{workers.length ? `${workers.length} ${workers.length === 1 ? "worker" : "workers"}` : "Workers"}</strong>
           <span>{workers.length ? `${running.length} running / ${snapshot?.status ?? thread.status}` : "Harness-native parallel workers"}</span>
         </div>
-        <Button data-testid="start-worker" size="sm" variant="secondary" onClick={() => askParent("Start a worker to ")}><Plus size={14} /> Worker</Button>
+        <Button data-testid="start-worker" size="sm" variant="secondary" onClick={() => setLaunchSignal((value) => value + 1)}><Plus size={14} /> Worker</Button>
       </div>
       {snapshot?.subagents_truncated ? <p className="worker-truncated">Older worker records were trimmed to keep this run bounded.</p> : null}
       {workers.length === 0 ? (
@@ -1069,6 +1453,10 @@ function DevicesPanel({ broker }: { broker: BrokerClient }) {
           <Button size="sm" variant="danger" onClick={async () => { await broker.request("sessions.revoke", { client_id: session.client_id }); await load(); }}>Revoke</Button>
         </Card>
       ))}
+      <section aria-label="Remote hosts" data-testid="inspector-remote-hosts">
+        <CardHeader title="Remote hosts" />
+        <HostsSettings broker={broker} compact />
+      </section>
     </div>
   );
 }

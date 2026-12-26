@@ -42,6 +42,11 @@ MAX_SUBAGENT_MODEL_CHARS = 120
 MAX_RUN_SUBAGENTS_JSON_BYTES = 32 * 1024
 MAX_RUN_ASSISTANT_JSON_BYTES = 262144
 MAX_RUN_RAW_JSON_BYTES = 65536
+# An accepted assistant delta may serialize to MAX_RUN_ASSISTANT_JSON_BYTES.
+# One JSONL event line carries that text plus envelope fields, so a partial
+# JSON object line may assemble up to twice the accepted JSON byte budget
+# before it is spilled as raw text. Plain text keeps MAX_PARSER_BUFFER_CHARS.
+MAX_PARSER_JSON_LINE_CHARS = MAX_RUN_ASSISTANT_JSON_BYTES * 2
 MAX_RUN_RECORD_BYTES = 512 * 1024
 ACTIVE_STATUSES = {"starting", "running", "streaming", "stopping"}
 TERMINAL_STATUSES = {"completed", "failed", "stopped"}
@@ -150,6 +155,20 @@ class HarnessStreamParser:
         while len(mapping) > limit:
             mapping.pop(next(iter(mapping)))
 
+    def _buffer_limit(self) -> int:
+        """Return the partial-line budget for the bytes buffered so far.
+
+        Terminal reads arrive in PTY-sized chunks, so one JSONL event line can
+        be split across several feed() calls. A partial JSON object keeps
+        assembling until its newline or MAX_PARSER_JSON_LINE_CHARS so a valid
+        long assistant reply is parsed instead of spilled as raw JSON. Plain
+        text still spills at MAX_PARSER_BUFFER_CHARS.
+        """
+        candidate = self.buffer.lstrip()
+        if not candidate or candidate.startswith("{"):
+            return MAX_PARSER_JSON_LINE_CHARS
+        return MAX_PARSER_BUFFER_CHARS
+
     def feed(self, text: str) -> list[dict[str, Any]]:
         if not text:
             return []
@@ -158,7 +177,7 @@ class HarnessStreamParser:
         while "\n" in self.buffer:
             line, self.buffer = self.buffer.split("\n", 1)
             events.extend(self._parse_line(line.rstrip("\r")))
-        if len(self.buffer) > MAX_PARSER_BUFFER_CHARS:
+        if len(self.buffer) > self._buffer_limit():
             events.append({"type": "delta", "text": self.buffer})
             self.buffer = ""
             self.saw_text = True

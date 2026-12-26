@@ -14,7 +14,7 @@ import { CommandPalette, type CommandAction } from "./components/CommandPalette"
 import { StarPrompt } from "./components/StarPrompt";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton, StatusPill } from "./components/ui";
 import { captureTab, focusTab, listDebuggerGrants, listTabsAndWindows, permissionSummary, readTab, type BrowserTab } from "./lib/chrome";
-import { BrokerClient, defaultSelectionForHarness, openSidePanelForWindow, userErrorMessage, type BrokerEvent, type Capabilities, type HarnessCapability, type ModelCapability, type Selection } from "./lib/protocol";
+import { activeProfileForHarness, BrokerClient, defaultSelectionForHarness, modelsForProfile, openSidePanelForWindow, profilesForHarness, selectionForProfile, userErrorMessage, type BrokerEvent, type Capabilities, type ModelCapability, type Selection } from "./lib/protocol";
 import { useWorkspaceStore, type LocalReceipt, type StopReceipt, type TerminalRequest } from "./state/store";
 import { eventLabel } from "./lib/workspace-types";
 import { flushPendingTabAudits, subscribePendingTabAuditCount } from "./lib/tab-audit";
@@ -25,8 +25,8 @@ const TERMINAL_ARGV = ["/bin/sh", "-c", "printf openbrowser-broker-ok; sleep 30"
 const DATA_FLOW_NOTICE =
   "Page text stays in this browser and is not sent to a model or local harness run. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.";
 
-function modelFor(harness: HarnessCapability | undefined, modelId: string): ModelCapability | undefined {
-  return harness?.models.find((model) => model.id === modelId);
+function modelFor(models: ModelCapability[], modelId: string): ModelCapability | undefined {
+  return models.find((model) => model.id === modelId);
 }
 
 async function sha256(value: string): Promise<string> {
@@ -131,9 +131,21 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
     () => store.capabilities?.harnesses.find((harness) => harness.id === store.selection?.harness_id),
     [store.capabilities, store.selection],
   );
+  const availableProfiles = useMemo(
+    () => profilesForHarness(selectedHarness),
+    [selectedHarness],
+  );
+  const selectedProfile = useMemo(
+    () => activeProfileForHarness(selectedHarness, store.selection?.profile_id),
+    [selectedHarness, store.selection?.profile_id],
+  );
+  const profileModels = useMemo(
+    () => modelsForProfile(selectedHarness, selectedProfile?.id ?? store.selection?.profile_id),
+    [selectedHarness, selectedProfile?.id, store.selection?.profile_id],
+  );
   const selectedModel = useMemo(
-    () => modelFor(selectedHarness, store.selection?.model_id ?? ""),
-    [selectedHarness, store.selection],
+    () => modelFor(profileModels, store.selection?.model_id ?? ""),
+    [profileModels, store.selection],
   );
   const provider = selectedModel && store.capabilities ? store.capabilities.providers[selectedModel.provider] : undefined;
   const isNativeAuth = Boolean(provider?.auth.native?.supported);
@@ -375,11 +387,30 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
     await updateSelection(defaultSelectionForHarness(harness));
   };
 
+  const selectProfile = async (profileId: string) => {
+    if (!selectedHarness || !store.capabilities) return;
+    if (isWasmCoreReady()) {
+      const switched = wasmAtomicHarnessSwitchSync({
+        harnesses: store.capabilities.harnesses,
+        providers: store.capabilities.providers,
+        previous: store.selection,
+        target_harness_id: selectedHarness.id,
+        preferred_profile: profileId,
+      });
+      await updateSelection(switched.selection);
+      return;
+    }
+    await updateSelection(selectionForProfile(selectedHarness, profileId, store.selection?.permission_mode));
+  };
+
   const selectModel = async (modelId: string) => {
     if (!selectedHarness) return;
-    const model = selectedHarness.models.find((item) => item.id === modelId);
+    const model = profileModels.find((item) => item.id === modelId) ?? selectedHarness.models.find((item) => item.id === modelId);
     if (!model) return;
-    await updateSelection({ model_id: model.id, effort_id: model.efforts[0].id, provider_id: model.provider });
+    const nextEffort =
+      (selectedProfile?.default_effort && model.efforts.find((item) => item.id === selectedProfile.default_effort)?.id) ??
+      model.efforts[0].id;
+    await updateSelection({ model_id: model.id, effort_id: nextEffort, provider_id: model.provider });
   };
 
   const validateApiKey = async () => {
@@ -843,9 +874,24 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
                       {store.capabilities.harnesses.map((harness) => <option key={harness.id} value={harness.id}>{harness.name}</option>)}
                     </Select>
                   </Field>
+                  {availableProfiles.length > 0 ? (
+                    <Field
+                      label="Profile"
+                      htmlFor="profile"
+                      help={
+                        selectedProfile?.env_key
+                          ? `${selectedProfile.env_key}: ${selectedProfile.env_key_detected ? "detected in shell/OS env" : "not detected in shell/OS env"}`
+                          : selectedProfile?.source ?? undefined
+                      }
+                    >
+                      <Select data-testid="profile-select" id="profile" value={selectedProfile?.id ?? store.selection.profile_id ?? "default"} onChange={(event) => void selectProfile(event.target.value)}>
+                        {availableProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+                      </Select>
+                    </Field>
+                  ) : null}
                   <Field label="Model" htmlFor="model">
                     <Select data-testid="model-select" id="model" value={store.selection.model_id} onChange={(event) => void selectModel(event.target.value)}>
-                      {selectedHarness?.models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+                      {profileModels.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
                     </Select>
                   </Field>
                   <Field label="Effort" htmlFor="effort">

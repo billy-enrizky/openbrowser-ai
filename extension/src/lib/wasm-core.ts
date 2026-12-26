@@ -12,6 +12,9 @@ import type {
   ProviderCapability,
   Selection,
 } from "./protocol";
+import type { McpDiffPreview } from "./mcp";
+
+export type { McpDiffPreview };
 
 interface WasmExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
@@ -35,9 +38,22 @@ export interface AtomicSwitchResult {
   stale_fields_cleared: string[];
 }
 
+export interface BoardCard {
+  card_id: string;
+  title: string;
+  kind: "task" | "worktree";
+  project_id?: string | null;
+  worktree_id?: string | null;
+  worktree?: string | null;
+  branch?: string | null;
+  thread_id?: string | null;
+}
+
 export interface BoardState {
   workspace_id: string;
   columns: Record<string, string[]>;
+  cards: Record<string, BoardCard>;
+  group_by: string;
   version: number;
 }
 
@@ -48,20 +64,6 @@ export interface BoardMoveCommand {
   to_column: string;
   to_index: number;
   input_source: "pointer" | "keyboard";
-}
-
-export interface McpDiffPreview {
-  harness_id: string;
-  relative_path: string;
-  base_sha256: string;
-  next_sha256: string;
-  added_servers: string[];
-  updated_servers: string[];
-  removed_servers: string[];
-  preserved_unknown_keys: string[];
-  redacted_before: Record<string, unknown>;
-  redacted_after: Record<string, unknown>;
-  changed: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -179,6 +181,7 @@ export function wasmAtomicHarnessSwitchSync(params: {
   providers: Record<string, ProviderCapability>;
   previous: Selection | null;
   target_harness_id: string;
+  preferred_profile?: string;
   preferred_model?: string;
   preferred_effort?: string;
   preferred_permission?: string;

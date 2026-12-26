@@ -6,6 +6,7 @@ export interface Thread {
   worktree: string;
   pr_url: string;
   harness_id: string;
+  profile_id?: string | null;
   model_id: string;
   effort_id: string;
   permission_mode: string;
@@ -15,6 +16,49 @@ export interface Thread {
   archived: boolean;
   created_at_ms: number;
   updated_at_ms: number;
+  pending_queue_count?: number;
+  draft?: boolean;
+}
+
+export interface ThreadQueueItem {
+  queue_id: string;
+  thread_id: string;
+  prompt: string;
+  permission_mode: string;
+  order_seq: number;
+  created_at_ms: number;
+  status: string;
+}
+
+export interface ThreadSteerRecord {
+  steer_id: string;
+  run_id: string;
+  thread_id: string;
+  instruction: string;
+  effective_permission_mode: string;
+  created_at_ms: number;
+}
+
+export interface ThreadDraft {
+  thread_id: string;
+  content: string;
+  harness_id: string | null;
+  model_id: string | null;
+  effort_id: string | null;
+  permission_mode: string | null;
+  updated_at_ms: number;
+}
+
+export interface ThreadQueueState {
+  thread_id: string;
+  state: string;
+  active_run_id: string | null;
+  active_permission_mode: string | null;
+  paused: boolean;
+  next_order_seq: number;
+  queue: ThreadQueueItem[];
+  steers: ThreadSteerRecord[];
+  draft: ThreadDraft | null;
 }
 
 export interface ThreadMessage {
@@ -25,9 +69,63 @@ export interface ThreadMessage {
   content: string;
   metadata: Record<string, unknown>;
   ts: number;
+  created_at_ms?: number;
+}
+
+export interface OrchestratorWorker {
+  worker_id: string;
+  orchestrator_id?: string;
+  parent_thread_id?: string;
+  orchestrator_state?: string;
+  parent_permission_mode?: string;
+  thread_id: string;
+  worktree_slug: string;
+  worktree_id: string | null;
+  worktree_path: string | null;
+  branch: string | null;
+  harness_id: string;
+  profile_id?: string | null;
+  model_id: string;
+  effort_id: string | null;
+  permission_mode: string;
+  status: string;
+  summary: string;
+  run_id: string | null;
+  terminal_id: string | null;
+  pid: number | null;
+  pgid: number | null;
+  error: string | null;
+  process_tree_gone: boolean | null;
+  exit_code: number | null;
+  started_at_ms: number;
+  updated_at_ms: number;
+  finished_at_ms: number | null;
+}
+
+export interface Orchestrator {
+  orchestrator_id: string;
+  parent_thread_id: string;
+  parent_permission_mode: string;
+  max_parallel_workers: number;
+  state: string;
+  workers: OrchestratorWorker[];
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface Worktree {
+  id: string;
+  slug: string;
+  path: string;
+  branch: string;
+  owned: boolean;
+  pushed: boolean;
+  pr_url: string | null;
+  created_at_ms: number;
 }
 
 export interface Project {
+  id: string;
   path: string;
   name: string;
   branch: string;
@@ -35,6 +133,9 @@ export interface Project {
   dirty: boolean | null;
   changed_files: number | null;
   is_default: boolean;
+  source_kind?: string;
+  worktrees?: Worktree[];
+  created_at_ms?: number;
 }
 
 export interface Automation {
@@ -113,6 +214,7 @@ export interface AgentRun {
   run_id: string;
   thread_id: string | null;
   harness_id: string;
+  profile_id?: string | null;
   model_id: string;
   effort_id: string;
   permission_mode: string;
@@ -179,6 +281,13 @@ export function eventLabel(event: string): string {
     "run.delta": "Agent response streaming",
     "run.tool": "Agent tool updated",
     "run.subagent": "Worker updated",
+    "orchestrator.planned": "Orchestrator planned",
+    "orchestrator.started": "Orchestrator started",
+    "orchestrator.updated": "Orchestrator updated",
+    "orchestrator.stopped": "Orchestrator stopped",
+    "worker.started": "Worker started",
+    "worker.updated": "Worker updated",
+    "worker.error": "Worker error",
     "run.usage": "Agent usage updated",
     "run.completed": "Agent run completed",
     "run.failed": "Agent run failed",

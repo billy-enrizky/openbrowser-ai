@@ -392,8 +392,8 @@ Build and load it:
 
 ```bash
 cd extension
-npm ci
-npm run build
+bun install --frozen-lockfile
+bun run build
 ```
 
 Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `extension/dist` (which bundles the compiled Rust WebAssembly policy core `assets/openbrowser_core.wasm`). Copy the 32-character extension ID shown on the card. Register the origin-pinned Chrome Native Messaging host (`com.openbrowser.broker`) once for automatic one-click connection across macOS, Linux, and Windows:

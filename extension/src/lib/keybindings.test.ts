@@ -43,6 +43,22 @@ describe("keybindings", () => {
     expect(chordFromKeyboardEvent(keyEvent({ key: "Tab" }))).toBeNull();
   });
 
+  it("includes dedicated Artifacts and Plugins navigation defaults and overrides", () => {
+    const resolved = resolveKeybindings({ openPlugins: "Mod+Shift+P" });
+    expect(resolved.openArtifacts).toBe("Alt+R");
+    expect(resolved.openPlugins).toBe("Mod+Shift+P");
+    expect(keybindingMatches(keyEvent({ key: "r", altKey: true }), resolved.openArtifacts)).toBe(true);
+    expect(keybindingMatches(keyEvent({ key: "p", metaKey: true, shiftKey: true }), resolved.openPlugins)).toBe(true);
+  });
+
+  it("includes dedicated Boards and Session Vault navigation defaults and overrides", () => {
+    const resolved = resolveKeybindings({ openSessionVault: "Mod+Shift+V" });
+    expect(resolved.openBoards).toBe("Alt+G");
+    expect(resolved.openSessionVault).toBe("Mod+Shift+V");
+    expect(keybindingMatches(keyEvent({ key: "g", altKey: true }), resolved.openBoards)).toBe(true);
+    expect(keybindingMatches(keyEvent({ key: "v", metaKey: true, shiftKey: true }), resolved.openSessionVault)).toBe(true);
+  });
+
   it("formats platform labels without changing stored chords", () => {
     expect(formatKeybinding("Mod+Shift+N", true)).toBe("Cmd+Shift+N");
     expect(formatKeybinding("Mod+Shift+N", false)).toBe("Ctrl+Shift+N");

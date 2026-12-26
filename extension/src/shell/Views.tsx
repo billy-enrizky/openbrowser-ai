@@ -19,12 +19,14 @@ import {
   Terminal,
   Users,
   Wrench,
+  X,
 } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton } from "../components/ui";
-import { defaultSelectionForHarness, MAX_ATTACHMENT_CONTENT_CHARS, usageTotal, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
+import { activeProfileForHarness, defaultSelectionForHarness, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, profilesForHarness, selectionForProfile, usageTotal, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentStatusLabel } from "../lib/subagents";
-import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type RunTool, type SkillInventory, type Thread, type ThreadMessage } from "../lib/workspace-types";
+import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
+import { HostsSettings } from "./HostsSettings";
 
 const ACTIVE_RUN_STATUSES = new Set(["starting", "running", "streaming", "stopping"]);
 const MAX_RUN_ASSISTANT_CHARS = 131_072;
@@ -185,12 +187,14 @@ export function ThreadsView({
   onRefresh,
   onRunTerminal,
   onOpenWorkers,
+  orchestratedWorkers = 0,
 }: {
   broker: BrokerClient;
   thread: Thread | null;
   onRefresh: () => void;
   onRunTerminal: () => void;
   onOpenWorkers: () => void;
+  orchestratedWorkers?: number;
 }) {
   const store = useWorkspaceStore();
   const capabilities = store.capabilities;
@@ -199,9 +203,21 @@ export function ThreadsView({
     () => capabilities?.harnesses.find((item) => item.id === selection?.harness_id),
     [capabilities, selection],
   );
+  const availableProfiles = useMemo(
+    () => profilesForHarness(selectedHarness),
+    [selectedHarness],
+  );
+  const selectedProfile = useMemo(
+    () => activeProfileForHarness(selectedHarness, selection?.profile_id),
+    [selectedHarness, selection?.profile_id],
+  );
+  const profileModels = useMemo(
+    () => modelsForProfile(selectedHarness, selectedProfile?.id ?? selection?.profile_id),
+    [selectedHarness, selectedProfile?.id, selection?.profile_id],
+  );
   const selectedModel = useMemo(
-    () => selectedHarness?.models.find((item) => item.id === selection?.model_id),
-    [selectedHarness, selection],
+    () => profileModels.find((item) => item.id === selection?.model_id) ?? selectedHarness?.models.find((item) => item.id === selection?.model_id),
+    [profileModels, selectedHarness, selection],
   );
   const canRun = Boolean(selectedHarness?.supports.agent_run);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
@@ -221,10 +237,23 @@ export function ThreadsView({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const runDraftRef = useRef<RunDraft | null>(null);
+  const [queueState, setQueueState] = useState<ThreadQueueState | null>(null);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const draftRestoredRef = useRef(false);
+  const lastSavedDraftRef = useRef("");
+  const draftRef = useRef("");
+  const loadSeqRef = useRef(0);
+  const queueSeqRef = useRef(0);
+  const selectionSeqRef = useRef(0);
 
   useEffect(() => {
     runDraftRef.current = runDraft;
   }, [runDraft]);
+
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
 
   const refreshRun = useCallback(
     async (runId: string): Promise<AgentRun | null> => {
@@ -244,6 +273,8 @@ export function ThreadsView({
   );
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    const queueSeq = ++queueSeqRef.current;
     if (!thread) {
       setLoading(false);
       setMessages([]);
@@ -252,14 +283,19 @@ export function ThreadsView({
       setLastRun(null);
       setRunDraft(null);
       setRunRecords([]);
+      setQueueState(null);
+      setDraftStatus("idle");
+      draftRestoredRef.current = false;
+      lastSavedDraftRef.current = "";
       return;
     }
     setLoading(true);
     try {
-      const [detail, runs, audit] = await Promise.all([
+      const [detail, runs, audit, queueResult] = await Promise.all([
         broker.request("thread.get", { thread_id: thread.thread_id }),
         broker.request("run.list", { thread_id: thread.thread_id, limit: 200 }).catch(() => ({ runs: [] })),
         broker.request("audit.list", { limit: 300 }).catch(() => ({ events: [] })),
+        broker.request("thread.queue.list", { thread_id: thread.thread_id }).catch(() => ({ queue: null })),
       ]);
       const records = (runs.runs ?? []) as AgentRun[];
       const latest = records[0] ?? null;
@@ -272,7 +308,24 @@ export function ThreadsView({
           latestFull = null;
         }
       }
+      if (seq !== loadSeqRef.current) return;
       setMessages(detail.messages ?? []);
+      const detailQueue = (detail.queue ?? null) as ThreadQueueState | null;
+      const listedQueue = (queueResult?.queue ?? null) as ThreadQueueState | null;
+      const nextQueue = listedQueue ?? detailQueue;
+      if (queueSeq === queueSeqRef.current) setQueueState(nextQueue);
+      if (!draftRestoredRef.current) {
+        draftRestoredRef.current = true;
+        const serverDraft = nextQueue?.draft ?? detailQueue?.draft ?? null;
+        const serverContent = typeof serverDraft?.content === "string" ? serverDraft.content : "";
+        if (!draftRef.current && serverContent) {
+          lastSavedDraftRef.current = serverContent;
+          setDraft(serverContent);
+          setDraftStatus("saved");
+        } else if (serverContent) {
+          lastSavedDraftRef.current = serverContent;
+        }
+      }
       if (latestFull) {
         const full = latestFull;
         setRunRecords([full, ...records.filter((record) => record.run_id !== full.run_id)].slice(0, 200));
@@ -294,9 +347,9 @@ export function ThreadsView({
         ),
       );
     } catch (error) {
-      toast.error(userErrorMessage(error, "Could not load the thread"));
+      if (seq === loadSeqRef.current) toast.error(userErrorMessage(error, "Could not load the thread"));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [broker, thread?.thread_id]);
 
@@ -310,6 +363,106 @@ export function ThreadsView({
   }, [thread?.thread_id, load]);
 
   const connected = store.status === "connected";
+  const queuePausedWithPending = Boolean(queueState?.paused && queueState.queue.length > 0);
+
+  const refreshQueue = useCallback(async () => {
+    if (!thread) return;
+    const seq = ++queueSeqRef.current;
+    try {
+      const result = await broker.request("thread.queue.list", { thread_id: thread.thread_id });
+      if (seq === queueSeqRef.current) setQueueState((result.queue ?? null) as ThreadQueueState | null);
+    } catch {
+      // Keep the last queue view when the queue endpoint is unavailable.
+    }
+  }, [broker, thread?.thread_id]);
+
+  const clearServerDraft = useCallback(async () => {
+    if (!thread) return;
+    setDraft("");
+    lastSavedDraftRef.current = "";
+    setDraftStatus("idle");
+    try {
+      await broker.request("thread.draft.discard", { thread_id: thread.thread_id });
+    } catch {
+      // Draft discard is best-effort when the broker does not implement drafts.
+    }
+  }, [broker, thread?.thread_id]);
+
+  const cancelQueued = async (queueId: string) => {
+    if (!thread || queueBusy) return;
+    setQueueBusy(true);
+    try {
+      await broker.request("thread.queue.cancel", { thread_id: thread.thread_id, queue_id: queueId });
+      await refreshQueue();
+      onRefresh();
+      toast.success("Queued message cancelled");
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not cancel queued message"));
+    } finally {
+      setQueueBusy(false);
+    }
+  };
+
+  const resumeQueue = async () => {
+    if (!thread || queueBusy) return;
+    setQueueBusy(true);
+    try {
+      const result = (await broker.request("thread.queue.resume", { thread_id: thread.thread_id })) as { resumed?: boolean; run?: AgentRun | null };
+      await load();
+      onRefresh();
+      if (result?.run) {
+        setActiveRun(result.run);
+        setLastRun(result.run);
+        setRunDraft(draftFromRun(result.run));
+      }
+      toast.success(result?.resumed ? "Queue resumed" : "Nothing to resume");
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not resume queue"));
+    } finally {
+      setQueueBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!thread || !connected || !draftRestoredRef.current) return;
+    if (draft === lastSavedDraftRef.current) return;
+    const content = draft;
+    if (!content.trim()) {
+      const timer = window.setTimeout(() => {
+        void (async () => {
+          try {
+            await broker.request("thread.draft.discard", { thread_id: thread.thread_id });
+          } catch {
+            // Keep the composer usable when drafts are unavailable.
+          } finally {
+            lastSavedDraftRef.current = "";
+            setDraftStatus("idle");
+          }
+        })();
+      }, 400);
+      return () => window.clearTimeout(timer);
+    }
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setDraftStatus("saving");
+        try {
+          await broker.request("thread.draft.save", {
+            thread_id: thread.thread_id,
+            content,
+            harness_id: selection?.harness_id ?? null,
+            model_id: selection?.model_id ?? null,
+            effort_id: selection?.effort_id ?? null,
+            permission_mode: selection?.permission_mode ?? null,
+          });
+          lastSavedDraftRef.current = content;
+          setDraftStatus("saved");
+        } catch {
+          setDraftStatus("error");
+        }
+      })();
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [draft, thread?.thread_id, connected, broker, selection?.harness_id, selection?.model_id, selection?.effort_id, selection?.permission_mode]);
 
   useEffect(() => {
     if (connected && thread) void load();
@@ -330,9 +483,30 @@ export function ThreadsView({
     return broker.onEvent((event) => {
       const payload = event.payload as Record<string, unknown>;
       if (String(payload.thread_id ?? "") !== thread.thread_id) return;
+      if (event.event === "thread.message") {
+        void load();
+        return;
+      }
+      if ([
+        "thread.queued",
+        "thread.queue.cancelled",
+        "thread.queue.resumed",
+        "thread.queue.failed",
+        "thread.steered",
+        "thread.draft.saved",
+        "thread.draft.discarded",
+      ].includes(event.event)) {
+        void refreshQueue();
+        return;
+      }
       const runId = String(payload.run_id ?? "");
       if (!runId) return;
-      if (event.event === "run.started" || event.event === "run.requested") {
+      if (event.event === "run.started") {
+        void refreshRun(runId);
+        void load();
+        return;
+      }
+      if (event.event === "run.requested") {
         void refreshRun(runId);
         return;
       }
@@ -397,7 +571,7 @@ export function ThreadsView({
         })();
       }
     });
-  }, [broker, load, onRefresh, refreshRun, thread?.thread_id]);
+  }, [broker, load, onRefresh, refreshQueue, refreshRun, thread?.thread_id]);
 
   useEffect(() => {
     const element = conversationRef.current;
@@ -447,18 +621,22 @@ export function ThreadsView({
 
   const applySelection = async (next: Selection) => {
     if (!thread) return;
+    const seq = ++selectionSeqRef.current;
     useWorkspaceStore.getState().setSelection(next);
     try {
       await broker.request("selection.set", next);
+      if (seq !== selectionSeqRef.current) return;
       await broker.request("thread.update", {
         thread_id: thread.thread_id,
         patch: {
           harness_id: next.harness_id,
+          ...(next.profile_id ? { profile_id: next.profile_id } : {}),
           model_id: next.model_id,
           effort_id: next.effort_id,
           permission_mode: next.permission_mode,
         },
       });
+      if (seq !== selectionSeqRef.current) return;
       onRefresh();
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not update the thread execution policy"));
@@ -471,15 +649,23 @@ export function ThreadsView({
     await applySelection(defaultSelectionForHarness(harness));
   };
 
+  const selectProfile = async (profileId: string) => {
+    if (!selectedHarness) return;
+    await applySelection(selectionForProfile(selectedHarness, profileId, selection?.permission_mode));
+  };
+
   const selectModel = async (modelId: string) => {
     if (!selectedHarness || !selection) return;
-    const model = selectedHarness.models.find((item) => item.id === modelId);
+    const model = profileModels.find((item) => item.id === modelId) ?? selectedHarness.models.find((item) => item.id === modelId);
     if (!model) return;
-    await applySelection({ ...selection, model_id: model.id, effort_id: model.efforts[0].id, provider_id: model.provider });
+    const nextEffort =
+      (selectedProfile?.default_effort && model.efforts.find((item) => item.id === selectedProfile.default_effort)?.id) ??
+      model.efforts[0].id;
+    await applySelection({ ...selection, model_id: model.id, effort_id: nextEffort, provider_id: model.provider });
   };
 
   const submit = async () => {
-    if (!thread || !draft.trim() || sending || activeRun) return;
+    if (!thread || !draft.trim() || sending || activeRun || queuePausedWithPending) return;
     const prompt = draft.trim();
     setSending(true);
     try {
@@ -494,11 +680,11 @@ export function ThreadsView({
         setActiveRun(run);
         setLastRun(run);
         setRunDraft(draftFromRun(run));
-        setDraft("");
+        await clearServerDraft();
         await load();
       } else {
         await broker.request("thread.message", { thread_id: thread.thread_id, role: "user", kind: "chat", content: prompt });
-        setDraft("");
+        await clearServerDraft();
         await load();
       }
       onRefresh();
@@ -589,6 +775,7 @@ export function ThreadsView({
   if (lastRun) runFootnotes.set(lastRun.run_id, lastRun);
   const visibleWorkers = runDraft?.subagents ?? lastRun?.subagents ?? [];
   const runningWorkers = activeSubagents(visibleWorkers);
+  const totalRunningWorkers = runningWorkers.length + orchestratedWorkers;
 
   return (
     <div className="thread-view thread-workspace" data-testid="thread-workspace">
@@ -719,13 +906,63 @@ export function ThreadsView({
       </div>
 
       <div className="composer-dock">
-        {runningWorkers.length > 0 ? (
-          <button className="running-workers-pill" data-testid="running-workers-pill" type="button" onClick={onOpenWorkers} aria-label={`Show ${runningWorkers.length} running ${runningWorkers.length === 1 ? "worker" : "workers"}`}>
+        {totalRunningWorkers > 0 ? (
+          <button className="running-workers-pill" data-testid="running-workers-pill" type="button" onClick={onOpenWorkers} aria-label={`Show ${totalRunningWorkers} running ${totalRunningWorkers === 1 ? "worker" : "workers"}`}>
             <Users size={13} aria-hidden="true" />
-            <span>{runningWorkers.length} running</span>
+            <span>{totalRunningWorkers} running</span>
             <ChevronUp size={13} aria-hidden="true" />
           </button>
         ) : null}
+      {queueState && (queueState.queue.length > 0 || queueState.paused || queueState.steers.length > 0) ? (
+        <section className="thread-queue-panel" data-testid="thread-queue-panel" data-paused={queueState.paused ? "true" : "false"} aria-label="Thread queue">
+          <div className="thread-queue-head">
+            <strong>Queue</strong>
+            <span className="thread-queue-count">{queueState.queue.length} {queueState.queue.length === 1 ? "message" : "messages"}</span>
+            {queueState.paused ? <span className="thread-queue-paused">Paused after stop</span> : null}
+            {queueState.paused && queueState.queue.length > 0 ? (
+              <Button data-testid="thread-queue-resume" size="sm" variant="secondary" loading={queueBusy} onClick={() => void resumeQueue()}>
+                Resume
+              </Button>
+            ) : null}
+          </div>
+          {queueState.paused ? (
+            <p className="thread-queue-note">Resume or cancel queued messages before sending a new message.</p>
+          ) : null}
+          {queueState.queue.length > 0 ? (
+            <ol className="thread-queue-list">
+              {queueState.queue.map((item) => (
+                <li key={item.queue_id} className="thread-queue-item" data-testid="thread-queue-item" data-status={item.status}>
+                  <span className="thread-queue-order">{item.order_seq}</span>
+                  <span className="thread-queue-prompt" title={item.prompt}>{item.prompt}</span>
+                  <span className="thread-queue-mode">{item.permission_mode}</span>
+                  <Button
+                    data-testid="thread-queue-cancel"
+                    size="icon"
+                    variant="ghost"
+                    aria-label={`Cancel queued message ${item.order_seq}`}
+                    title="Cancel queued message"
+                    disabled={queueBusy}
+                    onClick={() => void cancelQueued(item.queue_id)}
+                  >
+                    <X size={13} />
+                  </Button>
+                </li>
+              ))}
+            </ol>
+          ) : null}
+          {queueState.steers.length > 0 ? (
+            <div className="thread-queue-steers">
+              <span className="thread-queue-steers-label">Steer records</span>
+              {queueState.steers.slice(-5).map((steer) => (
+                <p key={steer.steer_id} className="thread-queue-steer" data-testid="thread-steer-item">
+                  <span>{steer.instruction}</span>
+                  <span className="thread-queue-mode">{steer.effective_permission_mode}</span>
+                </p>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
       <div className="composer composer-card">
         <label className="sr-only" htmlFor="thread-composer">Message</label>
         <textarea
@@ -762,8 +999,23 @@ export function ThreadsView({
                 <Select aria-label="Harness" data-testid="thread-harness-select" value={selection?.harness_id ?? ""} onChange={(event) => void selectHarness(event.target.value)}>
                   {capabilities.harnesses.map((harness) => <option key={harness.id} value={harness.id}>{harness.name}</option>)}
                 </Select>
+                {availableProfiles.length > 0 ? (
+                  <Select
+                    aria-label="Profile"
+                    data-testid="thread-profile-select"
+                    title={
+                      selectedProfile?.env_key
+                        ? `Profile ${selectedProfile.name} (${selectedProfile.env_key}: ${selectedProfile.env_key_detected ? "detected" : "not detected"})`
+                        : selectedProfile?.name ?? "Profile"
+                    }
+                    value={selectedProfile?.id ?? selection?.profile_id ?? "default"}
+                    onChange={(event) => void selectProfile(event.target.value)}
+                  >
+                    {availableProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+                  </Select>
+                ) : null}
                 <Select aria-label="Model" data-testid="thread-model-select" value={selection?.model_id ?? ""} onChange={(event) => void selectModel(event.target.value)}>
-                  {selectedHarness?.models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+                  {profileModels.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
                 </Select>
                 <Select aria-label="Effort" data-testid="thread-effort-select" value={selection?.effort_id ?? ""} onChange={(event) => selection && void applySelection({ ...selection, effort_id: event.target.value })}>
                   {selectedModel?.efforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.name}</option>)}
@@ -783,6 +1035,11 @@ export function ThreadsView({
                 <option value="3600">1h</option>
               </Select>
             ) : null}
+            {draftStatus !== "idle" && draft.trim() ? (
+              <span className="draft-status" data-testid="thread-draft-status" data-status={draftStatus}>
+                {draftStatus === "saving" ? "Saving" : draftStatus === "saved" ? "Draft saved" : "Draft save failed"}
+              </span>
+            ) : null}
             {usageLabel(runDraft?.usage ?? {}) ? <span className="usage-chip"><Wrench size={13} /> {usageLabel(runDraft?.usage ?? {})}</span> : null}
             {activeRun && draft.trim() ? (
               <>
@@ -792,8 +1049,17 @@ export function ThreadsView({
                   variant="secondary"
                   onClick={async () => {
                     try {
-                      await broker.request("thread.queue.add", { thread_id: thread.thread_id, content: draft.trim(), permission_mode: selection?.permission_mode ?? "supervised" });
-                      setDraft("");
+                      await broker.request("thread.queue.add", {
+                        thread_id: thread.thread_id,
+                        prompt: draft.trim(),
+                        harness_id: selection?.harness_id,
+                        model_id: selection?.model_id,
+                        effort_id: selection?.effort_id,
+                        permission_mode: selection?.permission_mode ?? "supervised",
+                      });
+                      await clearServerDraft();
+                      await refreshQueue();
+                      onRefresh();
                       toast.success("Follow-up queued (FIFO)");
                     } catch (err) {
                       toast.error(userErrorMessage(err, "Could not queue follow-up"));
@@ -808,8 +1074,14 @@ export function ThreadsView({
                   variant="secondary"
                   onClick={async () => {
                     try {
-                      await broker.request("thread.queue.steer", { thread_id: thread.thread_id, content: draft.trim(), permission_mode: selection?.permission_mode ?? "supervised" });
-                      setDraft("");
+                      await broker.request("thread.queue.steer", {
+                        thread_id: thread.thread_id,
+                        instruction: draft.trim(),
+                        permission_mode: selection?.permission_mode ?? "supervised",
+                      });
+                      await clearServerDraft();
+                      await refreshQueue();
+                      onRefresh();
                       toast.success("Steer sent to active run");
                     } catch (err) {
                       toast.error(userErrorMessage(err, "Could not steer run"));
@@ -828,7 +1100,7 @@ export function ThreadsView({
               aria-label={canRun ? "Send message" : "Save note"}
               title={canRun ? "Send message" : "Save note"}
               loading={sending}
-              disabled={!draft.trim() || Boolean(activeRun)}
+              disabled={!draft.trim() || Boolean(activeRun) || queuePausedWithPending}
               onClick={() => void submit()}
             >
               <ArrowUp size={17} />
@@ -837,8 +1109,9 @@ export function ThreadsView({
         </div>
         {!canRun ? <p className="composer-note">Notes only. Choose a local harness to run an agent.</p> : null}
         {canRun && activeRun ? <p className="composer-note">Press Esc to stop the run.</p> : null}
+        {canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
         {canRun && selectedHarness?.experimental ? <p className="composer-note">Experimental adapter: CLI help and parser are verified; an authenticated end-to-end run is not yet verified.</p> : null}
-        {canRun && !activeRun && !selectedHarness?.experimental ? <p className="composer-note">Page text stays in this browser. Attachments stay in the thread.</p> : null}
+        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Page text stays in this browser. Attachments stay in the thread.</p> : null}
       </div>
       <div className="composer-context" aria-label="Workspace context">
         {store.host?.name ? (
@@ -866,12 +1139,12 @@ export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; 
   const [loading, setLoading] = useState(true);
   const [worktreeName, setWorktreeName] = useState("");
   const [worktreeBranch, setWorktreeBranch] = useState("");
-  const [worktreeRoot, setWorktreeRoot] = useState("");
+  const [worktreeTarget, setWorktreeTarget] = useState("");
   const load = async () => {
     setLoading(true);
     try {
       const result = await broker.request("project.list");
-      setProjects(result.projects);
+      setProjects(Array.isArray(result?.projects) ? result.projects : []);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not list projects");
@@ -883,6 +1156,22 @@ export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; 
     if (broker.status === "connected") void load();
     else setLoading(false);
   }, [broker.status]);
+  const selectedProject = projects.find((project) => (project.id || project.path) === worktreeTarget) ?? null;
+  const removeWorktree = async (project: Project, worktree: Worktree) => {
+    if (!window.confirm(`Remove worktree ${worktree.slug}? Dirty work is archived first.`)) return;
+    try {
+      const operationKey = `worktree.cleanup:${project.id || project.path}:${worktree.id}`;
+      const result = await broker.requestWithOperation("worktree.cleanup", operationKey, {
+        project_id: project.id || project.path,
+        root: project.path,
+        path: worktree.path,
+      });
+      await load();
+      toast.success(result.archive ? `Archived and removed: ${result.archive}` : "Worktree removed");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Worktree cleanup failed");
+    }
+  };
   return (
     <div className="view-stack">
       <header className="view-header"><h1>Projects and worktrees</h1><Button variant="secondary" onClick={load}>Refresh</Button></header>
@@ -892,51 +1181,86 @@ export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; 
       <Card>
         <CardHeader title="Create worktree" />
         <div className="form-grid">
-          <Field label="Project root" htmlFor="worktree-root"><Select id="worktree-root" value={worktreeRoot} onChange={(event) => setWorktreeRoot(event.target.value)}><option value="">Select project</option>{projects.map((project) => <option key={project.path} value={project.path}>{project.name}</option>)}</Select></Field>
+          <Field label="Project" htmlFor="worktree-root"><Select id="worktree-root" value={worktreeTarget} onChange={(event) => setWorktreeTarget(event.target.value)}><option value="">Select project</option>{projects.map((project) => <option key={project.id || project.path} value={project.id || project.path}>{project.name}</option>)}</Select></Field>
           <Field label="Worktree name" htmlFor="worktree-name"><Input id="worktree-name" value={worktreeName} onChange={(event) => setWorktreeName(event.target.value)} /></Field>
           <Field label="Branch" htmlFor="worktree-branch"><Input id="worktree-branch" value={worktreeBranch} onChange={(event) => setWorktreeBranch(event.target.value)} placeholder="agent/my-task" /></Field>
         </div>
-        <div className="button-row"><Button data-testid="create-worktree" variant="primary" disabled={!worktreeRoot || !worktreeName} onClick={async () => {
+        <div className="button-row"><Button data-testid="create-worktree" variant="primary" disabled={!worktreeTarget || !worktreeName} onClick={async () => {
           try {
-            await broker.request("worktree.create", { root: worktreeRoot, name: worktreeName, branch: worktreeBranch || undefined, base: "HEAD" });
+            const payload: Record<string, unknown> = { name: worktreeName, branch: worktreeBranch || undefined, base: "HEAD" };
+            if (selectedProject?.id) payload.project_id = selectedProject.id;
+            if (selectedProject?.path) payload.root = selectedProject.path;
+            if (!payload.project_id && !payload.root) payload.root = worktreeTarget;
+            await broker.request("worktree.create", payload);
             setWorktreeName("");
             setWorktreeBranch("");
             await load();
             toast.success("Worktree created");
-          } catch (error) {
-            toast.error(error instanceof Error ? error.message : "Worktree creation failed");
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : "Worktree creation failed");
           }
         }}>Create worktree</Button></div>
       </Card>
       <div className="card-grid">
-        {projects.map((project) => (
-          <Card key={project.path}>
-            <CardHeader title={project.name} />
-            <p className="project-path">{project.path}</p>
-            <div className="project-meta">
-              {project.dirty ? <Badge tone="warning">{`${project.changed_files} changed`}</Badge> : <span className="status-text status-success">Clean</span>}
-              <span>{project.branch || "Detached"}</span>
-              <span className="machine-text">{project.head.slice(0, 10)}</span>
-            </div>
-            <div className="button-row">
-              <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "files")}>Files</Button>
-              <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "diff")}>Diff</Button>
-              {!project.is_default ? <Button data-testid={`cleanup-${project.name}`} size="sm" variant="danger" onClick={async () => {
-                if (!window.confirm(`Remove worktree ${project.name}? Dirty work is archived first.`)) return;
-                try {
-                  const root = worktreeRoot || projects.find((item) => item.is_default)?.path;
-                  const operationKey = `worktree.cleanup:${root ?? ""}:${project.path}`;
-                  const result = await broker.requestWithOperation("worktree.cleanup", operationKey, { root, path: project.path });
-                  await load();
-                  toast.success(result.archive ? `Archived and removed: ${result.archive}` : "Worktree removed");
-                } catch (error) {
-                  toast.error(error instanceof Error ? error.message : "Worktree cleanup failed");
-                }
-              }}>Cleanup</Button> : null}
-            </div>
-          </Card>
-        ))}
+        {projects.map((project) => {
+          const worktrees = Array.isArray(project.worktrees) ? project.worktrees : [];
+          const headShort = typeof project.head === "string" && project.head.trim() ? project.head.slice(0, 10) : "";
+          return (
+            <Card key={project.id || project.path}>
+              <CardHeader title={project.name} />
+              <p className="project-path">{project.path}</p>
+              <div className="project-meta">
+                {project.dirty ? <Badge tone="warning">{`${project.changed_files ?? 0} changed`}</Badge> : <span className="status-text status-success">Clean</span>}
+                <span>{project.branch || "Detached"}</span>
+                {headShort ? <span className="machine-text">{headShort}</span> : null}
+              </div>
+              {worktrees.length > 0 ? (
+                <ul className="worktree-list" data-testid={`worktrees-${project.name}`}>
+                  {worktrees.map((worktree) => (
+                    <li key={worktree.id} className="worktree-row">
+                      <div className="worktree-meta">
+                        <span className="machine-text">{worktree.slug}</span>
+                        <span>{worktree.branch}</span>
+                        {worktree.pushed ? <Badge tone="success">Pushed</Badge> : <Badge tone="warning">Not pushed</Badge>}
+                        {worktree.pr_url ? <a href={worktree.pr_url} target="_blank" rel="noreferrer">Pull request</a> : null}
+                      </div>
+                      <div className="button-row">
+                        <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "diff")}>Diff</Button>
+                        <Button data-testid={`cleanup-worktree-${worktree.slug}`} size="sm" variant="danger" onClick={() => void removeWorktree(project, worktree)}>Cleanup</Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <div className="button-row">
+                <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "files")}>Files</Button>
+                <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "diff")}>Diff</Button>
+                {!project.is_default && !project.id && worktrees.length === 0 ? <Button data-testid={`cleanup-${project.name}`} size="sm" variant="danger" onClick={async () => {
+                  if (!window.confirm(`Remove worktree ${project.name}? Dirty work is archived first.`)) return;
+                  try {
+                    const root = worktreeTarget || projects.find((item) => item.is_default)?.path;
+                    const operationKey = `worktree.cleanup:${root}:${project.path}`;
+                    const result = await broker.requestWithOperation("worktree.cleanup", operationKey, { root, path: project.path });
+                    await load();
+                    toast.success(result.archive ? `Archived and removed: ${result.archive}` : "Worktree removed");
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : "Worktree cleanup failed");
+                  }
+                }}>Cleanup</Button> : null}
+              </div>
+            </Card>
+          );
+        })}
       </div>
+      <section className="view-remote-hosts" aria-label="Remote hosts" data-testid="projects-remote-hosts">
+        <header className="view-section-header">
+          <div>
+            <h2>Remote hosts</h2>
+            <p className="muted">Pair a remote OpenBrowser broker, review its verified identity, and manage device access.</p>
+          </div>
+        </header>
+        <HostsSettings broker={broker} compact />
+      </section>
     </div>
   );
 }
@@ -1019,8 +1343,14 @@ export function ConnectorsView({ broker }: { broker: BrokerClient }) {
   const [webhookUrl, setWebhookUrl] = useState("");
   const load = async () => {
     setLoading(true);
-    setConnectors((await broker.request("connector.list")).connectors);
-    setLoading(false);
+    try {
+      const result = await broker.request("connector.list");
+      setConnectors(Array.isArray(result?.connectors) ? result.connectors : []);
+    } catch {
+      setConnectors([]);
+    } finally {
+      setLoading(false);
+    }
   };
   useEffect(() => {
     if (broker.status === "connected") void load();
@@ -1082,25 +1412,73 @@ export function SkillsView({ broker }: { broker: BrokerClient }) {
   const [inventory, setInventory] = useState<SkillInventory | null>(null);
   const [receipt, setReceipt] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [skillLimit, setSkillLimit] = useState(20);
   const load = async () => {
     setLoading(true);
-    setInventory(await broker.request("skills.inventory"));
-    setLoading(false);
+    try {
+      const raw = await broker.request("skills.inventory");
+      if (raw && typeof raw === "object") {
+        const rawSkills = Array.isArray(raw.skills) ? raw.skills : [];
+        const normalizedSkills = rawSkills.map((item: any) => ({
+          path: String(item.path ?? (item.name ? `${item.name}/SKILL.md` : item.source_path ?? "")),
+          name: item.name ?? null,
+          has_description: Boolean(item.has_description ?? item.frontmatter_valid ?? item.valid),
+          valid: Boolean(item.valid ?? item.frontmatter_valid),
+        }));
+        const rawTargets = Array.isArray(raw.targets)
+          ? raw.targets
+          : Array.isArray(raw.target_roots)
+            ? raw.target_roots.map((root: unknown) => ({
+                root: String(root),
+                target: `${String(root)}/openbrowser`,
+                root_exists: true,
+                exists: false,
+                current: false,
+              }))
+            : [];
+        const normalizedValid =
+          typeof raw.valid === "boolean"
+            ? raw.valid
+            : normalizedSkills.length > 0 && normalizedSkills.every((skill: { valid: boolean }) => skill.valid);
+        setInventory({
+          source: String(raw.source ?? raw.source_root ?? ""),
+          version: String(raw.version ?? "0.2.0"),
+          sha256: String(raw.sha256 ?? ""),
+          valid: normalizedValid,
+          skills: normalizedSkills,
+          targets: rawTargets,
+        });
+      } else {
+        setInventory(null);
+      }
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load skill inventory");
+    } finally {
+      setLoading(false);
+    }
   };
   useEffect(() => {
     if (broker.status === "connected") void load();
     else setLoading(false);
   }, [broker.status]);
   const install = async () => {
-    const result = await broker.request("skills.install");
-    setReceipt(result);
-    await load();
-    toast.success("Skill installation finished. Review target statuses in the receipt.");
+    try {
+      const result = await broker.request("skills.install");
+      setReceipt(result);
+      await load();
+      toast.success("Skill installation finished. Review target statuses in the receipt.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Skill installation failed");
+    }
   };
+  const targets = Array.isArray(inventory?.targets) ? inventory.targets : [];
+  const skills = Array.isArray(inventory?.skills) ? inventory.skills : [];
   return (
     <div className="view-stack">
       <header className="view-header"><h1>OpenBrowser CLI and MCP skills</h1><Button variant="primary" onClick={install} disabled={!inventory?.valid}>Install or refresh</Button></header>
+      {error ? <p className="error-text">{error}</p> : null}
       {loading && !inventory ? <Skeleton rows={5} label="Loading skill inventory" /> : null}
       {!loading && !inventory ? <EmptyState title="No skill inventory" /> : null}
       {inventory ? (
@@ -1110,12 +1488,12 @@ export function SkillsView({ broker }: { broker: BrokerClient }) {
             <InlineMeta>
               <span>Version {inventory.version}</span>
               <span className="machine-text">{inventory.source}</span>
-              <span className="machine-text">SHA-256 {inventory.sha256}</span>
+              {inventory.sha256 ? <span className="machine-text">SHA-256 {inventory.sha256}</span> : null}
             </InlineMeta>
             {inventory.valid ? <span className="status-text status-success">Valid</span> : <Badge tone="danger">Invalid skill metadata</Badge>}
           </Card>
           <div className="card-grid">
-            {inventory.targets.map((target) => (
+            {targets.map((target) => (
               <Card key={target.root}>
                 <CardHeader title={target.root} />
                 <p className="project-path">{target.target}</p>
@@ -1129,14 +1507,14 @@ export function SkillsView({ broker }: { broker: BrokerClient }) {
           <Card>
             <CardHeader title="Skill files" />
             <div className="skill-list">
-              {inventory.skills.slice(0, skillLimit).map((skill) => (
+              {skills.slice(0, skillLimit).map((skill) => (
                 <InlineMeta key={skill.path}>
                   <span className={skill.valid ? "status-success" : "status-text status-danger"}>{skill.valid ? "Valid" : "Invalid"}</span>
                   <span className="machine-text">{skill.path}</span>
                 </InlineMeta>
               ))}
             </div>
-            {skillLimit < inventory.skills.length ? <ShowMore onClick={() => setSkillLimit((value) => value + 20)} /> : null}
+            {skillLimit < skills.length ? <ShowMore onClick={() => setSkillLimit((value) => value + 20)} /> : null}
           </Card>
         </>
       ) : null}
@@ -1166,7 +1544,10 @@ export function SearchView({ broker, query, onQueryChange, onOpenThread }: { bro
   useEffect(() => {
     if (broker.status === "connected" && query.trim()) void search();
   }, [broker.status]);
-  const empty = results && results.threads.length === 0 && results.projects.length === 0 && results.skills.length === 0;
+  const foundThreads = Array.isArray(results?.threads) ? results.threads : [];
+  const foundProjects = Array.isArray(results?.projects) ? results.projects : [];
+  const foundSkills = Array.isArray(results?.skills) ? results.skills : [];
+  const empty = results && foundThreads.length === 0 && foundProjects.length === 0 && foundSkills.length === 0;
   return (
     <div className="view-stack">
       <header className="view-header"><h1>Search</h1></header>
@@ -1178,25 +1559,25 @@ export function SearchView({ broker, query, onQueryChange, onOpenThread }: { bro
       {!loading && empty ? <EmptyState title="No results" /> : null}
       {!loading && results && !empty ? (
         <div className="view-stack">
-          {results.threads.length ? (
+          {foundThreads.length ? (
             <Card>
               <CardHeader title="Threads" />
-              {results.threads.slice(0, limits.threads).map((thread: Thread) => <button key={thread.thread_id} className="search-result" onClick={() => onOpenThread(thread.thread_id)}>{thread.title}<span>{thread.branch || thread.project}</span></button>)}
-              {limits.threads < results.threads.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, threads: value.threads + 5 }))} /> : null}
+              {foundThreads.slice(0, limits.threads).map((thread: Thread) => <button key={thread.thread_id} className="search-result" onClick={() => onOpenThread(thread.thread_id)}>{thread.title}<span>{thread.branch || thread.project}</span></button>)}
+              {limits.threads < foundThreads.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, threads: value.threads + 5 }))} /> : null}
             </Card>
           ) : null}
-          {results.projects.length ? (
+          {foundProjects.length ? (
             <Card>
               <CardHeader title="Projects" />
-              {results.projects.slice(0, limits.projects).map((project: Project) => <InlineMeta key={project.path}><span>{project.name}</span><span className="machine-text">{project.path}</span></InlineMeta>)}
-              {limits.projects < results.projects.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, projects: value.projects + 5 }))} /> : null}
+              {foundProjects.slice(0, limits.projects).map((project: Project) => <InlineMeta key={project.path}><span>{project.name}</span><span className="machine-text">{project.path}</span></InlineMeta>)}
+              {limits.projects < foundProjects.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, projects: value.projects + 5 }))} /> : null}
             </Card>
           ) : null}
-          {results.skills.length ? (
+          {foundSkills.length ? (
             <Card>
               <CardHeader title="Skills" />
-              {results.skills.slice(0, limits.skills).map((skill: any) => <p className="machine-text" key={skill.path}>{skill.path}</p>)}
-              {limits.skills < results.skills.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, skills: value.skills + 5 }))} /> : null}
+              {foundSkills.slice(0, limits.skills).map((skill: any) => <p className="machine-text" key={skill.path || skill.name}>{skill.path || skill.name}</p>)}
+              {limits.skills < foundSkills.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, skills: value.skills + 5 }))} /> : null}
             </Card>
           ) : null}
         </div>
@@ -1257,7 +1638,21 @@ export function ImportsView({ broker, onOpenThread, onRefreshThreads }: { broker
         broker.request("imports.status"),
         broker.request("imports.sessions", { limit: 100 }),
       ]);
-      setHarnesses(inventory.harnesses ?? []);
+      const rawHarnesses = Array.isArray(inventory?.harnesses) ? inventory.harnesses : [];
+      setHarnesses(
+        rawHarnesses.map((item: any) => ({
+          ...item,
+          id: String(item.id ?? item.harness_id ?? ""),
+          name: String(item.name ?? item.id ?? item.harness_id ?? ""),
+          installed: Boolean(item.installed ?? item.detected),
+          enabled: item.enabled !== false,
+          suppressed: Boolean(item.suppressed),
+          sessions_supported: item.sessions_supported !== false,
+          session_files: Number(item.session_files ?? item.imported_count ?? 0),
+          mcp_servers: Array.isArray(item.mcp_servers) ? item.mcp_servers : [],
+          skills: Array.isArray(item.skills) ? item.skills : [],
+        })),
+      );
       setStatus(
         autoOverride.current === null ? current : { ...current, auto_import: autoOverride.current },
       );
@@ -1394,9 +1789,9 @@ export function ImportsView({ broker, onOpenThread, onRefreshThreads }: { broker
               action={<span className={harness.enabled ? "status-text status-success" : "status-text"}>{harness.suppressed ? "Suppressed" : harness.enabled ? "Detected" : "Disabled"}</span>}
             />
             <InlineMeta className="muted">
-              {harness.sessions_supported ? <span>{harness.session_files} sessions</span> : null}
-              {harness.mcp_servers.length ? <span>{harness.mcp_servers.length} MCP servers</span> : null}
-              {harness.skills.length ? <span>{harness.skills.length} skills</span> : null}
+              {harness.sessions_supported ? <span>{harness.session_files ?? 0} sessions</span> : null}
+              {harness.mcp_servers?.length ? <span>{harness.mcp_servers.length} MCP servers</span> : null}
+              {harness.skills?.length ? <span>{harness.skills.length} skills</span> : null}
             </InlineMeta>
             {!harness.sessions_supported ? (
               <span title={harness.session_note}><Badge tone="warning">No local history</Badge></span>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { X, Search, ShieldCheck, Check, AlertTriangle } from "lucide-react";
+import { X, Search } from "lucide-react";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
 import {
@@ -10,8 +10,11 @@ import {
   resolveKeybindings,
   type KeybindingAction,
 } from "../lib/keybindings";
-import { isWasmCoreReady, wasmMcpDiffPreview, type McpDiffPreview } from "../lib/wasm-core";
+import { isWasmCoreReady } from "../lib/wasm-core";
 import type { ViewId } from "./ActivityRail";
+import { McpSettingsPane } from "./McpSettingsPane";
+import { HostsSettings } from "./HostsSettings";
+import { ProviderAccountsPane, UsageSettingsPane } from "./SettingsPanes";
 import type { InspectorTab } from "./RightInspector";
 
 export type SettingsSectionId =
@@ -63,6 +66,16 @@ const SECTIONS: SectionDef[] = [
 
 const LAST_SECTION_KEY = "openbrowser.settings.lastSection";
 
+function mergePreferences(
+  previous: Record<string, unknown> | undefined,
+  next: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  if (previous) Object.assign(merged, previous);
+  Object.assign(merged, next);
+  return merged;
+}
+
 export function SettingsModal({
   open,
   onClose,
@@ -95,25 +108,43 @@ export function SettingsModal({
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [settingsData, setSettingsData] = useState<Record<string, any> | null>(null);
-  const [remoteData, setRemoteData] = useState<{ remote_opt_in?: boolean; hosts?: any[]; devices?: any[] }>({});
-  const [mcpHarness, setMcpHarness] = useState("claude-code");
-  const [mcpPath, setMcpPath] = useState(".claude.json");
-  const [mcpServerName, setMcpServerName] = useState("openbrowser");
-  const [mcpCommand, setMcpCommand] = useState("openbrowser-ai");
-  const [mcpDiff, setMcpDiff] = useState<McpDiffPreview | null>(null);
-  const [mcpError, setMcpError] = useState<string | null>(null);
-  const [remoteName, setRemoteName] = useState("");
-  const [remoteUrl, setRemoteUrl] = useState("");
-  const [remotePin, setRemotePin] = useState("");
   const [snapshots, setSnapshots] = useState<any[]>([]);
+  const [snapshotProjects, setSnapshotProjects] = useState<any[]>([]);
+  const [snapshotProjectId, setSnapshotProjectId] = useState("");
+  const [snapshotRetentionLimit, setSnapshotRetentionLimit] = useState(20);
+  const [restoreSnapshotConfirmId, setRestoreSnapshotConfirmId] = useState<string | null>(null);
+  const [deleteSnapshotConfirmId, setDeleteSnapshotConfirmId] = useState<string | null>(null);
+  const [snapshotBusy, setSnapshotBusy] = useState<string | null>(null);
   const [kbDraft, setKbDraft] = useState<Record<string, string>>({});
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const onPreferencesChangeRef = useRef(onPreferencesChange);
+  const loadDirtyRef = useRef(false);
+  const preferencesRef = useRef<Record<string, unknown>>({});
+  const confirmedPreferencesRef = useRef<Record<string, unknown>>({});
+  const pendingPatchRef = useRef<Map<string, { seq: number; value: unknown }>>(new Map());
+  const patchSeqRef = useRef(0);
+  const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     onCloseRef.current = onClose;
-  }, [onClose]);
+    onPreferencesChangeRef.current = onPreferencesChange;
+  }, [onClose, onPreferencesChange]);
+
+  const commitPreferences = (next: Record<string, unknown>) => {
+    preferencesRef.current = next;
+    setSettingsData((prev) => ({ ...prev, preferences: next }));
+    onPreferencesChangeRef.current?.(next);
+  };
+
+  const withPendingPatches = (snapshot: Record<string, unknown>) => {
+    const next: Record<string, unknown> = { ...snapshot };
+    pendingPatchRef.current.forEach((entry, key) => {
+      next[key] = entry.value;
+    });
+    return next;
+  };
 
   useEffect(() => {
     try {
@@ -180,27 +211,58 @@ export function SettingsModal({
   useEffect(() => {
     if (!open || broker.status !== "connected") return;
     let cancelled = false;
+    loadDirtyRef.current = false;
     setLoading(true);
     void Promise.all([
       broker.request("settings.get").catch(() => null),
-      broker.request("remote.hosts.list").catch(() => ({})),
       broker.request("snapshots.list").catch(() => ({ snapshots: [] })),
-    ]).then(([settings, remote, snapRes]) => {
+      broker.request("project.list").catch(() => ({ projects: [] })),
+    ]).then(([settings, snapRes, projectRes]) => {
       if (cancelled) return;
-      if (settings) {
+      if (settings && !loadDirtyRef.current) {
         setSettingsData(settings);
         if (settings.preferences && typeof settings.preferences === "object") {
-          onPreferencesChange?.(settings.preferences as Record<string, unknown>);
-          setKbDraft(resolveKeybindings((settings.preferences as Record<string, unknown>).keybindings));
+          const loadedPrefs = settings.preferences as Record<string, unknown>;
+          preferencesRef.current = loadedPrefs;
+          confirmedPreferencesRef.current = loadedPrefs;
+          onPreferencesChangeRef.current?.(loadedPrefs);
+          setKbDraft(resolveKeybindings(loadedPrefs.keybindings));
         }
       }
-      if (remote) setRemoteData(remote);
-      if (snapRes && Array.isArray(snapRes.snapshots)) setSnapshots(snapRes.snapshots);
+      if (snapRes && Array.isArray(snapRes.snapshots)) {
+        setSnapshots(snapRes.snapshots);
+        const retention = Number(snapRes.retention_limit);
+        setSnapshotRetentionLimit(Number.isFinite(retention) && retention > 0 ? retention : 20);
+      }
+      if (projectRes && Array.isArray(projectRes.projects)) {
+        const projectList = projectRes.projects;
+        setSnapshotProjects(projectList);
+        setSnapshotProjectId((current) =>
+          current && projectList.some((proj: any) => proj.id === current) ? current : (projectList[0]?.id ?? ""),
+        );
+      }
       setLoading(false);
     });
     return () => {
       cancelled = true;
     };
+  }, [open, broker]);
+
+  useEffect(() => {
+    if (!open || typeof broker.onEvent !== "function") return;
+    return broker.onEvent((event) => {
+      if (event.event !== "settings.updated") return;
+      const payload = event.payload && typeof event.payload === "object"
+        ? event.payload as Record<string, unknown>
+        : {};
+      const nextPreferences = payload.preferences && typeof payload.preferences === "object"
+        ? payload.preferences as Record<string, unknown>
+        : payload;
+      const confirmed = mergePreferences(confirmedPreferencesRef.current, nextPreferences);
+      confirmedPreferencesRef.current = confirmed;
+      commitPreferences(withPendingPatches(mergePreferences(preferencesRef.current, nextPreferences)));
+      if (nextPreferences.snapshots_enabled === false) setRestoreSnapshotConfirmId(null);
+    });
   }, [open, broker]);
 
   const filteredSections = useMemo(() => {
@@ -212,16 +274,65 @@ export function SettingsModal({
   if (!open) return null;
 
   const prefs = settingsData?.preferences ?? {};
+  const snapshotsEnabled = Boolean(prefs.snapshots_enabled);
+  const visibleSnapshots = snapshots.filter(
+    (snap: any) => !snap?.project_id || snap.project_id === snapshotProjectId,
+  );
 
-  const patchPreference = async (patch: Record<string, unknown>) => {
+  const patchPreference = (patch: Record<string, unknown>): Promise<void> => {
+    loadDirtyRef.current = true;
+    const keys = Object.keys(patch);
+    const seq = ++patchSeqRef.current;
+    for (const key of keys) pendingPatchRef.current.set(key, { seq, value: patch[key] });
+    commitPreferences({ ...preferencesRef.current, ...patch });
+    if (patch.snapshots_enabled === false) setRestoreSnapshotConfirmId(null);
+    const run = async () => {
+      try {
+        const res = await broker.request("settings.patch", patch);
+        const serverPrefs = res && typeof res.preferences === "object" && res.preferences !== null
+          ? res.preferences as Record<string, unknown>
+          : null;
+        for (const key of keys) {
+          if (pendingPatchRef.current.get(key)?.seq === seq) pendingPatchRef.current.delete(key);
+        }
+        if (serverPrefs) {
+          confirmedPreferencesRef.current = mergePreferences(confirmedPreferencesRef.current, serverPrefs);
+          commitPreferences(withPendingPatches(mergePreferences(preferencesRef.current, serverPrefs)));
+        }
+        toast.success("Settings saved");
+      } catch (err) {
+        let reverted = { ...preferencesRef.current };
+        for (const key of keys) {
+          if (pendingPatchRef.current.get(key)?.seq !== seq) continue;
+          pendingPatchRef.current.delete(key);
+          if (Object.prototype.hasOwnProperty.call(confirmedPreferencesRef.current, key)) {
+            reverted[key] = confirmedPreferencesRef.current[key];
+          } else {
+            delete reverted[key];
+          }
+        }
+        commitPreferences(withPendingPatches(reverted));
+        toast.error(userErrorMessage(err, "Failed to save setting"));
+      }
+    };
+    const next = patchQueueRef.current.then(run, run);
+    patchQueueRef.current = next;
+    return next;
+  };
+
+  const refreshSettings = async () => {
     try {
-      const res = await broker.request("settings.patch", patch);
-      const nextPrefs = (res.preferences ?? { ...prefs, ...patch }) as Record<string, unknown>;
-      setSettingsData((prev) => ({ ...prev, preferences: nextPrefs }));
-      onPreferencesChange?.(nextPrefs);
-      toast.success("Settings saved");
+      const settings = await broker.request("settings.get");
+      if (settings) {
+        setSettingsData(settings);
+        if (settings.preferences && typeof settings.preferences === "object") {
+          preferencesRef.current = settings.preferences as Record<string, unknown>;
+          confirmedPreferencesRef.current = preferencesRef.current;
+        }
+      }
+      toast.success("Usage refreshed");
     } catch (err) {
-      toast.error(userErrorMessage(err, "Failed to save setting"));
+      toast.error(userErrorMessage(err, "Could not refresh usage"));
     }
   };
 
@@ -243,96 +354,95 @@ export function SettingsModal({
   };
 
   const createSettingsSnapshot = async () => {
+    if (!snapshotsEnabled) {
+      toast.error("Enable snapshots before creating one");
+      return;
+    }
+    if (!snapshotProjectId) {
+      toast.error("Select a project before creating a snapshot");
+      return;
+    }
+    setSnapshotBusy("create");
     try {
-      await broker.request("snapshots.create", { label: `Checkpoint ${new Date().toISOString()}` });
+      const result = await broker.request("snapshots.create", {
+        project_id: snapshotProjectId,
+        label: `Checkpoint ${new Date().toISOString()}`,
+      });
+      if (result?.retention_limit !== undefined) {
+        const retention = Number(result.retention_limit);
+        if (Number.isFinite(retention) && retention > 0) setSnapshotRetentionLimit(retention);
+      }
       const snapRes = await broker.request("snapshots.list").catch(() => ({ snapshots: [] }));
-      if (Array.isArray(snapRes.snapshots)) setSnapshots(snapRes.snapshots);
+      const next = Array.isArray(snapRes?.snapshots) ? [...snapRes.snapshots] : [];
+      const created = result?.snapshot;
+      if (created?.snapshot_id && !next.some((snap: any) => snap.snapshot_id === created.snapshot_id)) {
+        next.unshift(created);
+      }
+      setSnapshots(next);
+      if (snapRes?.retention_limit !== undefined) {
+        const retention = Number(snapRes.retention_limit);
+        if (Number.isFinite(retention) && retention > 0) setSnapshotRetentionLimit(retention);
+      }
       toast.success("Verified snapshot created");
     } catch (err) {
       toast.error(userErrorMessage(err, "Snapshot failed"));
+    } finally {
+      setSnapshotBusy(null);
     }
   };
 
   const restoreSettingsSnapshot = async (snapshotId: string) => {
-    if (!window.confirm(`Restore snapshot ${snapshotId}?`)) return;
+    if (!snapshotsEnabled) {
+      toast.error("Enable snapshots before restoring one");
+      return;
+    }
+    const snapshot = snapshots.find((snap: any) => String(snap.snapshot_id) === snapshotId);
+    const projectIdForAction = typeof snapshot?.project_id === "string" && snapshot.project_id
+      ? snapshot.project_id
+      : snapshotProjectId;
+    if (!projectIdForAction) {
+      toast.error("Select a project before restoring a snapshot");
+      return;
+    }
+    setSnapshotBusy(`restore:${snapshotId}`);
     try {
-      await broker.request("snapshots.restore", { snapshot_id: snapshotId, confirmed: true });
+      await broker.request("snapshots.restore", {
+        snapshot_id: snapshotId,
+        project_id: projectIdForAction,
+        approved: true,
+      });
+      setRestoreSnapshotConfirmId(null);
       toast.success("Snapshot restored");
     } catch (err) {
       toast.error(userErrorMessage(err, "Snapshot restore failed"));
+    } finally {
+      setSnapshotBusy(null);
     }
   };
 
-  const previewMcpDiff = async () => {
-    setMcpError(null);
-    setMcpDiff(null);
-    try {
-      const payload = {
-        harness_id: mcpHarness,
-        relative_path: mcpPath,
-        servers: { [mcpServerName]: { command: mcpCommand, args: ["--mcp"] } },
-      };
-      if (broker.status === "connected") {
-        const preview = await broker.request("mcp.diff", payload);
-        setMcpDiff(preview as McpDiffPreview);
-      } else if (isWasmCoreReady()) {
-        const preview = await wasmMcpDiffPreview({
-          harness_id: mcpHarness,
-          relative_path: mcpPath,
-          existing: {},
-          updates: payload.servers,
-        });
-        setMcpDiff(preview);
-      } else {
-        throw new Error("Connect to the broker to inspect local MCP config files");
-      }
-    } catch (err) {
-      setMcpError(userErrorMessage(err, "Failed to compute MCP diff"));
+  const deleteSettingsSnapshot = async (snapshotId: string) => {
+    const snapshot = snapshots.find((snap: any) => String(snap.snapshot_id) === snapshotId);
+    const projectIdForAction = typeof snapshot?.project_id === "string" && snapshot.project_id
+      ? snapshot.project_id
+      : snapshotProjectId;
+    if (!projectIdForAction) {
+      toast.error("Select a project before deleting a snapshot");
+      return;
     }
-  };
-
-  const applyMcpDiff = async () => {
-    if (!mcpDiff) return;
+    setSnapshotBusy(`delete:${snapshotId}`);
     try {
-      await broker.request("mcp.apply", {
-        harness_id: mcpDiff.harness_id,
-        relative_path: mcpDiff.relative_path,
-        confirmed: true,
-        base_sha256: mcpDiff.base_sha256,
-        next_sha256: mcpDiff.next_sha256,
-        servers: { [mcpServerName]: { command: mcpCommand, args: ["--mcp"] } },
+      await broker.request("snapshots.delete", {
+        snapshot_id: snapshotId,
+        project_id: projectIdForAction,
+        approved: true,
       });
-      toast.success(`MCP configuration updated for ${mcpDiff.harness_id}`);
-      setMcpDiff(null);
+      setSnapshots((current) => current.filter((snap: any) => String(snap.snapshot_id) !== snapshotId));
+      setDeleteSnapshotConfirmId(null);
+      toast.success("Snapshot deleted");
     } catch (err) {
-      setMcpError(userErrorMessage(err, "MCP apply failed"));
-    }
-  };
-
-  const startRemotePair = async () => {
-    try {
-      const res = await broker.request("remote.pair.start", {
-        name: remoteName || "Remote host",
-        route_url: remoteUrl,
-        tls_pin_sha256: remotePin || undefined,
-        permission_ceiling: "supervised",
-      });
-      toast.success(`Pairing started for ${res.host?.name ?? "host"}`);
-      const next = await broker.request("remote.hosts.list");
-      setRemoteData(next);
-    } catch (err) {
-      toast.error(userErrorMessage(err, "Remote pairing refused"));
-    }
-  };
-
-  const revokeRemote = async (id: string) => {
-    try {
-      await broker.request("remote.host.revoke", { host_id: id, device_id: id });
-      toast.success("Remote grant revoked immediately");
-      const next = await broker.request("remote.hosts.list");
-      setRemoteData(next);
-    } catch (err) {
-      toast.error(userErrorMessage(err, "Revoke failed"));
+      toast.error(userErrorMessage(err, "Snapshot delete failed"));
+    } finally {
+      setSnapshotBusy(null);
     }
   };
 
@@ -431,9 +541,12 @@ export function SettingsModal({
 
         <section style={{ display: "flex", flexDirection: "column", minWidth: 0, overflow: "hidden" }}>
           <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 16px", borderBottom: "1px solid var(--border)" }}>
-            <h2 style={{ margin: 0, fontSize: 15 }}>
-              {SECTIONS.find((s) => s.id === section)?.label ?? "Settings"}
-            </h2>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 10, minWidth: 0 }}>
+              <h2 style={{ margin: 0, fontSize: 15 }}>
+                {SECTIONS.find((s) => s.id === section)?.label ?? "Settings"}
+              </h2>
+              {loading && <span role="status" style={{ fontSize: 12, opacity: 0.7 }}>Loading broker settings...</span>}
+            </div>
             <button
               type="button"
               aria-label="Close settings"
@@ -446,8 +559,6 @@ export function SettingsModal({
           </header>
 
           <div style={{ padding: 16, overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: 12 }}>
-            {loading && <div role="status">Loading broker settings...</div>}
-
             {section === "appearance" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>Color scheme</div>
@@ -523,114 +634,107 @@ export function SettingsModal({
             )}
 
             {section === "usage" && (
-              <div data-testid="settings-usage-pane" style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13 }}>
-                <div>Measured runs recorded by broker: <strong>{settingsData?.usage?.measured_runs ?? 0}</strong></div>
-                <div style={{ opacity: 0.8 }}>
-                  Provider billing and credit balances are unavailable because no provider billing API is connected. No synthetic token counts or spend numbers are invented.
+              <UsageSettingsPane
+                usage={settingsData?.usage as Record<string, any> | null | undefined}
+                loading={loading}
+                onRefresh={refreshSettings}
+              />
+            )}
+
+            {section === "providers" && (
+              <ProviderAccountsPane broker={broker} onOpenView={onOpenView} />
+            )}
+
+            {section === "threads" && (
+              <div data-testid="settings-threads-pane" className="settings-pane-stack">
+                <div className="settings-note">
+                  Orchestration defaults apply to new runs and workers. A subagent can never exceed its
+                  parent permission ceiling.
                 </div>
+                <label className="hosts-field" htmlFor="settings-default-permission">
+                  <span>Default permission mode</span>
+                  <select
+                    id="settings-default-permission"
+                    data-testid="threads-default-permission-select"
+                    value={String(prefs.default_permission_mode ?? "supervised")}
+                    onChange={(e) => void patchPreference({ default_permission_mode: e.target.value })}
+                  >
+                    <option value="supervised">Supervised</option>
+                    <option value="auto-accept-edits">Auto-accept edits</option>
+                    <option value="auto">Auto</option>
+                    <option value="full-access">Full access</option>
+                  </select>
+                </label>
+                <label className="hosts-field" htmlFor="settings-max-workers">
+                  <span>Max parallel workers per orchestrator (1-16)</span>
+                  <input
+                    id="settings-max-workers"
+                    data-testid="orchestration-max-workers-input"
+                    type="number"
+                    min={1}
+                    max={16}
+                    value={Number(prefs.max_parallel_workers ?? 4)}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      if (Number.isFinite(next) && next >= 1 && next <= 16) {
+                        void patchPreference({ max_parallel_workers: Math.trunc(next) });
+                      }
+                    }}
+                  />
+                </label>
+                <label className="hosts-field" htmlFor="settings-default-harness">
+                  <span>Default harness id</span>
+                  <input
+                    id="settings-default-harness"
+                    data-testid="threads-default-harness-input"
+                    value={String(prefs.default_harness ?? "codex")}
+                    onChange={(e) => void patchPreference({ default_harness: e.target.value })}
+                  />
+                </label>
+                {onOpenInspector ? (
+                  <div className="settings-pane-actions">
+                    <button
+                      type="button"
+                      className="button button-secondary button-sm"
+                      onClick={() => onOpenInspector("Subagents")}
+                    >
+                      Open Subagents inspector
+                    </button>
+                  </div>
+                ) : null}
               </div>
             )}
 
-            {section === "mcp" && (
-              <div data-testid="settings-mcp-pane" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <ShieldCheck size={15} />
-                  <span>EX37 MCP Config Apply: exact allowlisted target, unknown keys preserved, secrets redacted before diff review.</span>
+            {section === "scheduled" && (
+              <div data-testid="settings-scheduled-pane" className="settings-pane-stack">
+                <div className="settings-note">
+                  Scheduled work is owned by the broker and runs through Automations and Bots. This
+                  release does not add a second scheduler inside the extension.
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  <label>
-                    Harness
-                    <select
-                      data-testid="mcp-harness-select"
-                      value={mcpHarness}
-                      onChange={(e) => {
-                        const next = e.target.value;
-                        setMcpHarness(next);
-                        setMcpPath(next === "codex" ? ".codex/config.toml" : next === "claude-code" ? ".claude.json" : ".cursor/mcp.json");
-                      }}
-                      style={{ width: "100%" }}
+                {onOpenView ? (
+                  <div className="settings-pane-actions">
+                    <button
+                      type="button"
+                      className="button button-secondary button-sm"
+                      onClick={() => onOpenView("automations")}
                     >
-                      <option value="claude-code">Claude Code (.claude.json)</option>
-                      <option value="codex">Codex (.codex/config.toml)</option>
-                      <option value="cursor">Cursor (.cursor/mcp.json)</option>
-                    </select>
-                  </label>
-                  <label>
-                    Allowlisted target path
-                    <input value={mcpPath} onChange={(e) => setMcpPath(e.target.value)} style={{ width: "100%" }} />
-                  </label>
-                  <label>
-                    Server name
-                    <input value={mcpServerName} onChange={(e) => setMcpServerName(e.target.value)} style={{ width: "100%" }} />
-                  </label>
-                  <label>
-                    Command
-                    <input value={mcpCommand} onChange={(e) => setMcpCommand(e.target.value)} style={{ width: "100%" }} />
-                  </label>
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button type="button" data-testid="mcp-preview-diff" onClick={() => void previewMcpDiff()}>
-                    Preview redacted diff
-                  </button>
-                  {mcpDiff && (
-                    <button type="button" data-testid="mcp-apply-confirmed" onClick={() => void applyMcpDiff()}>
-                      <Check size={14} /> Confirm and apply
+                      Open Automations and Bots
                     </button>
-                  )}
-                </div>
-                {mcpError && (
-                  <div role="alert" style={{ display: "flex", gap: 6, color: "#ef4444" }}>
-                    <AlertTriangle size={14} /> {mcpError}
                   </div>
-                )}
-                {mcpDiff && (
-                  <pre data-testid="mcp-diff-output" style={{ fontSize: 12, padding: 10, borderRadius: 8, border: "1px solid var(--border)", overflow: "auto", maxHeight: 240 }}>
-                    {JSON.stringify(
-                      {
-                        base_sha256: mcpDiff.base_sha256,
-                        next_sha256: mcpDiff.next_sha256,
-                        preserved_unknown_keys: mcpDiff.preserved_unknown_keys,
-                        added_servers: mcpDiff.added_servers,
-                        redacted_after: mcpDiff.redacted_after,
-                      },
-                      null,
-                      2,
-                    )}
-                  </pre>
-                )}
+                ) : null}
               </div>
             )}
+
+            {section === "mcp" && <McpSettingsPane broker={broker} active={section === "mcp"} />}
 
             {(section === "devices" || section === "remote_connect") && (
-              <div data-testid="settings-remote-pane" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
-                <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    data-testid="remote-opt-in-toggle"
-                    checked={Boolean(prefs.remote_opt_in)}
-                    onChange={(e) => void patchPreference({ remote_opt_in: e.target.checked })}
-                  />
-                  Enable opt-in remote WSS hosts (pinned TLS identity required; never falls back to loopback)
-                </label>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  <input placeholder="Host label" value={remoteName} onChange={(e) => setRemoteName(e.target.value)} />
-                  <input placeholder="wss://host.example.com:8765" value={remoteUrl} onChange={(e) => setRemoteUrl(e.target.value)} />
-                  <input placeholder="64-hex SHA-256 TLS pin" value={remotePin} onChange={(e) => setRemotePin(e.target.value)} style={{ gridColumn: "1 / -1" }} />
-                </div>
-                <div>
-                  <button type="button" data-testid="remote-pair-start" onClick={() => void startRemotePair()}>
-                    Start remote pairing
-                  </button>
-                </div>
-                <div>
-                  <strong>Paired hosts ({remoteData.hosts?.length ?? 0})</strong>
-                  {(remoteData.hosts ?? []).map((h: any) => (
-                    <div key={h.host_id} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
-                      <span>{h.name} ({h.route_url}) - {h.state}</span>
-                      <button type="button" onClick={() => void revokeRemote(h.host_id)}>Revoke</button>
-                    </div>
-                  ))}
-                </div>
+              <div data-testid="settings-remote-pane">
+                <HostsSettings
+                  broker={broker}
+                  showOptIn
+                  prefs={prefs as Record<string, unknown>}
+                  onPatchPreference={patchPreference}
+                />
               </div>
             )}
 
@@ -642,7 +746,10 @@ export function SettingsModal({
                     <input
                       data-testid={`keybinding-input-${action}`}
                       value={kbDraft[action] ?? resolvedBindings[action]}
-                      onChange={(e) => setKbDraft((prev) => ({ ...prev, [action]: e.target.value }))}
+                      onChange={(e) => {
+                        loadDirtyRef.current = true;
+                        setKbDraft((prev) => ({ ...prev, [action]: e.target.value }));
+                      }}
                       style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit" }}
                     />
                   </label>
@@ -666,29 +773,134 @@ export function SettingsModal({
             )}
 
             {section === "snapshots" && (
-              <div data-testid="settings-snapshots-pane" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
-                <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div data-testid="settings-snapshots-pane" className="settings-snapshots-pane">
+                <label className="settings-checkbox-row">
                   <input
                     type="checkbox"
                     data-testid="snapshots-enabled-toggle"
-                    checked={Boolean(prefs.snapshots_enabled)}
+                    checked={snapshotsEnabled}
                     onChange={(e) => void patchPreference({ snapshots_enabled: e.target.checked })}
                   />
                   Enable verified project snapshots (EX33)
                 </label>
-                <div>
-                  <button type="button" data-testid="settings-create-snapshot" onClick={() => void createSettingsSnapshot()}>
+                {!snapshotsEnabled ? (
+                  <div className="settings-disabled-notice" data-testid="settings-snapshots-disabled" role="status">
+                    Snapshots are disabled. Enable them to create or restore snapshots. Existing snapshots can still be deleted.
+                  </div>
+                ) : null}
+                <div className="settings-snapshot-controls">
+                  <select
+                    className="settings-snapshot-select"
+                    aria-label="Snapshot project"
+                    data-testid="settings-snapshot-project-select"
+                    value={snapshotProjectId}
+                    onChange={(e) => {
+                      setSnapshotProjectId(e.target.value);
+                      setRestoreSnapshotConfirmId(null);
+                      setDeleteSnapshotConfirmId(null);
+                    }}
+                  >
+                    {snapshotProjects.length === 0 ? (
+                      <option value="">No projects</option>
+                    ) : (
+                      snapshotProjects.map((proj: any) => (
+                        <option key={proj.id} value={proj.id}>
+                          {proj.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    data-testid="settings-create-snapshot"
+                    disabled={!snapshotsEnabled || !snapshotProjectId || snapshotBusy === "create"}
+                    onClick={() => void createSettingsSnapshot()}
+                  >
                     Create snapshot
                   </button>
                 </div>
+                <div className="settings-snapshot-retention" data-testid="settings-snapshot-retention">
+                  Retention limit: {snapshotRetentionLimit} snapshots per workspace
+                </div>
                 <div>
-                  <strong>Saved snapshots ({snapshots.length})</strong>
-                  {snapshots.map((snap: any) => (
-                    <div key={snap.snapshot_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
-                      <span>{snap.label} ({String(snap.sha256 ?? "").slice(0, 10)})</span>
-                      <button type="button" onClick={() => void restoreSettingsSnapshot(String(snap.snapshot_id))}>Restore</button>
-                    </div>
-                  ))}
+                  <strong>Saved snapshots ({visibleSnapshots.length})</strong>
+                  {visibleSnapshots.length === 0 ? (
+                    <div className="settings-snapshot-empty">No saved snapshots for this workspace.</div>
+                  ) : (
+                    visibleSnapshots.map((snap: any) => {
+                      const restoreConfirming = restoreSnapshotConfirmId === snap.snapshot_id && snapshotsEnabled;
+                      const deleteConfirming = deleteSnapshotConfirmId === snap.snapshot_id;
+                      const restoreBusy = snapshotBusy === `restore:${snap.snapshot_id}`;
+                      const deleteBusy = snapshotBusy === `delete:${snap.snapshot_id}`;
+                      return (
+                        <div
+                          key={snap.snapshot_id}
+                          data-testid={`settings-snapshot-row-${snap.snapshot_id}`}
+                          className="settings-snapshot-row"
+                        >
+                          <span className="settings-snapshot-meta">
+                            {snap.label} ({snap.file_count ?? 0} files, digest {String(snap.digest_sha256 ?? "").slice(0, 12)})
+                          </span>
+                          <span className="settings-snapshot-actions">
+                            {restoreConfirming ? (
+                              <>
+                                <button
+                                  type="button"
+                                  data-testid={`settings-snapshot-restore-confirm-${snap.snapshot_id}`}
+                                  disabled={!snapshotsEnabled || restoreBusy}
+                                  onClick={() => void restoreSettingsSnapshot(String(snap.snapshot_id))}
+                                >
+                                  Confirm restore
+                                </button>
+                                <button type="button" onClick={() => setRestoreSnapshotConfirmId(null)}>
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`settings-snapshot-restore-${snap.snapshot_id}`}
+                                disabled={!snapshotsEnabled || restoreBusy}
+                                onClick={() => {
+                                  setRestoreSnapshotConfirmId(String(snap.snapshot_id));
+                                  setDeleteSnapshotConfirmId(null);
+                                }}
+                              >
+                                Restore
+                              </button>
+                            )}
+                            {deleteConfirming ? (
+                              <>
+                                <button
+                                  type="button"
+                                  data-testid={`settings-snapshot-delete-confirm-${snap.snapshot_id}`}
+                                  disabled={deleteBusy}
+                                  onClick={() => void deleteSettingsSnapshot(String(snap.snapshot_id))}
+                                >
+                                  Confirm delete
+                                </button>
+                                <button type="button" onClick={() => setDeleteSnapshotConfirmId(null)}>
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`settings-snapshot-delete-${snap.snapshot_id}`}
+                                disabled={deleteBusy}
+                                onClick={() => {
+                                  setDeleteSnapshotConfirmId(String(snap.snapshot_id));
+                                  setRestoreSnapshotConfirmId(null);
+                                }}
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             )}
@@ -749,10 +961,36 @@ export function SettingsModal({
                 <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                   <span>Browser profile label</span>
                   <input
+                    data-testid="browser-profile-input"
                     value={String(prefs.browser_profile ?? "Default")}
                     onChange={(e) => void patchPreference({ browser_profile: e.target.value })}
                   />
                 </label>
+                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span>Search engine label</span>
+                  <input
+                    data-testid="browser-search-engine-input"
+                    value={String(prefs.search_engine ?? "DuckDuckGo")}
+                    onChange={(e) => void patchPreference({ search_engine: e.target.value })}
+                  />
+                </label>
+                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span>Open links behavior</span>
+                  <select
+                    data-testid="browser-open-links-select"
+                    value={String(prefs.open_links_behavior ?? "new-tab")}
+                    onChange={(e) => void patchPreference({ open_links_behavior: e.target.value })}
+                  >
+                    <option value="new-tab">Open in a new tab</option>
+                    <option value="same-tab">Open in the same tab</option>
+                    <option value="ask">Ask first</option>
+                  </select>
+                </label>
+                <div className="settings-note">
+                  Computer-use desktop control is out of scope for a Chrome extension. Page control is
+                  limited to the per-tab grants shown in the Browser inspector and never reads a tab the
+                  user did not authorize.
+                </div>
                 {onOpenInspector && (
                   <div>
                     <button type="button" onClick={() => onOpenInspector("Browser")}>Open Browser inspector</button>
@@ -779,7 +1017,7 @@ export function SettingsModal({
               </div>
             )}
 
-            {!["appearance", "chat", "voice", "people", "usage", "mcp", "devices", "remote_connect", "keybindings", "snapshots", "diffs", "source_control", "browser", "projects"].includes(section) && (
+            {!["appearance", "chat", "voice", "people", "usage", "mcp", "devices", "remote_connect", "keybindings", "snapshots", "diffs", "source_control", "browser", "projects", "providers", "threads", "scheduled"].includes(section) && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
                 <div>
                   Control plane engine: <strong>{settingsData?.host?.engine ?? "openbrowser-broker"}</strong>

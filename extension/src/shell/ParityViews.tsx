@@ -2,141 +2,228 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
-import { isWasmCoreReady, wasmApplyBoardMove, type BoardState } from "../lib/wasm-core";
+import { OrchestratorPanel } from "./OrchestratorPanel";
 
-const BOARD_COLUMN_ORDER: readonly string[] = ["backlog", "in_progress", "review", "done"];
+type ParityTab = "orchestrator" | "notes" | "ports";
 
 /**
- * EX34 Artifacts, EX35 Plugins, EX36 Boards (pointer + keyboard shared WASM reducer),
- * EX32 Orchestrator & Parallel Workers, EX33 Notes & Snapshots, and Session Vault panels.
+ * EX32 Orchestrator & Parallel Workers, EX33 Notes & Snapshots, and local Ports panels.
+ * Boards, Session Vault, Artifacts, and Plugins live in their own rail views.
  */
 export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
-  const [tab, setTab] = useState<"board" | "orchestrator" | "artifacts" | "plugins" | "notes" | "vault" | "ports">("board");
-  const [board, setBoard] = useState<BoardState>({
-    workspace_id: "default",
-    columns: { backlog: ["task-1", "task-2"], in_progress: [], review: [], done: [] },
-    version: 1,
-  });
-  const [orchestrators, setOrchestrators] = useState<any[]>([]);
-  const [artifacts, setArtifacts] = useState<any[]>([]);
-  const [plugins, setPlugins] = useState<any[]>([]);
+  const [tab, setTab] = useState<ParityTab>("orchestrator");
+  const [loading, setLoading] = useState(false);
   const [notes, setNotes] = useState<any[]>([]);
   const [snapshots, setSnapshots] = useState<any[]>([]);
-  const [vault, setVault] = useState<any>(null);
-  const [ports, setPorts] = useState<any[]>([]);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [snapshotProjectId, setSnapshotProjectId] = useState("");
   const [noteTitle, setNoteTitle] = useState("");
   const [noteBody, setNoteBody] = useState("");
+  const [snapshotsEnabled, setSnapshotsEnabled] = useState(false);
+  const [restoreConfirmId, setRestoreConfirmId] = useState<string | null>(null);
+  const [snapshotDeleteConfirmId, setSnapshotDeleteConfirmId] = useState<string | null>(null);
+  const [deleteNoteConfirmId, setDeleteNoteConfirmId] = useState<string | null>(null);
+  const [ports, setPorts] = useState<any[]>([]);
+  const [portsMeta, setPortsMeta] = useState<{ fetched_at_ms?: number; stale?: boolean; state?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const connected = broker.status === "connected";
 
   const refresh = useCallback(async () => {
-    if (broker.status !== "connected") return;
+    if (!connected) return;
     setError(null);
+    setLoading(true);
     try {
-      if (tab === "board") {
-        const res = await broker.request("boards.get", { workspace_id: "default" });
-        if (res.board) setBoard(res.board);
-      } else if (tab === "orchestrator") {
-        const res = await broker.request("worker.list");
-        setOrchestrators(res.workers ?? []);
-      } else if (tab === "artifacts") {
-        const res = await broker.request("artifacts.list");
-        setArtifacts(res.artifacts ?? []);
-      } else if (tab === "plugins") {
-        const res = await broker.request("plugins.list");
-        setPlugins(res.plugins ?? []);
+      if (tab === "orchestrator") {
+        // OrchestratorPanel owns its own orchestrator.list and live worker subscription.
       } else if (tab === "notes") {
-        const [n, s] = await Promise.all([
+        const [n, s, p, settings] = await Promise.all([
           broker.request("notes.list"),
           broker.request("snapshots.list"),
+          broker.request("project.list"),
+          broker.request("settings.get").catch(() => null),
         ]);
         setNotes(n.notes ?? []);
         setSnapshots(s.snapshots ?? []);
-      } else if (tab === "vault") {
-        const res = await broker.request("agent_sessions.list");
-        setVault(res);
+        const preferences = settings?.preferences && typeof settings.preferences === "object"
+          ? settings.preferences as Record<string, unknown>
+          : null;
+        if (preferences) setSnapshotsEnabled(Boolean(preferences.snapshots_enabled));
+        const projectList = p.projects ?? [];
+        setProjects(projectList);
+        setSnapshotProjectId((current) =>
+          current && projectList.some((proj: any) => proj.id === current) ? current : (projectList[0]?.id ?? ""),
+        );
       } else if (tab === "ports") {
         const res = await broker.request("ports.list");
         setPorts(res.ports ?? []);
+        setPortsMeta({
+          fetched_at_ms: res.fetched_at_ms,
+          stale: res.stale,
+          state: res.state,
+        });
       }
     } catch (err) {
       setError(userErrorMessage(err, "Failed to load panel"));
+    } finally {
+      setLoading(false);
     }
-  }, [broker, tab]);
+  }, [broker, connected, tab]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  const moveCard = async (
-    cardId: string,
-    fromCol: string,
-    toCol: string,
-    inputSource: "pointer" | "keyboard",
-  ) => {
-    const previous = board;
-    const command = {
-      workspace_id: board.workspace_id,
-      card_id: cardId,
-      from_column: fromCol,
-      to_column: toCol,
-      to_index: (board.columns[toCol] ?? []).length,
-      input_source: inputSource,
-    };
-    try {
-      const optimistic = isWasmCoreReady() ? await wasmApplyBoardMove(board, command) : board;
-      setBoard(optimistic);
-      if (broker.status === "connected") {
-        const saved = await broker.request("boards.layout.set", {
-          workspace_id: board.workspace_id,
-          move: command,
-        });
-        if (saved.board) setBoard(saved.board);
+  useEffect(() => {
+    if (typeof broker.onEvent !== "function") return;
+    return broker.onEvent((event) => {
+      if (event.event !== "settings.updated") return;
+      const payload = event.payload && typeof event.payload === "object"
+        ? event.payload as Record<string, unknown>
+        : {};
+      const preferences = payload.preferences && typeof payload.preferences === "object"
+        ? payload.preferences as Record<string, unknown>
+        : payload;
+      if (typeof preferences.snapshots_enabled === "boolean") {
+        setSnapshotsEnabled(preferences.snapshots_enabled);
+        if (!preferences.snapshots_enabled) setRestoreConfirmId(null);
       }
-    } catch (err) {
-      // EX36: revert optimistic state on save failure
-      setBoard(previous);
-      toast.error(userErrorMessage(err, "Card move reverted"));
-    }
-  };
+    });
+  }, [broker]);
 
   const saveNote = async () => {
     try {
-      await broker.request("notes.save", { title: noteTitle || "Workspace note", body: noteBody });
+      const result = await broker.request("notes.save", {
+        ...(snapshotProjectId ? { project_id: snapshotProjectId } : {}),
+        title: noteTitle || "Workspace note",
+        body: noteBody,
+      });
       setNoteTitle("");
       setNoteBody("");
-      toast.success("Note saved to broker store");
-      await refresh();
+      const saved = result?.note;
+      if (saved?.note_id) {
+        setNotes((current) => [saved, ...current.filter((note: any) => note.note_id !== saved.note_id)]);
+      } else {
+        await refresh();
+      }
+      toast.success("Note saved");
     } catch (err) {
       toast.error(userErrorMessage(err, "Could not save note"));
     }
   };
 
-  const createSnapshot = async () => {
+  const deleteNote = async (noteId: string) => {
+    const note = notes.find((item: any) => String(item.note_id) === noteId);
+    const targetProjectId = typeof note?.project_id === "string" && note.project_id
+      ? note.project_id
+      : snapshotProjectId;
+    if (!targetProjectId) {
+      toast.error("Select a project before deleting a note");
+      return;
+    }
     try {
-      await broker.request("snapshots.create", { label: `Snapshot ${new Date().toISOString()}` });
+      await broker.request("notes.delete", {
+        note_id: noteId,
+        project_id: targetProjectId,
+        approved: true,
+      });
+      setNotes((current) => current.filter((item: any) => String(item.note_id) !== noteId));
+      setDeleteNoteConfirmId(null);
+      toast.success("Note deleted");
+    } catch (err) {
+      toast.error(userErrorMessage(err, "Could not delete note"));
+    }
+  };
+
+  const createSnapshot = async () => {
+    if (!snapshotsEnabled) {
+      toast.error("Enable snapshots in Settings before creating one");
+      return;
+    }
+    if (!snapshotProjectId) {
+      toast.error("Select a project before creating a snapshot");
+      return;
+    }
+    try {
+      const result = await broker.request("snapshots.create", {
+        project_id: snapshotProjectId,
+        label: `Snapshot ${new Date().toISOString()}`,
+      });
+      const created = result?.snapshot;
+      const pruned = new Set(
+        Array.isArray(result?.pruned_snapshot_ids) ? result.pruned_snapshot_ids.map((id: unknown) => String(id)) : [],
+      );
+      if (created?.snapshot_id) {
+        setSnapshots((current) => [
+          created,
+          ...current.filter((snapshot: any) => snapshot.snapshot_id !== created.snapshot_id && !pruned.has(String(snapshot.snapshot_id))),
+        ]);
+      } else {
+        await refresh();
+      }
       toast.success("Verified snapshot created");
-      await refresh();
     } catch (err) {
       toast.error(userErrorMessage(err, "Snapshot failed"));
     }
   };
 
-  const colNames = [
-    ...BOARD_COLUMN_ORDER.filter((name) => name in board.columns),
-    ...Object.keys(board.columns).filter((name) => !BOARD_COLUMN_ORDER.includes(name)).sort(),
-  ];
+  const restoreSnapshot = async (snapshotId: string) => {
+    if (!snapshotsEnabled) {
+      toast.error("Enable snapshots in Settings before restoring one");
+      return;
+    }
+    const snapshot = snapshots.find((item: any) => String(item.snapshot_id) === snapshotId);
+    const targetProjectId = typeof snapshot?.project_id === "string" && snapshot.project_id
+      ? snapshot.project_id
+      : snapshotProjectId;
+    if (!targetProjectId) {
+      toast.error("Select a project before restoring a snapshot");
+      return;
+    }
+    try {
+      const res = await broker.request("snapshots.restore", {
+        snapshot_id: snapshotId,
+        project_id: targetProjectId,
+        approved: true,
+      });
+      toast.success(`Restored ${Number(res.restored_files ?? 0)} files from the snapshot`);
+      setRestoreConfirmId(null);
+    } catch (err) {
+      toast.error(userErrorMessage(err, "Snapshot restore failed"));
+    }
+  };
+
+  const deleteSnapshot = async (snapshotId: string) => {
+    const snapshot = snapshots.find((item: any) => String(item.snapshot_id) === snapshotId);
+    const targetProjectId = typeof snapshot?.project_id === "string" && snapshot.project_id
+      ? snapshot.project_id
+      : snapshotProjectId;
+    if (!targetProjectId) {
+      toast.error("Select a project before deleting a snapshot");
+      return;
+    }
+    try {
+      await broker.request("snapshots.delete", {
+        snapshot_id: snapshotId,
+        project_id: targetProjectId,
+        approved: true,
+      });
+      setSnapshots((current) => current.filter((item: any) => String(item.snapshot_id) !== snapshotId));
+      setSnapshotDeleteConfirmId(null);
+      toast.success("Snapshot deleted");
+    } catch (err) {
+      toast.error(userErrorMessage(err, "Snapshot delete failed"));
+    }
+  };
+
+  const busy = loading;
 
   return (
     <section data-testid="parity-workbench" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div role="tablist" aria-label="Workspace parity tools" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
         {(
           [
-            ["board", "Boards"],
             ["orchestrator", "Workers"],
-            ["artifacts", "Artifacts"],
-            ["plugins", "Plugins"],
             ["notes", "Notes & Snapshots"],
-            ["vault", "Session Vault"],
             ["ports", "Ports"],
           ] as const
         ).map(([id, label]) => (
@@ -162,110 +249,220 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
         ))}
       </div>
 
-      {error && <div role="alert" style={{ color: "#ef4444", fontSize: 12 }}>{error}</div>}
-
-      {tab === "board" && (
-        <div data-testid="parity-board-grid" style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, colNames.length)}, minmax(0, 1fr))`, gap: 8 }}>
-          {colNames.map((col, idx) => {
-            const nextCol = colNames[(idx + 1) % colNames.length];
-            return (
-              <div key={col} style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-                <strong style={{ fontSize: 12 }}>{col} ({board.columns[col].length})</strong>
-                {board.columns[col].length === 0 ? (
-                  <span style={{ fontSize: 11, opacity: 0.6 }}>Empty</span>
-                ) : (
-                  board.columns[col].map((card) => (
-                    <div key={card} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 6px", border: "1px solid var(--border)", borderRadius: 6, fontSize: 12 }}>
-                      <span>{card}</span>
-                      <button
-                        type="button"
-                        aria-label={`Move ${card} to ${nextCol}`}
-                        onClick={() => void moveCard(card, col, nextCol, "keyboard")}
-                        style={{ fontSize: 11, padding: "2px 6px", cursor: "pointer" }}
-                      >
-                        Move -&gt; {nextCol}
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-            );
-          })}
+      {error && (
+        <div role="alert" style={{ color: "#ef4444", fontSize: 12 }}>
+          {error}
+        </div>
+      )}
+      {!connected && (
+        <div style={{ fontSize: 12, opacity: 0.75 }}>
+          Connect to the broker to load and edit workbench state.
+        </div>
+      )}
+      {loading && (
+        <div role="status" data-testid="parity-loading" style={{ fontSize: 12, opacity: 0.75 }}>
+          Loading workbench data...
         </div>
       )}
 
       {tab === "orchestrator" && (
-        <div data-testid="parity-orchestrator-pane" style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
-          {orchestrators.length === 0 ? (
-            <div style={{ opacity: 0.7 }}>No parallel orchestrator workers active.</div>
-          ) : (
-            orchestrators.map((w: any) => (
-              <div key={w.worker_id} style={{ border: "1px solid var(--border)", borderRadius: 6, padding: 8 }}>
-                <strong>{w.worker_id}</strong> ({w.status}) - {w.harness_id}/{w.model_id} [{w.permission_mode}] worktree: {w.worktree_slug}
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {tab === "artifacts" && (
-        <div data-testid="parity-artifacts-pane" style={{ fontSize: 12 }}>
-          {artifacts.length === 0 ? (
-            <div style={{ opacity: 0.7 }}>No verified artifacts stored yet.</div>
-          ) : (
-            artifacts.map((a: any) => (
-              <div key={a.artifact_id} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
-                <strong>{a.name}</strong> ({a.mime_type}, {a.bytes} B, sha256 {String(a.sha256).slice(0, 12)}) [{a.state}]
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {tab === "plugins" && (
-        <div data-testid="parity-plugins-pane" style={{ fontSize: 12 }}>
-          {plugins.length === 0 ? (
-            <div style={{ opacity: 0.7 }}>No declarative broker plugins installed.</div>
-          ) : (
-            plugins.map((p: any) => (
-              <div key={p.plugin_id} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
-                <strong>{p.name}</strong> v{p.version} [{p.state}] sha256 {String(p.pinned_sha256).slice(0, 12)}
-              </div>
-            ))
-          )}
+        <div data-testid="parity-orchestrator-pane">
+          <OrchestratorPanel broker={broker} thread={null} onOpenThread={() => undefined} />
         </div>
       )}
 
       {tab === "notes" && (
-        <div data-testid="parity-notes-pane" style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
-          <div style={{ display: "flex", gap: 6 }}>
-            <input placeholder="Note title" value={noteTitle} onChange={(e) => setNoteTitle(e.target.value)} />
-            <input placeholder="Note body (kept in broker notes store)" value={noteBody} onChange={(e) => setNoteBody(e.target.value)} style={{ flex: 1 }} />
-            <button type="button" onClick={() => void saveNote()}>Save note</button>
-            <button type="button" onClick={() => void createSnapshot()}>Create snapshot</button>
+        <div data-testid="parity-notes-pane" className="parity-notes-pane">
+          <div className="parity-notes-composer">
+            <input
+              data-testid="parity-note-title"
+              aria-label="Note title"
+              placeholder="Note title"
+              value={noteTitle}
+              onChange={(e) => setNoteTitle(e.target.value)}
+            />
+            <input
+              data-testid="parity-note-body"
+              aria-label="Note body"
+              placeholder="Note body"
+              value={noteBody}
+              onChange={(e) => setNoteBody(e.target.value)}
+            />
+            <button type="button" data-testid="parity-note-save" onClick={() => void saveNote()}>
+              Save note
+            </button>
           </div>
-          <div>Notes ({notes.length}) | Verified snapshots ({snapshots.length})</div>
+          <div className="parity-notes-composer">
+            <select
+              aria-label="Snapshot project"
+              data-testid="snapshot-project-select"
+              value={snapshotProjectId}
+              onChange={(e) => {
+                setSnapshotProjectId(e.target.value);
+                setRestoreConfirmId(null);
+                setSnapshotDeleteConfirmId(null);
+                setDeleteNoteConfirmId(null);
+              }}
+            >
+              {projects.length === 0 ? (
+                <option value="">No projects</option>
+              ) : (
+                projects.map((p: any) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              data-testid="parity-snapshot-create"
+              disabled={!snapshotsEnabled || !snapshotProjectId}
+              title={!snapshotsEnabled ? "Enable snapshots in Settings to create one" : undefined}
+              onClick={() => void createSnapshot()}
+            >
+              Create snapshot
+            </button>
+          </div>
+          {!snapshotsEnabled ? (
+            <div className="parity-notice" data-testid="parity-snapshots-disabled" role="status">
+              Snapshots are disabled. Enable them in Settings to create or restore snapshots. Existing snapshots can still be deleted.
+            </div>
+          ) : null}
+          <div className="parity-notes-counts">
+            <span>Notes ({notes.length})</span>
+            <span>Verified snapshots ({snapshots.length})</span>
+          </div>
           {notes.map((n: any) => (
-            <div key={n.note_id} style={{ border: "1px solid var(--border)", borderRadius: 6, padding: 6 }}>
-              <strong>{n.title}</strong>: {n.body}
+            <div key={n.note_id} data-testid={`parity-note-row-${n.note_id}`} className="parity-note-row">
+              <span className="parity-row-copy">
+                <strong>{n.title}</strong>{n.body ? <>: {n.body}</> : null}
+              </span>
+              <span className="parity-inline-actions">
+                {deleteNoteConfirmId === n.note_id ? (
+                  <>
+                    <button
+                      type="button"
+                      data-testid={`parity-note-delete-confirm-${n.note_id}`}
+                      onClick={() => void deleteNote(String(n.note_id))}
+                    >
+                      Confirm delete
+                    </button>
+                    <button type="button" onClick={() => setDeleteNoteConfirmId(null)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`parity-note-delete-${n.note_id}`}
+                    onClick={() => {
+                      setDeleteNoteConfirmId(n.note_id);
+                      setRestoreConfirmId(null);
+                      setSnapshotDeleteConfirmId(null);
+                    }}
+                  >
+                    Delete
+                  </button>
+                )}
+              </span>
+            </div>
+          ))}
+          {snapshots.map((s: any) => (
+            <div
+              key={s.snapshot_id}
+              data-testid={`snapshot-row-${s.snapshot_id}`}
+              className="parity-snapshot-row"
+            >
+              <span className="parity-row-copy">
+                <strong>{s.label}</strong> ({s.file_count ?? (Array.isArray(s.files) ? s.files.length : s.files && typeof s.files === "object" ? Object.keys(s.files).length : 0)} files, digest{" "}
+                {String(s.digest_sha256).slice(0, 12)})
+              </span>
+              <span className="parity-inline-actions">
+                {snapshotsEnabled && restoreConfirmId === s.snapshot_id ? (
+                  <>
+                    <button
+                      type="button"
+                      data-testid={`snapshot-restore-confirm-${s.snapshot_id}`}
+                      onClick={() => void restoreSnapshot(s.snapshot_id)}
+                    >
+                      Confirm restore
+                    </button>
+                    <button type="button" onClick={() => setRestoreConfirmId(null)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`snapshot-restore-${s.snapshot_id}`}
+                    disabled={!snapshotsEnabled}
+                    title={!snapshotsEnabled ? "Enable snapshots in Settings to restore" : undefined}
+                    onClick={() => {
+                      setRestoreConfirmId(s.snapshot_id);
+                      setSnapshotDeleteConfirmId(null);
+                    }}
+                  >
+                    Restore
+                  </button>
+                )}
+                {snapshotDeleteConfirmId === s.snapshot_id ? (
+                  <>
+                    <button
+                      type="button"
+                      data-testid={`snapshot-delete-confirm-${s.snapshot_id}`}
+                      onClick={() => void deleteSnapshot(s.snapshot_id)}
+                    >
+                      Confirm delete
+                    </button>
+                    <button type="button" onClick={() => setSnapshotDeleteConfirmId(null)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`snapshot-delete-${s.snapshot_id}`}
+                    onClick={() => {
+                      setSnapshotDeleteConfirmId(s.snapshot_id);
+                      setRestoreConfirmId(null);
+                    }}
+                  >
+                    Delete
+                  </button>
+                )}
+              </span>
             </div>
           ))}
         </div>
       )}
 
-      {tab === "vault" && (
-        <div data-testid="parity-vault-pane" style={{ fontSize: 12 }}>
-          <div>Threads: {vault?.threads?.length ?? 0} | Imported sessions: {vault?.imported_sessions?.length ?? 0} | Runs: {vault?.runs?.length ?? 0}</div>
-        </div>
-      )}
-
       {tab === "ports" && (
-        <div data-testid="parity-ports-pane" style={{ fontSize: 12 }}>
+        <div data-testid="parity-ports-pane" style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <button
+              type="button"
+              data-testid="ports-refresh"
+              disabled={!connected || busy}
+              onClick={() => void refresh()}
+              style={{ fontSize: 12, padding: "4px 10px", cursor: "pointer" }}
+            >
+              Refresh ports
+            </button>
+            <span data-testid="ports-meta" style={{ fontSize: 11, opacity: 0.7 }}>
+              {portsMeta?.stale ? "Stale local listener snapshot" : "Fresh local listener snapshot"}
+              {portsMeta?.fetched_at_ms ? ` at ${new Date(portsMeta.fetched_at_ms).toLocaleTimeString()}` : ""}
+            </span>
+          </div>
           {ports.length === 0 ? (
             <div style={{ opacity: 0.7 }}>No local listening TCP ports reported.</div>
           ) : (
             ports.map((p: any, i: number) => (
-              <div key={`${p.pid}-${i}`} style={{ padding: "4px 0", borderBottom: "1px solid var(--border)" }}>
+              <div
+                key={`${p.pid}-${i}`}
+                data-testid={`port-row-${p.pid}-${i}`}
+                style={{ padding: "4px 0", borderBottom: "1px solid var(--border)" }}
+              >
                 {p.command} (pid {p.pid}) listening on {p.address}
               </div>
             ))

@@ -1,4 +1,4 @@
-use crate::store::{ensure_private_dir, now_ms, read_versioned, write_versioned};
+use crate::store::{ensure_private_dir, new_id, now_ms, read_versioned, write_versioned};
 use openbrowser_broker_core::protocol::sha256_hex;
 use openbrowser_broker_core::redaction::Redactor;
 use rusqlite::{Connection, OpenFlags};
@@ -33,6 +33,23 @@ pub struct SkippedFileRecord {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultRetentionPolicy {
+    #[serde(default)]
+    pub max_age_days: u32,
+    #[serde(default)]
+    pub max_count: u32,
+}
+
+impl Default for VaultRetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_age_days: 0,
+            max_count: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ImportStoreState {
     pub auto_import: bool,
@@ -43,6 +60,368 @@ pub struct ImportStoreState {
     pub skipped: Vec<SkippedFileRecord>,
     pub last_run_ms: Option<i64>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub vault_retention: VaultRetentionPolicy,
+    #[serde(default)]
+    pub session_tombstones: BTreeMap<String, i64>, // import_key -> removed_at_ms
+}
+
+fn value_string(record: &Value, key: &str) -> String {
+    record
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn first_meta_string(records: &[Value], keys: &[&str]) -> Option<String> {
+    for record in records {
+        let payload = record.get("payload");
+        let message = record.get("message");
+        for candidate in [Some(record), payload, message].into_iter().flatten() {
+            for key in keys {
+                if let Some(value) = candidate.get(*key).and_then(Value::as_str) {
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn session_id_from_records(records: &[Value]) -> Option<String> {
+    for record in records {
+        let kind = record
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if let Some(payload) = record.get("payload") {
+            for key in ["session_id", "conversation_id"] {
+                if let Some(value) = payload.get(key).and_then(Value::as_str) {
+                    if !value.trim().is_empty() {
+                        return Some(value.trim().to_string());
+                    }
+                }
+            }
+            if kind.contains("session") || kind.contains("meta") {
+                if let Some(value) = payload.get("id").and_then(Value::as_str) {
+                    if !value.trim().is_empty() {
+                        return Some(value.trim().to_string());
+                    }
+                }
+            }
+        }
+        if kind.contains("session") || kind.contains("meta") {
+            if let Some(value) = record.get("id").and_then(Value::as_str) {
+                if !value.trim().is_empty() {
+                    return Some(value.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn safe_session_id(raw: &str, fallback_key: &str) -> String {
+    let trimmed = raw.trim();
+    let safe = !trimmed.is_empty()
+        && trimmed.chars().count() <= 128
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+        && !trimmed.contains("..");
+    if safe {
+        trimmed.to_string()
+    } else {
+        format!("session-{}", &sha256_hex(fallback_key.as_bytes())[..16])
+    }
+}
+
+fn extract_message_text(candidate: &Value) -> Option<String> {
+    if let Some(text) = candidate.get("text").and_then(Value::as_str) {
+        if !text.trim().is_empty() {
+            return Some(text.trim().to_string());
+        }
+    }
+    if let Some(content) = candidate.get("content") {
+        if let Some(text) = content.as_str() {
+            if !text.trim().is_empty() {
+                return Some(text.trim().to_string());
+            }
+        }
+        if let Some(items) = content.as_array() {
+            let mut parts = Vec::new();
+            for item in items {
+                for key in ["text", "content"] {
+                    if let Some(text) = item.get(key).and_then(Value::as_str) {
+                        if !text.trim().is_empty() {
+                            parts.push(text.trim().to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+            let joined = parts.join(" ");
+            if !joined.trim().is_empty() {
+                return Some(joined.trim().to_string());
+            }
+        }
+    }
+    if let Some(message) = candidate.get("message") {
+        if let Some(text) = message.as_str() {
+            if !text.trim().is_empty() {
+                return Some(text.trim().to_string());
+            }
+        } else if let Some(text) = extract_message_text(message) {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn first_user_prompt(records: &[Value]) -> Option<String> {
+    for record in records {
+        let candidates = [Some(record), record.get("payload"), record.get("message")];
+        for candidate in candidates.into_iter().flatten() {
+            let role = candidate.get("role").and_then(Value::as_str);
+            let kind = candidate
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_user = role == Some("user") || kind.contains("user_message");
+            if is_user {
+                if let Some(text) = extract_message_text(candidate) {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn count_message_records(records: &[Value]) -> usize {
+    records
+        .iter()
+        .filter(|record| {
+            let candidates = [Some(*record), record.get("payload"), record.get("message")];
+            candidates.into_iter().flatten().any(|candidate| {
+                let role = candidate.get("role").and_then(Value::as_str);
+                let kind = candidate
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                role == Some("user") || role == Some("assistant") || kind.contains("message")
+            })
+        })
+        .count()
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+fn project_name_from_cwd(cwd: &str) -> String {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    Path::new(trimmed)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn mtime_ms(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn session_identity(record: &Value) -> (String, String) {
+    let source = record
+        .get("source")
+        .and_then(Value::as_str)
+        .or_else(|| record.get("harness_id").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    let session_id = record
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    (source, session_id)
+}
+
+fn public_session_record(record: &Value) -> Value {
+    let text = |key: &str| value_string(record, key);
+    json!({
+        "source": if !text("source").is_empty() { text("source") } else { text("harness_id") },
+        "harness_id": if !text("harness_id").is_empty() { text("harness_id") } else { text("source") },
+        "session_id": text("session_id"),
+        "group_id": if !text("group_id").is_empty() { text("group_id") } else { text("session_id") },
+        "thread_id": record.get("thread_id").cloned().unwrap_or(Value::Null),
+        "project": text("project"),
+        "branch": text("branch"),
+        "model": text("model"),
+        "title": text("title"),
+        "preview": text("preview"),
+        "first_prompt": text("first_prompt"),
+        "messages": record.get("messages").and_then(Value::as_u64).unwrap_or(0),
+        "parts": record.get("parts").and_then(Value::as_u64).unwrap_or(0),
+        "skipped": record.get("skipped").and_then(Value::as_u64).unwrap_or(0),
+        "complete": record.get("complete").and_then(Value::as_bool).unwrap_or(false),
+        "truncated": record.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+        "abandoned": record.get("abandoned").and_then(Value::as_bool).unwrap_or(false),
+        "source_ts": record.get("source_ts").and_then(Value::as_i64).unwrap_or(0),
+        "size": record.get("size").and_then(Value::as_u64).unwrap_or(0),
+        "mtime_ms": record.get("mtime_ms").and_then(Value::as_i64).unwrap_or(0),
+        "updated_at_ms": record.get("updated_at_ms").and_then(Value::as_i64).unwrap_or(0),
+        "imported_at_ms": record.get("imported_at_ms").and_then(Value::as_i64).unwrap_or(0),
+        "content_sha256": text("content_sha256"),
+    })
+}
+
+fn normalize_session_record(record: &mut Value) {
+    if !record.is_object() {
+        *record = json!({});
+    }
+    let harness_id = value_string(record, "harness_id");
+    let source = if !value_string(record, "source").is_empty() {
+        value_string(record, "source")
+    } else {
+        harness_id.clone()
+    };
+    let import_key = value_string(record, "import_key");
+    let session_id = if value_string(record, "session_id").is_empty() {
+        safe_session_id("", &import_key)
+    } else {
+        safe_session_id(&value_string(record, "session_id"), &import_key)
+    };
+    let imported_at = record.get("imported_at_ms").and_then(Value::as_i64).unwrap_or(0);
+    let updated_at = record.get("updated_at_ms").and_then(Value::as_i64).unwrap_or(imported_at);
+    let obj = record.as_object_mut().expect("object");
+    obj.insert("source".into(), json!(source));
+    obj.insert("harness_id".into(), json!(if harness_id.is_empty() { source } else { harness_id }));
+    obj.insert("session_id".into(), json!(session_id));
+    obj.entry("group_id").or_insert_with(|| json!(session_id));
+    obj.entry("thread_id").or_insert(Value::Null);
+    for key in ["project", "branch", "model", "title", "preview", "first_prompt"] {
+        obj.entry(key).or_insert_with(|| json!(""));
+    }
+    for key in ["messages", "parts", "skipped", "size", "source_ts", "mtime_ms"] {
+        obj.entry(key).or_insert_with(|| json!(0));
+    }
+    for key in ["complete", "truncated", "abandoned"] {
+        obj.entry(key).or_insert_with(|| json!(false));
+    }
+    obj.insert("updated_at_ms".into(), json!(updated_at));
+}
+
+fn build_session_record(
+    harness_id: &str,
+    import_key: &str,
+    source_path: &str,
+    content_sha256: &str,
+    raw_text: &str,
+    redacted_text: &str,
+    size: u64,
+    modified_ms: i64,
+    redactor: &Redactor,
+) -> Value {
+    let lines: Vec<&str> = raw_text.lines().collect();
+    let truncated = lines.len() > MAX_PREVIEW_LINES;
+    let preview_lines = &lines[..lines.len().min(MAX_PREVIEW_LINES)];
+    let mut records = Vec::new();
+    let mut invalid_lines = 0usize;
+    for line in preview_lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(line) {
+            Ok(value) if value.is_object() => records.push(value),
+            _ => invalid_lines += 1,
+        }
+    }
+    let raw_id = session_id_from_records(&records).unwrap_or_default();
+    let session_id = safe_session_id(&raw_id, import_key);
+    let cwd = first_meta_string(&records, &["cwd", "working_directory", "project_path"]).unwrap_or_default();
+    let extracted_project = first_meta_string(&records, &["project"]).unwrap_or_default();
+    let project = if !extracted_project.is_empty() {
+        extract_session_text(&redactor, &extracted_project, 120)
+    } else {
+        extract_session_text(&redactor, &project_name_from_cwd(&cwd), 120)
+    };
+    let branch = extract_session_text(
+        &redactor,
+        &first_meta_string(&records, &["branch", "git_branch"]).unwrap_or_default(),
+        200,
+    );
+    let model = extract_session_text(
+        &redactor,
+        &first_meta_string(&records, &["model", "model_id"]).unwrap_or_default(),
+        200,
+    );
+    let first = first_user_prompt(&records).unwrap_or_else(|| redacted_text.to_string());
+    let first_prompt = extract_session_text(&redactor, &first, 1024);
+    let preview = truncate_chars(&first_prompt, 512);
+    let extracted_title = first_meta_string(&records, &["title", "conversation_name", "summary"])
+        .map(|title| extract_session_text(&redactor, &title, 200))
+        .unwrap_or_default();
+    let source_title = Path::new(source_path)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or(import_key);
+    let title = if !extracted_title.is_empty() {
+        extracted_title
+    } else if !first_prompt.is_empty() {
+        let first_line = first_prompt.lines().next().unwrap_or("").trim();
+        extract_session_text(&redactor, first_line, 120)
+    } else {
+        extract_session_text(&redactor, source_title, 200)
+    };
+    let messages = count_message_records(&records).max(usize::from(!first_prompt.is_empty()));
+    let updated_at_ms = if modified_ms > 0 { modified_ms } else { now_ms() };
+    json!({
+        "import_key": import_key,
+        "source": harness_id,
+        "harness_id": harness_id,
+        "session_id": session_id,
+        "group_id": session_id,
+        "thread_id": Value::Null,
+        "source_path": source_path,
+        "content_sha256": content_sha256,
+        "title": title,
+        "project": project,
+        "branch": branch,
+        "model": model,
+        "preview": preview,
+        "first_prompt": first_prompt,
+        "messages": messages,
+        "parts": records.len(),
+        "skipped": invalid_lines,
+        "complete": !truncated && invalid_lines == 0,
+        "truncated": truncated,
+        "abandoned": false,
+        "source_ts": updated_at_ms,
+        "size": size,
+        "mtime_ms": modified_ms,
+        "imported_at_ms": now_ms(),
+        "updated_at_ms": updated_at_ms,
+    })
+}
+
+fn extract_session_text(redactor: &Redactor, raw: &str, max_chars: usize) -> String {
+    let redacted = redactor.redact_text(raw.trim());
+    truncate_chars(&redacted, max_chars)
 }
 
 /// EX23 / EX24: Local-only harness importer for Codex, Claude Code, Antigravity, OpenCode,
@@ -109,6 +488,16 @@ impl HarnessImportManager {
         for h in ["codex", "claude-code", "antigravity", "opencode", "cursor", "gemini"] {
             state.enabled_harnesses.entry(h.into()).or_insert(true);
         }
+        state.sessions.retain(|record| {
+            record
+                .get("import_key")
+                .and_then(Value::as_str)
+                .map(|key| !state.session_tombstones.contains_key(key))
+                .unwrap_or(true)
+        });
+        for record in &mut state.sessions {
+            normalize_session_record(record);
+        }
         Ok(Self {
             home,
             data_dir,
@@ -144,12 +533,35 @@ impl HarnessImportManager {
                 .get(harness_id)
                 .copied()
                 .unwrap_or(true);
+            let imported_count = self
+                .state
+                .receipts
+                .values()
+                .filter(|r| r.harness_id == harness_id)
+                .count();
+            let display_name = match harness_id {
+                "codex" => "Codex",
+                "claude-code" => "Claude Code",
+                "antigravity" => "Antigravity",
+                "opencode" => "OpenCode",
+                "cursor" => "Cursor",
+                "gemini" => "Gemini",
+                other => other,
+            };
             detected.push(json!({
+                "id": harness_id,
+                "name": display_name,
                 "harness_id": harness_id,
                 "root": root.to_string_lossy(),
+                "installed": present,
                 "detected": present,
                 "enabled": enabled,
-                "imported_count": self.state.receipts.values().filter(|r| r.harness_id == harness_id).count(),
+                "suppressed": false,
+                "sessions_supported": true,
+                "session_files": imported_count,
+                "imported_count": imported_count,
+                "mcp_servers": [],
+                "skills": [],
             }));
         }
         let _ = self.save();
@@ -263,6 +675,11 @@ impl HarnessImportManager {
                     .into_owned();
                 let import_key = format!("{harness_id}:{category}:{rel}");
 
+                if category == "session" && self.state.session_tombstones.contains_key(&import_key) {
+                    deduplicated += 1;
+                    continue;
+                }
+
                 if let Some(existing) = self.state.receipts.get(&import_key) {
                     if existing.content_sha256 == content_hash {
                         deduplicated += 1;
@@ -303,14 +720,17 @@ impl HarnessImportManager {
                     self.state.sessions.retain(|s| {
                         s.get("import_key").and_then(Value::as_str) != Some(import_key.as_str())
                     });
-                    self.state.sessions.push(json!({
-                        "import_key": import_key,
-                        "harness_id": harness_id,
-                        "title": title,
-                        "source_path": valid.to_string_lossy(),
-                        "content_sha256": content_hash,
-                        "imported_at_ms": now_ms(),
-                    }));
+                    self.state.sessions.push(build_session_record(
+                        harness_id,
+                        &import_key,
+                        &valid.to_string_lossy(),
+                        &content_hash,
+                        &raw_text,
+                        &redacted_text,
+                        meta.len(),
+                        mtime_ms(&meta),
+                        redactor,
+                    ));
                 }
 
                 self.state.receipts.insert(
@@ -380,6 +800,10 @@ impl HarnessImportManager {
                 let (sid, raw_title) = item;
                 let title = redactor.redact_text(&raw_title);
                 let import_key = format!("opencode:session:{sid}");
+                if self.state.session_tombstones.contains_key(&import_key) {
+                    dedup += 1;
+                    continue;
+                }
                 let hash = sha256_hex(format!("{sid}:{title}").as_bytes());
                 if self
                     .state
@@ -391,13 +815,36 @@ impl HarnessImportManager {
                     dedup += 1;
                     continue;
                 }
+                let modified_ms = fs::metadata(db_path).map(|meta| mtime_ms(&meta)).unwrap_or(0);
+                self.state.sessions.retain(|s| {
+                    s.get("import_key").and_then(Value::as_str) != Some(import_key.as_str())
+                });
                 self.state.sessions.push(json!({
                     "import_key": import_key,
+                    "source": "opencode",
                     "harness_id": "opencode",
-                    "title": title,
+                    "session_id": safe_session_id(&sid, &import_key),
+                    "group_id": safe_session_id(&sid, &import_key),
+                    "thread_id": Value::Null,
                     "source_path": db_path.to_string_lossy(),
                     "content_sha256": hash,
+                    "title": title,
+                    "project": "",
+                    "branch": "",
+                    "model": "",
+                    "preview": "",
+                    "first_prompt": "",
+                    "messages": 0,
+                    "parts": 0,
+                    "skipped": 0,
+                    "complete": true,
+                    "truncated": false,
+                    "abandoned": false,
+                    "source_ts": modified_ms,
+                    "size": 0,
+                    "mtime_ms": modified_ms,
                     "imported_at_ms": now_ms(),
+                    "updated_at_ms": modified_ms,
                 }));
                 self.state.receipts.insert(
                     import_key.clone(),
@@ -493,6 +940,248 @@ impl HarnessImportManager {
             .insert(harness_id.to_string(), enabled);
         self.save()?;
         Ok(self.settings_summary())
+    }
+
+    fn find_session(&self, source: &str, session_id: &str) -> Option<Value> {
+        self.state.sessions.iter().find_map(|record| {
+            let record_source = record
+                .get("source")
+                .and_then(Value::as_str)
+                .or_else(|| record.get("harness_id").and_then(Value::as_str))
+                .unwrap_or("");
+            let record_id = record.get("session_id").and_then(Value::as_str).unwrap_or("");
+            (record_source == source && record_id == session_id).then(|| public_session_record(record))
+        })
+    }
+
+    /// EX40: Linked thread identity for a vault session, used to refuse removal during an active run.
+    pub fn session_thread_id(&self, source: &str, session_id: &str) -> Option<String> {
+        self.state.sessions.iter().find_map(|record| {
+            let record_source = record
+                .get("source")
+                .and_then(Value::as_str)
+                .or_else(|| record.get("harness_id").and_then(Value::as_str))
+                .unwrap_or("");
+            let record_id = record.get("session_id").and_then(Value::as_str).unwrap_or("");
+            (record_source == source && record_id == session_id)
+                .then(|| record.get("thread_id").and_then(Value::as_str).map(str::to_string))
+                .flatten()
+        })
+    }
+
+    /// EX40: Bounded, redacted Session Vault projection. Never returns local transcript paths.
+    pub fn list_sessions(&self, query: &str, source: Option<&str>, limit: usize, offset: usize) -> Value {
+        let needle = query.trim().to_ascii_lowercase();
+        let mut items: Vec<Value> = self
+            .state
+            .sessions
+            .iter()
+            .map(public_session_record)
+            .filter(|record| {
+                if let Some(source) = source {
+                    if !source.is_empty() && value_string(record, "source") != source {
+                        return false;
+                    }
+                }
+                if needle.is_empty() {
+                    return true;
+                }
+                serde_json::to_string(record)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .contains(&needle)
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            let ua = a.get("updated_at_ms").and_then(Value::as_i64).unwrap_or(0);
+            let ub = b.get("updated_at_ms").and_then(Value::as_i64).unwrap_or(0);
+            ub.cmp(&ua)
+                .then_with(|| value_string(a, "session_id").cmp(&value_string(b, "session_id")))
+        });
+        let total = items.len();
+        let limit = limit.clamp(1, 500);
+        let offset = offset.min(total);
+        let page: Vec<Value> = items.into_iter().skip(offset).take(limit).collect();
+        let next_offset = offset + page.len();
+        json!({
+            "sessions": page,
+            "total": total,
+            "next_offset": next_offset,
+            "has_more": next_offset < total,
+            "retention": self.state.vault_retention,
+            "source_files_changed": false,
+        })
+    }
+
+    pub fn session_detail(&self, source: &str, session_id: &str) -> Result<Value, String> {
+        let session = self
+            .find_session(source, session_id)
+            .ok_or_else(|| "unknown_session".to_string())?;
+        Ok(json!({
+            "session": session,
+            "preview": session.get("preview").cloned().unwrap_or_else(|| json!("")),
+            "first_prompt": session.get("first_prompt").cloned().unwrap_or_else(|| json!("")),
+            "source_files_changed": false,
+            "retention": self.state.vault_retention,
+        }))
+    }
+
+    pub fn vault_retention(&self) -> Value {
+        serde_json::to_value(&self.state.vault_retention).unwrap_or_else(|_| json!({}))
+    }
+
+    pub fn set_vault_retention(&mut self, max_age_days: u32, max_count: u32) -> Result<Value, String> {
+        if max_age_days > 3650 {
+            return Err("invalid_retention: max_age_days must be at most 3650".into());
+        }
+        if max_count > 10_000 {
+            return Err("invalid_retention: max_count must be at most 10000".into());
+        }
+        self.state.vault_retention = VaultRetentionPolicy {
+            max_age_days,
+            max_count,
+        };
+        self.save()?;
+        Ok(self.vault_retention())
+    }
+
+    /// EX40: Approved removal from the vault projection only. Source transcript files stay untouched.
+    pub fn delete_session(&mut self, source: &str, session_id: &str, approved: bool) -> Result<Value, String> {
+        if !approved {
+            return Err("session_delete_requires_approval: session removal requires explicit approval".into());
+        }
+        let position = self.state.sessions.iter().position(|record| {
+            let record_source = record
+                .get("source")
+                .and_then(Value::as_str)
+                .or_else(|| record.get("harness_id").and_then(Value::as_str))
+                .unwrap_or("");
+            let record_id = record.get("session_id").and_then(Value::as_str).unwrap_or("");
+            record_source == source && record_id == session_id
+        });
+        let Some(position) = position else {
+            return Err("unknown_session".into());
+        };
+        let removed = self.state.sessions.remove(position);
+        let public = public_session_record(&removed);
+        let import_key = removed
+            .get("import_key")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !import_key.is_empty() {
+            self.state.session_tombstones.insert(import_key.clone(), now_ms());
+        }
+        self.save()?;
+        Ok(json!({
+            "receipt_id": new_id(),
+            "issuer": "openbrowser-broker",
+            "action": "agent_session.removed",
+            "source": source,
+            "session_id": session_id,
+            "title": public.get("title").cloned().unwrap_or_else(|| json!("")),
+            "removed_at_ms": now_ms(),
+            "tombstoned": !import_key.is_empty(),
+            "source_files_changed": false,
+            "session": public,
+        }))
+    }
+
+    /// EX40: Approved deterministic pruning by newest count and maximum age. Never touches source files.
+    pub fn prune_sessions(
+        &mut self,
+        approved: bool,
+        protected: &BTreeSet<(String, String)>,
+    ) -> Result<Value, String> {
+        if !approved {
+            return Err("session_prune_requires_approval: retention pruning requires explicit approval".into());
+        }
+        let policy = self.state.vault_retention.clone();
+        if policy.max_age_days == 0 && policy.max_count == 0 {
+            return Err("retention_no_limits: set max_count or max_age_days before pruning".into());
+        }
+        let now = now_ms();
+        let cutoff = if policy.max_age_days > 0 {
+            Some(now.saturating_sub(i64::from(policy.max_age_days) * 86_400_000))
+        } else {
+            None
+        };
+        let mut order: Vec<(usize, i64, String)> = self
+            .state
+            .sessions
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                let updated = record
+                    .get("updated_at_ms")
+                    .and_then(Value::as_i64)
+                    .filter(|value| *value > 0)
+                    .or_else(|| record.get("imported_at_ms").and_then(Value::as_i64))
+                    .unwrap_or(0);
+                let id = value_string(record, "session_id");
+                (index, updated, id)
+            })
+            .collect();
+        order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+        let mut remove = BTreeSet::new();
+        if policy.max_count > 0 {
+            for (position, (index, _, _)) in order.iter().enumerate() {
+                if position >= policy.max_count as usize {
+                    remove.insert(*index);
+                }
+            }
+        }
+        if let Some(cutoff) = cutoff {
+            for (index, updated, _) in &order {
+                if *updated > 0 && *updated < cutoff {
+                    remove.insert(*index);
+                }
+            }
+        }
+        let mut indices: Vec<usize> = remove.into_iter().collect();
+        indices.sort_unstable();
+        let mut removed_public = Vec::new();
+        let mut skipped_active = Vec::new();
+        for index in indices.into_iter().rev() {
+            if index >= self.state.sessions.len() {
+                continue;
+            }
+            let record = &self.state.sessions[index];
+            if protected.contains(&session_identity(record)) {
+                skipped_active.push(public_session_record(record));
+                continue;
+            }
+            let removed = self.state.sessions.remove(index);
+            let public = public_session_record(&removed);
+            let import_key = removed
+                .get("import_key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !import_key.is_empty() {
+                self.state.session_tombstones.insert(import_key, now);
+            }
+            removed_public.push(public);
+        }
+        skipped_active.sort_by(|a, b| {
+            value_string(a, "source")
+                .cmp(&value_string(b, "source"))
+                .then_with(|| value_string(a, "session_id").cmp(&value_string(b, "session_id")))
+        });
+        self.save()?;
+        Ok(json!({
+            "receipt_id": new_id(),
+            "issuer": "openbrowser-broker",
+            "action": "agent_session.pruned",
+            "pruned_at_ms": now,
+            "removed_count": removed_public.len(),
+            "removed": removed_public,
+            "skipped_active_count": skipped_active.len(),
+            "skipped_active": skipped_active,
+            "remaining": self.state.sessions.len(),
+            "policy": policy,
+            "source_files_changed": false,
+        }))
     }
 
     /// Rollback / purge imported state for one harness or all harnesses.

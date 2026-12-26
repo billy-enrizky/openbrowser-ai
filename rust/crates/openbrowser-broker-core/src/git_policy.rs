@@ -21,18 +21,80 @@ pub fn is_secret_filename(path: &str) -> bool {
     let basename = lower.rsplit('/').next().unwrap_or(&lower);
     basename == ".env"
         || basename.starts_with(".env.")
+        || basename == ".envrc"
+        || basename == ".netrc"
+        || basename == ".npmrc"
+        || basename == ".pypirc"
         || basename.ends_with(".pem")
         || basename.ends_with(".key")
         || basename.ends_with(".p12")
         || basename.ends_with(".pfx")
+        || basename.ends_with(".keystore")
+        || basename.ends_with(".jks")
+        || basename.ends_with(".ppk")
+        || basename.ends_with(".kdbx")
+        || basename.ends_with(".asc")
+        || basename.ends_with(".gpg")
         || basename.starts_with("id_rsa")
+        || basename.starts_with("id_dsa")
+        || basename.starts_with("id_ecdsa")
         || basename.starts_with("id_ed25519")
         || basename.contains("secret")
         || basename.contains("credential")
+        || basename == "credentials"
         || basename == "credentials.json"
         || basename == "secrets.json"
+        || basename == "secrets.yaml"
+        || basename == "secrets.yml"
         || lower.contains("/.ssh/")
         || lower.contains("/.aws/")
+}
+
+/// EX22 / EX30: Git pathspec magic used to keep secret-named files out of diffs, archives, and staging.
+pub const SECRET_PATHSPEC_GLOBS: &[&str] = &[
+    "**/.env",
+    "**/.env.*",
+    "**/.envrc",
+    "**/.netrc",
+    "**/.npmrc",
+    "**/.pypirc",
+    "**/credentials",
+    "**/credentials.json",
+    "**/secrets.json",
+    "**/secrets.yaml",
+    "**/secrets.yml",
+    "**/id_rsa",
+    "**/id_dsa",
+    "**/id_ecdsa",
+    "**/id_ed25519",
+    "**/*.pem",
+    "**/*.key",
+    "**/*.p12",
+    "**/*.pfx",
+    "**/*.keystore",
+    "**/*.jks",
+    "**/*.ppk",
+    "**/*.kdbx",
+    "**/*.asc",
+    "**/*.gpg",
+    "**/*secret*",
+    "**/*credential*",
+];
+
+/// Pathspec exclude magic for `git add` / `git diff` so secret files never enter the index or patch.
+pub fn secret_exclude_pathspecs() -> Vec<String> {
+    SECRET_PATHSPEC_GLOBS
+        .iter()
+        .map(|pattern| format!(":(exclude,icase,glob){pattern}"))
+        .collect()
+}
+
+/// Pathspec include magic to enumerate ignored secret files for quarantine during worktree cleanup.
+pub fn secret_include_pathspecs() -> Vec<String> {
+    SECRET_PATHSPEC_GLOBS
+        .iter()
+        .map(|pattern| format!(":(icase,glob){pattern}"))
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

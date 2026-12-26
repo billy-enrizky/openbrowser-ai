@@ -35,6 +35,19 @@ export interface PermissionMode {
   terminal: string;
 }
 
+export interface ProfileCapability {
+  id: string;
+  name: string;
+  model_provider?: string | null;
+  env_key?: string | null;
+  env_key_detected?: boolean;
+  default_model?: string | null;
+  default_effort?: string | null;
+  models: ModelCapability[];
+  is_default?: boolean;
+  source?: string | null;
+}
+
 export interface HarnessCapability {
   id: string;
   name: string;
@@ -42,6 +55,7 @@ export interface HarnessCapability {
   available?: boolean;
   experimental?: boolean;
   verification?: Record<string, unknown>;
+  profiles?: ProfileCapability[];
   models: ModelCapability[];
   permission_modes: PermissionMode[];
   supports: Record<string, boolean>;
@@ -118,6 +132,7 @@ export interface BrokerEvent {
 
 export interface Selection {
   harness_id: string;
+  profile_id?: string | null;
   model_id: string;
   effort_id: string;
   permission_mode: string;
@@ -138,20 +153,68 @@ export function usageTotal(usage: Record<string, unknown> | undefined): number |
   return input + output;
 }
 
-export function defaultSelectionForHarness(harness: HarnessCapability): Selection {
-  const model = harness.models[0];
+export function profilesForHarness(harness: HarnessCapability | undefined): ProfileCapability[] {
+  if (!harness || !Array.isArray(harness.profiles)) return [];
+  return harness.profiles;
+}
+
+export function activeProfileForHarness(
+  harness: HarnessCapability | undefined,
+  profileId?: string | null,
+): ProfileCapability | undefined {
+  const profiles = profilesForHarness(harness);
+  if (profiles.length === 0) return undefined;
+  if (profileId) {
+    const exact = profiles.find((item) => item.id === profileId);
+    if (exact) return exact;
+  }
+  return profiles.find((item) => item.is_default) ?? profiles[0];
+}
+
+export function modelsForProfile(
+  harness: HarnessCapability | undefined,
+  profileId?: string | null,
+): ModelCapability[] {
+  if (!harness) return [];
+  const profile = activeProfileForHarness(harness, profileId);
+  if (profile && Array.isArray(profile.models) && profile.models.length > 0) {
+    return profile.models;
+  }
+  return harness.models;
+}
+
+export function selectionForProfile(
+  harness: HarnessCapability,
+  profileId?: string | null,
+  preferredPermissionMode?: string | null,
+): Selection {
+  const profile = activeProfileForHarness(harness, profileId);
+  const models = modelsForProfile(harness, profile?.id);
+  const model =
+    (profile?.default_model ? models.find((item) => item.id === profile.default_model) : undefined) ??
+    models[0];
   if (!model) throw new Error(`Harness ${harness.id} has no models`);
-  const effort = model.efforts[0];
+  const effort =
+    (profile?.default_effort ? model.efforts.find((item) => item.id === profile.default_effort) : undefined) ??
+    model.efforts[0];
   if (!effort) throw new Error(`Model ${model.id} has no effort levels`);
-  const mode = harness.permission_modes.find((item) => item.id === "supervised") ?? harness.permission_modes[0];
+  const mode =
+    (preferredPermissionMode ? harness.permission_modes.find((item) => item.id === preferredPermissionMode) : undefined) ??
+    harness.permission_modes.find((item) => item.id === "supervised") ??
+    harness.permission_modes[0];
   if (!mode) throw new Error(`Harness ${harness.id} has no permission modes`);
   return {
     harness_id: harness.id,
+    ...(profile ? { profile_id: profile.id } : {}),
     model_id: model.id,
     effort_id: effort.id,
     permission_mode: mode.id,
     provider_id: model.provider,
   };
+}
+
+export function defaultSelectionForHarness(harness: HarnessCapability): Selection {
+  return selectionForProfile(harness);
 }
 
 export interface BrowserRequest {

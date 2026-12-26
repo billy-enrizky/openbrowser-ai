@@ -351,3 +351,88 @@ def test_native_host_framing_and_ensure_runtime_autostart(tmp_path: Path, monkey
             except OSError:
                 with contextlib.suppress(OSError):
                     os.kill(started_pid, signal.SIGTERM)
+
+
+def test_codex_profile_discovery_and_cascade_argv(tmp_path: Path) -> None:
+    from openbrowser.broker.harnesses import HarnessRegistry
+
+    fake_home = tmp_path / "home"
+    codex_dir = fake_home / ".codex"
+    codex_dir.mkdir(parents=True)
+    bin_dir = fake_home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    fake_codex = bin_dir / "codex"
+    fake_codex.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    fake_codex.chmod(0o755)
+
+    litellm_catalog = codex_dir / "litellm-model-catalog.json"
+    litellm_catalog.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {
+                        "slug": "rits/Amazon-FMR/Ergo",
+                        "display_name": "Ergo",
+                        "supported_reasoning_levels": [{"effort": "high"}, {"effort": "max"}],
+                    },
+                    {
+                        "slug": "rits/zai-org/glm-5-3",
+                        "display_name": "GLM-5.3",
+                        "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (codex_dir / "config.toml").write_text(
+        'model = "gpt-6.1-sol"\n'
+        'model_provider = "ica"\n'
+        'model_reasoning_effort = "low"\n\n'
+        "[model_providers.ica]\n"
+        'env_key = "CODEX_ICA_API_KEY"\n\n'
+        "[model_providers.litellm]\n"
+        'env_key = "LITELLM_API_KEY"\n',
+        encoding="utf-8",
+    )
+    (codex_dir / "litellm-ergo.config.toml").write_text(
+        'model = "rits/Amazon-FMR/Ergo"\n'
+        'model_provider = "litellm"\n'
+        'model_reasoning_effort = "max"\n'
+        f'model_catalog_json = "{litellm_catalog}"\n',
+        encoding="utf-8",
+    )
+    (fake_home / ".zshrc").write_text(
+        'export LITELLM_API_KEY="sk-litellm-test-secret-0123456789"\n'
+        'export CODEX_ICA_API_KEY="sk-ica-test-secret-0123456789"\n',
+        encoding="utf-8",
+    )
+
+    shell_env = ShellEnvLoader(
+        platform="darwin", home=fake_home, base_env={"HOME": str(fake_home)}, probe_shell=False
+    ).load()
+    registry = HarnessRegistry(home=fake_home, executables={"codex": str(fake_codex)}, shell_env=shell_env)
+    caps = registry.capabilities()
+    codex = next(h for h in caps["harnesses"] if h["id"] == "codex")
+    profiles = {p["id"]: p for p in codex["profiles"]}
+    assert "default" in profiles
+    assert "litellm-ergo" in profiles
+    ergo = profiles["litellm-ergo"]
+    assert ergo["model_provider"] == "litellm"
+    assert ergo["env_key"] == "LITELLM_API_KEY"
+    assert ergo["env_key_detected"] is True
+    assert ergo["default_model"] == "rits/Amazon-FMR/Ergo"
+    assert ergo["default_effort"] == "max"
+    assert [m["id"] for m in ergo["models"]] == ["rits/Amazon-FMR/Ergo", "rits/zai-org/glm-5-3"]
+
+    built = registry.build_run_argv(
+        "codex",
+        "rits/Amazon-FMR/Ergo",
+        "max",
+        "supervised",
+        "say ok",
+        profile_id="litellm-ergo",
+    )
+    assert built["argv"][1:4] == ["exec", "-p", "litellm-ergo"]
+    assert "-m" in built["argv"] and "rits/Amazon-FMR/Ergo" in built["argv"]
+    assert "model_reasoning_effort=max" in built["argv"]
