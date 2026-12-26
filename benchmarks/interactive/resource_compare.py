@@ -33,7 +33,7 @@ import psutil
 from .adapters.base import openbrowser_pid_path
 from .adapters.native_service_readers import ServiceRead, read_bounded_pid_file
 from .adapters.service_roots import NativeServiceProof, ServiceIdentity, ServiceSource
-from .arms import CANONICAL_ARMS
+from .arms import DEFAULT_ARMS as DEFAULT_EXECUTION_ARMS
 from .engine_preflight import configured_engine_pin
 from .measurement import MEASUREMENT_METHOD
 
@@ -42,13 +42,17 @@ MODULE = "benchmarks.interactive.resource_compare"
 LOGGER = logging.getLogger(__name__)
 DEFAULT_WORKDIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir())
 SAMPLE_PREFIX = "r-"
-SAMPLER_METHOD_VERSION = 8  # 8 adds pid-file service identity observation; do not mix with v7 evidence
+# 16 fails closed on inconsistent running rechecks, prunes incomplete discovery reuse,
+# rejects invalid service create times, and measures every cleanup orphan before signaling;
+# do not mix with v15 evidence.
+SAMPLER_METHOD_VERSION = 16
 NATIVE_SERVICE_METHOD_VERSION = 1
 _NATIVE_LIVE_STATUSES = frozenset(
     {"running", "sleeping", "disk-sleep", "idle", "waking", "parked", "locked", "waiting"}
 )
 MAX_READ_ERROR_DETAILS = 32
 MAX_DISCOVERY_END_FENCES = 32
+MAX_PRUNED_KNOWN_IDENTITIES = 64
 _CAPTURE_PHASES = frozenset({"baseline", "native_run", "final"})
 _PROCESS_STATUSES = frozenset(
     {
@@ -95,6 +99,20 @@ _DISCOVERY_UID_STAT_KEYS = (
     "invalid_pid",
     "unfiltered",
 )
+_DISCOVERY_OWNERSHIP_STAT_KEYS = (
+    "root_boundary_available",
+    "boundary_unavailable",
+    "clock_boundary_unavailable",
+    "identity_unknown",
+    "known_parent_precohort",
+    "precohort_skipped",
+    "cohort_or_newer",
+)
+_CLOCK_BOUNDARY_TOLERANCE_SECONDS = 0.05
+# Between reconciliation scans, a native-run sample scans for marked orphans at most
+# this often. Final and cleanup samples and owed reconciliation debt always scan.
+_DISCOVERY_CADENCE_SECONDS = 0.5
+_MAX_PID = (1 << 31) - 1
 ReadIdentity = tuple[int | None, float | None]
 
 
@@ -109,7 +127,7 @@ def _read_identity_sort_key(identity: ReadIdentity) -> tuple[bool, int, bool, fl
     return (pid is None, pid if pid is not None else 0, created_at is None, created_order)
 
 
-DEFAULT_ARMS = list(CANONICAL_ARMS)
+DEFAULT_ARMS = list(DEFAULT_EXECUTION_ARMS)
 METRICS = (
     "peak_tree_rss_bytes",
     "peak_worker_rss_bytes",
@@ -137,7 +155,7 @@ class ProcessReading:
 
 @dataclass(frozen=True)
 class _IdentityProbe:
-    ctime: float | None
+    ctime: int | float | None
     status: str | None
     running: bool | None
     error_type: str | None
@@ -184,6 +202,8 @@ class _PendingDiscoveryFailure:
     detail_index: int | None
     before_valid: bool
     same_user: bool
+    immediate_state: str | None
+    immediate_same_identity: bool | None
 
 
 @dataclass(frozen=True)
@@ -520,7 +540,7 @@ def make_footprint_reader(*, platform_name: str | None = None) -> Callable[[int]
 
 
 def _valid_pid(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+    return type(value) is int and 0 < value <= _MAX_PID
 
 
 def _valid_uid(value: object) -> bool:
@@ -611,10 +631,10 @@ def _validated_discovery_close(before: _IdentityProbe, after: _IdentityProbe) ->
         after.ctime is None or (before.ctime is not None and after.ctime == before.ctime)
     ):
         return True, "observed_zombie"
-    if after.running is False and after.error_type is None:
-        return True, "not_running"
     if before.ctime is not None and after.ctime is not None and after.ctime != before.ctime:
         return True, "replaced"
+    if after.running is False and after.error_type is None:
+        return True, "not_running"
     return False, "unproven"
 
 
@@ -653,6 +673,126 @@ def _positive_time_value(value: object) -> int | float | None:
 
 def _valid_create_time(value: object) -> bool:
     return _positive_time_value(value) is not None
+
+
+def _clock_reading() -> tuple[float, float, float] | None:
+    """Capture wall, monotonic, and boot time for boundary continuity checks."""
+    try:
+        wall = float(time.time())
+        monotonic = float(time.monotonic())
+        boot_time = _positive_time_value(psutil.boot_time())
+    except (OSError, OverflowError, RuntimeError, TypeError, ValueError):
+        return None
+    if not (math.isfinite(wall) and math.isfinite(monotonic)) or boot_time is None:
+        return None
+    return wall, monotonic, float(boot_time)
+
+
+def _safe_clock_reading() -> tuple[float, float, float] | None:
+    """Read the clock boundary without letting an introspection error escape."""
+    try:
+        return _clock_reading()
+    except Exception:
+        return None
+
+
+def _clock_boundary_stable(
+    anchor: tuple[float, float, float] | None,
+    current: tuple[float, float, float] | None,
+) -> bool:
+    """Return true when wall and boot time have not diverged from monotonic time."""
+    if anchor is None or current is None:
+        return False
+    anchor_wall, anchor_monotonic, anchor_boot = anchor
+    current_wall, current_monotonic, current_boot = current
+    if anchor_boot != current_boot or current_monotonic < anchor_monotonic:
+        return False
+    wall_delta = current_wall - anchor_wall
+    monotonic_delta = current_monotonic - anchor_monotonic
+    if not (math.isfinite(wall_delta) and math.isfinite(monotonic_delta)):
+        return False
+    return abs(wall_delta - monotonic_delta) <= _CLOCK_BOUNDARY_TOLERANCE_SECONDS
+
+
+def _canonical_path_text(value: str) -> str:
+    normalized = os.path.normcase(value)
+    return normalized.replace("\\", "/") if os.name == "nt" else normalized
+
+
+def _safe_realpath_text(value: str) -> str | None:
+    try:
+        return _canonical_path_text(os.path.realpath(value))
+    except (OSError, ValueError):
+        return None
+
+
+def _path_within_directory(value: object, root: str) -> bool:
+    """Return true when a canonical value is strictly inside a canonical root."""
+    if not isinstance(value, str) or not value or "\x00" in value or not os.path.isabs(value):
+        return False
+    canonical_root = _safe_realpath_text(root)
+    canonical_value = _safe_realpath_text(value)
+    if canonical_root is None or canonical_value is None:
+        return False
+    try:
+        return (
+            os.path.commonpath([canonical_root, canonical_value]) == canonical_root
+            and canonical_value != canonical_root
+        )
+    except ValueError:
+        return False
+
+
+def _command_line_has_marker(command: list[str] | tuple[str, ...], marker: str) -> bool:
+    """Return true when the marker appears as a bounded token, including symlink aliases."""
+
+    if not isinstance(marker, str) or not marker:
+        return False
+    try:
+        normalized_marker = _canonical_path_text(os.path.normpath(marker))
+    except (OSError, ValueError):
+        return False
+    marker_variants = {normalized_marker.rstrip("/")}
+    resolved_marker = _safe_realpath_text(marker) if os.name == "posix" else None
+    if resolved_marker:
+        marker_variants.add(resolved_marker.rstrip("/"))
+    marker_variants.discard("")
+    if not marker_variants:
+        return False
+
+    def argument_variants(value: str):
+        if not isinstance(value, str):
+            return
+        base = _canonical_path_text(value)
+        yield base
+        if os.name != "posix":
+            return
+        for index, character in enumerate(base):
+            if character != "/":
+                continue
+            before = base[index - 1] if index else ""
+            after = base[index + 1] if index + 1 < len(base) else ""
+            if before not in {"", "=", ":", "'", '"'} or after == "/":
+                continue
+            resolved = _safe_realpath_text(base[index:])
+            if resolved:
+                yield resolved
+
+    for value in command:
+        for argument in argument_variants(value):
+            for marker_text in marker_variants:
+                start = 0
+                while True:
+                    index = argument.find(marker_text, start)
+                    if index < 0:
+                        break
+                    before = argument[index - 1] if index else ""
+                    after_index = index + len(marker_text)
+                    after = argument[after_index] if after_index < len(argument) else ""
+                    if before in {"", "=", ":", "'", '"'} and after in {"", "/", ":", "'", '"'}:
+                        return True
+                    start = index + 1
+    return False
 
 
 def _factory_pid_fact(present: bool, raw: object, expected: object) -> _ExceptionPidFact:
@@ -733,9 +873,18 @@ class ProcessTreeSampler:
             raise ValueError("The ownership marker must be a private absolute run path")
         self._ownership_marker = ownership_marker
         self._marker_unverified: set[int] = set()
+        self._child_identity_unverified: set[tuple[int | None, float]] = set()
         self._service_identities: set[tuple[int, float]] = set()
+        self._service_pid_unavailable: set[int] = set()
         self._discovery_unverified = False
+        self._clock_fault_latched = False
+        self._cleanup_uncertain: dict[tuple[int, float], str] = {}
+        self._pruned_known: dict[tuple[int, float], str] = {}
+        self._pruned_known_dropped = 0
         self._discovery_uid_stats = dict.fromkeys(_DISCOVERY_UID_STAT_KEYS, 0)
+        self._discovery_ownership_stats = dict.fromkeys(_DISCOVERY_OWNERSHIP_STAT_KEYS, 0)
+        self._discovery_clock_boundary_stable = False
+        self._last_discovery_at: float | None = None
         self._capture_phase = "native_run"
         self._next_discovery_probe_id = 1
         self._pending_discovery_failures: list[_PendingDiscoveryFailure] = []
@@ -747,12 +896,23 @@ class ProcessTreeSampler:
         self._discovery_late_probes = 0
         self._process = process_factory or psutil.Process
         self._footprint = footprint_reader if footprint_reader is not None else make_footprint_reader()
+        clock_before = _safe_clock_reading() if os.name == "posix" else None
         try:
             root_identity = root_pid, self._process(root_pid).create_time()
-        except psutil.Error:
+        except (psutil.Error, OSError, TypeError, ValueError):
             root_identity = root_pid, -1.0
+        clock_after = _safe_clock_reading() if os.name == "posix" else None
+        if os.name == "posix" and _clock_boundary_stable(clock_before, clock_after):
+            self._clock_anchor = clock_after
+        else:
+            self._clock_anchor = None
+            if os.name == "posix":
+                self._clock_fault_latched = True
+                self._discovery_unverified = True
         self._known = {root_identity}
         self._unverified: set[tuple[int, float]] = set()
+        self._children_exit_races = 0
+        self._children_exit_reconciled = 0
         self._browser_roles: dict[tuple[int, float], bool] = {}
         self._ledger = ResourceLedger(
             root_identity,
@@ -905,34 +1065,43 @@ class ProcessTreeSampler:
         try:
             process = self._process(pid)
         except psutil.ZombieProcess as error:
-            return finish("zombie", error, operation="factory")
+            resolution = "zombie" if _exit_error_for_pid(error, pid) else "unknown"
+            return finish(resolution, error, operation="factory")
         except psutil.NoSuchProcess as error:
-            return finish("gone", error, operation="factory")
+            resolution = "gone" if _exit_error_for_pid(error, pid) else "unknown"
+            return finish(resolution, error, operation="factory")
         except (psutil.Error, OSError) as error:
             return finish("unknown", error, operation="factory")
         try:
             actual_pid = process.pid
-        except Exception:
+        except Exception as error:
             factory_fact = _ExceptionPidFact(False, False, None, None)
+            return finish("unknown", error, operation="factory_pid")
         else:
             factory_fact = _factory_pid_fact(True, actual_pid, pid)
+        if factory_fact.match is not True:
+            return finish("unknown", ValueError("factory pid mismatch"), operation="factory_pid")
         try:
             running_value = process.is_running()
         except psutil.ZombieProcess as error:
-            return finish("zombie", error, operation="is_running")
+            resolution = "zombie" if _exit_error_for_pid(error, pid) else "unknown"
+            return finish(resolution, error, operation="is_running")
         except psutil.NoSuchProcess as error:
-            return finish("gone", error, operation="is_running")
+            resolution = "gone" if _exit_error_for_pid(error, pid) else "unknown"
+            return finish(resolution, error, operation="is_running")
         except (psutil.Error, OSError) as error:
             return finish("unknown", error, operation="is_running")
         running = running_value if type(running_value) is bool else None
-        if not running_value:
-            return finish("gone", None, operation="is_running")
+        if running is None:
+            return finish("unknown", ValueError("invalid running state"), operation="is_running")
         try:
             current = process.create_time()
         except psutil.ZombieProcess as error:
-            return finish("zombie", error, operation="create_time")
+            resolution = "zombie" if _exit_error_for_pid(error, pid) else "unknown"
+            return finish(resolution, error, operation="create_time")
         except psutil.NoSuchProcess as error:
-            return finish("gone", error, operation="create_time")
+            resolution = "gone" if _exit_error_for_pid(error, pid) else "unknown"
+            return finish(resolution, error, operation="create_time")
         except (psutil.Error, OSError) as error:
             return finish("unknown", error, operation="create_time")
         if not _valid_create_time(current):
@@ -940,12 +1109,24 @@ class ProcessTreeSampler:
         ctime = current
         if current != expected:
             return finish("replaced", None, operation="create_time")
+        if not running:
+            state, fresh_ctime, error = self._confirm_not_running(pid, expected)
+            if state == "reused":
+                ctime = fresh_ctime
+                return finish("replaced", None, operation="create_time")
+            if state == "gone":
+                return finish("gone", None, operation="is_running")
+            if error is None:
+                error = ValueError("running recheck failed")
+            return finish("unknown", error, operation="is_running")
         try:
             status_value = process.status()
         except psutil.ZombieProcess as error:
-            return finish("zombie", error, operation="status")
+            resolution = "zombie" if _exit_error_for_pid(error, pid) else "unknown"
+            return finish(resolution, error, operation="status")
         except psutil.NoSuchProcess as error:
-            return finish("gone", error, operation="status")
+            resolution = "gone" if _exit_error_for_pid(error, pid) else "unknown"
+            return finish(resolution, error, operation="status")
         except (psutil.Error, OSError) as error:
             return finish("unknown", error, operation="status")
         status = status_value if isinstance(status_value, str) and status_value in _PROCESS_STATUSES else None
@@ -996,23 +1177,46 @@ class ProcessTreeSampler:
         try:
             process = self._process(pid)
         except psutil.ZombieProcess as error:
-            return finish("zombie", error, "identity_fence", "not_run", operation="factory")
+            verification = "zombie_process" if _exit_error_for_pid(error, pid) else "pid_mismatch"
+            resolution = "zombie" if verification == "zombie_process" else "unknown"
+            return finish(resolution, error, "identity_fence", verification, operation="factory")
         except psutil.NoSuchProcess as error:
-            return finish("gone", error, "identity_fence", "not_run", operation="factory")
+            verification = "no_such_process" if _exit_error_for_pid(error, pid) else "pid_mismatch"
+            resolution = "gone" if verification == "no_such_process" else "unknown"
+            return finish(resolution, error, "identity_fence", verification, operation="factory")
         except (psutil.Error, OSError) as error:
             return finish("unknown", error, "identity_fence", "unknown", operation="factory")
         try:
             actual_pid = process.pid
-        except Exception:
+        except Exception as error:
             factory_fact = _ExceptionPidFact(False, False, None, None)
+            return finish(
+                "unknown",
+                error,
+                "identity_fence",
+                "malformed_identity",
+                operation="factory_pid",
+            )
         else:
             factory_fact = _factory_pid_fact(True, actual_pid, pid)
+        if factory_fact.match is not True:
+            return finish(
+                "unknown",
+                ValueError("factory pid mismatch"),
+                "identity_fence",
+                "pid_mismatch",
+                operation="factory_pid",
+            )
         try:
             current = process.create_time()
         except psutil.ZombieProcess as error:
-            return finish("zombie", error, "identity_fence", "not_run", operation="create_time")
+            verification = "zombie_process" if _exit_error_for_pid(error, pid) else "pid_mismatch"
+            resolution = "zombie" if verification == "zombie_process" else "unknown"
+            return finish(resolution, error, "identity_fence", verification, operation="create_time")
         except psutil.NoSuchProcess as error:
-            return finish("gone", error, "identity_fence", "not_run", operation="create_time")
+            verification = "no_such_process" if _exit_error_for_pid(error, pid) else "pid_mismatch"
+            resolution = "gone" if verification == "no_such_process" else "unknown"
+            return finish(resolution, error, "identity_fence", verification, operation="create_time")
         except (psutil.Error, OSError) as error:
             return finish("unknown", error, "identity_fence", "unknown", operation="create_time")
         if not _valid_create_time(current):
@@ -1059,20 +1263,22 @@ class ProcessTreeSampler:
                     last_error = again
                     continue
                 except psutil.NoSuchProcess as gone:
+                    verification = "no_such_process" if _exit_error_for_pid(gone, pid) else "pid_mismatch"
                     return finish(
-                        "gone",
+                        "gone" if verification == "no_such_process" else "alive",
                         gone,
                         "memory_task_fence",
-                        "no_such_process",
+                        verification,
                         operation="memory_info",
                         current_ctime=ctime,
                     )
                 except psutil.ZombieProcess as zombie:
+                    verification = "zombie_process" if _exit_error_for_pid(zombie, pid) else "pid_mismatch"
                     return finish(
-                        "zombie",
+                        "zombie" if verification == "zombie_process" else "alive",
                         zombie,
                         "memory_task_fence",
-                        "zombie_process",
+                        verification,
                         operation="memory_info",
                         current_ctime=ctime,
                     )
@@ -1107,17 +1313,27 @@ class ProcessTreeSampler:
         operation: str,
         phase: str,
         sample_index: int,
-    ) -> None:
+    ) -> str:
         resolution_source = "identity_fence"
         memory_task_verification = "not_run"
         probe_sink: list[dict] = []
         valid_identity = _valid_pid(identity[0]) and _valid_create_time(identity[1])
         matching_error_pid = _exception_pid(error) == identity[0]
         error_pid_fact = _exception_pid_fact(error, identity[0] if _valid_pid(identity[0]) else -1)
-        if valid_identity and matching_error_pid and isinstance(error, psutil.ZombieProcess):
+        if (
+            operation != "children"
+            and valid_identity
+            and matching_error_pid
+            and isinstance(error, psutil.ZombieProcess)
+        ):
             resolution, resolution_error = "zombie", error
             resolution_source = "read_exception"
-        elif valid_identity and matching_error_pid and isinstance(error, psutil.NoSuchProcess):
+        elif (
+            operation != "children"
+            and valid_identity
+            and matching_error_pid
+            and isinstance(error, psutil.NoSuchProcess)
+        ):
             resolution, resolution_error = "gone", error
             resolution_source = "read_exception"
         elif (
@@ -1150,11 +1366,71 @@ class ProcessTreeSampler:
             resolution_probe=resolution_probe,
             memory_probe=memory_probe,
         )
+        return resolution
 
     def set_capture_phase(self, phase: str) -> None:
         if phase not in _CAPTURE_PHASES:
             raise ValueError(f"Unsupported capture phase: {phase}")
         self._capture_phase = phase
+
+    def _confirm_not_running(
+        self, pid: int, observed_ctime: int | float | None
+    ) -> tuple[str, int | float | None, BaseException | None]:
+        """Re-probe a fresh process object after is_running() returns false.
+
+        psutil caches create_time() on a Process object and is_running() returns
+        false when it detects PID reuse without refreshing that cached create
+        time. A fresh object separates a real exit from a reused PID so reuse is
+        never pruned as gone without cleanup uncertainty.
+        """
+        try:
+            fresh = self._process(pid)
+        except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+            if _exit_error_for_pid(error, pid):
+                return "gone", observed_ctime, None
+            return "unknown", observed_ctime, error
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            return "unknown", observed_ctime, error
+        try:
+            actual_pid = getattr(fresh, "pid", None)
+            if type(actual_pid) is not int or actual_pid != pid:
+                return "unknown", observed_ctime, ValueError("running recheck pid mismatch")
+            current = fresh.create_time()
+            if not _valid_create_time(current):
+                return "unknown", observed_ctime, ValueError("invalid running recheck create time")
+        except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+            if _exit_error_for_pid(error, pid):
+                return "gone", observed_ctime, None
+            return "unknown", observed_ctime, error
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            return "unknown", observed_ctime, error
+        if _valid_create_time(observed_ctime) and current != observed_ctime:
+            return "reused", current, None
+        try:
+            status = fresh.status()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+            if _exit_error_for_pid(error, pid):
+                return "gone", current, None
+            return "unknown", current, error
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            return "unknown", current, error
+        if type(status) is not str or status not in _PROCESS_STATUSES:
+            return "unknown", current, ValueError("invalid running recheck status")
+        if status in {"zombie", "dead"}:
+            return "gone", current, None
+        try:
+            running = fresh.is_running()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+            if _exit_error_for_pid(error, pid):
+                return "gone", current, None
+            return "unknown", current, error
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            return "unknown", current, error
+        if running is False:
+            return "unknown", current, ValueError("live status after false running recheck")
+        if running is True:
+            return "unknown", current, ValueError("inconsistent running recheck")
+        return "unknown", current, ValueError("invalid running recheck state")
 
     def _probe_identity(self, pid: int) -> _IdentityProbe:
         factory_pid: int | None = None
@@ -1201,7 +1477,7 @@ class ProcessTreeSampler:
             value = process.create_time()
             if not _valid_create_time(value):
                 raise ValueError("invalid create time")
-            ctime = float(value)
+            ctime = value
         except Exception as error:
             fact = _exception_pid_fact(error, pid)
             running = False if _exit_error_for_pid(error, pid) else None
@@ -1224,6 +1500,15 @@ class ProcessTreeSampler:
             fact = _exception_pid_fact(error, pid)
             running = False if _exit_error_for_pid(error, pid) else None
             return result(ctime, status, running, type(error).__name__, _safe_errno(error), fact)
+        if running is False:
+            state, fresh_ctime, error = self._confirm_not_running(pid, ctime)
+            if state == "reused":
+                return result(fresh_ctime, None, False)
+            if state == "unknown":
+                if error is None:
+                    error = ValueError("running recheck failed")
+                fact = _exception_pid_fact(error, pid)
+                return result(None, None, None, type(error).__name__, _safe_errno(error), fact)
         if status in {"zombie", "dead"}:
             running = False
         return result(ctime, status, running)
@@ -1234,6 +1519,8 @@ class ProcessTreeSampler:
         probe_id: int,
         pid: int,
         before: _IdentityProbe,
+        immediate_state: str | None,
+        immediate_same_identity: bool | None,
         failed_at: float,
         operation: str,
         error: BaseException,
@@ -1247,6 +1534,8 @@ class ProcessTreeSampler:
                 probe_id=probe_id,
                 pid=pid,
                 before=before,
+                immediate_state=immediate_state,
+                immediate_same_identity=immediate_same_identity,
                 failed_at=failed_at,
                 operation=operation,
                 error=error,
@@ -1285,6 +1574,8 @@ class ProcessTreeSampler:
                 detail_index=detail_index,
                 before_valid=before_valid,
                 same_user=current_effective_uid is not None and effective_uid == current_effective_uid,
+                immediate_state=immediate_state,
+                immediate_same_identity=immediate_same_identity,
             )
         )
 
@@ -1294,6 +1585,8 @@ class ProcessTreeSampler:
         if item.error_type not in {"AccessDenied", "OSError"}:
             return False
         if not item.before_valid or not item.same_user:
+            return False
+        if item.immediate_state == "reused" or item.immediate_same_identity is False:
             return False
         if item.effective_uid is None or item.current_effective_uid is None:
             return False
@@ -1334,6 +1627,8 @@ class ProcessTreeSampler:
             raise ValueError("Discovery end fences require the final capture phase")
         if self._discovery_finalized:
             return
+        if os.name == "posix":
+            self._note_clock_boundary()
         self._discovery_finalized = True
         self._discovery_barrier_epoch += 1
         barrier_phase = self._capture_phase
@@ -1343,7 +1638,11 @@ class ProcessTreeSampler:
         self._pending_discovery_failures.clear()
         fences: dict[int, _DiscoveryEndFence] = {}
         for item in pending:
+            if os.name == "posix":
+                self._note_clock_boundary()
             fence = self._probe_identity(item.pid)
+            if os.name == "posix":
+                self._note_clock_boundary()
             same_identity, state = _identity_state(item.before, fence)
             validated_exit, exit_signal = _validated_discovery_close(item.before, fence)
             record = _DiscoveryEndFence(
@@ -1383,6 +1682,8 @@ class ProcessTreeSampler:
                 proof=fence.as_dict(),
             ):
                 self._resolve_discovery_pid(item.pid)
+        if os.name == "posix":
+            self._note_clock_boundary()
 
     def _fence_late_discovery_probe(
         self,
@@ -1390,6 +1691,8 @@ class ProcessTreeSampler:
         probe_id: int,
         pid: int,
         before: _IdentityProbe,
+        immediate_state: str | None,
+        immediate_same_identity: bool | None,
         failed_at: float,
         operation: str,
         error: BaseException,
@@ -1432,9 +1735,15 @@ class ProcessTreeSampler:
             detail_index=detail_index,
             before_valid=before_valid,
             same_user=current_effective_uid is not None and effective_uid == current_effective_uid,
+            immediate_state=immediate_state,
+            immediate_same_identity=immediate_same_identity,
         )
         for attempt in range(3):
+            if os.name == "posix":
+                self._note_clock_boundary()
             fence_probe = self._probe_identity(pid)
+            if os.name == "posix":
+                self._note_clock_boundary()
             validated_exit, exit_signal = _validated_discovery_close(before, fence_probe)
             same_identity, state = _identity_state(before, fence_probe)
             fence = _DiscoveryEndFence(
@@ -1472,6 +1781,8 @@ class ProcessTreeSampler:
             if state == "same_alive":
                 return
             time.sleep(0.01)
+        if os.name == "posix":
+            self._note_clock_boundary()
         return
 
     def _note_discovery_error(
@@ -1516,6 +1827,107 @@ class ProcessTreeSampler:
             return before_count
         return None
 
+    def _prune_known(self, identity: tuple[int, float], reason: str) -> None:
+        if identity not in self._known:
+            return
+        self._known.discard(identity)
+        if reason == "pid_reused":
+            self._cleanup_uncertain.setdefault(identity, reason)
+        if identity not in self._pruned_known and len(self._pruned_known) >= MAX_PRUNED_KNOWN_IDENTITIES:
+            oldest = next(iter(self._pruned_known))
+            self._pruned_known.pop(oldest, None)
+            self._pruned_known_dropped += 1
+        self._pruned_known[identity] = reason
+
+    def _prune_reused_known(self, pid: int, current_ctime: int | float) -> bool:
+        pruned = False
+        for identity in tuple(self._known):
+            if identity[0] != pid:
+                continue
+            if identity[1] != current_ctime:
+                self._prune_known(identity, "pid_reused")
+                pruned = True
+        return pruned
+
+    def _prune_reused_probe_identity(self, pid: int, probe: _IdentityProbe) -> bool:
+        return (
+            probe.error_type is None and _valid_create_time(probe.ctime) and self._prune_reused_known(pid, probe.ctime)
+        )
+
+    def _note_clock_boundary(self) -> bool:
+        if os.name != "posix":
+            return False
+        if self._clock_fault_latched or self._clock_anchor is None:
+            return False
+        if _clock_boundary_stable(self._clock_anchor, _safe_clock_reading()):
+            return True
+        self._clock_fault_latched = True
+        self._discovery_unverified = True
+        self._discovery_clock_boundary_stable = False
+        return False
+
+    def _live_same_uid_parent(self, parent: Any, scan_uid: int | None) -> bool:
+        try:
+            if parent.is_running() is not True:
+                return False
+            status = parent.status()
+            if not isinstance(status, str) or status not in _PROCESS_STATUSES or status in {"zombie", "dead"}:
+                return False
+            if os.name != "posix":
+                return True
+            parent_uid = getattr(parent.uids(), "effective", None)
+            return _valid_uid(parent_uid) and scan_uid == parent_uid
+        except (psutil.Error, OSError, AttributeError, TypeError, ValueError):
+            return False
+
+    def mark_cleanup_uncertain(self, identity: tuple[int, float], reason: str) -> None:
+        self._cleanup_uncertain[identity] = reason
+
+    def revalidate_identity(self, identity: tuple[int, float]) -> tuple[Any | None, str]:
+        """Re-read exact identity immediately before a cleanup signal."""
+        pid, expected = identity
+        if not _valid_pid(pid) or not _valid_create_time(expected):
+            return None, "invalid_identity"
+        self._note_clock_boundary()
+        try:
+            process = self._process(pid)
+            actual_pid = getattr(process, "pid", None)
+            if type(actual_pid) is not int or actual_pid != pid:
+                return None, "unverified:pid_mismatch"
+            running = process.is_running()
+            if type(running) is not bool:
+                return None, "unverified:invalid_running"
+            current = process.create_time()
+            if not _valid_create_time(current):
+                return None, "unverified:invalid_create_time"
+            if current != expected:
+                self._prune_known(identity, "pid_reused")
+                return None, "reused"
+            if not running:
+                state, _fresh_ctime, error = self._confirm_not_running(pid, expected)
+                if state == "reused":
+                    self._prune_known(identity, "pid_reused")
+                    return None, "reused"
+                if state == "gone":
+                    self._prune_known(identity, "gone")
+                    return None, "gone"
+                error_type = type(error).__name__ if error is not None else "ValueError"
+                return None, f"unverified:{error_type}"
+            status = process.status()
+            if type(status) is not str or status not in _PROCESS_STATUSES:
+                return None, "unverified:invalid_status"
+            if status in {"zombie", "dead"}:
+                self._prune_known(identity, "gone")
+                return None, "gone"
+            return process, "match"
+        except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+            if _exit_error_for_pid(error, pid):
+                self._prune_known(identity, "gone")
+                return None, "gone"
+            return None, f"unverified:{type(error).__name__}"
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            return None, f"unverified:{type(error).__name__}"
+
     def discover_orphans(self) -> None:
         """Recover marked children without crossing the POSIX effective-UID boundary.
 
@@ -1524,11 +1936,18 @@ class ProcessTreeSampler:
         """
         if self._ownership_marker is None:
             return
-        self._marker_unverified.clear()
-        self._discovery_unverified = False
-        self._discovery_uid_stats = dict.fromkeys(_DISCOVERY_UID_STAT_KEYS, 0)
+        self._last_discovery_at = time.monotonic()
+        # Discovery uncertainty is latching: a readable later scan cannot clear an
+        # unresolved fatal read. Per-PID marker uncertainty clears only when a
+        # validated exit fence resolves that probe; identity-less and clock faults
+        # stay unverified for the sampler lifetime.
+        self._discovery_clock_boundary_stable = False
+        clock_ok = self._note_clock_boundary() if os.name == "posix" else False
+        root_boundary = _positive_time_value(self._ledger.root_identity[1])
+        scan_process_count = 0
         try:
             processes = list(psutil.process_iter(["pid"]))
+            scan_process_count = len(processes)
             by_pid: dict[int, Any] = {}
             for candidate in processes:
                 try:
@@ -1553,6 +1972,7 @@ class ProcessTreeSampler:
                     continue
                 effective_uid: int | None = None
                 current_uid: int | None = None
+                scan_uid: int | None = None
                 if os.name == "posix":
                     try:
                         candidate_uid = getattr(process.uids(), "effective", None)
@@ -1568,7 +1988,11 @@ class ProcessTreeSampler:
                         effective_uid = candidate_uid
                         current_uid = scan_uid
                         self._discovery_uid_stats["same_uid"] += 1
-                    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                    except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+                        if _exit_error_for_pid(error, pid):
+                            continue
+                        self._discovery_uid_stats["unknown_uid"] += 1
+                        self._note_discovery_error(error, operation="uids", identity=(pid, None))
                         continue
                     except Exception as error:
                         self._discovery_uid_stats["unknown_uid"] += 1
@@ -1577,15 +2001,37 @@ class ProcessTreeSampler:
                 else:
                     self._discovery_uid_stats["unfiltered"] += 1
                 known_pids = {known_pid for known_pid, _ in self._known}
+                before_identity: _IdentityProbe | None = None
+                parent_pid: int | None = None
                 if _valid_pid(pid) and pid in known_pids:
-                    continue
+                    # A known PID is not a known process. Probe the exact identity before
+                    # skipping so a reused PID cannot hide behind an old ownership entry.
+                    if os.name == "posix":
+                        clock_ok = clock_ok and self._note_clock_boundary()
+                    before_identity = self._probe_identity(pid)
+                    if os.name == "posix":
+                        clock_ok = clock_ok and self._note_clock_boundary()
+                    identity_complete = (
+                        before_identity.error_type is None
+                        and _valid_create_time(before_identity.ctime)
+                        and before_identity.running is True
+                        and isinstance(before_identity.status, str)
+                        and before_identity.status in _PROCESS_STATUSES
+                    )
+                    if self._prune_reused_probe_identity(pid, before_identity):
+                        known_pids = {known_pid for known_pid, _ in self._known}
+                    if identity_complete and (pid, before_identity.ctime) in self._known:
+                        continue
                 if _valid_pid(pid):
                     operation = "ppid"
                     try:
                         parent_pid = process.ppid()
-                    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                    except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+                        if _exit_error_for_pid(error, pid):
+                            continue
+                        self._note_discovery_error(error, operation=operation, identity=(pid, None))
                         continue
-                    except (psutil.Error, OSError) as error:
+                    except (psutil.Error, OSError, TypeError, ValueError) as error:
                         self._note_discovery_error(error, operation=operation, identity=(pid, None))
                         continue
                     if type(parent_pid) is not int or parent_pid < 0:
@@ -1593,37 +2039,102 @@ class ProcessTreeSampler:
                             ValueError("process parent id is invalid"), operation=operation, identity=(pid, None)
                         )
                         continue
-                    if parent_pid not in (0, 1) and parent_pid not in known_pids and parent_pid in by_pid:
-                        # A live same-UID process under another live parent is not an orphan of this run.
-                        # Run-owned descendants remain visible through the known ancestry walk; only PID 1
-                        # (or a dead parent) can enter the marker-based orphan path.
-                        continue
-                before_identity = self._probe_identity(pid)
+                    if parent_pid not in (0, 1) and parent_pid not in known_pids:
+                        parent = by_pid.get(parent_pid)
+                        if parent is not None and self._live_same_uid_parent(parent, scan_uid):
+                            # A live same-UID process under another live parent is not an orphan of this run.
+                            # Run-owned descendants remain visible through the known ancestry walk; only PID 1
+                            # or a dead parent can enter the marker-based orphan path. A live subreaper is
+                            # therefore a stated limitation and is skipped here.
+                            continue
+                if before_identity is None:
+                    if os.name == "posix":
+                        clock_ok = clock_ok and self._note_clock_boundary()
+                    before_identity = self._probe_identity(pid)
+                    if os.name == "posix":
+                        clock_ok = clock_ok and self._note_clock_boundary()
+                if before_identity.error_type is None and before_identity.status in {"zombie", "dead"}:
+                    continue
                 if (
                     (pid, before_identity.ctime) in self._excluded_identities
                     and before_identity.error_type is None
                     and before_identity.running is True
                     and isinstance(before_identity.status, str)
-                    and before_identity.status in _NATIVE_LIVE_STATUSES
+                    and before_identity.status in _PROCESS_STATUSES
                 ):
                     continue
+                identity_complete = (
+                    before_identity.error_type is None
+                    and _valid_create_time(before_identity.ctime)
+                    and before_identity.running is True
+                    and isinstance(before_identity.status, str)
+                    and before_identity.status in _PROCESS_STATUSES
+                )
+                if self._prune_reused_probe_identity(pid, before_identity):
+                    known_pids = {known_pid for known_pid, _ in self._known}
+                if identity_complete and (pid, before_identity.ctime) in self._known:
+                    continue
+                if os.name == "posix":
+                    if root_boundary is None:
+                        self._discovery_ownership_stats["boundary_unavailable"] += 1
+                    elif not clock_ok:
+                        self._discovery_ownership_stats["clock_boundary_unavailable"] += 1
+                    else:
+                        self._discovery_ownership_stats["root_boundary_available"] += 1
+                        if not identity_complete:
+                            self._discovery_ownership_stats["identity_unknown"] += 1
+                        elif before_identity.ctime < root_boundary:
+                            if parent_pid in known_pids:
+                                self._discovery_ownership_stats["known_parent_precohort"] += 1
+                            else:
+                                self._discovery_ownership_stats["precohort_skipped"] += 1
+                                continue
+                        else:
+                            self._discovery_ownership_stats["cohort_or_newer"] += 1
                 operation = "cmdline"
                 try:
                     command = process.cmdline()
                     if not isinstance(command, (list, tuple)) or not all(isinstance(value, str) for value in command):
                         raise TypeError("process command line is malformed")
-                    if pid == os.getpid() or not any(self._ownership_marker in value for value in command):
+                    if pid == os.getpid() or not _command_line_has_marker(command, self._ownership_marker):
                         continue
                     operation = "create_time"
                     created = process.create_time()
                     if not _valid_create_time(created):
                         raise ValueError("process create time is invalid")
+                    if not (
+                        before_identity.error_type is None
+                        and _valid_create_time(before_identity.ctime)
+                        and before_identity.running is True
+                        and isinstance(before_identity.status, str)
+                        and before_identity.status in _PROCESS_STATUSES
+                        and created == before_identity.ctime
+                    ):
+                        raise ValueError("process identity changed during marker discovery")
+                    operation = "identity_recheck"
+                    closing_identity = self._probe_identity(pid)
+                    if (
+                        closing_identity.error_type in {"NoSuchProcess", "ZombieProcess"}
+                        and closing_identity.running is False
+                    ):
+                        continue
+                    if not (
+                        closing_identity.error_type is None
+                        and closing_identity.ctime == created
+                        and closing_identity.running is True
+                        and isinstance(closing_identity.status, str)
+                        and closing_identity.status in _PROCESS_STATUSES
+                        and closing_identity.status not in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}
+                    ):
+                        raise ValueError("process identity changed during marker discovery")
                     identity = pid, created
                     if identity not in self._excluded_identities:
                         self._known.add(identity)
-                except (psutil.NoSuchProcess, psutil.ZombieProcess):
-                    continue
                 except Exception as error:
+                    if isinstance(error, (psutil.NoSuchProcess, psutil.ZombieProcess)) and _exit_error_for_pid(
+                        error, pid
+                    ):
+                        continue
                     if operation == "cmdline":
                         failed_at = time.monotonic()
                         immediate_identity = self._probe_identity(pid)
@@ -1661,6 +2172,8 @@ class ProcessTreeSampler:
                             probe_id=probe_id,
                             pid=pid,
                             before=before_identity,
+                            immediate_state=state if operation == "cmdline" else None,
+                            immediate_same_identity=same_identity if operation == "cmdline" else None,
                             failed_at=failed_at,
                             operation=operation,
                             error=error,
@@ -1668,11 +2181,179 @@ class ProcessTreeSampler:
                             current_effective_uid=current_uid,
                             detail_index=detail_index,
                         )
+            if os.name == "posix":
+                clock_stable = clock_ok and self._note_clock_boundary()
+                self._discovery_clock_boundary_stable = clock_stable and not self._clock_fault_latched
+                if not clock_stable:
+                    if self._discovery_ownership_stats["clock_boundary_unavailable"] == 0:
+                        self._discovery_ownership_stats["clock_boundary_unavailable"] = 1
+                    self._discovery_unverified = True
         except Exception as error:
             self._note_discovery_error(error, operation="process_iter", identity=None)
+        else:
+            if (
+                scan_process_count > 0
+                and not self._discovery_unverified
+                and not self._clock_fault_latched
+                and not self._marker_unverified
+            ):
+                self._children_exit_reconciled = self._children_exit_races
+
+    def _latch_children_unverified(
+        self,
+        identity: tuple[int, float],
+        error: BaseException,
+        *,
+        phase: str,
+        operation: str = "children",
+    ) -> None:
+        error_pid_fact = _exception_pid_fact(error, identity[0] if _valid_pid(identity[0]) else -1)
+        self._ledger.note_read_error(
+            error,
+            identity=identity,
+            operation=operation,
+            phase=phase,
+            sample_index=self._ledger.samples,
+            resolution="unknown",
+            resolution_source="identity_fence",
+            error_pid=error_pid_fact.value,
+            error_pid_present=error_pid_fact.present,
+            error_pid_valid=error_pid_fact.valid,
+            error_pid_match=error_pid_fact.match,
+        )
+        self._unverified.add(identity)
+        self._child_identity_unverified.add(identity)
+
+    def _record_children_exit_race(
+        self,
+        identity: tuple[int, float],
+        *,
+        phase: str,
+        error: BaseException | None = None,
+    ) -> str | None:
+        """Record a fenced parent exit during child enumeration as an expected race.
+
+        An unhealthy closing fence cannot prove which parent produced the enumerated
+        child list, so those children are discarded and a clean marker-based orphan scan
+        is owed before any observation can qualify. When the identity fence cannot
+        confirm the parent ended or was replaced, the failure stays fatal and latches
+        child-identity uncertainty.
+        """
+        if error is None:
+            error = ValueError("parent ended during child enumeration")
+        resolution = self._note_read_error(
+            error,
+            identity=identity,
+            operation="children",
+            phase=phase,
+            sample_index=self._ledger.samples,
+        )
+        if resolution in {"gone", "zombie", "replaced"}:
+            self._children_exit_races += 1
+            return resolution
+        self._unverified.add(identity)
+        self._child_identity_unverified.add(identity)
+        return None
+
+    def _adopt_enumerated_children(
+        self,
+        children: list[Any] | tuple[Any, ...],
+        identity: tuple[int, float],
+        *,
+        phase: str,
+    ) -> list[tuple[int, float]]:
+        """Adopt enumerated descendants only after a healthy closing parent fence."""
+        added: list[tuple[int, float]] = []
+        candidates: list[tuple[tuple[int, float], int]] = []
+        for child in children:
+            child_pid: int | None = None
+            try:
+                child_pid = child.pid
+                if not _valid_pid(child_pid):
+                    raise ValueError("child pid is invalid")
+                parent_pid = child.ppid()
+                if type(parent_pid) is not int or parent_pid < 0:
+                    raise ValueError("child parent id is invalid")
+                child_created = child.create_time()
+                if not _valid_create_time(child_created):
+                    raise ValueError("child create time is invalid")
+                recheck_child = self._process(child_pid)
+                recheck_child_pid = getattr(recheck_child, "pid", None)
+                if type(recheck_child_pid) is not int or recheck_child_pid != child_pid:
+                    raise ValueError("child identity recheck pid mismatch")
+                closing_parent_pid = recheck_child.ppid()
+                if type(closing_parent_pid) is not int or closing_parent_pid < 0 or closing_parent_pid != parent_pid:
+                    raise ValueError("child parent id changed during identity recheck")
+                closing_child_created = recheck_child.create_time()
+                if not _valid_create_time(closing_child_created) or closing_child_created != child_created:
+                    raise ValueError("child create time changed during identity recheck")
+                child_identity = child_pid, child_created
+            except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+                if _valid_pid(child_pid) and _exit_error_for_pid(error, child_pid):
+                    continue
+                error_identity = (child_pid if _valid_pid(child_pid) else None, -1.0)
+                self._note_read_error(
+                    error,
+                    identity=error_identity,
+                    operation="child_identity",
+                    phase=phase,
+                    sample_index=self._ledger.samples,
+                )
+                self._unverified.add(error_identity)
+                self._child_identity_unverified.add(error_identity)
+                continue
+            except (psutil.Error, OSError, TypeError, ValueError, AttributeError) as error:
+                error_identity = (child_pid if _valid_pid(child_pid) else None, -1.0)
+                self._note_read_error(
+                    error,
+                    identity=error_identity,
+                    operation="child_identity",
+                    phase=phase,
+                    sample_index=self._ledger.samples,
+                )
+                self._unverified.add(error_identity)
+                self._child_identity_unverified.add(error_identity)
+                continue
+            candidates.append((child_identity, parent_pid))
+        parent_map = {child_identity[0]: parent_pid for child_identity, parent_pid in candidates}
+        max_lineage_steps = len(parent_map)
+        for child_identity, parent_pid in candidates:
+            lineage_pid = parent_pid
+            seen: set[int] = set()
+            reaches_root = False
+            steps = 0
+            while True:
+                if lineage_pid == identity[0]:
+                    reaches_root = True
+                    break
+                if lineage_pid in seen or lineage_pid not in parent_map:
+                    break
+                seen.add(lineage_pid)
+                steps += 1
+                if steps > max_lineage_steps:
+                    raise ValueError("child lineage walk exceeded the parent-map bound")
+                lineage_pid = parent_map[lineage_pid]
+            if not reaches_root:
+                error_identity = (child_identity[0], -1.0)
+                self._note_read_error(
+                    ValueError("child lineage does not reach the enumerating parent"),
+                    identity=error_identity,
+                    operation="child_identity",
+                    phase=phase,
+                    sample_index=self._ledger.samples,
+                )
+                self._unverified.add(error_identity)
+                self._child_identity_unverified.add(error_identity)
+                continue
+            if child_identity not in self._excluded_identities and child_identity not in self._known:
+                self._known.add(child_identity)
+                added.append(child_identity)
+        return added
 
     def live_processes(self, *, phase: str = "native_run") -> dict[tuple[int, float], Any]:
         self._unverified.clear()
+        if os.name == "posix":
+            self._note_clock_boundary()
         live: dict[tuple[int, float], Any] = {}
         queue = list(self._known)
         checked: set[tuple[int, float]] = set()
@@ -1687,39 +2368,78 @@ class ProcessTreeSampler:
             try:
                 process = self._process(identity[0])
                 operation = "is_running"
-                if not process.is_running():
-                    continue
+                running_value = process.is_running()
+                if type(running_value) is not bool:
+                    raise ValueError("invalid running state")
                 operation = "create_time"
-                if process.create_time() != identity[1]:
+                current = process.create_time()
+                if not _valid_create_time(current):
+                    raise ValueError("invalid process create time")
+                if current != identity[1]:
+                    self._prune_known(identity, "pid_reused")
+                    continue
+                if not running_value:
+                    operation = "is_running"
+                    state, _fresh_ctime, error = self._confirm_not_running(identity[0], identity[1])
+                    if state == "reused":
+                        self._prune_known(identity, "pid_reused")
+                    elif state == "gone":
+                        self._prune_known(identity, "gone")
+                    else:
+                        if error is None:
+                            error = ValueError("running recheck failed")
+                        raise error
                     continue
                 operation = "status"
-                if process.status() == psutil.STATUS_ZOMBIE:
+                status = process.status()
+                if status in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}:
+                    self._prune_known(identity, "gone")
                     continue
                 operation = "children"
                 children = process.children(recursive=True)
+                if not isinstance(children, (list, tuple)):
+                    raise TypeError("children result is malformed")
+                operation = "identity_recheck"
+                closing_probe = self._probe_identity(identity[0])
+                closing_healthy = (
+                    closing_probe.error_type is None
+                    and closing_probe.ctime == identity[1]
+                    and closing_probe.running is True
+                    and isinstance(closing_probe.status, str)
+                    and closing_probe.status in _PROCESS_STATUSES
+                    and closing_probe.status not in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}
+                )
+                if not closing_healthy:
+                    replaced = closing_probe.ctime is not None and closing_probe.ctime != identity[1]
+                    ended = closing_probe.running is False or closing_probe.status in {
+                        psutil.STATUS_ZOMBIE,
+                        psutil.STATUS_DEAD,
+                    }
+                    if replaced or ended:
+                        race_resolution = self._record_children_exit_race(identity, phase=phase)
+                        prune_reason = "pid_reused" if replaced or race_resolution == "replaced" else "gone"
+                        self._prune_known(identity, prune_reason)
+                        continue
+                    self._latch_children_unverified(
+                        identity,
+                        ValueError("parent identity changed during child enumeration"),
+                        phase=phase,
+                    )
+                    continue
                 live[identity] = process
-                for child in children:
-                    try:
-                        child_identity = child.pid, child.create_time()
-                    except (psutil.NoSuchProcess, psutil.ZombieProcess):
-                        continue
-                    except (psutil.Error, OSError) as error:
-                        child_identity = (child.pid, -1.0)
-                        self._note_read_error(
-                            error,
-                            identity=child_identity,
-                            operation="child_identity",
-                            phase=phase,
-                            sample_index=self._ledger.samples,
+                queue.extend(self._adopt_enumerated_children(children, identity, phase=phase))
+            except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+                if operation == "children":
+                    race_resolution = self._record_children_exit_race(identity, phase=phase, error=error)
+                    if race_resolution is not None:
+                        self._prune_known(
+                            identity,
+                            "pid_reused" if race_resolution == "replaced" else "gone",
                         )
-                        self._unverified.add(child_identity)
-                        continue
-                    if child_identity not in self._excluded_identities:
-                        self._known.add(child_identity)
-                        queue.append(child_identity)
-            except (psutil.NoSuchProcess, psutil.ZombieProcess):
-                continue
-            except (psutil.Error, OSError) as error:
+                    continue
+                if _exit_error_for_pid(error, identity[0]):
+                    self._prune_known(identity, "gone")
+                    continue
                 self._note_read_error(
                     error,
                     identity=identity,
@@ -1728,50 +2448,264 @@ class ProcessTreeSampler:
                     sample_index=self._ledger.samples,
                 )
                 self._unverified.add(identity)
+                self._child_identity_unverified.add(identity)
+                continue
+            except (psutil.Error, OSError, TypeError, ValueError, AttributeError) as error:
+                if operation == "children":
+                    race_resolution = self._record_children_exit_race(identity, phase=phase, error=error)
+                    if race_resolution is not None:
+                        self._prune_known(
+                            identity,
+                            "pid_reused" if race_resolution == "replaced" else "gone",
+                        )
+                    continue
+                self._note_read_error(
+                    error,
+                    identity=identity,
+                    operation=operation,
+                    phase=phase,
+                    sample_index=self._ledger.samples,
+                )
+                self._unverified.add(identity)
+                self._child_identity_unverified.add(identity)
+        if os.name == "posix":
+            self._note_clock_boundary()
         return live
+
+    def _service_scope_owned_by_marker(self, process: Any, marker: Path) -> bool:
+        """Require the first observed service to carry a run-scoped environment path."""
+        try:
+            environment = process.environ()
+        except (psutil.Error, OSError, AttributeError, TypeError, ValueError):
+            return False
+        if not isinstance(environment, dict):
+            return False
+        scoped = 0
+        for key in ("HOME", "OPENBROWSER_CONFIG_DIR"):
+            if key not in environment:
+                continue
+            if not _path_within_directory(environment[key], str(marker)):
+                return False
+            scoped += 1
+        return scoped > 0
+
+    def _service_identity_conflict(self, identity: tuple[int, float]) -> bool:
+        pid, _created = identity
+        if not _valid_pid(pid):
+            return True
+        if pid == self._ledger.root_identity[0]:
+            return True
+        if self._native_controller is not None and pid == self._native_controller.pid:
+            return True
+        if self._pruned_known_dropped > 0:
+            return True
+        for collection in (
+            self._known,
+            self._service_identities,
+            self._ledger._details.keys(),
+            self._browser_roles.keys(),
+        ):
+            for existing in collection:
+                if existing[0] == pid and existing != identity:
+                    return True
+        for existing in self._native_services:
+            if existing[0] == pid and existing != identity:
+                return True
+        for collection in (
+            self._cleanup_uncertain.keys(),
+            self._pruned_known.keys(),
+            self._excluded_identities,
+            self._ledger.fatal_read_identities,
+            self._ledger.raw_fatal_read_identities,
+            self._child_identity_unverified,
+            self._unverified,
+        ):
+            for existing in collection:
+                if existing[0] == pid:
+                    return True
+        for fence in self._discovery_end_fences:
+            if fence.pid == pid or fence.fence.pid == pid:
+                return True
+        if pid in self._discovery_pid_unresolved_counts:
+            return True
+        return pid in self._marker_unverified or pid in self._service_pid_unavailable
+
+    def _record_service_pid_file_failure(
+        self,
+        error: BaseException,
+        *,
+        identity: tuple[int, float],
+        reason: str,
+    ) -> None:
+        error_pid = identity[0] if _valid_pid(identity[0]) else -1
+        self._note_read_error(
+            error,
+            identity=(error_pid, -1.0),
+            operation="service_pid_file",
+            phase=self._capture_phase,
+            sample_index=self._ledger.samples,
+        )
+        self.mark_cleanup_uncertain(identity, reason)
 
     def _observe_service_pid_file(self) -> None:
         """Register the session service identity from the run-owned daemon pid file."""
         if self._ownership_marker is None:
             return
         marker = Path(self._ownership_marker)
+        selected_text: str | None = None
+        found = False
         for home in _owned_service_homes(marker):
             pid_path = openbrowser_pid_path(home)
             if not pid_path.parent.is_dir():
                 continue
             if not _service_pid_path_trusted(pid_path, marker):
+                self._record_service_pid_file_failure(
+                    ValueError("service pid path is untrusted"),
+                    identity=(-1, -1.0),
+                    reason="service_pid_file_unverified",
+                )
                 return
             try:
                 data = read_bounded_pid_file(pid_path, 64)
             except FileNotFoundError:
                 continue
-            except (OSError, ValueError):
+            except Exception as error:
+                self._record_service_pid_file_failure(
+                    error,
+                    identity=(-1, -1.0),
+                    reason="service_pid_file_unverified",
+                )
+                return
+            if not isinstance(data, bytes):
+                self._record_service_pid_file_failure(
+                    ValueError("service pid file content is malformed"),
+                    identity=(-1, -1.0),
+                    reason="service_pid_file_malformed",
+                )
                 return
             try:
-                text = data.decode("ascii").strip()
-            except UnicodeDecodeError:
+                selected_text = data.decode("ascii")
+            except UnicodeDecodeError as error:
+                self._record_service_pid_file_failure(
+                    error,
+                    identity=(-1, -1.0),
+                    reason="service_pid_file_malformed",
+                )
                 return
-            if not text or not text.isdigit():
-                return
-            pid = int(text)
-            if not _valid_pid(pid) or pid > (1 << 31) - 1:
-                return
-            try:
-                created = self._process(pid).create_time()
-            except (psutil.NoSuchProcess, psutil.ZombieProcess):
-                return
-            except (psutil.Error, OSError):
-                return
-            if not _valid_create_time(created):
-                return
-            identity = (pid, created)
-            if identity not in self._excluded_identities:
-                self._known.add(identity)
-                self._service_identities.add(identity)
+            found = True
+            break
+        if not found or selected_text is None:
             return
+        pid: int | None = None
+        try:
+            text = selected_text.strip()
+            if not text or not text.isascii() or not text.isdigit():
+                raise ValueError("service pid file is malformed")
+            pid = int(text)
+            if not _valid_pid(pid):
+                raise ValueError("service pid is invalid")
+        except (OverflowError, TypeError, ValueError) as error:
+            identity = (pid if pid is not None and _valid_pid(pid) else -1, -1.0)
+            self._record_service_pid_file_failure(
+                error,
+                identity=identity,
+                reason="service_pid_file_malformed",
+            )
+            return
+        try:
+            process = self._process(pid)
+            actual_pid = getattr(process, "pid", None)
+            if type(actual_pid) is not int or actual_pid != pid:
+                raise ValueError("service pid factory mismatch")
+            created = process.create_time()
+            if not _valid_create_time(created):
+                raise ValueError("invalid service create time")
+            running = process.is_running()
+            if type(running) is not bool:
+                raise ValueError("invalid service running state")
+            if not running:
+                state, _fresh_ctime, error = self._confirm_not_running(pid, created)
+                if state == "reused":
+                    self._record_service_pid_file_failure(
+                        ValueError("service pid reuse during running probe"),
+                        identity=(pid, created) if _valid_create_time(created) else (pid, -1.0),
+                        reason="service_identity_conflict",
+                    )
+                    return
+                if state == "unknown":
+                    self._record_service_pid_file_failure(
+                        error if error is not None else ValueError("service running recheck failed"),
+                        identity=(pid, created) if _valid_create_time(created) else (pid, -1.0),
+                        reason="service_identity_conflict",
+                    )
+                    return
+                self._service_pid_unavailable.add(pid)
+                return
+            status = process.status()
+            if type(status) is not str or status not in _PROCESS_STATUSES:
+                raise ValueError("invalid service status")
+            if status in {"zombie", "dead"}:
+                self._service_pid_unavailable.add(pid)
+                return
+        except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+            if _exit_error_for_pid(error, pid):
+                self._service_pid_unavailable.add(pid)
+            else:
+                self._record_service_pid_file_failure(
+                    error,
+                    identity=(pid, -1.0),
+                    reason="service_identity_conflict",
+                )
+            return
+        except Exception as error:
+            self._record_service_pid_file_failure(
+                error,
+                identity=(pid, -1.0),
+                reason="service_identity_conflict",
+            )
+            return
+        identity = (pid, created)
+        root_boundary = _positive_time_value(self._ledger.root_identity[1])
+        already_owned = (
+            identity in self._known or identity in self._service_identities or identity in self._native_services
+        )
+        conflict = (
+            root_boundary is None
+            or created < root_boundary
+            or (self._clock_fault_latched and not already_owned)
+            or self._service_identity_conflict(identity)
+        )
+        if not conflict and not already_owned and not self._service_scope_owned_by_marker(process, marker):
+            conflict = True
+        if conflict:
+            self._record_service_pid_file_failure(
+                ValueError("service pid reuse conflict"),
+                identity=identity,
+                reason="service_identity_conflict",
+            )
+            return
+        self._known.add(identity)
+        self._service_identities.add(identity)
+
+    def _sample_discovery_due(self, *, phase: str) -> bool:
+        if self._ownership_marker is None:
+            return False
+        if self._children_exit_races > self._children_exit_reconciled:
+            return True
+        if phase in {"final", "cleanup"}:
+            return True
+        last = self._last_discovery_at
+        return last is None or time.monotonic() - last >= _DISCOVERY_CADENCE_SECONDS
 
     def sample(self, *, phase: str = "native_run") -> None:
+        if os.name == "posix":
+            self._note_clock_boundary()
         self._observe_service_pid_file()
+        if self._sample_discovery_due(phase=phase):
+            try:
+                self.discover_orphans()
+            except Exception as error:
+                self._note_discovery_error(error, operation="reconcile", identity=None)
         readings = []
         for identity, process in self.live_processes(phase=phase).items():
             operation = "memory_info"
@@ -1808,12 +2742,24 @@ class ProcessTreeSampler:
                 operation = "footprint"
                 footprint = self._footprint(process.pid) if self._footprint is not None else None
                 operation = "identity_recheck"
-                if not process.is_running() or process.create_time() != identity[1]:
+                recheck = self._probe_identity(identity[0])
+                if recheck.error_type is not None:
+                    if recheck.running is False and recheck.error_type in {"NoSuchProcess", "ZombieProcess"}:
+                        self._prune_known(identity, "gone")
+                        continue
+                    raise ValueError(f"identity recheck failed: {recheck.error_type}")
+                if recheck.ctime != identity[1]:
+                    self._prune_known(identity, "pid_reused")
                     continue
+                if recheck.running is False:
+                    self._prune_known(identity, "gone")
+                    continue
+                if recheck.running is not True:
+                    raise ValueError("invalid running state")
                 readings.append(
                     ProcessReading(process.pid, identity[1], rss, cpu.user + cpu.system, footprint, name, browser_main)
                 )
-            except (psutil.Error, OSError) as error:
+            except (psutil.Error, OSError, ValueError) as error:
                 self._note_read_error(
                     error,
                     identity=identity,
@@ -1821,18 +2767,27 @@ class ProcessTreeSampler:
                     phase=phase,
                     sample_index=self._ledger.samples,
                 )
+        if os.name == "posix":
+            self._note_clock_boundary()
         self._ledger.observe(readings, phase=phase)
 
     def result(self) -> dict:
-        live_unknown = {pid for pid, _ in self._unverified} | self._marker_unverified
+        live_unknown = (
+            {pid for pid, _ in self._unverified}
+            | self._marker_unverified
+            | {pid for pid, _ in self._child_identity_unverified}
+            | {pid for pid, _ in self._cleanup_uncertain}
+        )
         fatal_pids = {pid for pid, _ in self._ledger.fatal_read_identities if _valid_pid(pid)}
         observation_unknown = live_unknown | fatal_pids
         unidentified_fatal = any(pid is None for pid, _ in self._ledger.fatal_read_identities)
         observation_count = len(observation_unknown)
-        if unidentified_fatal or self._discovery_unverified:
+        if unidentified_fatal or self._discovery_unverified or self._clock_fault_latched:
             observation_count += 1
         cleanup_count = len(live_unknown)
-        if self._discovery_unverified:
+        if self._children_exit_races > self._children_exit_reconciled:
+            cleanup_count += 1
+        if self._discovery_unverified or self._clock_fault_latched:
             cleanup_count += 1
         return {
             **self._ledger.result(),
@@ -1855,6 +2810,7 @@ class ProcessTreeSampler:
             ],
             "service_identity_observed": bool(self._service_identities)
             and all(identity in self._ledger._details for identity in self._service_identities),
+            "service_pid_unavailable": sorted(self._service_pid_unavailable),
             "native_controller_excluded": None
             if self._native_controller is None
             else (
@@ -1863,7 +2819,23 @@ class ProcessTreeSampler:
             ),
             "unverified_processes": observation_count,
             "cleanup_unverified_processes": cleanup_count,
+            "children_exit_races": self._children_exit_races,
+            "children_exit_reconciled": self._children_exit_reconciled,
+            "children_exit_unreconciled": self._children_exit_races - self._children_exit_reconciled,
             "discovery_uid_stats": dict(self._discovery_uid_stats),
+            "discovery_ownership_stats": dict(self._discovery_ownership_stats),
+            "discovery_clock_boundary_stable": self._discovery_clock_boundary_stable,
+            "clock_boundary_fault_latched": self._clock_fault_latched,
+            "cleanup_uncertain_identities": [
+                {"pid": pid, "created_at": created, "reason": reason}
+                for (pid, created), reason in sorted(self._cleanup_uncertain.items())
+            ],
+            "pruned_known_identities": [
+                {"pid": pid, "created_at": created, "reason": reason}
+                for (pid, created), reason in sorted(self._pruned_known.items())
+            ],
+            "pruned_known_identities_dropped": self._pruned_known_dropped,
+            "discovery_root_created_at": _positive_time_value(self._ledger.root_identity[1]),
             "discovery_end_fences": [item.as_dict() for item in self._discovery_end_fences],
             "discovery_end_fences_dropped": self._discovery_end_fences_dropped,
             "discovery_pid_unresolved_counts": dict(sorted(self._discovery_pid_unresolved_counts.items())),
@@ -1962,7 +2934,9 @@ def source_manifest() -> dict:
             "Summed RSS can double-count shared pages.",
             "Sampling can miss short-lived processes and final CPU increments.",
             "Orphan discovery excludes PID 0. On POSIX, it also excludes positively foreign effective UIDs. "
-            "Known ancestry is sampled across UIDs. Unreadable ownership remains unverified.",
+            "Known ancestry is sampled across UIDs. A same-UID candidate with a complete live identity strictly "
+            "older than the cohort root and no known parent is skipped as pre-existing. Unknown or ambiguous "
+            "ownership remains unverified.",
             "Authoritative NoSuchProcess and ZombieProcess read errors are expected exits. An AccessDenied "
             "memory_info read may be proved by one same-identity memory_info verification; only NoSuchProcess or "
             "ZombieProcess from that verification is an exit. Other read failures require the immediate identity "
@@ -2036,12 +3010,43 @@ def finalize_resource_capture(sampler: ProcessTreeSampler | None) -> None:
 
 def observation_ok(resources: dict, cleanup: dict) -> bool:
     """Return whether the resource observation is comparable and cleanup is verified."""
+    method_version = resources.get("sampler_method_version")
+    races = resources.get("children_exit_races")
+    reconciled = resources.get("children_exit_reconciled")
+    unreconciled = resources.get("children_exit_unreconciled")
+    peak = resources.get("peak_tree_rss_bytes")
+    fatal = resources.get("fatal_read_errors")
+    unverified = resources.get("unverified_processes")
+    cleanup_unverified = resources.get("cleanup_unverified_processes")
+    child_count = resources.get("observed_child_processes")
+    browser_count = resources.get("observed_browser_during_native_run")
+    reconciliation_ok = (
+        type(method_version) is int
+        and method_version == SAMPLER_METHOD_VERSION
+        and type(races) is int
+        and type(reconciled) is int
+        and type(unreconciled) is int
+        and races >= 0
+        and reconciled >= 0
+        and unreconciled == races - reconciled
+        and unreconciled == 0
+    )
+    resource_counts_ok = (
+        type(peak) is int
+        and peak >= 0
+        and type(fatal) is int
+        and fatal == 0
+        and type(unverified) is int
+        and unverified == 0
+        and type(cleanup_unverified) is int
+        and cleanup_unverified == 0
+        and type(child_count) is int
+        and child_count > 0
+        and type(browser_count) is int
+        and browser_count > 0
+    )
     return bool(
-        resources.get("peak_tree_rss_bytes") is not None
-        and resources.get("fatal_read_errors") == 0
-        and resources.get("observed_child_processes", 0) > 0
-        and resources.get("observed_browser_during_native_run", 0) > 0
-        and cleanup["verified"]
+        resource_counts_ok and reconciliation_ok and isinstance(cleanup, dict) and cleanup.get("verified") is True
     )
 
 
@@ -2059,26 +3064,59 @@ def cleanup_owned(sampler: ProcessTreeSampler, *, interval: float = 0.02, timeou
             value = result.get("unverified_processes", 0)
         return int(value)
 
-    sampler.discover_orphans()
+    # Measure any recovered orphan before cleanup may signal it. A final-sample
+    # children-exit race can leave reconciliation debt, and a discovery scan here
+    # would otherwise adopt and reconcile the orphan before any reading recorded it.
+    sampler.sample(phase="cleanup")
     live = sampler.live_processes(phase="cleanup")
     initial = len(live)
+    uncertain_identities: set[tuple[int, float]] = set()
+
+    def mark_uncertain(identity: tuple[int, float], state: str) -> None:
+        sampler.mark_cleanup_uncertain(identity, state)
+        uncertain_identities.add(identity)
+        if len(errors) < 64:
+            errors.append(state)
+
     while live or cleanup_uncertainty():
         now = time.monotonic()
-        for identity, process in live.items():
-            try:
-                if identity not in terminate_sent:
-                    terminate_sent.add(identity)
-                    process.terminate()
-                if now >= started + timeout / 2 and identity not in kill_sent:
-                    kill_sent.add(identity)
-                    process.kill()
-            except (psutil.NoSuchProcess, psutil.ZombieProcess):
+        for identity in live:
+            if identity in uncertain_identities:
                 continue
-            except psutil.Error as error:
-                if len(errors) < 64:
-                    errors.append(type(error).__name__)
+            if identity not in terminate_sent:
+                process, state = sampler.revalidate_identity(identity)
+                if state != "match":
+                    if state != "gone":
+                        mark_uncertain(identity, state)
+                    continue
+                terminate_sent.add(identity)
+                try:
+                    process.terminate()
+                except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+                    if _exit_error_for_pid(error, identity[0]):
+                        continue
+                    mark_uncertain(identity, f"terminate_error:{type(error).__name__}")
+                    continue
+                except psutil.Error as error:
+                    mark_uncertain(identity, f"terminate_error:{type(error).__name__}")
+                    continue
+            if now >= started + timeout / 2 and identity not in kill_sent:
+                process, state = sampler.revalidate_identity(identity)
+                if state != "match":
+                    if state != "gone":
+                        mark_uncertain(identity, state)
+                    continue
+                kill_sent.add(identity)
+                try:
+                    process.kill()
+                except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
+                    if _exit_error_for_pid(error, identity[0]):
+                        continue
+                    mark_uncertain(identity, f"kill_error:{type(error).__name__}")
+                    continue
+                except psutil.Error as error:
+                    mark_uncertain(identity, f"kill_error:{type(error).__name__}")
         sampler.sample(phase="cleanup")
-        sampler.discover_orphans()
         live = sampler.live_processes(phase="cleanup")
         remaining = deadline - time.monotonic()
         if not live and not cleanup_uncertainty():
@@ -2086,7 +3124,6 @@ def cleanup_owned(sampler: ProcessTreeSampler, *, interval: float = 0.02, timeou
         if remaining <= 0:
             break
         time.sleep(min(interval, remaining))
-    sampler.discover_orphans()
     sampler.sample(phase="cleanup")
     live = sampler.live_processes(phase="cleanup")
     uncertain = cleanup_uncertainty()
@@ -2095,7 +3132,7 @@ def cleanup_owned(sampler: ProcessTreeSampler, *, interval: float = 0.02, timeou
         "remaining": [{"pid": pid, "created_at": created} for pid, created in sorted(live)],
         "unverified_processes": uncertain,
         "errors": errors,
-        "verified": not live and uncertain == 0,
+        "verified": not live and uncertain == 0 and not errors,
         "scope": "observed_identity_fenced_cohort",
     }
 
@@ -2162,7 +3199,13 @@ def run_sample(
         sampler = None
         timed_out = False
         failure = None
-        cleanup = {"verified": True, "initial_leftovers": 0, "remaining": [], "errors": []}
+        cleanup = {
+            "verified": False,
+            "initial_leftovers": 0,
+            "remaining": [],
+            "unverified_processes": 0,
+            "errors": [],
+        }
         started = time.monotonic()
         with (root / "stdout.log").open("w") as stdout, (root / "stderr.log").open("w") as stderr:
             try:
@@ -2195,9 +3238,29 @@ def run_sample(
                                 failure = type(error).__name__
                         cleanup = cleanup_owned(sampler, interval=interval)
                     elif worker is not None:
-                        cleanup = {"verified": False, "remaining": [], "errors": ["sampler_unavailable"]}
+                        cleanup = {
+                            "verified": False,
+                            "initial_leftovers": 0,
+                            "remaining": [],
+                            "unverified_processes": 0,
+                            "errors": ["sampler_unavailable"],
+                        }
+                    else:
+                        cleanup = {
+                            "verified": False,
+                            "initial_leftovers": 0,
+                            "remaining": [],
+                            "unverified_processes": 0,
+                            "errors": ["worker_unavailable"],
+                        }
                 except Exception as error:
-                    cleanup = {"verified": False, "remaining": [], "errors": [type(error).__name__]}
+                    cleanup = {
+                        "verified": False,
+                        "initial_leftovers": 0,
+                        "remaining": [],
+                        "unverified_processes": 0,
+                        "errors": [type(error).__name__],
+                    }
             elapsed = time.monotonic() - started
         try:
             record = json.loads(destination.read_text())
@@ -2818,7 +3881,12 @@ def main() -> int:
     parser.add_argument("--arms", nargs="+", default=DEFAULT_ARMS)
     parser.add_argument("--tasks", nargs="+", choices=list(TASKS), default=list(TASKS))
     parser.add_argument("--samples", type=int, default=5)
-    parser.add_argument("--warmups", type=int, default=0, help="Discarded warmup passes per arm and task")
+    parser.add_argument(
+        "--warmups",
+        type=int,
+        default=0,
+        help="Unscored warmup passes per arm and task; cleanup failures abort the lane",
+    )
     parser.add_argument("--interval", type=float, default=0.02)
     parser.add_argument("--worker-timeout", type=float, default=180)
     parser.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR)

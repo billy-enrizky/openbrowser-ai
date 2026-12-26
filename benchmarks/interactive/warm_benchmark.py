@@ -28,7 +28,7 @@ from typing import Any
 
 from .adapters.base import ArmResult, RunContext
 from .adapters.openbrowser import _write_config
-from .arms import CANONICAL_ARMS, SUPPORTED_ARMS, WARM_METHOD_ID, WARM_METHOD_LABEL
+from .arms import DEFAULT_ARMS, SUPPORTED_ARMS, WARM_METHOD_ID, WARM_METHOD_LABEL
 from .comparator_pins import check_pins, default_pins, write_report
 from .engine_preflight import configured_engine_pin
 from .engine_session import EngineSession
@@ -43,7 +43,6 @@ DEFAULT_WORKDIR = Path("/tmp/obib-warm-runs")
 DEFAULT_COLD_RESULTS = None
 CONTEXT_LAYOUT_VERSION = "private-token-v2"
 WARM_TASKS = ("wizard", "modal", "download", "tabs")
-DEFAULT_ARMS = CANONICAL_ARMS
 
 
 def percentile(values: list[float], fraction: float) -> float | None:
