@@ -468,7 +468,60 @@ pub fn process_start_time(pid: i32) -> Option<f64> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub fn process_start_time(pid: i32) -> Option<f64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let boot_time = std::fs::read_to_string("/proc/stat")
+        .ok()
+        .and_then(|text| parse_proc_stat_btime(&text))?;
+    let clock_ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if clock_ticks <= 0 {
+        return None;
+    }
+    linux_process_start_time(&stat, boot_time, clock_ticks as f64)
+}
+
+/// Parse field 22 (`starttime`, in clock ticks since boot) from a `/proc/<pid>/stat` line.
+pub fn parse_proc_stat_start_ticks(stat: &str) -> Option<f64> {
+    // `comm` (field 2) may contain spaces and parentheses, so split after its last ')'.
+    // Field 3 (state) follows, which puts field 22 at token index 19.
+    let (_, after_comm) = stat.rsplit_once(')')?;
+    after_comm
+        .split_whitespace()
+        .nth(19)
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+/// Parse the `btime` line (boot time in seconds since the Unix epoch) from `/proc/stat`.
+pub fn parse_proc_stat_btime(proc_stat: &str) -> Option<f64> {
+    proc_stat
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+}
+
+/// Combine a `/proc/<pid>/stat` starttime with the boot time and clock tick rate.
+pub fn linux_process_start_time(
+    stat: &str,
+    boot_time_secs: f64,
+    clock_ticks_per_second: f64,
+) -> Option<f64> {
+    if !boot_time_secs.is_finite()
+        || boot_time_secs <= 0.0
+        || !clock_ticks_per_second.is_finite()
+        || clock_ticks_per_second <= 0.0
+    {
+        return None;
+    }
+    let start_ticks = parse_proc_stat_start_ticks(stat)?;
+    let start = boot_time_secs + start_ticks / clock_ticks_per_second;
+    (start.is_finite() && start > 0.0).then_some(start)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn process_start_time(pid: i32) -> Option<f64> {
     let _ = pid;
     None
@@ -4600,6 +4653,54 @@ fn executable_sha256(path: &str, config_dir: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn proc_stat_line(pid: u32, comm: &str, start_ticks: u64) -> String {
+        let mut tokens = vec!["S".to_string()];
+        for field in 4..22 {
+            tokens.push(field.to_string());
+        }
+        tokens.push(start_ticks.to_string());
+        tokens.push("0".to_string());
+        tokens.push("0".to_string());
+        format!("{pid} ({comm}) {}", tokens.join(" "))
+    }
+
+    #[test]
+    fn proc_stat_start_ticks_handles_spaces_and_parentheses_in_comm() {
+        let stat = proc_stat_line(4321, "chrome (renderer) 1", 987_654);
+        assert_eq!(parse_proc_stat_start_ticks(&stat), Some(987_654.0));
+        assert_eq!(parse_proc_stat_start_ticks("4321 (chrome) S 1 2"), None);
+    }
+
+    #[test]
+    fn proc_stat_btime_reads_the_boot_time_line() {
+        let proc_stat = "cpu  1 2 3\nbtime 1700000000\nprocesses 10\n";
+        assert_eq!(parse_proc_stat_btime(proc_stat), Some(1_700_000_000.0));
+        assert_eq!(parse_proc_stat_btime("cpu 1 2 3\n"), None);
+    }
+
+    #[test]
+    fn linux_process_start_time_combines_boot_time_and_ticks() {
+        let stat = proc_stat_line(4321, "chrome", 987_654);
+        let start = linux_process_start_time(&stat, 1_700_000_000.0, 100.0).unwrap();
+        assert!((start - 1_700_009_876.54).abs() < 1e-6);
+        assert_eq!(linux_process_start_time(&stat, 0.0, 100.0), None);
+        assert_eq!(linux_process_start_time(&stat, 1_700_000_000.0, 0.0), None);
+        assert_eq!(
+            linux_process_start_time("garbage", 1_700_000_000.0, 100.0),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_start_time_is_finite_positive_and_stable_on_linux() {
+        let pid = std::process::id() as i32;
+        let first = process_start_time(pid).expect("linux process start time");
+        let second = process_start_time(pid).expect("linux process start time");
+        assert!(first.is_finite() && first > 0.0);
+        assert!((first - second).abs() < 1e-9);
+    }
 
     #[test]
     fn escape_key_events_omit_the_native_virtual_key_code() {
