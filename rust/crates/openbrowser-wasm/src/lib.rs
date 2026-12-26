@@ -6,8 +6,8 @@
 //! execute in Rust without requiring `'unsafe-eval'` or remote code.
 
 use openbrowser_broker_core::capabilities::{
-    atomic_switch_harness, intersect_permission_mode, resolve_selection, validate_run_prompt,
-    HarnessCapability, ProviderCapability, Selection,
+    atomic_switch_harness_with_profile, intersect_permission_mode, resolve_selection_with_profile,
+    validate_run_prompt, HarnessCapability, ProviderCapability, Selection,
 };
 use openbrowser_broker_core::git_policy::{
     is_protected_branch, is_secret_filename, validate_git_write_action, GitWriteGuardInput,
@@ -61,7 +61,7 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
             "engine": "openbrowser-wasm-rust",
             "protocol_version": PROTOCOL_VERSION,
             "crate_version": env!("CARGO_PKG_VERSION"),
-            "state_machines": "EX01-EX38",
+            "state_machines": "EX01-EX40",
         })),
         "protocol.canonical" => Ok(Value::String(canonical_json(&params))),
         "protocol.digest" => Ok(Value::String(digest_value(&params))),
@@ -112,15 +112,17 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
                 .get("target_harness_id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "target_harness_id is required".to_string())?;
+            let preferred_profile = params.get("preferred_profile").and_then(Value::as_str);
             let preferred_model = params.get("preferred_model").and_then(Value::as_str);
             let preferred_effort = params.get("preferred_effort").and_then(Value::as_str);
             let preferred_permission = params.get("preferred_permission").and_then(Value::as_str);
             let permission_ceiling = params.get("permission_ceiling").and_then(Value::as_str);
-            let switched = atomic_switch_harness(
+            let switched = atomic_switch_harness_with_profile(
                 &harnesses,
                 &providers,
                 previous.as_ref(),
                 target,
+                preferred_profile,
                 preferred_model,
                 preferred_effort,
                 preferred_permission,
@@ -138,13 +140,14 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
             )
             .map_err(|e| format!("invalid providers: {e}"))?;
             let h = params.get("harness_id").and_then(Value::as_str).unwrap_or("");
+            let prof = params.get("profile_id").and_then(Value::as_str);
             let m = params.get("model_id").and_then(Value::as_str).unwrap_or("");
             let e = params.get("effort_id").and_then(Value::as_str).unwrap_or("");
             let p = params
                 .get("permission_mode")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let res = resolve_selection(&harnesses, &providers, h, m, e, p)?;
+            let res = resolve_selection_with_profile(&harnesses, &providers, h, prof, m, e, p)?;
             serde_json::to_value(res).map_err(|err| err.to_string())
         }
         "capabilities.intersect_permission" => {

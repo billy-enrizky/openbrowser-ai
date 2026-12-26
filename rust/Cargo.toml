@@ -23,8 +23,10 @@ regex = "1.13.1"
 url = "2.5.8"
 uuid = { version = "1.28.0", features = ["v4"] }
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros", "net", "process", "time", "io-util", "sync", "fs", "signal"] }
-async-tungstenite = { version = "0.32.1", features = ["tokio-runtime"] }
+async-tungstenite = { version = "0.32.1", features = ["tokio-runtime", "tokio-rustls-webpki-roots"] }
 tungstenite = "0.28.0"
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 futures-util = "0.3.34"
 http = "1.5.0"
 clap = { version = "4.6.7", features = ["derive"] }

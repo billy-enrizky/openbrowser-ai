@@ -23,6 +23,7 @@ CATALOG_SOURCE = "local-config-and-orca-reference"
 ORCA_REFERENCE = "orca@e9a0f9eab658983db650026ded69870ff4b82b75"
 
 _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+\-\[\]]{0,119}$")
+_PROFILE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def _efforts(ids: tuple[str, ...], default: str | None = None) -> list[dict[str, str]]:
@@ -372,10 +373,221 @@ class HarnessRegistry:
             full,
         ]
 
+    def _has_env_key(self, env_key: str | None) -> bool:
+        if not env_key or not env_key.strip():
+            return False
+        key = env_key.strip()
+        if self.shell_env is not None and callable(getattr(self.shell_env, "get", None)) and self.shell_env.get(key):
+            return True
+        return bool(os.environ.get(key))
+
+    def _load_codex_catalog(self, raw_path: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return []
+        trimmed = raw_path.strip()
+        path = (self.home / trimmed[2:]) if trimmed.startswith("~/") else Path(trimmed)
+        try:
+            if not path.is_file() or path.stat().st_size > MAX_CONFIG_BYTES:
+                return []
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            return []
+        items = data.get("models") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return []
+        default_efforts = ("minimal", "low", "medium", "high", "xhigh", "max")
+        models: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in items[:60]:
+            if not isinstance(item, dict):
+                continue
+            slug = _safe_model_id(item.get("slug"))
+            if not slug or slug in seen:
+                continue
+            seen.add(slug)
+            display = item.get("display_name")
+            label = display.strip() if isinstance(display, str) and display.strip() else slug
+            levels = item.get("supported_reasoning_levels")
+            eff_ids: list[str] = []
+            if isinstance(levels, list):
+                for lvl in levels:
+                    if isinstance(lvl, dict) and isinstance(lvl.get("effort"), str) and lvl["effort"].strip():
+                        eff_ids.append(lvl["effort"].strip())
+            models.append(_model(slug, label, "codex", tuple(eff_ids) if eff_ids else default_efforts))
+        return models
+
+    @staticmethod
+    def _extract_codex_provider_env_keys(config: Any) -> dict[str, str]:
+        result: dict[str, str] = {}
+        if not isinstance(config, dict):
+            return result
+        providers = config.get("model_providers")
+        if isinstance(providers, dict):
+            for name, val in providers.items():
+                if isinstance(name, str) and isinstance(val, dict):
+                    ek = val.get("env_key")
+                    if isinstance(ek, str) and ek.strip():
+                        result[name] = ek.strip()
+        return result
+
+    @staticmethod
+    def _ensure_model_first(
+        models: list[dict[str, Any]], model_id: str | None, provider: str, effort_ids: tuple[str, ...]
+    ) -> list[dict[str, Any]]:
+        safe = _safe_model_id(model_id)
+        if not safe:
+            return list(models)
+        items = list(models)
+        for idx, item in enumerate(items):
+            if item["id"] == safe:
+                return [items.pop(idx), *items]
+        return [_model(safe, safe, provider, effort_ids), *items]
+
+    def _discover_codex_profiles(self, fallback_models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        codex_efforts = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+        base_cfg = self._read_config(".codex/config.toml")
+        base_env_keys = self._extract_codex_provider_env_keys(base_cfg)
+        raw_base_provider = base_cfg.get("model_provider") if isinstance(base_cfg, dict) else None
+        base_provider = raw_base_provider if isinstance(raw_base_provider, str) else None
+        base_model = _safe_model_id(base_cfg.get("model")) if isinstance(base_cfg, dict) else None
+        raw_base_effort = base_cfg.get("model_reasoning_effort") if isinstance(base_cfg, dict) else None
+        base_effort = raw_base_effort if isinstance(raw_base_effort, str) else None
+        base_catalog_models = (
+            self._load_codex_catalog(base_cfg.get("model_catalog_json")) if isinstance(base_cfg, dict) else []
+        )
+
+        def build(
+            pid: str,
+            label: str,
+            cfg: Any,
+            *,
+            is_default: bool,
+            source: str | None,
+        ) -> dict[str, Any]:
+            prov_keys = {**base_env_keys, **self._extract_codex_provider_env_keys(cfg)}
+            raw_provider = cfg.get("model_provider") if isinstance(cfg, dict) else None
+            model_provider = raw_provider if isinstance(raw_provider, str) else base_provider
+            env_key = prov_keys.get(model_provider) if model_provider else None
+            if env_key is None and (model_provider is None or model_provider == "openai"):
+                env_key = "OPENAI_API_KEY"
+            default_model = _safe_model_id(cfg.get("model")) if isinstance(cfg, dict) else None
+            if default_model is None and is_default:
+                default_model = base_model
+            raw_effort = cfg.get("model_reasoning_effort") if isinstance(cfg, dict) else None
+            if isinstance(raw_effort, str) and raw_effort.strip():
+                default_effort: str | None = raw_effort.strip()
+            else:
+                default_effort = base_effort if is_default else None
+            loaded_catalog = self._load_codex_catalog(cfg.get("model_catalog_json")) if isinstance(cfg, dict) else []
+            models = loaded_catalog or base_catalog_models or list(fallback_models)
+            models = self._ensure_model_first(models, default_model, "codex", codex_efforts)
+            resolved_model = default_model or (models[0]["id"] if models else None)
+            resolved_effort = None
+            if resolved_model:
+                target = next((m for m in models if m["id"] == resolved_model), None)
+                if target and target["efforts"]:
+                    if default_effort and any(e["id"] == default_effort for e in target["efforts"]):
+                        resolved_effort = default_effort
+                    else:
+                        resolved_effort = target["efforts"][0]["id"]
+            return {
+                "id": pid,
+                "name": label,
+                "model_provider": model_provider,
+                "env_key": env_key,
+                "env_key_detected": self._has_env_key(env_key),
+                "default_model": resolved_model,
+                "default_effort": resolved_effort,
+                "models": models,
+                "is_default": is_default,
+                "source": source,
+            }
+
+        profiles = [
+            build(
+                "default",
+                f"Default ({base_provider})" if base_provider else "Default",
+                base_cfg,
+                is_default=True,
+                source="~/.codex/config.toml" if isinstance(base_cfg, dict) else None,
+            )
+        ]
+        seen = {"default"}
+        codex_dir = self.home / ".codex"
+        if codex_dir.is_dir():
+            for path in sorted(codex_dir.glob("*.config.toml"))[:50]:
+                stem = path.name.removesuffix(".config.toml")
+                if not stem or stem in seen or not _PROFILE_ID.fullmatch(stem):
+                    continue
+                parsed = self._read_config(f".codex/{path.name}")
+                if isinstance(parsed, dict):
+                    seen.add(stem)
+                    profiles.append(build(stem, stem, parsed, is_default=False, source=f"~/.codex/{path.name}"))
+        if isinstance(base_cfg, dict) and isinstance(base_cfg.get("profiles"), dict):
+            for name, val in list(base_cfg["profiles"].items())[:50]:
+                if (
+                    not isinstance(name, str)
+                    or name in seen
+                    or not _PROFILE_ID.fullmatch(name)
+                    or not isinstance(val, dict)
+                ):
+                    continue
+                seen.add(name)
+                profiles.append(build(name, name, val, is_default=False, source="~/.codex/config.toml"))
+        return profiles
+
+    def _discover_profiles(self, harness_id: str, fallback_models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if harness_id == "codex":
+            return self._discover_codex_profiles(fallback_models)
+        default_model = fallback_models[0]["id"] if fallback_models else None
+        first_efforts = fallback_models[0].get("efforts") if fallback_models else None
+        default_effort = first_efforts[0]["id"] if first_efforts else None
+        if harness_id == "claude-code":
+            return [
+                {
+                    "id": "default",
+                    "name": "Default",
+                    "model_provider": "anthropic",
+                    "env_key": "ANTHROPIC_API_KEY",
+                    "env_key_detected": self._has_env_key("ANTHROPIC_API_KEY"),
+                    "default_model": default_model,
+                    "default_effort": default_effort,
+                    "models": list(fallback_models),
+                    "is_default": True,
+                    "source": "~/.claude/settings.json",
+                }
+            ]
+        return [
+            {
+                "id": "default",
+                "name": "Default",
+                "model_provider": None,
+                "env_key": None,
+                "env_key_detected": False,
+                "default_model": default_model,
+                "default_effort": default_effort,
+                "models": list(fallback_models),
+                "is_default": True,
+                "source": None,
+            }
+        ]
+
     def _local_harness(self, harness_id: str, name: str, command: str, executable: str) -> dict[str, Any]:
-        models = self._local_catalog(harness_id)
-        if not models:
+        base_models = self._local_catalog(harness_id)
+        if not base_models:
             raise ValueError(f"no model catalog for local harness {harness_id}")
+        profiles = self._discover_profiles(harness_id, base_models)
+        models: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for prof in profiles:
+            for item in prof.get("models", []):
+                if item["id"] not in seen_ids:
+                    models.append(item)
+                    seen_ids.add(item["id"])
+        for item in base_models:
+            if item["id"] not in seen_ids:
+                models.append(item)
+                seen_ids.add(item["id"])
         return {
             "id": harness_id,
             "name": name,
@@ -391,6 +603,7 @@ class HarnessRegistry:
                 "reference": ORCA_REFERENCE,
                 "configured_models": self._configured_models(harness_id),
             },
+            "profiles": profiles,
             "models": models,
             "permission_modes": self._permission_modes(harness_id),
             "supports": {
@@ -405,6 +618,7 @@ class HarnessRegistry:
                 "worktrees": True,
                 "agent_run": True,
                 "native_auth": True,
+                "profiles": len(profiles) > 1,
             },
             "rate_limits": {"source": "harness-json-events-if-reported"},
             "execution": {
@@ -477,12 +691,22 @@ class HarnessRegistry:
                 "image_support": True,
             },
         ]
+        terminal_models = [
+            {
+                "id": "none",
+                "name": "No model",
+                "provider": "none",
+                "efforts": [{"id": "fixed", "name": "Fixed"}],
+                "image_support": False,
+            }
+        ]
         fallback = [
             {
                 "id": "openbrowser-code",
                 "name": "OpenBrowser Code",
                 "kind": "control-plane-adapter",
                 "available": True,
+                "profiles": self._discover_profiles("openbrowser-code", models),
                 "models": models,
                 "permission_modes": [
                     {"id": "supervised", "name": "Supervised", "terminal": "approval-required"},
@@ -509,15 +733,8 @@ class HarnessRegistry:
                 "name": "Local terminal",
                 "kind": "terminal-only",
                 "available": True,
-                "models": [
-                    {
-                        "id": "none",
-                        "name": "No model",
-                        "provider": "none",
-                        "efforts": [{"id": "fixed", "name": "Fixed"}],
-                        "image_support": False,
-                    }
-                ],
+                "profiles": self._discover_profiles("local-terminal", terminal_models),
+                "models": terminal_models,
                 "permission_modes": [
                     {"id": "supervised", "name": "Supervised", "terminal": "approval-required"},
                     {"id": "full-access", "name": "Full access", "terminal": "no-approval"},
@@ -540,12 +757,32 @@ class HarnessRegistry:
         harnesses = [*local_harnesses, *fallback] if local_harnesses else fallback
         return {"providers": providers, "harnesses": harnesses}
 
-    def resolve(self, harness_id: str, model_id: str, effort_id: str, permission_mode: str) -> dict[str, Any]:
+    def resolve(
+        self,
+        harness_id: str,
+        model_id: str,
+        effort_id: str,
+        permission_mode: str,
+        *,
+        profile_id: str | None = None,
+    ) -> dict[str, Any]:
         capabilities = self.capabilities()
         harness = next((item for item in capabilities["harnesses"] if item["id"] == harness_id), None)
         if harness is None:
             raise ValueError("unknown harness")
-        model = next((item for item in harness["models"] if item["id"] == model_id), None)
+        profiles = harness.get("profiles") or []
+        profile: dict[str, Any] | None = None
+        if profile_id:
+            if profiles:
+                profile = next((item for item in profiles if item["id"] == profile_id), None)
+                if profile is None:
+                    raise ValueError(f"profile '{profile_id}' is not in the harness capability descriptor")
+        elif profiles:
+            profile = next((item for item in profiles if item.get("is_default")), profiles[0])
+        active_models = profile["models"] if profile and profile.get("models") else harness["models"]
+        model = next((item for item in active_models if item["id"] == model_id), None)
+        if model is None and not profile_id:
+            model = next((item for item in harness["models"] if item["id"] == model_id), None)
         if model is None:
             raise ValueError("model is not in the harness capability descriptor")
         effort = next((item for item in model["efforts"] if item["id"] == effort_id), None)
@@ -566,7 +803,14 @@ class HarnessRegistry:
                 },
             },
         )
-        return {"harness": harness, "model": model, "effort": effort, "permission_mode": mode, "provider": provider}
+        return {
+            "harness": harness,
+            "profile": profile,
+            "model": model,
+            "effort": effort,
+            "permission_mode": mode,
+            "provider": provider,
+        }
 
     @staticmethod
     def _cursor_model(model_id: str, effort_id: str) -> str:
@@ -580,7 +824,14 @@ class HarnessRegistry:
         return f"{model_id}{suffix}"
 
     def build_run_argv(
-        self, harness_id: str, model_id: str, effort_id: str, permission_mode: str, prompt: str
+        self,
+        harness_id: str,
+        model_id: str,
+        effort_id: str,
+        permission_mode: str,
+        prompt: str,
+        *,
+        profile_id: str | None = None,
     ) -> dict[str, list[str]]:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt is required")
@@ -590,7 +841,7 @@ class HarnessRegistry:
             raise ValueError(f"prompt exceeds the {MAX_RUN_PROMPT_BYTES}-byte run budget")
         if len(json.dumps(prompt, ensure_ascii=False).encode("utf-8")) - 2 > MAX_RUN_PROMPT_JSON_BYTES:
             raise ValueError(f"prompt exceeds the {MAX_RUN_PROMPT_JSON_BYTES}-byte serialized JSON prompt budget")
-        resolved = self.resolve(harness_id, model_id, effort_id, permission_mode)
+        resolved = self.resolve(harness_id, model_id, effort_id, permission_mode, profile_id=profile_id)
         harness = resolved["harness"]
         if not harness.get("supports", {}).get("agent_run"):
             raise ValueError("selected harness does not support agent runs")
@@ -598,9 +849,19 @@ class HarnessRegistry:
         executable = binaries.get(harness_id)
         if not executable:
             raise ValueError("selected local harness is not installed")
+        active_profile = (
+            resolved["profile"]["id"]
+            if resolved.get("profile")
+            and resolved["profile"].get("id") not in (None, "", "default")
+            and _PROFILE_ID.fullmatch(str(resolved["profile"]["id"]))
+            else None
+        )
         argv: list[str] = []
         if harness_id == "codex":
-            argv = [executable, "exec", "--json", "--color", "never", "--ephemeral"]
+            argv = [executable, "exec"]
+            if active_profile:
+                argv.extend(["-p", active_profile])
+            argv.extend(["--json", "--color", "never", "--ephemeral"])
             if permission_mode != "full-access":
                 argv.append("--no-subagents")
             if model_id != "default":

@@ -30,7 +30,7 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
     const info = await initWasmCoreFromBytes(bytes);
     expect(info.engine).toBe("openbrowser-wasm-rust");
     expect(info.protocol_version).toBe(1);
-    expect(info.state_machines).toBe("EX01-EX38");
+    expect(info.state_machines).toBe("EX01-EX40");
     expect(isWasmCoreReady()).toBe(true);
   });
 
@@ -125,6 +125,11 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
     const board = {
       workspace_id: "ws-1",
       columns: { backlog: ["c1", "c2"], done: [] },
+      cards: {
+        c1: { card_id: "c1", title: "Review branch", kind: "worktree" as const, project_id: "project-1", branch: "feat/x" },
+        c2: { card_id: "c2", title: "Triage runtime checks", kind: "task" as const, project_id: "project-2" },
+      },
+      group_by: "project",
       version: 1,
     };
     const byPointer = await wasmApplyBoardMove(board, {
@@ -145,6 +150,12 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
     });
     expect(byPointer).toEqual(byKeyboard);
     expect(byPointer.columns.done).toEqual(["c1"]);
+    expect(byPointer.cards.c1.title).toBe("Review branch");
+    expect(byPointer.cards.c1.kind).toBe("worktree");
+    expect(byPointer.cards.c1.project_id).toBe("project-1");
+    expect(byPointer.cards.c1.branch).toBe("feat/x");
+    expect(byPointer.group_by).toBe("project");
+    expect(byPointer.version).toBe(2);
 
     const diff = await wasmMcpDiffPreview({
       harness_id: "claude-code",
@@ -172,6 +183,21 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
         fallback_to_loopback: false,
       }),
     ).resolves.toBe("wss://gpu.example.com:8765");
+    await expect(
+      wasmValidateRemoteRoute({
+        route_url: "wss://gpu.example.com:8765",
+        remote_opt_in: true,
+        fallback_to_loopback: false,
+      }),
+    ).rejects.toThrow(/tls_pin_required/);
+    await expect(
+      wasmValidateRemoteRoute({
+        route_url: "ws://127.0.0.1:8765",
+        tls_pin_sha256: pin,
+        remote_opt_in: false,
+        fallback_to_loopback: false,
+      }),
+    ).rejects.toThrow(/tls_pin_requires_wss/);
   });
 
   it("delegates protocol.ts and tab-audit.ts helpers synchronously through compiled Rust WASM", async () => {

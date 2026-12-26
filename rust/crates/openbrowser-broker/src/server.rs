@@ -1,7 +1,8 @@
 use crate::auth::AuthManager;
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
-use crate::projects::ProjectManager;
+use crate::projects::{ProjectManager, MAX_SNAPSHOTS_PER_PROJECT};
+use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, RemoteRequestFailure};
 use crate::secrets::{default_secret_store, SecretStore};
 use crate::state_stores::{
     ParityDomainStore, SettingsAndMcpStore, SkillInstaller, TabActionAuditLedger,
@@ -12,26 +13,44 @@ use crate::store::{
     token_urlsafe, write_atomic_0600, write_versioned, BrokerLock, EventStore, OutboxStore,
     SessionStore,
 };
-use crate::terminal::{TerminalManager, SAFE_RUN_ENV_KEYS};
+use crate::terminal::{process_alive, process_group_alive, TerminalManager, SAFE_RUN_ENV_KEYS};
+use crate::tls::TlsServerMaterial;
 use async_tungstenite::tokio::accept_hdr_async;
 use futures_util::StreamExt;
-use openbrowser_broker_core::capabilities::{atomic_switch_harness, Selection};
+use openbrowser_broker_core::capabilities::{
+    atomic_switch_harness, atomic_switch_harness_with_profile, intersect_permission_mode,
+    resolve_selection, Selection,
+};
 use openbrowser_broker_core::protocol::{
-    canonical_json, error_response, is_loopback_host, ok_response, EVENT_PAGE_BYTES,
+    canonical_json, error_response, is_loopback_host, ok_response, sha256_hex, EVENT_PAGE_BYTES,
     MAX_MESSAGE_BYTES, PROTOCOL_VERSION, SCHEMA_VERSION,
 };
 use openbrowser_broker_core::queue::ThreadDraft;
+use openbrowser_broker_core::remote_policy::{
+    authorize_remote_rpc, remote_proof, validate_remote_permission_mode, verify_remote_proof,
+    RemoteAuthParams, REMOTE_PROTOCOL_VERSION,
+};
+use openbrowser_broker_core::stream_parser::{
+    bounded_json_text, json_char_bytes, json_string_bytes, normalise_subagent_status,
+    truncate_chars, HarnessStreamParser, MAX_RUN_ASSISTANT_BYTES, MAX_RUN_ASSISTANT_CHARS,
+    MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENTS, MAX_RUN_SUBAGENTS_JSON_BYTES,
+    MAX_RUN_TOOLS, MAX_RUN_TOOLS_JSON_BYTES, MAX_TOOL_SUMMARY_CHARS,
+};
 use openbrowser_broker_core::redaction::Redactor;
 use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
 use openbrowser_broker_core::tab_audit::TabAuditValidationError;
 use openbrowser_broker_core::workspace_stores::{BoardMoveCommand, BoardState, PluginManifest};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio_rustls::TlsAcceptor;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::CloseFrame;
@@ -67,12 +86,26 @@ pub struct BrokerConfig {
     pub skill_target_roots: Vec<PathBuf>,
     pub pairing_ttl_seconds: i64,
     pub auto_import: bool,
+    pub tls: Option<TlsServerMaterial>,
 }
 
 struct ClientHandle {
     tx: mpsc::UnboundedSender<Message>,
     #[allow(dead_code)]
     origin: String,
+}
+
+struct RemoteLink {
+    host_id: String,
+    route_id: String,
+    device_id: String,
+    permission_ceiling: String,
+    client: RemoteClient,
+}
+
+struct RemotePeerConnection {
+    device_id: String,
+    tx: mpsc::UnboundedSender<Message>,
 }
 
 pub struct BrokerState {
@@ -103,14 +136,16 @@ pub struct BrokerState {
     pub domain: ParityDomainStore,
     pub selections: HashMap<String, Selection>,
     clients: HashMap<String, ClientHandle>,
+    remote_links: HashMap<String, RemoteLink>,
+    remote_peer_connections: HashMap<String, RemotePeerConnection>,
     browser_waiters: HashMap<String, oneshot::Sender<Value>>,
     auth_failures: HashMap<String, Vec<i64>>,
 }
 
 impl BrokerState {
     pub fn open(config: BrokerConfig) -> Result<(Arc<Mutex<Self>>, Arc<Mutex<TerminalManager>>), String> {
-        if !is_loopback_host(&config.host) {
-            return Err("non-loopback broker binding requires TLS control plane opt-in".into());
+        if !is_loopback_host(&config.host) && config.tls.is_none() {
+            return Err("non-loopback broker binding requires --tls-cert and --tls-key".into());
         }
         ensure_private_dir(&config.data_dir)?;
         let lock = BrokerLock::acquire(&config.data_dir)?;
@@ -140,6 +175,7 @@ impl BrokerState {
             config.discover_local_harnesses,
         );
         registry.set_shell_path(Some(shell_env.resolved_path()));
+        registry.set_env_keys(shell_env.env.keys().cloned().collect());
 
         // Preload stored secrets into redactor before any event append.
         for provider in ["google", "openai", "anthropic"] {
@@ -164,7 +200,7 @@ impl BrokerState {
         let mut terminals = TerminalManager::open(config.data_dir.join("terminals.json"))?;
         let _ = terminals.reconcile()?;
 
-        let threads = ThreadAndQueueStore::open(&config.data_dir)?;
+        let mut threads = ThreadAndQueueStore::open(&config.data_dir)?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let projects = ProjectManager::open(cwd, &config.data_dir)?;
         let imports = HarnessImportManager::open(
@@ -178,7 +214,49 @@ impl BrokerState {
             config.data_dir.join("receipts"),
             config.skill_target_roots.clone(),
         );
-        let domain = ParityDomainStore::open(&config.data_dir)?;
+        let mut domain = ParityDomainStore::open(&config.data_dir)?;
+        // EX32 restart reconciliation: an orchestrator worker left active at broker
+        // shutdown must not keep a child run active or a child thread working.
+        let reconcile_now = now_ms();
+        let mut reconciled_worker_runs = 0usize;
+        for orch in domain.orchestrators.values() {
+            for worker in &orch.workers {
+                if worker.error.as_deref() != Some("broker restarted before worker completed") {
+                    continue;
+                }
+                if let Some(run_id) = worker.run_id.as_deref() {
+                    let active = domain.runs.get(run_id).map(run_record_active).unwrap_or(false);
+                    if active {
+                        let prior = domain
+                            .runs
+                            .get(run_id)
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let terminal_snapshot = worker
+                            .terminal_id
+                            .as_deref()
+                            .and_then(|tid| terminals.records.get(tid));
+                        let mut rec = finalize_run_record(&prior, terminal_snapshot, "failed");
+                        rec["error"] = json!("broker restarted before worker completed");
+                        rec["updated_at_ms"] = json!(reconcile_now);
+                        domain.runs.insert(run_id.to_string(), rec);
+                        reconciled_worker_runs += 1;
+                    }
+                }
+                if let Some(thread) = threads.threads.get_mut(&worker.thread_id) {
+                    if matches!(thread.status.as_str(), "active" | "working") {
+                        thread.status = "settled".into();
+                        thread.updated_at_ms = reconcile_now;
+                    }
+                }
+            }
+        }
+        if reconciled_worker_runs > 0 {
+            let _ = domain.save_runs();
+        }
+        if reconciled_worker_runs > 0 || !domain.orchestrators.is_empty() {
+            let _ = threads.save();
+        }
 
         let pairing_ttl_ms = config.pairing_ttl_seconds.clamp(30, 900) * 1000;
         let pairing_path = config.data_dir.join("pairing.json");
@@ -252,6 +330,8 @@ impl BrokerState {
             domain,
             selections: HashMap::new(),
             clients: HashMap::new(),
+            remote_links: HashMap::new(),
+            remote_peer_connections: HashMap::new(),
             browser_waiters: HashMap::new(),
             auth_failures: HashMap::new(),
         };
@@ -312,6 +392,22 @@ impl BrokerState {
         for handle in self.clients.values() {
             let _ = handle.tx.send(Message::Text(encoded.clone().into()));
         }
+        if !self.remote_peer_connections.is_empty() {
+            let remote = json!({
+                "v": PROTOCOL_VERSION,
+                "schema": SCHEMA_VERSION,
+                "type": "remote.event",
+                "payload": {"event": ev},
+            });
+            let remote_encoded = canonical_json(&remote);
+            if remote_encoded.len() <= MAX_MESSAGE_BYTES {
+                for connection in self.remote_peer_connections.values() {
+                    let _ = connection
+                        .tx
+                        .send(Message::Text(remote_encoded.clone().into()));
+                }
+            }
+        }
         Ok(ev)
     }
 
@@ -354,6 +450,7 @@ impl BrokerState {
         let next = ShellEnvLoader::for_home(self.config.harness_home.clone(), self.is_real_home).load();
         next.register_secrets(&mut self.redactor);
         self.registry.set_shell_path(Some(next.resolved_path()));
+        self.registry.set_env_keys(next.env.keys().cloned().collect());
         self.shell_env = next;
         self.shell_env.sanitized_payload(200)
     }
@@ -391,23 +488,27 @@ pub async fn run_server(
     terminals: Arc<Mutex<TerminalManager>>,
     ready_file: Option<PathBuf>,
 ) -> Result<(), String> {
-    let (bind_addr, host_id, url, data_dir, extension_id) = {
+    let (bind_addr, host_id, data_dir, extension_id, tls) = {
         let s = state.lock().await;
         let addr = format!("{}:{}", s.config.host, s.config.port);
-        let url = format!("ws://{}:{}", s.config.host, s.config.port);
         (
             addr,
             s.host_id.clone(),
-            url,
             s.config.data_dir.clone(),
             s.config.extension_id.clone(),
+            s.config.tls.clone(),
         )
     };
+    let scheme = if tls.is_some() { "wss" } else { "ws" };
+    let tls_pin_sha256 = tls.as_ref().map(|material| material.pin_sha256.clone());
+    let tls_acceptor = tls
+        .as_ref()
+        .map(|material| TlsAcceptor::from(material.config.clone()));
     let listener = TcpListener::bind(&bind_addr)
         .await
         .map_err(|e| format!("bind {bind_addr}: {e}"))?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let actual_url = format!("ws://{}:{}", local_addr.ip(), local_addr.port());
+    let actual_url = format!("{scheme}://{}:{}", local_addr.ip(), local_addr.port());
     let runtime_path = data_dir.join("runtime.json");
     let _ = write_versioned(
         &runtime_path,
@@ -419,6 +520,8 @@ pub async fn run_server(
             "extension_id": extension_id,
             "host_id": host_id,
             "engine": "openbrowser-broker-rust",
+            "tls_enabled": tls_pin_sha256.is_some(),
+            "tls_pin_sha256": tls_pin_sha256,
             "started_at_ms": now_ms(),
         }),
     );
@@ -438,11 +541,20 @@ pub async fn run_server(
             "host_id": host_id,
             "pid": std::process::id(),
             "engine": "openbrowser-broker-rust",
+            "tls_enabled": tls_pin_sha256.is_some(),
+            "tls_pin_sha256": tls_pin_sha256,
         }))
         .map_err(|e| e.to_string())?;
         write_atomic_0600(&rf, &body)?;
-    } else {
-        let _ = url;
+    }
+
+    // Durable offline revocation: retry any remote peer revocation that could not
+    // reach the remote host while it was offline. Bounded single pass per start.
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            retry_pending_remote_revocations(st).await;
+        });
     }
 
     loop {
@@ -452,8 +564,21 @@ pub async fn run_server(
                     Ok((stream, peer)) => {
                         let st = state.clone();
                         let tm = terminals.clone();
+                        let acceptor = tls_acceptor.clone();
                         tokio::spawn(async move {
-                            handle_connection(stream, peer, st, tm).await;
+                            match acceptor {
+                                Some(acceptor) => {
+                                    if let Ok(Ok(tls_stream)) = tokio::time::timeout(
+                                        std::time::Duration::from_secs(10),
+                                        acceptor.accept(stream),
+                                    )
+                                    .await
+                                    {
+                                        handle_connection(tls_stream, peer, st, tm).await;
+                                    }
+                                }
+                                None => handle_connection(stream, peer, st, tm).await,
+                            }
                         });
                     }
                     Err(_) => break,
@@ -468,19 +593,27 @@ pub async fn run_server(
     Ok(())
 }
 
-async fn handle_connection(
-    stream: TcpStream,
+async fn handle_connection<S>(
+    stream: S,
     peer: SocketAddr,
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
-) {
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let (allowed_origins, allowed_hosts) = {
         let s = state.lock().await;
         (s.allowed_origins.clone(), s.allowed_hosts.clone())
     };
     let mut captured_origin = String::new();
+    let mut remote_endpoint = false;
 
     let ws_res = accept_hdr_async(stream, |req: &Request, response: Response| {
+        if req.uri().path() == "/remote" {
+            remote_endpoint = true;
+            captured_origin = "openbrowser-remote-peer".to_string();
+            return Ok(response);
+        }
         let origin = req
             .headers()
             .get("Origin")
@@ -514,6 +647,11 @@ async fn handle_connection(
         return;
     };
 
+    if remote_endpoint {
+        handle_remote_peer_connection(ws_stream, peer, state, terminals).await;
+        return;
+    }
+
     let (mut ws_sink, mut ws_read) = ws_stream.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
     let writer_task = tokio::spawn(async move {
@@ -528,7 +666,6 @@ async fn handle_connection(
     let first_msg = match tokio::time::timeout(std::time::Duration::from_secs(15), ws_read.next()).await {
         Ok(Some(Ok(Message::Text(text)))) => text.to_string(),
         _ => {
-            writer_task.abort();
             return;
         }
     };
@@ -539,7 +676,6 @@ async fn handle_connection(
                 code: CloseCode::Unsupported,
                 reason: "invalid JSON".into(),
             })));
-            writer_task.abort();
             return;
         }
     };
@@ -552,7 +688,6 @@ async fn handle_connection(
             code: CloseCode::Library(4400),
             reason: "protocol version mismatch".into(),
         })));
-        writer_task.abort();
         return;
     }
 
@@ -566,7 +701,6 @@ async fn handle_connection(
                     code: CloseCode::Library(4403),
                     reason: "pairing code expired".into(),
                 })));
-                writer_task.abort();
                 return;
             }
             let supplied = payload.get("secret").and_then(Value::as_str).unwrap_or("");
@@ -577,13 +711,11 @@ async fn handle_connection(
                     code: CloseCode::Library(code),
                     reason: "pairing denied".into(),
                 })));
-                writer_task.abort();
                 return;
             }
             let cid = new_id();
             let host_id = s.host_id.clone();
             let Ok(resume_token) = s.sessions.create(&cid, &host_id) else {
-                writer_task.abort();
                 return;
             };
             s.redactor.add_secret(&resume_token);
@@ -617,7 +749,6 @@ async fn handle_connection(
                     code: CloseCode::Library(4403),
                     reason: "resume denied".into(),
                 })));
-                writer_task.abort();
                 return;
             }
             let rotated = match s.sessions.verify_and_rotate(&cid, tok) {
@@ -640,7 +771,6 @@ async fn handle_connection(
                     code: CloseCode::Library(4400),
                     reason: "invalid resume cursor".into(),
                 })));
-                writer_task.abort();
                 return;
             }
             s.redactor.add_secret(tok);
@@ -680,7 +810,6 @@ async fn handle_connection(
                 code: CloseCode::Library(4401),
                 reason: "authentication required".into(),
             })));
-            writer_task.abort();
             return;
         }
     };
@@ -770,7 +899,583 @@ async fn handle_connection(
     let mut s = state.lock().await;
     s.clients.remove(&client_id);
     s.selections.remove(&client_id);
-    writer_task.abort();
+}
+
+type AcceptedWs<S> = async_tungstenite::WebSocketStream<async_tungstenite::tokio::TokioAdapter<S>>;
+
+fn send_ws_json(tx: &mpsc::UnboundedSender<Message>, value: &Value) -> bool {
+    let encoded = canonical_json(value);
+    if encoded.len() > MAX_MESSAGE_BYTES {
+        return false;
+    }
+    tx.send(Message::Text(encoded.into())).is_ok()
+}
+
+fn remote_device_secret_account(device_id: &str) -> String {
+    format!("remote-device:{device_id}")
+}
+
+fn remote_peer_secret_account(device_id: &str) -> String {
+    format!("remote-peer:{device_id}")
+}
+
+fn remote_error_frame(id: Option<&str>, code: &str, message: &str) -> Value {
+    json!({
+        "v": PROTOCOL_VERSION,
+        "schema": SCHEMA_VERSION,
+        "type": "remote.error",
+        "id": id,
+        "payload": {"code": code, "message": message},
+    })
+}
+
+async fn read_remote_ws_json<R>(
+    read: &mut R,
+    tx: &mpsc::UnboundedSender<Message>,
+    timeout: Option<std::time::Duration>,
+) -> Result<Value, String>
+where
+    R: futures_util::Stream<Item = Result<Message, tungstenite::Error>> + Unpin,
+{
+    loop {
+        let next = match timeout {
+            Some(duration) => tokio::time::timeout(duration, read.next())
+                .await
+                .map_err(|_| "timed out waiting for remote peer frame".to_string())?,
+            None => read.next().await,
+        };
+        let frame = next
+            .ok_or_else(|| "remote peer closed the connection".to_string())?
+            .map_err(|_| "remote peer transport failed".to_string())?;
+        match frame {
+            Message::Text(text) => {
+                if text.len() > MAX_MESSAGE_BYTES {
+                    return Err("remote peer frame exceeds message budget".into());
+                }
+                return serde_json::from_str::<Value>(&text)
+                    .map_err(|_| "remote peer sent invalid JSON".to_string());
+            }
+            Message::Ping(payload) => {
+                let _ = tx.send(Message::Pong(payload));
+            }
+            Message::Pong(_) => {}
+            Message::Close(_) => return Err("remote peer closed the connection".into()),
+            _ => {}
+        }
+    }
+}
+
+fn valid_remote_identifier(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+async fn attempt_offline_remote_revocation(
+    state: &Arc<Mutex<BrokerState>>,
+    device_id: &str,
+) -> bool {
+    let (route_url, tls_pin_sha256, device_secret, client_host_id, secret_account) = {
+        let s = state.lock().await;
+        let Some(device) = s.domain.paired_devices.get(device_id).cloned() else {
+            return false;
+        };
+        if !device.revoked || !device.peer_revoke_pending {
+            return false;
+        }
+        let Some(host) = s.domain.remote_hosts.get(&device.host_id).cloned() else {
+            return false;
+        };
+        let Ok(Some(secret)) = s.secrets.get(&remote_device_secret_account(device_id)) else {
+            return false;
+        };
+        (
+            host.route_url,
+            host.tls_pin_sha256,
+            secret,
+            s.host_id.clone(),
+            remote_device_secret_account(device_id),
+        )
+    };
+    let attempt = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        let (client, outcome, _events) = open_remote_client(
+            &route_url,
+            tls_pin_sha256.as_deref(),
+            &client_host_id,
+            RemoteAuth::Device {
+                device_id,
+                device_secret: &device_secret,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        if outcome.device_id != device_id {
+            client.close().await;
+            return Err("remote authenticated a different device".to_string());
+        }
+        let handle = client.request_handle();
+        let result = handle
+            .request(
+                "remote.peer.revoke",
+                json!({}),
+                std::time::Duration::from_secs(2),
+            )
+            .await
+            .map_err(|e| e.to_string());
+        client.close().await;
+        result.map(|_| ())
+    })
+    .await;
+    let delivered = match &attempt {
+        Ok(Ok(())) => true,
+        Ok(Err(err)) if err.contains("already revoked") => true,
+        _ => false,
+    };
+    if delivered {
+        let mut s = state.lock().await;
+        let _ = s.secrets.delete(&secret_account);
+        let _ = s.domain.remote_peer_revocation_delivered(device_id);
+    }
+    delivered
+}
+
+async fn retry_pending_remote_revocations(state: Arc<Mutex<BrokerState>>) {
+    let pending = {
+        let s = state.lock().await;
+        s.domain.remote_pending_revocations()
+    };
+    for device_id in pending {
+        let _ = attempt_offline_remote_revocation(&state, &device_id).await;
+    }
+}
+
+async fn handle_remote_peer_connection<S>(
+    ws_stream: AcceptedWs<S>,
+    peer: SocketAddr,
+    state: Arc<Mutex<BrokerState>>,
+    terminals: Arc<Mutex<TerminalManager>>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sink, mut read) = ws_stream.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+    let writer_task = tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            if sink.send(message).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let hello = match read_remote_ws_json(&mut read, &tx, Some(std::time::Duration::from_secs(15))).await {
+        Ok(frame) => frame,
+        Err(_) => {
+            return;
+        }
+    };
+    let hello_id = hello.get("id").and_then(Value::as_str);
+    if hello.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION as u64)
+        || hello.get("type").and_then(Value::as_str) != Some("remote.hello")
+    {
+        let _ = send_ws_json(&tx, &remote_error_frame(hello_id, "invalid_request", "remote.hello is required"));
+        return;
+    }
+    let hello_payload = hello.get("payload").cloned().unwrap_or_else(|| json!({}));
+    if hello_payload.get("protocol").and_then(Value::as_u64) != Some(REMOTE_PROTOCOL_VERSION as u64) {
+        let _ = send_ws_json(&tx, &remote_error_frame(hello_id, "invalid_request", "remote protocol mismatch"));
+        return;
+    }
+    let client_host_id = hello_payload
+        .get("client_host_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let auth_kind = hello_payload
+        .get("auth_kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !valid_remote_identifier(&client_host_id) || !matches!(auth_kind.as_str(), "pairing" | "device") {
+        let _ = send_ws_json(&tx, &remote_error_frame(hello_id, "invalid_request", "invalid remote peer identity"));
+        return;
+    }
+
+    let requested_ceiling = match validate_remote_permission_mode(
+        hello_payload
+            .get("requested_permission_ceiling")
+            .and_then(Value::as_str)
+            .unwrap_or("supervised"),
+    ) {
+        Ok(mode) => mode,
+        Err(err) => {
+            let _ = send_ws_json(&tx, &remote_error_frame(hello_id, "permission_denied", &err));
+            return;
+        }
+    };
+
+    let (secret, permission_ceiling, authenticated_device_id, peer_already_revoked) = {
+        let mut s = state.lock().await;
+        let server_ceiling =
+            validate_remote_permission_mode(&s.settings.preferences.remote_permission_ceiling)
+                .unwrap_or_else(|_| "supervised".to_string());
+        if auth_kind == "pairing" {
+            s.refresh_pairing_renewal();
+            if now_ms() > s.pairing_expires_at_ms {
+                let _ = send_ws_json(
+                    &tx,
+                    &remote_error_frame(hello_id, "permission_denied", "pairing code expired"),
+                );
+                return;
+            }
+            let effective = match intersect_permission_mode(&server_ceiling, &requested_ceiling) {
+                Ok(mode) => mode,
+                Err(err) => {
+                    let _ = send_ws_json(
+                        &tx,
+                        &remote_error_frame(hello_id, "permission_denied", &err),
+                    );
+                    return;
+                }
+            };
+            (s.pairing_secret.clone(), effective, None, false)
+        } else {
+            let device_id = hello_payload
+                .get("device_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let Some(record) = s.domain.remote_peer_get(&device_id) else {
+                let _ = send_ws_json(
+                    &tx,
+                    &remote_error_frame(hello_id, "permission_denied", "remote authentication denied"),
+                );
+                return;
+            };
+            if record.peer_host_id != client_host_id {
+                let _ = send_ws_json(
+                    &tx,
+                    &remote_error_frame(hello_id, "permission_denied", "remote authentication denied"),
+                );
+                return;
+            }
+            let secret = match s.secrets.get(&remote_peer_secret_account(&device_id)) {
+                Ok(Some(value)) => value,
+                _ => {
+                    let _ = send_ws_json(
+                        &tx,
+                        &remote_error_frame(hello_id, "permission_denied", "remote authentication denied"),
+                    );
+                    writer_task.abort();
+                    return;
+                }
+            };
+            s.redactor.add_secret(&secret);
+            let effective = match intersect_permission_mode(&server_ceiling, &record.permission_ceiling) {
+                Ok(mode) => mode,
+                Err(err) => {
+                    let _ = send_ws_json(
+                        &tx,
+                        &remote_error_frame(hello_id, "permission_denied", &err),
+                    );
+                    return;
+                }
+            };
+            (secret, effective, Some(device_id), record.revoked)
+        }
+    };
+
+    let server_host_id = state.lock().await.host_id.clone();
+    let handshake_id = new_id();
+    let challenge = token_urlsafe(32);
+    let challenge_frame = json!({
+        "v": PROTOCOL_VERSION,
+        "schema": SCHEMA_VERSION,
+        "type": "remote.challenge",
+        "id": handshake_id,
+        "payload": {
+            "protocol": REMOTE_PROTOCOL_VERSION,
+            "handshake_id": handshake_id,
+            "challenge": challenge,
+            "server_host_id": server_host_id,
+            "permission_ceiling": permission_ceiling,
+            "auth_kind": auth_kind,
+            "expires_in_ms": 15_000,
+        }
+    });
+    if !send_ws_json(&tx, &challenge_frame) {
+        return;
+    }
+
+    let authenticate = match read_remote_ws_json(&mut read, &tx, Some(std::time::Duration::from_secs(15))).await {
+        Ok(frame) => frame,
+        Err(_) => {
+            return;
+        }
+    };
+    let auth_id = authenticate.get("id").and_then(Value::as_str);
+    if authenticate.get("type").and_then(Value::as_str) != Some("remote.authenticate") {
+        let _ = send_ws_json(&tx, &remote_error_frame(auth_id, "permission_denied", "remote authentication denied"));
+        return;
+    }
+    let auth_payload = authenticate.get("payload").cloned().unwrap_or_else(|| json!({}));
+    let supplied_mac = auth_payload
+        .get("client_mac")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let params = RemoteAuthParams {
+        protocol: REMOTE_PROTOCOL_VERSION,
+        client_host_id: client_host_id.clone(),
+        server_host_id: server_host_id.clone(),
+        auth_kind: auth_kind.clone(),
+        handshake_id: handshake_id.clone(),
+        challenge,
+        permission_ceiling: permission_ceiling.clone(),
+    };
+    let hello_ids_match = auth_payload.get("handshake_id").and_then(Value::as_str) == Some(handshake_id.as_str())
+        && auth_payload.get("client_host_id").and_then(Value::as_str) == Some(client_host_id.as_str())
+        && (auth_kind == "pairing"
+            || auth_payload.get("device_id").and_then(Value::as_str) == authenticated_device_id.as_deref());
+    if !hello_ids_match || verify_remote_proof(&secret, "client", &params, supplied_mac).is_err() {
+        let mut s = state.lock().await;
+        let _ = s.record_auth_failure(&peer.ip().to_string());
+        drop(s);
+        let _ = send_ws_json(&tx, &remote_error_frame(auth_id, "permission_denied", "remote authentication denied"));
+        return;
+    }
+    if peer_already_revoked {
+        let _ = send_ws_json(
+            &tx,
+            &remote_error_frame(auth_id, "peer_revoked", "remote peer is already revoked"),
+        );
+        return;
+    }
+
+    let (device_id, device_secret, server_mac, connection_id, permission_ceiling) = {
+        let mut s = state.lock().await;
+        let (device_id, new_secret, ceiling) = if auth_kind == "pairing" {
+            let device_id = new_id();
+            let new_secret = token_urlsafe(32);
+            if let Err(err) = s.domain.remote_peer_create(&device_id, &client_host_id, &permission_ceiling) {
+                drop(s);
+                let _ = send_ws_json(&tx, &remote_error_frame(auth_id, "internal_error", &err));
+                return;
+            }
+            if let Err(err) = s
+                .secrets
+                .set(&remote_peer_secret_account(&device_id), &new_secret)
+            {
+                let _ = s.domain.remote_peer_revoke(&device_id);
+                drop(s);
+                let _ = send_ws_json(&tx, &remote_error_frame(auth_id, "internal_error", &err));
+                return;
+            }
+            s.redactor.add_secret(&new_secret);
+            (device_id, Some(new_secret), permission_ceiling.clone())
+        } else {
+            let device_id = authenticated_device_id.clone().unwrap_or_default();
+            let _ = s.domain.remote_peer_touch(&device_id);
+            (device_id, None, permission_ceiling.clone())
+        };
+        let server_mac = match remote_proof(&secret, "server", &params) {
+            Ok(value) => value,
+            Err(err) => {
+                drop(s);
+                let _ = send_ws_json(&tx, &remote_error_frame(auth_id, "internal_error", &err));
+                return;
+            }
+        };
+        let connection_id = new_id();
+        s.remote_peer_connections.insert(
+            connection_id.clone(),
+            RemotePeerConnection {
+                device_id: device_id.clone(),
+                tx: tx.clone(),
+            },
+        );
+        (device_id, new_secret, server_mac, connection_id, ceiling)
+    };
+
+    let mut ready_payload = json!({
+        "protocol": REMOTE_PROTOCOL_VERSION,
+        "server_host_id": server_host_id,
+        "device_id": device_id,
+        "permission_ceiling": permission_ceiling,
+        "server_mac": server_mac,
+        "auth_kind": auth_kind,
+    });
+    if let Some(secret) = device_secret {
+        ready_payload["device_secret"] = json!(secret);
+    }
+    let ready = json!({
+        "v": PROTOCOL_VERSION,
+        "schema": SCHEMA_VERSION,
+        "type": "remote.ready",
+        "payload": ready_payload,
+    });
+    if !send_ws_json(&tx, &ready) {
+        let mut s = state.lock().await;
+        s.remote_peer_connections.remove(&connection_id);
+        return;
+    }
+
+    let peer_client_id = format!("remote-peer:{device_id}");
+    loop {
+        let frame = match read_remote_ws_json(&mut read, &tx, None).await {
+            Ok(frame) => frame,
+            Err(_) => break,
+        };
+        if frame.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION as u64) {
+            let _ = send_ws_json(&tx, &remote_error_frame(None, "invalid_request", "protocol version mismatch"));
+            break;
+        }
+        let frame_type = frame.get("type").and_then(Value::as_str).unwrap_or("");
+        match frame_type {
+            "remote.ping" => {
+                let _ = send_ws_json(&tx, &json!({"v": PROTOCOL_VERSION, "type": "remote.pong"}));
+            }
+            "remote.peer.revoke" => {
+                let request_id = frame.get("id").and_then(Value::as_str);
+                let revoked = {
+                    // The peer secret is retained as a revocation tombstone so a
+                    // retrying client can complete mutual proof and receive a
+                    // definitive peer_revoked response. Revoked records never
+                    // enter the request loop.
+                    let mut s = state.lock().await;
+                    s.domain.remote_peer_revoke(&device_id).unwrap_or(false)
+                };
+                let _ = send_ws_json(
+                    &tx,
+                    &json!({
+                        "v": PROTOCOL_VERSION,
+                        "schema": SCHEMA_VERSION,
+                        "type": "remote.response",
+                        "id": request_id,
+                        "payload": {"ok": true, "payload": {"revoked": revoked}},
+                    }),
+                );
+                break;
+            }
+            "remote.request" => {
+                let request_id = frame
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let request_payload = frame.get("payload").cloned().unwrap_or_else(|| json!({}));
+                let method = request_payload
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mut payload = request_payload.get("payload").cloned().unwrap_or_else(|| json!({}));
+                if method == "remote.peer.revoke" {
+                    let revoked = {
+                        let mut s = state.lock().await;
+                        s.domain.remote_peer_revoke(&device_id).unwrap_or(false)
+                    };
+                    let _ = send_ws_json(
+                        &tx,
+                        &json!({
+                            "v": PROTOCOL_VERSION,
+                            "schema": SCHEMA_VERSION,
+                            "type": "remote.response",
+                            "id": request_id,
+                            "payload": {"ok": true, "payload": {"revoked": revoked}},
+                        }),
+                    );
+                    break;
+                }
+                let effective = match authorize_remote_rpc(&method, &permission_ceiling, &mut payload) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        let _ = send_ws_json(
+                            &tx,
+                            &json!({
+                                "v": PROTOCOL_VERSION,
+                                "schema": SCHEMA_VERSION,
+                                "type": "remote.response",
+                                "id": request_id,
+                                "payload": {"ok": false, "error": {"code": "permission_denied", "message": err}},
+                            }),
+                        );
+                        continue;
+                    }
+                };
+                let state_task = state.clone();
+                let terminals_task = terminals.clone();
+                let tx_task = tx.clone();
+                let peer_client_id_task = peer_client_id.clone();
+                let method_task = method.clone();
+                tokio::spawn(async move {
+                    let result = dispatch_rpc(
+                        state_task.clone(),
+                        terminals_task,
+                        &peer_client_id_task,
+                        "openbrowser-remote-peer",
+                        &method_task,
+                        payload,
+                    )
+                    .await;
+                    let response = match result {
+                        Ok(value) => {
+                            let s = state_task.lock().await;
+                            json!({
+                                "v": PROTOCOL_VERSION,
+                                "schema": SCHEMA_VERSION,
+                                "type": "remote.response",
+                                "id": request_id,
+                                "payload": {
+                                    "ok": true,
+                                    "payload": s.redactor.redact_value(&value),
+                                    "effective_permission_mode": effective,
+                                },
+                            })
+                        }
+                        Err((code, message)) => json!({
+                            "v": PROTOCOL_VERSION,
+                            "schema": SCHEMA_VERSION,
+                            "type": "remote.response",
+                            "id": request_id,
+                            "payload": {
+                                "ok": false,
+                                "error": {"code": code, "message": message},
+                            },
+                        }),
+                    };
+                    let encoded = canonical_json(&response);
+                    if encoded.len() <= MAX_MESSAGE_BYTES {
+                        let _ = tx_task.send(Message::Text(encoded.into()));
+                    } else {
+                        let _ = send_ws_json(
+                            &tx_task,
+                            &json!({
+                                "v": PROTOCOL_VERSION,
+                                "schema": SCHEMA_VERSION,
+                                "type": "remote.response",
+                                "id": request_id,
+                                "payload": {
+                                    "ok": false,
+                                    "error": {"code": "invalid_request", "message": "remote response exceeded message budget"},
+                                },
+                            }),
+                        );
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    {
+        let mut s = state.lock().await;
+        if s.remote_peer_connections
+            .get(&connection_id)
+            .map(|connection| connection.device_id == device_id)
+            .unwrap_or(false)
+        {
+            s.remote_peer_connections.remove(&connection_id);
+        }
+    }
 }
 
 async fn request_browser_rpc(
@@ -815,6 +1520,2159 @@ fn map_err(err: String) -> (String, String) {
     } else {
         ("invalid_request".into(), err)
     }
+}
+
+/// EX40: A run is active while its terminal process may still exist or be stopping.
+fn run_record_active(run: &Value) -> bool {
+    let status = run.get("status").and_then(Value::as_str).unwrap_or("");
+    let state = run.get("state").and_then(Value::as_str).unwrap_or("");
+    matches!(status, "starting" | "running" | "streaming" | "stopping")
+        || matches!(state, "planning" | "launching" | "running" | "stopping")
+}
+
+fn thread_has_active_run(runs: &BTreeMap<String, Value>, thread_id: &str) -> bool {
+    runs.values().any(|run| {
+        run.get("thread_id").and_then(Value::as_str) == Some(thread_id) && run_record_active(run)
+    })
+}
+
+fn active_run_references_session(runs: &BTreeMap<String, Value>, session_id: &str) -> bool {
+    runs.values().any(|run| {
+        run_record_active(run)
+            && run.get("harness_session_id").and_then(Value::as_str) == Some(session_id)
+    })
+}
+
+fn project_ref(payload: &Value) -> Option<&str> {
+    payload
+        .get("project_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            payload
+                .get("root")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+        })
+}
+
+fn worktree_ref(payload: &Value) -> Option<&str> {
+    payload
+        .get("worktree_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn linked_thread_items(
+    threads: &crate::state_stores::ThreadAndQueueStore,
+    project: Option<&crate::projects::ProjectRecord>,
+) -> Vec<Value> {
+    threads
+        .threads
+        .values()
+        .filter(|thread| match project {
+            None => true,
+            Some(project) => {
+                let project_match = thread
+                    .project
+                    .as_deref()
+                    .map(|value| value == project.path || value == project.name)
+                    .unwrap_or(false);
+                let worktree_match = thread
+                    .worktree
+                    .as_deref()
+                    .map(|value| project.worktrees.iter().any(|w| w.path == value))
+                    .unwrap_or(false);
+                let branch_match = thread.branch.as_deref() == Some(project.branch.as_str());
+                let pr_match = thread
+                    .pr_url
+                    .as_deref()
+                    .map(|url| {
+                        project
+                            .worktrees
+                            .iter()
+                            .any(|w| w.pr_url.as_deref() == Some(url))
+                    })
+                    .unwrap_or(false);
+                project_match || worktree_match || branch_match || pr_match
+            }
+        })
+        .take(200)
+        .map(|thread| {
+            json!({
+                "id": thread.thread_id,
+                "kind": "thread",
+                "title": thread.title,
+                "status": thread.status,
+                "branch": thread.branch,
+                "worktree": thread.worktree,
+                "pr_url": thread.pr_url,
+                "updated_at_ms": thread.updated_at_ms,
+            })
+        })
+        .collect()
+}
+
+struct RunStartSpec {
+    thread_id: String,
+    prompt: String,
+    harness_id: Option<String>,
+    profile_id: Option<String>,
+    model_id: Option<String>,
+    effort_id: Option<String>,
+    permission_mode: Option<String>,
+    cwd: Option<String>,
+    timeout_seconds: f64,
+    client_id: Option<String>,
+    queued_queue_id: Option<String>,
+    orchestrator_id: Option<String>,
+    worker_id: Option<String>,
+}
+
+fn thread_payload(
+    rec: &crate::state_stores::ThreadRecord,
+    queue: Option<&openbrowser_broker_core::queue::ThreadQueueState>,
+) -> Result<Value, (String, String)> {
+    let rec_val = serde_json::to_value(rec)
+        .map_err(|e| ("internal_error".into(), e.to_string()))?;
+    let mut out = rec_val.clone();
+    if let Some(obj) = out.as_object_mut() {
+        if let Some(q) = queue {
+            obj.insert(
+                "queue".into(),
+                serde_json::to_value(q).unwrap_or(Value::Null),
+            );
+        }
+        obj.insert("thread".into(), rec_val);
+    }
+    Ok(out)
+}
+
+
+fn json_bytes(value: &Value) -> usize {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .unwrap_or(usize::MAX)
+}
+
+fn normalise_usage(usage: &Value, cost_usd: Option<&Value>) -> Value {
+    let mut result = serde_json::Map::new();
+    let Some(obj) = usage.as_object() else {
+        return Value::Object(result);
+    };
+    let input_tokens = obj
+        .get("input_tokens")
+        .or_else(|| obj.get("input"))
+        .and_then(Value::as_u64);
+    let output_tokens = obj
+        .get("output_tokens")
+        .or_else(|| obj.get("output"))
+        .and_then(Value::as_u64);
+    let total_tokens = obj.get("total_tokens").and_then(Value::as_u64);
+    if let Some(value) = input_tokens {
+        result.insert("input_tokens".into(), json!(value));
+    }
+    if let Some(value) = output_tokens {
+        result.insert("output_tokens".into(), json!(value));
+    }
+    if let Some(value) = total_tokens {
+        result.insert("total_tokens".into(), json!(value));
+    }
+    if !result.contains_key("total_tokens") {
+        if let (Some(input), Some(output)) = (input_tokens, output_tokens) {
+            result.insert("total_tokens".into(), json!(input + output));
+        }
+    }
+    if let Some(cost) = cost_usd.and_then(Value::as_f64) {
+        if cost.is_finite() {
+            result.insert("cost_usd".into(), json!(cost));
+        }
+    }
+    Value::Object(result)
+}
+
+fn build_usage_summary(runs: &BTreeMap<String, Value>) -> Value {
+    let measured_runs = runs.len();
+    let mut runs_with_reported_usage = 0usize;
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut total_tokens = 0u64;
+    let mut cost_usd = 0f64;
+    let mut cost_reported = false;
+    let mut prompt_chars = 0u64;
+    let mut assistant_chars = 0u64;
+    for run in runs.values() {
+        prompt_chars += run.get("prompt_chars").and_then(Value::as_u64).unwrap_or(0);
+        assistant_chars += run
+            .get("assistant_chars")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let usage = run.get("usage").cloned().unwrap_or(Value::Null);
+        let run_input = usage.get("input_tokens").and_then(Value::as_u64);
+        let run_output = usage.get("output_tokens").and_then(Value::as_u64);
+        let run_total = usage.get("total_tokens").and_then(Value::as_u64);
+        if run_input.is_none() && run_output.is_none() && run_total.is_none() {
+            continue;
+        }
+        runs_with_reported_usage += 1;
+        input_tokens += run_input.unwrap_or(0);
+        output_tokens += run_output.unwrap_or(0);
+        total_tokens += run_total.unwrap_or_else(|| run_input.unwrap_or(0) + run_output.unwrap_or(0));
+        if let Some(cost) = usage.get("cost_usd").and_then(Value::as_f64) {
+            if cost.is_finite() {
+                cost_usd += cost;
+                cost_reported = true;
+            }
+        }
+    }
+    let token_usage_status = if runs_with_reported_usage > 0 {
+        "measured_from_run_records"
+    } else {
+        "unavailable_no_provider_usage_reported"
+    };
+    json!({
+        "measured_runs": measured_runs,
+        "runs_with_reported_usage": runs_with_reported_usage,
+        "token_usage_status": token_usage_status,
+        "input_tokens": if runs_with_reported_usage > 0 { json!(input_tokens) } else { Value::Null },
+        "output_tokens": if runs_with_reported_usage > 0 { json!(output_tokens) } else { Value::Null },
+        "total_tokens": if runs_with_reported_usage > 0 { json!(total_tokens) } else { Value::Null },
+        "cost_usd": if cost_reported { json!(cost_usd) } else { Value::Null },
+        "prompt_chars": prompt_chars,
+        "assistant_chars": assistant_chars,
+        "billing_api_status": "unavailable_no_provider_billing_api",
+        "credit_balance_status": "unavailable_no_provider_billing_api",
+    })
+}
+
+fn parse_delta_accept(current: &str, text: &str) -> (String, bool) {
+    let remaining_chars = MAX_RUN_ASSISTANT_CHARS.saturating_sub(current.chars().count());
+    let remaining_bytes = MAX_RUN_ASSISTANT_BYTES.saturating_sub(current.len());
+    let remaining_json =
+        MAX_RUN_ASSISTANT_JSON_BYTES.saturating_sub(json_string_bytes(current));
+    let text_chars = text.chars().count();
+    let mut accepted = String::new();
+    let mut accepted_chars = 0usize;
+    let mut used_bytes = 0usize;
+    let mut used_json = 0usize;
+    for ch in text.chars().take(remaining_chars) {
+        let size = ch.len_utf8();
+        let json_size = json_char_bytes(ch);
+        if used_bytes + size > remaining_bytes || used_json + json_size > remaining_json {
+            break;
+        }
+        accepted.push(ch);
+        accepted_chars += 1;
+        used_bytes += size;
+        used_json += json_size;
+    }
+    (accepted, accepted_chars < text_chars)
+}
+
+fn apply_tool_event(run: &mut Value, item: &Value, now: i64) -> Value {
+    let mut entry = json!({
+        "name": truncate_chars(
+            item.get("name").and_then(Value::as_str).unwrap_or("tool"),
+            100,
+        ),
+        "status": truncate_chars(
+            item.get("status").and_then(Value::as_str).unwrap_or("completed"),
+            40,
+        ),
+        "call_id": item.get("call_id").cloned().unwrap_or(Value::Null),
+        "summary": bounded_json_text(
+            item.get("summary").and_then(Value::as_str).unwrap_or(""),
+            MAX_TOOL_SUMMARY_CHARS,
+            1_024,
+        ),
+        "ts": now,
+    });
+    let mut tools = run
+        .get("tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if tools.len() >= MAX_RUN_TOOLS {
+        let excess = tools.len() + 1 - MAX_RUN_TOOLS;
+        tools.drain(..excess);
+        run["tools_truncated"] = json!(true);
+    }
+    let call_id = entry
+        .get("call_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut replaced = false;
+    if let Some(cid) = call_id.as_deref() {
+        for existing in tools.iter_mut() {
+            if existing.get("call_id").and_then(Value::as_str) == Some(cid) {
+                *existing = entry.clone();
+                replaced = true;
+                break;
+            }
+        }
+    }
+    if !replaced {
+        tools.push(entry.clone());
+    }
+    while tools.len() > 1 && json_bytes(&Value::Array(tools.clone())) > MAX_RUN_TOOLS_JSON_BYTES {
+        tools.remove(0);
+        run["tools_truncated"] = json!(true);
+    }
+    if json_bytes(&Value::Array(tools.clone())) > MAX_RUN_TOOLS_JSON_BYTES {
+        let summary = entry
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let shrunk = bounded_json_text(&summary, MAX_TOOL_SUMMARY_CHARS, 512);
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("summary".into(), json!(shrunk));
+        }
+        if let Some(last) = tools.last_mut() {
+            *last = entry.clone();
+        }
+        run["tools_truncated"] = json!(true);
+    }
+    run["tools"] = Value::Array(tools);
+    entry
+}
+
+fn subagents_json_bytes(subagents: &[Value]) -> usize {
+    json_bytes(&Value::Array(subagents.to_vec()))
+}
+
+fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
+    let raw_agent_id = item.get("agent_id").and_then(Value::as_str)?.trim();
+    if raw_agent_id.is_empty() {
+        return None;
+    }
+    let agent_id = truncate_chars(raw_agent_id, 160);
+    let mut subagents = run
+        .get("subagents")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let existing_index = subagents.iter().position(|entry| {
+        entry.get("agent_id").and_then(Value::as_str) == Some(agent_id.as_str())
+    });
+    let existing = existing_index
+        .map(|index| subagents[index].clone())
+        .unwrap_or(Value::Null);
+    let incoming_action = truncate_chars(
+        item.get("action").and_then(Value::as_str).unwrap_or(""),
+        60,
+    );
+    let action = if !incoming_action.is_empty() {
+        incoming_action
+    } else {
+        existing
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("subagent")
+            .to_string()
+    };
+    let active = ["starting", "working"];
+    let terminal = ["completed", "failed", "interrupted", "stopped"];
+    let all = [
+        "starting",
+        "working",
+        "completed",
+        "failed",
+        "interrupted",
+        "stopped",
+    ];
+    let incoming_status = normalise_subagent_status(item.get("status")).map(str::to_string);
+    let existing_status = existing
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut status = incoming_status
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            if existing_status.is_empty() {
+                None
+            } else {
+                Some(existing_status.clone())
+            }
+        })
+        .unwrap_or_else(|| "starting".to_string());
+    let run_status = run
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if terminal.contains(&run_status.as_str()) && active.contains(&status.as_str()) {
+        status = match run_status.as_str() {
+            "stopped" => "stopped".to_string(),
+            "failed" => "failed".to_string(),
+            _ => "interrupted".to_string(),
+        };
+    }
+    if terminal.contains(&existing_status.as_str()) && active.contains(&status.as_str()) {
+        if action != "resume_agent" {
+            status = existing_status.clone();
+        }
+    }
+    if !all.contains(&status.as_str()) {
+        status = if all.contains(&existing_status.as_str()) {
+            existing_status.clone()
+        } else {
+            "starting".to_string()
+        };
+    }
+    let incoming_name = bounded_json_text(
+        item.get("name").and_then(Value::as_str).unwrap_or(""),
+        80,
+        320,
+    );
+    let incoming_task = bounded_json_text(
+        item.get("task").and_then(Value::as_str).unwrap_or(""),
+        500,
+        2_000,
+    );
+    let incoming_summary = bounded_json_text(
+        item.get("summary").and_then(Value::as_str).unwrap_or(""),
+        500,
+        2_000,
+    );
+    let incoming_model = bounded_json_text(
+        item.get("model_id").and_then(Value::as_str).unwrap_or(""),
+        120,
+        480,
+    );
+    let incoming_harness = bounded_json_text(
+        item.get("harness_id").and_then(Value::as_str).unwrap_or(""),
+        80,
+        320,
+    );
+    let existing_model = truncate_chars(
+        existing
+            .get("model_id")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        120,
+    );
+    let name = if !incoming_name.is_empty() {
+        incoming_name
+    } else {
+        let existing_name = existing
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !existing_name.is_empty() {
+            truncate_chars(existing_name, 80)
+        } else {
+            format!("worker-{}", subagents.len() + 1)
+        }
+    };
+    let harness_source = if !incoming_harness.is_empty() {
+        incoming_harness
+    } else if let Some(existing_harness) = existing.get("harness_id").and_then(Value::as_str) {
+        truncate_chars(existing_harness, 80)
+    } else {
+        truncate_chars(
+            run.get("harness_id").and_then(Value::as_str).unwrap_or(""),
+            80,
+        )
+    };
+    let model_id = if !incoming_model.is_empty() {
+        json!(incoming_model)
+    } else if !existing_model.is_empty() {
+        json!(existing_model)
+    } else {
+        Value::Null
+    };
+    let task = if !incoming_task.is_empty() {
+        incoming_task
+    } else {
+        truncate_chars(
+            existing.get("task").and_then(Value::as_str).unwrap_or(""),
+            500,
+        )
+    };
+    let summary = if !incoming_summary.is_empty() {
+        incoming_summary
+    } else {
+        truncate_chars(
+            existing.get("summary").and_then(Value::as_str).unwrap_or(""),
+            500,
+        )
+    };
+    let call_id = match item.get("call_id") {
+        Some(Value::Null) | None => existing.get("call_id").cloned().unwrap_or(Value::Null),
+        Some(value) => {
+            let text = match value {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            json!(truncate_chars(&text, 200))
+        }
+    };
+    let started_at_ms = existing
+        .get("started_at_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(now);
+    let finished_value = if terminal.contains(&status.as_str()) {
+        json!(existing
+            .get("finished_at_ms")
+            .and_then(Value::as_i64)
+            .filter(|value| *value != 0)
+            .unwrap_or(now))
+    } else {
+        Value::Null
+    };
+    let permission_mode = run.get("permission_mode").cloned().unwrap_or(Value::Null);
+    let entry = json!({
+        "agent_id": agent_id,
+        "name": name,
+        "harness_id": harness_source,
+        "model_id": model_id,
+        "task": task,
+        "status": status,
+        "summary": summary,
+        "action": action,
+        "call_id": call_id,
+        "permission_mode": permission_mode,
+        "started_at_ms": started_at_ms,
+        "updated_at_ms": now,
+        "finished_at_ms": finished_value,
+    });
+    let entry_index = if let Some(index) = existing_index {
+        subagents[index] = entry.clone();
+        index
+    } else {
+        subagents.push(entry.clone());
+        subagents.len() - 1
+    };
+    while subagents.len() > MAX_RUN_SUBAGENTS {
+        subagents.remove(0);
+        run["subagents_truncated"] = json!(true);
+    }
+    while subagents.len() > 1 && subagents_json_bytes(&subagents) > MAX_RUN_SUBAGENTS_JSON_BYTES {
+        subagents.remove(0);
+        run["subagents_truncated"] = json!(true);
+    }
+    if subagents_json_bytes(&subagents) > MAX_RUN_SUBAGENTS_JSON_BYTES {
+        let mut shrunk_entry = entry.clone();
+        if let Some(obj) = shrunk_entry.as_object_mut() {
+            let task = obj
+                .get("task")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            obj.insert("task".into(), json!(bounded_json_text(&task, 250, 512)));
+            let summary = obj
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            obj.insert(
+                "summary".into(),
+                json!(bounded_json_text(&summary, 250, 512)),
+            );
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            obj.insert("name".into(), json!(bounded_json_text(&name, 40, 128)));
+        }
+        let target = entry_index.min(subagents.len().saturating_sub(1));
+        if let Some(slot) = subagents.get_mut(target) {
+            *slot = shrunk_entry.clone();
+        }
+        run["subagents_truncated"] = json!(true);
+        run["subagents"] = Value::Array(subagents);
+        return Some(shrunk_entry);
+    }
+    run["subagents"] = Value::Array(subagents);
+    Some(entry)
+}
+
+fn finalize_subagents(run: &mut Value, final_status: &str) {
+    let Some(subagents) = run.get_mut("subagents").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let now = now_ms();
+    let worker_status = match final_status {
+        "stopped" => "stopped",
+        "failed" => "failed",
+        _ => "interrupted",
+    };
+    for entry in subagents.iter_mut() {
+        let active = entry
+            .get("status")
+            .and_then(Value::as_str)
+            .map(|status| status == "starting" || status == "working")
+            .unwrap_or(false);
+        if active {
+            entry["status"] = json!(worker_status);
+            entry["finished_at_ms"] = json!(now);
+            entry["updated_at_ms"] = json!(now);
+        }
+    }
+}
+
+fn apply_parser_events(
+    runs: &mut BTreeMap<String, Value>,
+    run_id: &str,
+    events: &[Value],
+) -> Vec<(String, Value)> {
+    let mut outgoing = Vec::new();
+    let Some(run) = runs.get_mut(run_id) else {
+        return outgoing;
+    };
+    if !run.is_object() {
+        return outgoing;
+    }
+    let thread_id = run.get("thread_id").cloned().unwrap_or(Value::Null);
+    for item in events {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "delta" => {
+                let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+                if text.is_empty() {
+                    continue;
+                }
+                let current = run
+                    .get("assistant_text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let offset = current.chars().count();
+                let (accepted, truncated) = parse_delta_accept(&current, text);
+                if truncated {
+                    run["output_truncated"] = json!(true);
+                }
+                if accepted.is_empty() {
+                    continue;
+                }
+                let accepted_chars = accepted.chars().count();
+                run["assistant_text"] = json!(format!("{current}{accepted}"));
+                run["assistant_chars"] = json!(offset + accepted_chars);
+                if run.get("status").and_then(Value::as_str) == Some("running") {
+                    run["status"] = json!("streaming");
+                }
+                outgoing.push((
+                    "run.delta".into(),
+                    json!({
+                        "run_id": run_id,
+                        "thread_id": thread_id,
+                        "text": accepted,
+                        "offset": offset,
+                    }),
+                ));
+            }
+            "tool" => {
+                let now = now_ms();
+                let entry = apply_tool_event(run, item, now);
+                outgoing.push((
+                    "run.tool".into(),
+                    json!({
+                        "run_id": run_id,
+                        "thread_id": thread_id,
+                        "tool": entry,
+                    }),
+                ));
+            }
+            "subagent" => {
+                let now = now_ms();
+                if let Some(entry) = merge_subagent(run, item, now) {
+                    outgoing.push((
+                        "run.subagent".into(),
+                        json!({
+                            "run_id": run_id,
+                            "thread_id": thread_id,
+                            "subagent": entry,
+                        }),
+                    ));
+                }
+            }
+            "usage" => {
+                let Some(usage) = item.get("usage") else {
+                    continue;
+                };
+                if !usage.is_object() {
+                    continue;
+                }
+                let normalized = normalise_usage(usage, item.get("cost_usd"));
+                let mut merged = run
+                    .get("usage")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(map) = normalized.as_object() {
+                    for (key, value) in map {
+                        merged.insert(key.clone(), value.clone());
+                    }
+                }
+                let merged_val = Value::Object(merged);
+                run["usage"] = merged_val.clone();
+                outgoing.push((
+                    "run.usage".into(),
+                    json!({
+                        "run_id": run_id,
+                        "thread_id": thread_id,
+                        "usage": merged_val,
+                    }),
+                ));
+            }
+            "session" => {
+                if let Some(session_id) = item.get("session_id").and_then(Value::as_str) {
+                    if !session_id.is_empty() {
+                        let bounded = truncate_chars(session_id, 200);
+                        run["harness_session_id"] = json!(bounded);
+                        outgoing.push((
+                            "run.session".into(),
+                            json!({
+                                "run_id": run_id,
+                                "thread_id": thread_id,
+                                "session_id": bounded,
+                            }),
+                        ));
+                    }
+                }
+            }
+            "error" => {
+                let message = truncate_chars(
+                    item.get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Harness reported an error"),
+                    1_000,
+                );
+                run["error"] = json!(message);
+                outgoing.push((
+                    "run.error".into(),
+                    json!({
+                        "run_id": run_id,
+                        "thread_id": thread_id,
+                        "message": message,
+                    }),
+                ));
+            }
+            _ => {}
+        }
+    }
+    run["updated_at_ms"] = json!(now_ms());
+    outgoing
+}
+
+fn finalize_run_record(
+    prior: &Value,
+    terminal: Option<&crate::terminal::TerminalRecord>,
+    status: &str,
+) -> Value {
+    let mut out = prior.clone();
+    if !out.is_object() {
+        out = json!({});
+    }
+    let assistant_text = prior
+        .get("assistant_text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let assistant_chars = prior
+        .get("assistant_chars")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| assistant_text.chars().count() as u64);
+    let finished = now_ms();
+    out["status"] = json!(status);
+    out["finished_at_ms"] = json!(finished);
+    out["updated_at_ms"] = json!(finished);
+    out["assistant_chars"] = json!(assistant_chars);
+    out["assistant_sha256"] = if assistant_text.is_empty() {
+        Value::Null
+    } else {
+        json!(sha256_hex(assistant_text.as_bytes()))
+    };
+    if let Some(t) = terminal {
+        out["terminal_id"] = json!(t.terminal_id);
+        out["pid"] = json!(t.pid);
+        out["pgid"] = json!(t.pgid);
+        out["exit_code"] = json!(t.exit_code);
+        out["raw_output"] = json!(t.output.chars().take(65_536).collect::<String>());
+        out["receipt"] = json!({
+            "terminal_id": t.terminal_id,
+            "terminal_status": t.status,
+            "exit_code": t.exit_code,
+            "process_tree_gone": t.process_tree_gone,
+            "process_group_alive": t.pgid.map(process_group_alive).unwrap_or(false),
+            "leader_alive": t.pid.map(process_alive).unwrap_or(false),
+        });
+        if status == "failed" && out.get("error").map(Value::is_null).unwrap_or(true) {
+            out["error"] = json!(format!("process exited with code {:?}", t.exit_code));
+        }
+    }
+    finalize_subagents(&mut out, status);
+    out
+}
+
+fn spawn_thread_run(
+    state: Arc<Mutex<BrokerState>>,
+    terminals: Arc<Mutex<TerminalManager>>,
+    spec: RunStartSpec,
+) -> Pin<Box<dyn Future<Output = Result<Value, (String, String)>> + Send>> {
+    Box::pin(async move {
+        let tid = spec.thread_id.clone();
+        let prompt = spec.prompt.clone();
+        let worker_orchestrator = spec.orchestrator_id.clone();
+        let worker_id = spec.worker_id.clone();
+        if prompt.trim().is_empty() {
+            return Err(("invalid_request".into(), "prompt is required".into()));
+        }
+        let timeout_seconds = spec.timeout_seconds.clamp(0.1, 3600.0);
+
+        // Validate and resolve before mutating run or queue state.
+        let (argv, display_argv, sel, profile_env_key, cwd, run_id, terminal_id) = {
+            let s = state.lock().await;
+            if !s.threads.threads.contains_key(&tid) {
+                return Err(("invalid_request".into(), "unknown thread".into()));
+            }
+            if let Some(q) = s.threads.queues.get(&tid) {
+                if q.active_run_id.is_some() {
+                    return Err((
+                        "invalid_request".into(),
+                        "thread already has an active run".into(),
+                    ));
+                }
+                if spec.queued_queue_id.is_none() && q.state == "draining" {
+                    return Err((
+                        "invalid_request".into(),
+                        "thread queue is draining; wait for the next queued run".into(),
+                    ));
+                }
+                if spec.queued_queue_id.is_none() && q.paused {
+                    return Err((
+                        "invalid_request".into(),
+                        "thread queue is paused after stop; resume or cancel queued messages before starting a new run".into(),
+                    ));
+                }
+            }
+            let base_selection = spec
+                .client_id
+                .as_deref()
+                .and_then(|cid| s.selections.get(cid))
+                .cloned();
+            let harness_id = spec
+                .harness_id
+                .clone()
+                .or_else(|| base_selection.as_ref().map(|x| x.harness_id.clone()))
+                .unwrap_or_else(|| "codex".to_string());
+            let (harnesses, providers) = s.registry.capabilities_parts();
+            let switched = atomic_switch_harness_with_profile(
+                &harnesses,
+                &providers,
+                base_selection.as_ref(),
+                &harness_id,
+                spec.profile_id.as_deref(),
+                spec.model_id.as_deref(),
+                spec.effort_id.as_deref(),
+                spec.permission_mode.as_deref(),
+                None,
+            )
+            .map_err(map_err)?;
+            let profile_env_key = switched.profile.as_ref().and_then(|p| p.env_key.clone());
+            let sel = switched.selection;
+            let (argv, display_argv) = s
+                .registry
+                .build_run_argv_with_profile(
+                    &sel.harness_id,
+                    sel.profile_id.as_deref(),
+                    &sel.model_id,
+                    &sel.effort_id,
+                    &sel.permission_mode,
+                    &prompt,
+                )
+                .map_err(map_err)?;
+            let cwd = spec
+                .cwd
+                .clone()
+                .or_else(|| {
+                    s.threads
+                        .threads
+                        .get(&tid)
+                        .and_then(|t| t.worktree.clone())
+                        .filter(|path| std::path::Path::new(path).is_dir())
+                })
+                .unwrap_or_else(|| s.projects.default_root.to_string_lossy().into_owned());
+            (
+                argv,
+                display_argv,
+                sel,
+                profile_env_key,
+                cwd,
+                new_id(),
+                new_id(),
+            )
+        };
+
+        let sel_harness = sel.harness_id.clone();
+        let sel_profile = sel.profile_id.clone();
+        let sel_model = sel.model_id.clone();
+        let sel_effort = sel.effort_id.clone();
+        let sel_permission = sel.permission_mode.clone();
+        let req = {
+            let mut tm = terminals.lock().await;
+            let mut r = tm
+                .request_command(
+                    argv,
+                    cwd.clone(),
+                    SAFE_RUN_ENV_KEYS.iter().map(|k| (*k).to_string()).collect(),
+                    sel_permission.clone(),
+                    json!({"kind": "agent-run", "run_id": run_id}),
+                    timeout_seconds,
+                    Some(tid.clone()),
+                )
+                .map_err(map_err)?;
+            r.display_argv = display_argv.clone();
+            r.status = "consumed".into();
+            r
+        };
+
+        let started_item = {
+            let mut s = state.lock().await;
+            if !s.threads.threads.contains_key(&tid) {
+                return Err(("invalid_request".into(), "unknown thread".into()));
+            }
+            let q = s
+                .threads
+                .queues
+                .entry(tid.clone())
+                .or_insert_with(|| openbrowser_broker_core::queue::ThreadQueueState::new(&tid));
+            if q.active_run_id.is_some() {
+                return Err((
+                    "invalid_request".into(),
+                    "thread already has an active run".into(),
+                ));
+            }
+            let started_item = if let Some(queue_id) = spec.queued_queue_id.as_deref() {
+                Some(q.start_drained(queue_id, run_id.clone()).map_err(map_err)?)
+            } else {
+                if q.state == "draining" {
+                    return Err((
+                        "invalid_request".into(),
+                        "thread queue is draining; wait for the next queued run".into(),
+                    ));
+                }
+                if q.paused {
+                    return Err((
+                        "invalid_request".into(),
+                        "thread queue is paused after stop; resume or cancel queued messages before starting a new run".into(),
+                    ));
+                }
+                q.active_run_id = Some(run_id.clone());
+                q.active_permission_mode = Some(sel.permission_mode.clone());
+                q.state = "running".into();
+                None
+            };
+            let now = now_ms();
+            let run_rec = json!({
+                "run_id": run_id,
+                "thread_id": tid,
+                "harness_id": sel_harness,
+                "profile_id": sel_profile,
+                "model_id": sel_model,
+                "effort_id": sel_effort,
+                "permission_mode": sel_permission,
+                "provider_id": Value::Null,
+                "cwd": cwd,
+                "display_argv": display_argv,
+                "command_preview": display_argv,
+                "prompt_sha256": sha256_hex(prompt.as_bytes()),
+                "prompt_chars": prompt.chars().count(),
+                "provenance": {"kind": "agent-run"},
+                "status": "starting",
+                "created_at_ms": now,
+                "updated_at_ms": now,
+                "started_at_ms": now,
+                "finished_at_ms": Value::Null,
+                "terminal_id": terminal_id,
+                "pid": Value::Null,
+                "pgid": Value::Null,
+                "exit_code": Value::Null,
+                "assistant_text": "",
+                "assistant_chars": 0,
+                "assistant_sha256": Value::Null,
+                "raw_output": "",
+                "output_truncated": false,
+                "tools": [],
+                "subagents": [],
+                "usage": {},
+                "harness_session_id": Value::Null,
+                "timed_out": false,
+                "timeout_seconds": timeout_seconds,
+                "error": Value::Null,
+                "receipt": Value::Null,
+                "assistant_message_id": Value::Null,
+                "orchestrator_id": worker_orchestrator.clone(),
+                "worker_id": worker_id.clone(),
+            });
+            s.domain.runs.insert(run_id.clone(), run_rec.clone());
+            let redactor = s.redactor.clone();
+            let metadata = json!({
+                "run_id": run_id,
+                "harness_id": sel_harness,
+                "profile_id": sel_profile,
+                "model_id": sel_model,
+                "effort_id": sel_effort,
+                "permission_mode": sel_permission,
+                "provenance": {"kind": "agent-run"},
+            });
+            match s
+                .threads
+                .append_message(&tid, "user", "chat", &prompt, metadata, &redactor)
+            {
+                Ok(msg) => {
+                    let _ = s.emit_event(
+                        "thread.message",
+                        json!({"thread_id": tid, "message": msg}),
+                    );
+                }
+                Err(err) => {
+                    let _ = s.emit_event(
+                        "run.error",
+                        json!({"run_id": run_id, "thread_id": tid, "message": err}),
+                    );
+                }
+            }
+            if let Some(thread) = s.threads.threads.get_mut(&tid) {
+                thread.status = "working".into();
+                thread.harness_id = Some(sel_harness.clone());
+                thread.profile_id = sel_profile.clone();
+                thread.model_id = Some(sel_model.clone());
+                thread.effort_id = Some(sel_effort.clone());
+                thread.permission_mode = Some(sel_permission.clone());
+                thread.updated_at_ms = now;
+            }
+            let _ = s.threads.save();
+            let _ = s.domain.save_runs();
+            let _ = s.emit_event("run.requested", run_rec);
+            started_item
+        };
+
+        let (redactor, shell_env) = {
+            let s = state.lock().await;
+            (s.redactor.clone(), s.shell_env.clone())
+        };
+        let mut extra_env = shell_env.user_vars.clone();
+        if let Some(ref ek) = profile_env_key {
+            if !extra_env.contains_key(ek) {
+                if let Some(val) = shell_env.env.get(ek) {
+                    extra_env.insert(ek.clone(), val.clone());
+                } else if let Ok(val) = std::env::var(ek) {
+                    if !val.trim().is_empty() {
+                        extra_env.insert(ek.clone(), val);
+                    }
+                }
+            }
+        }
+
+        let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<String>();
+        let pending_chunks = Arc::new(AtomicUsize::new(0));
+        let parser = Arc::new(std::sync::Mutex::new(HarnessStreamParser::new(
+            &sel_harness,
+        )));
+        {
+            let st_w = state.clone();
+            let r_w = run_id.clone();
+            let parser_w = parser.clone();
+            let pending_w = pending_chunks.clone();
+            tokio::spawn(async move {
+                let mut last_checkpoint_chars = 0u64;
+                let mut last_checkpoint_ms = 0i64;
+                while let Some(chunk) = chunk_rx.recv().await {
+                    let events = match parser_w.lock() {
+                        Ok(mut guard) => guard.feed(&chunk),
+                        Err(_) => Vec::new(),
+                    };
+                    let mut s = st_w.lock().await;
+                    let now = now_ms();
+                    let outgoing = apply_parser_events(&mut s.domain.runs, &r_w, &events);
+                    let current_chars = s
+                        .domain
+                        .runs
+                        .get(&r_w)
+                        .and_then(|rec| rec.get("assistant_chars"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let non_delta = outgoing.iter().any(|(kind, _)| kind != "run.delta");
+                    let checkpoint = !outgoing.is_empty()
+                        && (non_delta
+                            || current_chars / 16_384 > last_checkpoint_chars / 16_384
+                            || now.saturating_sub(last_checkpoint_ms) >= 250);
+                    if checkpoint {
+                        last_checkpoint_chars = current_chars;
+                        last_checkpoint_ms = now;
+                        let _ = s.domain.save_runs();
+                    }
+                    for (event_type, payload) in outgoing {
+                        let _ = s.emit_event(&event_type, payload);
+                    }
+                    drop(s);
+                    pending_w.fetch_sub(1, Ordering::SeqCst);
+                }
+            });
+        }
+        let on_chunk = {
+            let tx = chunk_tx;
+            let pending_c = pending_chunks.clone();
+            Arc::new(move |_t: String, chunk: String| {
+                pending_c.fetch_add(1, Ordering::SeqCst);
+                if tx.send(chunk).is_err() {
+                    pending_c.fetch_sub(1, Ordering::SeqCst);
+                }
+            })
+        };
+
+        let rid_e = run_id.clone();
+        let tid_e = tid.clone();
+        let st_e = state.clone();
+        let tm_e = terminals.clone();
+        let parser_x = parser.clone();
+        let orch_e = worker_orchestrator.clone();
+        let wid_e = worker_id.clone();
+        let on_exit = Arc::new(move |rec: crate::terminal::TerminalRecord| {
+            let st2 = st_e.clone();
+            let tm2 = tm_e.clone();
+            let r2 = rid_e.clone();
+            let t2 = tid_e.clone();
+            let pending_x = pending_chunks.clone();
+            let parser_x = parser_x.clone();
+            let orch_x = orch_e.clone();
+            let wid_x = wid_e.clone();
+            tokio::spawn(async move {
+                let orch_e = orch_x;
+                let wid_e = wid_x;
+                while pending_x.load(Ordering::SeqCst) > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+                let flush_events = match parser_x.lock() {
+                    Ok(mut guard) => guard.flush(),
+                    Err(_) => Vec::new(),
+                };
+                let next = {
+                    let mut s = st2.lock().await;
+                    let flush_out = apply_parser_events(&mut s.domain.runs, &r2, &flush_events);
+                    for (event_type, payload) in flush_out {
+                        let _ = s.emit_event(&event_type, payload);
+                    }
+                    let prior = s
+                        .domain
+                        .runs
+                        .get(&r2)
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let was_stopping = prior.get("status").and_then(Value::as_str) == Some("stopping");
+                    let was_stopped = prior.get("status").and_then(Value::as_str) == Some("stopped");
+                    let stop_path = was_stopping || was_stopped;
+                    let next = if let Some(q) = s.threads.queues.get_mut(&t2) {
+                        if stop_path {
+                            let _ = q.stop_active_run(&r2);
+                            None
+                        } else {
+                            q.complete_active()
+                        }
+                    } else {
+                        None
+                    };
+                    let status = if stop_path {
+                        "stopped"
+                    } else if rec.exit_code == Some(0) {
+                        "completed"
+                    } else {
+                        "failed"
+                    };
+                    let mut final_rec = finalize_run_record(&prior, Some(&rec), status);
+                    let assistant_text = prior
+                        .get("assistant_text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let has_message = prior
+                        .get("assistant_message_id")
+                        .and_then(Value::as_str)
+                        .is_some();
+                    if !has_message && !assistant_text.trim().is_empty() {
+                        let redactor = s.redactor.clone();
+                        let metadata = json!({
+                            "run_id": r2,
+                            "harness_id": prior.get("harness_id").cloned().unwrap_or(Value::Null),
+                            "model_id": prior.get("model_id").cloned().unwrap_or(Value::Null),
+                            "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
+                            "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
+                            "status": status,
+                        });
+                        if let Ok(msg) = s.threads.append_message(
+                            &t2,
+                            "assistant",
+                            "chat",
+                            &assistant_text,
+                            metadata,
+                            &redactor,
+                        ) {
+                            if let Some(obj) = final_rec.as_object_mut() {
+                                obj.insert("assistant_message_id".into(), json!(msg.message_id));
+                            }
+                            let _ = s.emit_event(
+                                "thread.message",
+                                json!({"thread_id": t2, "message": msg}),
+                            );
+                        }
+                    }
+                    if let Some(thread) = s.threads.threads.get_mut(&t2) {
+                        thread.status = if status == "stopped" { "settled".into() } else { "active".into() };
+                        thread.updated_at_ms = now_ms();
+                    }
+                    s.domain.runs.insert(r2.clone(), final_rec.clone());
+                    let _ = s.threads.save();
+                    let _ = s.domain.save_runs();
+                    let mut worker_event: Option<Value> = None;
+                    let mut orchestrator_event: Option<Value> = None;
+                    let mut worker_error: Option<String> = None;
+                    if let (Some(oid), Some(_wid)) = (orch_e.as_deref(), wid_e.as_deref()) {
+                        let outcome_error = if status == "failed" {
+                            prior
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .or_else(|| Some(format!("worker exited with code {:?}", rec.exit_code)))
+                        } else {
+                            None
+                        };
+                        let sync_now = now_ms();
+                        if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
+                            match orch.apply_run_outcome(
+                                &r2,
+                                status,
+                                outcome_error.as_deref(),
+                                rec.exit_code,
+                                Some(rec.process_tree_gone),
+                                sync_now,
+                            ) {
+                                Ok(Some(sync)) => {
+                                    worker_event = Some(
+                                        serde_json::to_value(&sync.worker).unwrap_or(Value::Null),
+                                    );
+                                    if sync.orchestrator_transition.is_some() {
+                                        orchestrator_event =
+                                            Some(serde_json::to_value(&*orch).unwrap_or(Value::Null));
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(err) => worker_error = Some(err),
+                            }
+                        }
+                        if worker_event.is_some() {
+                            let _ = s.domain.save_orchestrators();
+                        }
+                    }
+                    if let Some(message) = worker_error {
+                        let _ = s.emit_event(
+                            "worker.error",
+                            json!({"orchestrator_id": orch_e, "worker_id": wid_e, "message": message}),
+                        );
+                    }
+                    let _ = s.emit_event(
+                        "terminal.exited",
+                        serde_json::to_value(&rec).unwrap_or(Value::Null),
+                    );
+                    if was_stopping {
+                        let _ = s.emit_event("run.stopped", final_rec);
+                    } else if !was_stopped {
+                        let event = if status == "completed" {
+                            "run.completed"
+                        } else {
+                            "run.failed"
+                        };
+                        let _ = s.emit_event(event, final_rec);
+                    }
+                    if let Some(worker) = worker_event {
+                        let _ = s.emit_event("worker.updated", worker);
+                    }
+                    if let Some(orch) = orchestrator_event {
+                        let _ = s.emit_event("orchestrator.updated", orch);
+                    }
+                    next
+                };
+                if let Some(item) = next {
+                    let (harness_id, profile_id, model_id, effort_id) = {
+                        let s = st2.lock().await;
+                        match s.threads.threads.get(&t2) {
+                            Some(thread) => (
+                                thread.harness_id.clone(),
+                                thread.profile_id.clone(),
+                                thread.model_id.clone(),
+                                thread.effort_id.clone(),
+                            ),
+                            None => (None, None, None, None),
+                        }
+                    };
+                    let _ = spawn_thread_run(
+                        st2.clone(),
+                        tm2,
+                        RunStartSpec {
+                            thread_id: t2.clone(),
+                            prompt: item.prompt.clone(),
+                            harness_id,
+                            profile_id,
+                            model_id,
+                            effort_id,
+                            permission_mode: Some(item.permission_mode.clone()),
+                            cwd: None,
+                            timeout_seconds: 900.0,
+                            client_id: None,
+                            queued_queue_id: Some(item.queue_id.clone()),
+                            orchestrator_id: None,
+                            worker_id: None,
+                        },
+                    )
+                    .await;
+                }
+            });
+        });
+
+        match TerminalManager::spawn_terminal(
+            terminals,
+            terminal_id.clone(),
+            req,
+            redactor,
+            Some(shell_env),
+            Some(extra_env),
+            on_chunk,
+            on_exit,
+        )
+        .await
+        {
+            Ok(term) => {
+                let mut s = state.lock().await;
+                let mut started_rec = Value::Null;
+                let mut still_active = false;
+                if let Some(rec) = s.domain.runs.get_mut(&run_id) {
+                    let current_status = rec
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("starting")
+                        .to_string();
+                    rec["terminal_id"] = json!(term.terminal_id);
+                    rec["pid"] = json!(term.pid);
+                    rec["pgid"] = json!(term.pgid);
+                    rec["started_at_ms"] = json!(term.started_at_ms);
+                    rec["updated_at_ms"] = json!(now_ms());
+                    if matches!(
+                        current_status.as_str(),
+                        "starting" | "running" | "streaming"
+                    ) {
+                        rec["status"] = json!("running");
+                        still_active = true;
+                    }
+                    started_rec = rec.clone();
+                }
+                let _ = s.domain.save_runs();
+                let mut worker_attached: Option<Value> = None;
+                let mut worker_attach_error: Option<String> = None;
+                if let (Some(oid), Some(wid)) = (worker_orchestrator.as_deref(), worker_id.as_deref()) {
+                    let attach_now = now_ms();
+                    if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
+                        match orch.attach_run(
+                            wid,
+                            run_id.clone(),
+                            term.terminal_id.clone(),
+                            term.pid,
+                            term.pgid,
+                            attach_now,
+                        ) {
+                            Ok(worker) => {
+                                worker_attached =
+                                    Some(serde_json::to_value(&worker).unwrap_or(Value::Null));
+                            }
+                            Err(err) => worker_attach_error = Some(err),
+                        }
+                    }
+                    if worker_attached.is_some() {
+                        let _ = s.domain.save_orchestrators();
+                    }
+                }
+                if let Some(worker) = worker_attached {
+                    let _ = s.emit_event("worker.updated", worker);
+                }
+                if let Some(message) = worker_attach_error {
+                    let _ = s.emit_event(
+                        "worker.error",
+                        json!({"orchestrator_id": worker_orchestrator, "worker_id": worker_id, "message": message}),
+                    );
+                }
+                if !started_rec.is_null() {
+                    if still_active {
+                        let _ = s.emit_event("run.started", started_rec.clone());
+                    }
+                    Ok(started_rec)
+                } else {
+                    Ok(json!({
+                        "run_id": run_id,
+                        "terminal_id": term.terminal_id,
+                        "status": "running"
+                    }))
+                }
+            }
+            Err(err) => {
+                let mut s = state.lock().await;
+                let now = now_ms();
+                if let Some(rec) = s.domain.runs.get_mut(&run_id) {
+                    rec["status"] = json!("failed");
+                    rec["error"] = json!(err);
+                    rec["finished_at_ms"] = json!(now);
+                    rec["updated_at_ms"] = json!(now);
+                }
+                if let Some(q) = s.threads.queues.get_mut(&tid) {
+                    q.fail_active(started_item);
+                }
+                if let Some(thread) = s.threads.threads.get_mut(&tid) {
+                    thread.status = "active".into();
+                    thread.updated_at_ms = now;
+                }
+                let _ = s.threads.save();
+                let _ = s.domain.save_runs();
+                let _ = s.emit_event(
+                    "run.error",
+                    json!({"run_id": run_id, "thread_id": tid, "message": err}),
+                );
+                let _ = s.emit_event(
+                    "thread.queue.failed",
+                    json!({"thread_id": tid, "message": err}),
+                );
+                let mut failed_worker: Option<Value> = None;
+                if let (Some(oid), Some(wid)) = (worker_orchestrator.as_deref(), worker_id.as_deref()) {
+                    if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
+                        if let Ok(worker) = orch.record_launch_failure(wid, err.clone(), now) {
+                            failed_worker = Some(serde_json::to_value(&worker).unwrap_or(Value::Null));
+                        }
+                    }
+                    if failed_worker.is_some() {
+                        let _ = s.domain.save_orchestrators();
+                    }
+                }
+                if let Some(worker) = failed_worker {
+                    let _ = s.emit_event("worker.updated", worker);
+                }
+                Err(("internal_error".into(), err))
+            }
+        }
+    })
+}
+
+
+struct OrchestratorStopRequest {
+    orchestrator_id: String,
+    only_run_id: Option<String>,
+    cancel_orchestrator: bool,
+}
+
+struct OrchestratorStopTarget {
+    worker_id: String,
+    run_id: Option<String>,
+    thread_id: String,
+    terminal_id: Option<String>,
+}
+
+/// EX32 / EX38: stops every active worker terminal for the requested orchestrators,
+/// finalizes child runs with receipts, settles child threads, and never widens permissions.
+async fn stop_orchestrator_targets(
+    state: &Arc<Mutex<BrokerState>>,
+    terminals: &Arc<Mutex<TerminalManager>>,
+    requests: Vec<OrchestratorStopRequest>,
+) -> Vec<String> {
+    let mut plans: Vec<(String, bool, Vec<OrchestratorStopTarget>)> = Vec::new();
+    {
+        let mut s = state.lock().await;
+        let now = now_ms();
+        let mut dirty = false;
+        for req in &requests {
+            let Some(orch) = s.domain.orchestrators.get_mut(&req.orchestrator_id) else {
+                continue;
+            };
+            if orch.is_terminal() {
+                continue;
+            }
+            if req.cancel_orchestrator {
+                orch.begin_stop(now);
+                dirty = true;
+            }
+            let targets: Vec<OrchestratorStopTarget> = orch
+                .workers
+                .iter()
+                .filter(|w| !w.is_terminal())
+                .filter(|w| {
+                    req.only_run_id
+                        .as_deref()
+                        .map(|rid| w.run_id.as_deref() == Some(rid))
+                        .unwrap_or(true)
+                })
+                .map(|w| OrchestratorStopTarget {
+                    worker_id: w.worker_id.clone(),
+                    run_id: w.run_id.clone(),
+                    thread_id: w.thread_id.clone(),
+                    terminal_id: w.terminal_id.clone(),
+                })
+                .collect();
+            if !targets.is_empty() || req.cancel_orchestrator {
+                plans.push((req.orchestrator_id.clone(), req.cancel_orchestrator, targets));
+            }
+        }
+        if dirty {
+            let _ = s.domain.save_orchestrators();
+        }
+    }
+    if plans.is_empty() {
+        return Vec::new();
+    }
+
+    let mut stopped_terminals: HashMap<String, crate::terminal::TerminalRecord> = HashMap::new();
+    let mut terminal_errors: HashMap<String, String> = HashMap::new();
+    {
+        let mut tm = terminals.lock().await;
+        for (_, _, targets) in &plans {
+            for t in targets {
+                let Some(tid) = t.terminal_id.as_deref() else { continue };
+                if stopped_terminals.contains_key(tid) || terminal_errors.contains_key(tid) {
+                    continue;
+                }
+                match tm.stop_terminal(tid) {
+                    Ok(rec) => {
+                        stopped_terminals.insert(tid.to_string(), rec);
+                    }
+                    Err(err) => {
+                        // A terminal that was never registered has no process tree to kill.
+                        if !err.contains("unknown terminal_id") {
+                            terminal_errors.insert(tid.to_string(), err);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut stopped_workers = Vec::new();
+    let mut events: Vec<(String, Value)> = Vec::new();
+    {
+        let mut s = state.lock().await;
+        let mut runs_dirty = false;
+        let mut threads_dirty = false;
+        for (oid, cancel, targets) in &plans {
+            let now = now_ms();
+            for t in targets {
+                stopped_workers.push(t.worker_id.clone());
+                let terminal_rec = t
+                    .terminal_id
+                    .as_deref()
+                    .and_then(|tid| stopped_terminals.get(tid).cloned());
+                let terminal_err = t
+                    .terminal_id
+                    .as_deref()
+                    .and_then(|tid| terminal_errors.get(tid).cloned());
+                let exit_code = terminal_rec.as_ref().and_then(|r| r.exit_code);
+                let gone = terminal_rec
+                    .as_ref()
+                    .map(|r| r.process_tree_gone)
+                    .unwrap_or(true);
+                if let Some(run_id) = t.run_id.as_deref() {
+                    let prior = s.domain.runs.get(run_id).cloned();
+                    let mut outcome_status = "stopped".to_string();
+                    if let Some(prior) = prior {
+                        let prior_status = prior
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if matches!(prior_status.as_str(), "completed" | "failed" | "stopped") {
+                            outcome_status = prior_status;
+                        } else {
+                            let mut rec = finalize_run_record(&prior, terminal_rec.as_ref(), "stopped");
+                            if let Some(err) = terminal_err.as_deref() {
+                                rec["error"] = json!(err);
+                                rec["receipt"] = json!({
+                                    "terminal_id": t.terminal_id,
+                                    "process_tree_gone": false,
+                                    "process_group_alive": Value::Null,
+                                    "leader_alive": Value::Null,
+                                    "error": err,
+                                });
+                            }
+                            s.domain.runs.insert(run_id.to_string(), rec.clone());
+                            runs_dirty = true;
+                            events.push(("run.stopped".into(), rec));
+                        }
+                    }
+                    let mut worker_snapshot = None;
+                    let mut outcome_error = None;
+                    if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
+                        match orch.apply_run_outcome(
+                            run_id,
+                            &outcome_status,
+                            terminal_err.as_deref(),
+                            exit_code,
+                            Some(gone),
+                            now,
+                        ) {
+                            Ok(Some(sync)) => worker_snapshot = Some(sync.worker),
+                            Ok(None) => {}
+                            Err(err) => outcome_error = Some(err),
+                        }
+                    }
+                    if let Some(err) = outcome_error {
+                        events.push((
+                            "worker.error".into(),
+                            json!({"orchestrator_id": oid, "worker_id": t.worker_id, "message": err}),
+                        ));
+                    }
+                    if let Some(w) = worker_snapshot {
+                        if let Ok(v) = serde_json::to_value(&w) {
+                            events.push(("worker.updated".into(), v));
+                        }
+                    }
+                    if let Some(thread) = s.threads.threads.get_mut(&t.thread_id) {
+                        if thread.status != "settled" {
+                            thread.status = "settled".into();
+                            thread.updated_at_ms = now;
+                            threads_dirty = true;
+                        }
+                    }
+                    if let Some(q) = s.threads.queues.get_mut(&t.thread_id) {
+                        let _ = q.stop_active_run(run_id);
+                    }
+                } else {
+                    let mut worker_snapshot = None;
+                    if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
+                        if orch
+                            .update_worker_status(&t.worker_id, "stopped", false, now)
+                            .is_ok()
+                        {
+                            worker_snapshot = orch
+                                .workers
+                                .iter()
+                                .find(|w| w.worker_id == t.worker_id)
+                                .cloned();
+                        }
+                    }
+                    if let Some(w) = worker_snapshot {
+                        if let Ok(v) = serde_json::to_value(&w) {
+                            events.push(("worker.updated".into(), v));
+                        }
+                    }
+                }
+                if let Some(rec) = terminal_rec {
+                    events.push((
+                        "terminal.stopped".into(),
+                        serde_json::to_value(&rec).unwrap_or(Value::Null),
+                    ));
+                }
+            }
+            if *cancel {
+                if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
+                    let _ = orch.stop_parent(now);
+                }
+            }
+            if let Some(orch) = s.domain.orchestrators.get(oid) {
+                if let Ok(value) = serde_json::to_value(orch) {
+                    events.push(("orchestrator.updated".into(), value));
+                }
+            }
+        }
+        let _ = s.domain.save_orchestrators();
+        if runs_dirty {
+            let _ = s.domain.save_runs();
+        }
+        if threads_dirty || !plans.is_empty() {
+            let _ = s.threads.save();
+        }
+        for (event_type, payload) in events {
+            let _ = s.emit_event(&event_type, payload);
+        }
+    }
+    stopped_workers
+}
+
+fn worker_project_ref(s: &BrokerState, explicit: Option<&str>, thread_project: Option<&str>) -> Option<String> {
+    let raw = explicit
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| thread_project.map(str::trim).filter(|v| !v.is_empty()))?;
+    if let Some(found) = s
+        .projects
+        .projects
+        .values()
+        .find(|p| p.id == raw || p.path == raw || p.name == raw)
+    {
+        return Some(found.id.clone());
+    }
+    Some(raw.to_string())
+}
+
+struct WorkerLaunchPlan {
+    worker_id: String,
+    thread_id: String,
+    worktree_slug: String,
+    harness_id: String,
+    model_id: String,
+    effort_id: String,
+    permission_mode: String,
+    summary: String,
+    prompt: String,
+    project_ref: Option<String>,
+    timeout_seconds: f64,
+}
+
+async fn start_orchestrator(
+    state: Arc<Mutex<BrokerState>>,
+    terminals: Arc<Mutex<TerminalManager>>,
+    payload: Value,
+) -> Result<Value, (String, String)> {
+    let oid = payload["orchestrator_id"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if oid.is_empty() {
+        return Err(("invalid_request".into(), "orchestrator_id is required".into()));
+    }
+    let workers_spec = payload
+        .get("workers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if workers_spec.is_empty() {
+        return Err((
+            "invalid_request".into(),
+            "at least one worker spec is required".into(),
+        ));
+    }
+    let top_project = payload
+        .get("project_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let base_ref = payload
+        .get("base")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    // Phase A: validate everything and persist the launching worker records before
+    // any worktree, thread, or process side effect begins.
+    let mut launches: Vec<WorkerLaunchPlan> = Vec::new();
+    let parent_thread_project: Option<String>;
+    {
+        let mut s = state.lock().await;
+        let orch_snapshot = s
+            .domain
+            .orchestrators
+            .get(&oid)
+            .cloned()
+            .ok_or_else(|| ("invalid_request".into(), "unknown orchestrator_id".into()))?;
+        if orch_snapshot.is_terminal() {
+            return Err((
+                "invalid_request".into(),
+                "orchestrator is already terminal".into(),
+            ));
+        }
+        let parent_thread = s
+            .threads
+            .threads
+            .get(&orch_snapshot.parent_thread_id)
+            .cloned()
+            .ok_or_else(|| ("invalid_request".into(), "unknown parent thread".into()))?;
+        parent_thread_project = parent_thread.project.clone();
+        let ceiling = match parent_thread.permission_mode.as_deref() {
+            Some(current) => intersect_permission_mode(current, &orch_snapshot.parent_permission_mode)
+                .map_err(map_err)?,
+            None => orch_snapshot.parent_permission_mode.clone(),
+        };
+        let (harnesses, providers) = s.registry.capabilities_parts();
+        let parent_harness = parent_thread.harness_id.clone();
+        let now = now_ms();
+        let mut planned: Vec<WorkerLaunchPlan> = Vec::new();
+        for spec in workers_spec {
+            let prompt = spec
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if prompt.is_empty() {
+                return Err((
+                    "invalid_request".into(),
+                    "worker prompt is required; workers are launched from typed specs, not page content"
+                        .into(),
+                ));
+            }
+            openbrowser_broker_core::capabilities::validate_run_prompt(&prompt).map_err(map_err)?;
+            let worker_id = spec
+                .get("worker_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(new_id);
+            let thread_id = spec
+                .get("thread_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(new_id);
+            let worktree_slug = spec
+                .get("worktree_slug")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("worker-{}", &new_id()[..8]));
+            let harness_id = spec
+                .get("harness_id")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| parent_harness.clone())
+                .unwrap_or_else(|| "codex".to_string());
+            let requested_permission = spec
+                .get("permission_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("supervised");
+            let switched = atomic_switch_harness(
+                &harnesses,
+                &providers,
+                None,
+                &harness_id,
+                spec.get("model_id").and_then(Value::as_str),
+                spec.get("effort_id").and_then(Value::as_str),
+                Some(requested_permission),
+                Some(&ceiling),
+            )
+            .map_err(map_err)?;
+            let sel = switched.selection;
+            let verified = intersect_permission_mode(&ceiling, &sel.permission_mode).map_err(map_err)?;
+            if verified != sel.permission_mode {
+                return Err((
+                    "permission_denied".into(),
+                    "worker_escalates_permission: worker permission exceeds the parent ceiling".into(),
+                ));
+            }
+            let summary = spec
+                .get("summary")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    let first_line = prompt.lines().next().unwrap_or("worker task").trim();
+                    truncate_chars(first_line, 80)
+                });
+            let project_ref = worker_project_ref(
+                &s,
+                spec
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .or(top_project.as_deref()),
+                parent_thread_project.as_deref(),
+            );
+            let timeout_seconds = spec
+                .get("timeout_seconds")
+                .and_then(Value::as_f64)
+                .unwrap_or(900.0)
+                .clamp(0.1, 3600.0);
+            let plan = WorkerLaunchPlan {
+                worker_id: worker_id.clone(),
+                thread_id: thread_id.clone(),
+                worktree_slug: worktree_slug.clone(),
+                harness_id: sel.harness_id.clone(),
+                model_id: sel.model_id.clone(),
+                effort_id: sel.effort_id.clone(),
+                permission_mode: sel.permission_mode.clone(),
+                summary: summary.clone(),
+                prompt,
+                project_ref,
+                timeout_seconds,
+            };
+            planned.push(plan);
+            let _ = (worker_id, thread_id, worktree_slug, harness_id);
+        }
+        let orch = s
+            .domain
+            .orchestrators
+            .get_mut(&oid)
+            .ok_or_else(|| ("invalid_request".into(), "unknown orchestrator_id".into()))?;
+        // Tighten the stored ceiling to the current parent thread permission so the
+        // persisted invariant `parent_permission ∩ worker_permission == worker_permission` holds.
+        orch.parent_permission_mode = ceiling.clone();
+        orch.mark_launching(now);
+        let mut added_workers = Vec::new();
+        for plan in planned {
+            let _ = orch
+                .add_worker(
+                    plan.worker_id.clone(),
+                    plan.thread_id.clone(),
+                    plan.worktree_slug.clone(),
+                    plan.harness_id.clone(),
+                    plan.model_id.clone(),
+                    &plan.permission_mode,
+                    plan.summary.clone(),
+                    now,
+                )
+                .map_err(map_err)?;
+            if let Some(w) = orch.workers.iter_mut().find(|w| w.worker_id == plan.worker_id) {
+                w.effort_id = Some(plan.effort_id.clone());
+                added_workers.push(w.clone());
+            }
+            launches.push(plan);
+        }
+        s.domain.save_orchestrators().map_err(map_err)?;
+        for worker in &added_workers {
+            let _ = s.emit_event(
+                "worker.started",
+                serde_json::to_value(worker).unwrap_or(Value::Null),
+            );
+        }
+    }
+
+    // Phase B: create the real worktree, child thread, and harness run for each worker.
+    for launch in &launches {
+        let worktree_result = {
+            let mut s = state.lock().await;
+            let create = s.projects.create_worktree(
+                launch.project_ref.as_deref(),
+                &launch.worktree_slug,
+                None,
+                base_ref.as_deref(),
+            );
+            let mut failure: Option<String> = None;
+            let outcome = match create {
+                Ok(wt) => {
+                    let mut attached = None;
+                    let mut attach_err = None;
+                    if let Some(orch) = s.domain.orchestrators.get_mut(&oid) {
+                        match orch.attach_worktree(
+                            &launch.worker_id,
+                            wt.id.clone(),
+                            wt.path.clone(),
+                            wt.branch.clone(),
+                            wt.slug.clone(),
+                            now_ms(),
+                        ) {
+                            Ok(w) => attached = Some(w),
+                            Err(err) => attach_err = Some(err),
+                        }
+                    }
+                    if let Some(w) = attached {
+                        let _ = s.domain.save_orchestrators();
+                        let _ = s.emit_event(
+                            "worker.updated",
+                            serde_json::to_value(&w).unwrap_or(Value::Null),
+                        );
+                        Ok(wt)
+                    } else {
+                        let msg = attach_err.unwrap_or_else(|| "worktree attach failed".into());
+                        failure = Some(msg.clone());
+                        Err(msg)
+                    }
+                }
+                Err(err) => {
+                    failure = Some(err.clone());
+                    Err(err)
+                }
+            };
+            if let Some(msg) = failure {
+                let redacted = match s.redactor.redact_value(&json!(msg)) {
+                    Value::String(text) => text,
+                    other => other.to_string(),
+                };
+                let mut failed_worker = None;
+                if let Some(orch) = s.domain.orchestrators.get_mut(&oid) {
+                    if let Ok(w) =
+                        orch.record_launch_failure(&launch.worker_id, redacted, now_ms())
+                    {
+                        failed_worker = Some(w);
+                    }
+                }
+                if failed_worker.is_some() {
+                    let _ = s.domain.save_orchestrators();
+                }
+                if let Some(w) = failed_worker {
+                    let _ = s.emit_event(
+                        "worker.updated",
+                        serde_json::to_value(&w).unwrap_or(Value::Null),
+                    );
+                }
+            }
+            outcome
+        };
+        let worktree = match worktree_result {
+            Ok(wt) => wt,
+            Err(_) => continue,
+        };
+
+        let thread_created = {
+            let mut s = state.lock().await;
+            let thread_payload_value = json!({
+                "title": launch.summary,
+                "status": "active",
+                "project": parent_thread_project,
+                "branch": worktree.branch,
+                "worktree": worktree.path,
+                "harness_id": launch.harness_id,
+                "model_id": launch.model_id,
+                "effort_id": launch.effort_id,
+                "permission_mode": launch.permission_mode,
+            });
+            match s.threads.create_with_thread_id(&launch.thread_id, &thread_payload_value) {
+                Ok(rec) => {
+                    let _ = s.emit_event(
+                        "thread.created",
+                        serde_json::to_value(&rec).unwrap_or(Value::Null),
+                    );
+                    Ok(())
+                }
+                Err(err) => {
+                    let redacted = match s.redactor.redact_value(&json!(err)) {
+                        Value::String(text) => text,
+                        other => other.to_string(),
+                    };
+                    let mut failed_worker = None;
+                    if let Some(orch) = s.domain.orchestrators.get_mut(&oid) {
+                        if let Ok(w) =
+                            orch.record_launch_failure(&launch.worker_id, redacted, now_ms())
+                        {
+                            failed_worker = Some(w);
+                        }
+                    }
+                    if failed_worker.is_some() {
+                        let _ = s.domain.save_orchestrators();
+                    }
+                    if let Some(w) = failed_worker {
+                        let _ = s.emit_event(
+                            "worker.updated",
+                            serde_json::to_value(&w).unwrap_or(Value::Null),
+                        );
+                    }
+                    Err(err)
+                }
+            }
+        };
+        if thread_created.is_err() {
+            continue;
+        }
+
+        let spawn_result = spawn_thread_run(
+            state.clone(),
+            terminals.clone(),
+            RunStartSpec {
+                thread_id: launch.thread_id.clone(),
+                prompt: launch.prompt.clone(),
+                harness_id: Some(launch.harness_id.clone()),
+                profile_id: None,
+                model_id: Some(launch.model_id.clone()),
+                effort_id: Some(launch.effort_id.clone()),
+                permission_mode: Some(launch.permission_mode.clone()),
+                cwd: Some(worktree.path.clone()),
+                timeout_seconds: launch.timeout_seconds,
+                client_id: None,
+                queued_queue_id: None,
+                orchestrator_id: Some(oid.clone()),
+                worker_id: Some(launch.worker_id.clone()),
+            },
+        )
+        .await;
+        if let Err((_code, message)) = spawn_result {
+            let mut s = state.lock().await;
+            let redacted = match s.redactor.redact_value(&json!(message)) {
+                Value::String(text) => text,
+                other => other.to_string(),
+            };
+            let mut failed_worker = None;
+            if let Some(orch) = s.domain.orchestrators.get_mut(&oid) {
+                if let Some(existing) = orch.workers.iter().find(|w| w.worker_id == launch.worker_id)
+                {
+                    if !existing.is_terminal() {
+                        if let Ok(w) =
+                            orch.record_launch_failure(&launch.worker_id, redacted, now_ms())
+                        {
+                            failed_worker = Some(w);
+                        }
+                    }
+                }
+            }
+            if let Some(thread) = s.threads.threads.get_mut(&launch.thread_id) {
+                thread.status = "settled".into();
+                thread.updated_at_ms = now_ms();
+            }
+            if failed_worker.is_some() {
+                let _ = s.domain.save_orchestrators();
+            }
+            let _ = s.threads.save();
+            if let Some(w) = failed_worker {
+                let _ = s.emit_event(
+                    "worker.updated",
+                    serde_json::to_value(&w).unwrap_or(Value::Null),
+                );
+            }
+        }
+    }
+
+    // Phase C: publish the aggregate state.
+    let mut s = state.lock().await;
+    if let Some(orch) = s.domain.orchestrators.get_mut(&oid) {
+        if orch.active_worker_count() > 0 {
+            orch.mark_running(now_ms());
+        }
+    }
+    let _ = s.domain.save_orchestrators();
+    let orch_value = s
+        .domain
+        .orchestrators
+        .get(&oid)
+        .and_then(|o| serde_json::to_value(o).ok())
+        .unwrap_or(Value::Null);
+    let worker_count = orch_value
+        .get("workers")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let _ = s.emit_event(
+        "orchestrator.started",
+        json!({"orchestrator_id": oid, "workers": worker_count, "state": orch_value.get("state")}),
+    );
+    let _ = s.emit_event("orchestrator.updated", orch_value.clone());
+    Ok(json!({"orchestrator": orch_value}))
+}
+
+async fn stop_orchestrator(
+    state: Arc<Mutex<BrokerState>>,
+    terminals: Arc<Mutex<TerminalManager>>,
+    payload: Value,
+) -> Result<Value, (String, String)> {
+    let oid = payload["orchestrator_id"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if oid.is_empty() {
+        return Err(("invalid_request".into(), "orchestrator_id is required".into()));
+    }
+    {
+        let s = state.lock().await;
+        if !s.domain.orchestrators.contains_key(&oid) {
+            return Err(("invalid_request".into(), "unknown orchestrator_id".into()));
+        }
+    }
+    let stopped = stop_orchestrator_targets(
+        &state,
+        &terminals,
+        vec![OrchestratorStopRequest {
+            orchestrator_id: oid.clone(),
+            only_run_id: None,
+            cancel_orchestrator: true,
+        }],
+    )
+    .await;
+    let mut s = state.lock().await;
+    let orch = s.domain.orchestrators.get(&oid).cloned();
+    if let Some(value) = orch.as_ref().and_then(|o| serde_json::to_value(o).ok()) {
+        let _ = s.emit_event(
+            "orchestrator.stopped",
+            json!({"orchestrator_id": oid, "state": value.get("state"), "orchestrator": value}),
+        );
+    }
+    Ok(json!({"orchestrator": orch, "stopped_workers": stopped}))
 }
 
 async fn dispatch_rpc(
@@ -865,11 +3723,12 @@ async fn dispatch_rpc(
             let (harnesses, providers) = s.registry.capabilities_parts();
             let prev = s.selections.get(client_id).cloned();
             let target = payload["harness_id"].as_str().unwrap_or("");
-            let switched = atomic_switch_harness(
+            let switched = atomic_switch_harness_with_profile(
                 &harnesses,
                 &providers,
                 prev.as_ref(),
                 target,
+                payload.get("profile_id").and_then(Value::as_str),
                 payload.get("model_id").and_then(Value::as_str),
                 payload.get("effort_id").and_then(Value::as_str),
                 payload.get("permission_mode").and_then(Value::as_str),
@@ -883,6 +3742,7 @@ async fn dispatch_rpc(
                 json!({
                     "client_id": client_id,
                     "harness_id": sel.harness_id,
+                    "profile_id": sel.profile_id,
                     "model_id": sel.model_id,
                     "effort_id": sel.effort_id,
                     "permission_mode": sel.permission_mode,
@@ -892,6 +3752,7 @@ async fn dispatch_rpc(
             );
             Ok(json!({
                 "selection": sel,
+                "profile": switched.profile,
                 "stale_fields_cleared": switched.stale_fields_cleared,
                 "provider": switched.provider,
             }))
@@ -1088,6 +3949,7 @@ async fn dispatch_rpc(
             });
             let rec = TerminalManager::spawn_terminal(
                 terminals,
+                new_id(),
                 approved,
                 redactor,
                 Some(shell_env),
@@ -1189,7 +4051,7 @@ async fn dispatch_rpc(
             let s = state.lock().await;
             Ok(json!({
                 "host": s.host_payload(),
-                "state_machine_version": "EX01-EX38",
+                "state_machine_version": "EX01-EX40",
                 "event_sequence": s.events.sequence,
                 "chain_hash": s.events.chain_hash,
                 "outbox_sha256": s.outbox.sha256(),
@@ -1202,8 +4064,10 @@ async fn dispatch_rpc(
         "thread.create" => {
             let mut s = state.lock().await;
             let rec = s.threads.create(&payload).map_err(map_err)?;
+            let queue = s.threads.queues.get(&rec.thread_id);
+            let out = thread_payload(&rec, queue)?;
             let _ = s.emit_event("thread.created", serde_json::to_value(&rec).unwrap());
-            Ok(json!({"thread": rec}))
+            Ok(out)
         }
         "thread.list" => {
             let s = state.lock().await;
@@ -1218,14 +4082,66 @@ async fn dispatch_rpc(
                 .get(tid)
                 .ok_or_else(|| ("invalid_request".into(), "unknown thread".into()))?;
             let queue = s.threads.queues.get(tid);
-            Ok(json!({"thread": rec, "queue": queue}))
+            thread_payload(rec, queue)
         }
         "thread.update" => {
             let mut s = state.lock().await;
-            let tid = payload["thread_id"].as_str().unwrap_or("");
-            let rec = s.threads.update(tid, &payload).map_err(map_err)?;
+            let tid = payload["thread_id"].as_str().unwrap_or("").to_string();
+            let mut patch = payload.get("patch").cloned().unwrap_or_else(|| payload.clone());
+            if !patch.is_object() {
+                return Err(("invalid_request".into(), "patch must be an object".into()));
+            }
+            let selection_fields = ["harness_id", "model_id", "effort_id", "permission_mode"];
+            if selection_fields.iter().any(|field| patch.get(*field).is_some()) {
+                let current = s
+                    .threads
+                    .threads
+                    .get(&tid)
+                    .cloned()
+                    .ok_or_else(|| ("invalid_request".into(), "unknown thread".into()))?;
+                let harness_id = patch
+                    .get("harness_id")
+                    .and_then(Value::as_str)
+                    .or(current.harness_id.as_deref())
+                    .unwrap_or("");
+                let model_id = patch
+                    .get("model_id")
+                    .and_then(Value::as_str)
+                    .or(current.model_id.as_deref())
+                    .unwrap_or("");
+                let effort_id = patch
+                    .get("effort_id")
+                    .and_then(Value::as_str)
+                    .or(current.effort_id.as_deref())
+                    .unwrap_or("");
+                let permission_mode = patch
+                    .get("permission_mode")
+                    .and_then(Value::as_str)
+                    .or(current.permission_mode.as_deref())
+                    .unwrap_or("");
+                let (harnesses, providers) = s.registry.capabilities_parts();
+                let resolved = resolve_selection(
+                    &harnesses,
+                    &providers,
+                    harness_id,
+                    model_id,
+                    effort_id,
+                    permission_mode,
+                )
+                .map_err(map_err)?;
+                let sel = resolved.selection;
+                if let Some(obj) = patch.as_object_mut() {
+                    obj.insert("harness_id".into(), json!(sel.harness_id));
+                    obj.insert("model_id".into(), json!(sel.model_id));
+                    obj.insert("effort_id".into(), json!(sel.effort_id));
+                    obj.insert("permission_mode".into(), json!(sel.permission_mode));
+                }
+            }
+            let rec = s.threads.update(&tid, &patch).map_err(map_err)?;
+            let queue = s.threads.queues.get(&rec.thread_id);
+            let out = thread_payload(&rec, queue)?;
             let _ = s.emit_event("thread.updated", serde_json::to_value(&rec).unwrap());
-            Ok(json!({"thread": rec}))
+            Ok(out)
         }
         "thread.message" => {
             let mut s = state.lock().await;
@@ -1239,7 +4155,7 @@ async fn dispatch_rpc(
                 .threads
                 .append_message(tid, role, kind, content, meta, &redactor)
                 .map_err(map_err)?;
-            let _ = s.emit_event("thread.message_appended", json!({"thread_id": tid, "message": msg}));
+            let _ = s.emit_event("thread.message", json!({"thread_id": tid, "message": msg}));
             Ok(json!({"message": msg}))
         }
         "thread.search" => {
@@ -1273,15 +4189,30 @@ async fn dispatch_rpc(
         "thread.queue.add" => {
             let mut s = state.lock().await;
             let tid = payload["thread_id"].as_str().unwrap_or("").to_string();
-            if !s.threads.threads.contains_key(&tid) {
-                return Err(("invalid_request".into(), "unknown thread".into()));
-            }
             let prompt = payload["prompt"].as_str().unwrap_or("").to_string();
             let perm = payload
                 .get("permission_mode")
                 .and_then(Value::as_str)
                 .unwrap_or("supervised")
                 .to_string();
+            let thread = s
+                .threads
+                .threads
+                .get_mut(&tid)
+                .ok_or_else(|| ("invalid_request".into(), "unknown thread".into()))?;
+            if let Some(v) = payload.get("harness_id").and_then(Value::as_str) {
+                thread.harness_id = Some(v.to_string());
+            }
+            if let Some(v) = payload.get("model_id").and_then(Value::as_str) {
+                thread.model_id = Some(v.to_string());
+            }
+            if let Some(v) = payload.get("effort_id").and_then(Value::as_str) {
+                thread.effort_id = Some(v.to_string());
+            }
+            if let Some(v) = payload.get("permission_mode").and_then(Value::as_str) {
+                thread.permission_mode = Some(v.to_string());
+            }
+            thread.updated_at_ms = now_ms();
             let q = s
                 .threads
                 .queues
@@ -1332,182 +4263,247 @@ async fn dispatch_rpc(
             let q = s.threads.queues.get(tid);
             Ok(json!({"queue": q}))
         }
-
-        // --- Agent Runs (EX08 / EX26) ---
-        "run.start" => {
+        "thread.queue.resume" => {
             let tid = payload["thread_id"].as_str().unwrap_or("").to_string();
-            let prompt = payload["prompt"].as_str().unwrap_or("").to_string();
-            let (argv, display_argv, run_id, sel, cwd) = {
+            let (resumed, front) = {
                 let mut s = state.lock().await;
                 if !s.threads.threads.contains_key(&tid) {
                     return Err(("invalid_request".into(), "unknown thread".into()));
                 }
-                if let Some(q) = s.threads.queues.get(&tid) {
-                    if q.active_run_id.is_some() {
-                        return Err(("invalid_request".into(), "thread already has an active run".into()));
-                    }
-                }
-                let harness_id = payload
-                    .get("harness_id")
-                    .and_then(Value::as_str)
-                    .or_else(|| s.selections.get(client_id).map(|x| x.harness_id.as_str()))
-                    .unwrap_or("codex")
-                    .to_string();
-                let (harnesses, providers) = s.registry.capabilities_parts();
-                let switched = atomic_switch_harness(
-                    &harnesses,
-                    &providers,
-                    s.selections.get(client_id),
-                    &harness_id,
-                    payload.get("model_id").and_then(Value::as_str),
-                    payload.get("effort_id").and_then(Value::as_str),
-                    payload.get("permission_mode").and_then(Value::as_str),
-                    None,
-                )
-                .map_err(map_err)?;
-                let sel = switched.selection;
-                let (argv, display_argv) = s
-                    .registry
-                    .build_run_argv(
-                        &sel.harness_id,
-                        &sel.model_id,
-                        &sel.effort_id,
-                        &sel.permission_mode,
-                        &prompt,
-                    )
-                    .map_err(map_err)?;
-                let run_id = new_id();
-                let cwd = payload
-                    .get("cwd")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| s.projects.default_root.to_string_lossy().into_owned());
-                let q = s
+                let resumed = s
                     .threads
                     .queues
-                    .entry(tid.clone())
-                    .or_insert_with(|| openbrowser_broker_core::queue::ThreadQueueState::new(&tid));
-                q.active_run_id = Some(run_id.clone());
-                q.active_permission_mode = Some(sel.permission_mode.clone());
-                q.state = "running".into();
-                s.threads.save().map_err(map_err)?;
-                let run_rec = json!({
-                    "run_id": run_id,
-                    "thread_id": tid,
-                    "harness_id": sel.harness_id,
-                    "model_id": sel.model_id,
-                    "effort_id": sel.effort_id,
-                    "permission_mode": sel.permission_mode,
-                    "display_argv": display_argv,
-                    "status": "running",
-                    "started_at_ms": now_ms(),
-                });
-                s.domain.runs.insert(run_id.clone(), run_rec.clone());
-                let _ = s.domain.save_runs();
-                let _ = s.emit_event("run.started", run_rec);
-                (argv, display_argv, run_id, sel, cwd)
-            };
-
-            let req = {
-                let mut tm = terminals.lock().await;
-                let mut r = tm
-                    .request_command(
-                        argv,
-                        cwd,
-                        SAFE_RUN_ENV_KEYS.iter().map(|k| (*k).to_string()).collect(),
-                        sel.permission_mode.clone(),
-                        json!({"kind": "agent-run", "run_id": run_id}),
-                        900.0,
-                        Some(tid.clone()),
-                    )
-                    .map_err(map_err)?;
-                r.display_argv = display_argv;
-                r.status = "consumed".into();
-                r
-            };
-            let (redactor, shell_env) = {
-                let s = state.lock().await;
-                (s.redactor.clone(), s.shell_env.clone())
-            };
-            let extra_env = shell_env.user_vars.clone();
-            let rid_c = run_id.clone();
-            let tid_c = tid.clone();
-            let st_c = state.clone();
-            let on_chunk = Arc::new(move |_t: String, chunk: String| {
-                let st2 = st_c.clone();
-                let r2 = rid_c.clone();
-                let t2 = tid_c.clone();
-                tokio::spawn(async move {
-                    let mut s = st2.lock().await;
-                    let _ = s.emit_event("run.delta", json!({"run_id": r2, "thread_id": t2, "chunk": chunk}));
-                });
-            });
-            let rid_e = run_id.clone();
-            let tid_e = tid.clone();
-            let st_e = state.clone();
-            let on_exit = Arc::new(move |rec: crate::terminal::TerminalRecord| {
-                let st2 = st_e.clone();
-                let r2 = rid_e.clone();
-                let t2 = tid_e.clone();
-                tokio::spawn(async move {
-                    let mut s = st2.lock().await;
-                    if let Some(q) = s.threads.queues.get_mut(&t2) {
-                        let _ = q.complete_active();
-                    }
+                    .get_mut(&tid)
+                    .map(|q| q.resume_pending())
+                    .unwrap_or(false);
+                if resumed {
                     let _ = s.threads.save();
-                    let status = if rec.exit_code == Some(0) { "completed" } else { "failed" };
-                    let final_rec = json!({
-                        "run_id": r2,
-                        "thread_id": t2,
-                        "status": status,
-                        "exit_code": rec.exit_code,
-                        "finished_at_ms": now_ms(),
-                        "receipt": {"terminal_id": rec.terminal_id, "process_tree_gone": rec.process_tree_gone},
-                    });
-                    s.domain.runs.insert(r2.clone(), final_rec.clone());
-                    let _ = s.domain.save_runs();
-                    let _ = s.emit_event("run.completed", final_rec);
-                });
-            });
-            let term = TerminalManager::spawn_terminal(
-                terminals,
-                req,
-                redactor,
-                Some(shell_env),
-                Some(extra_env),
-                on_chunk,
-                on_exit,
+                    let _ = s.emit_event("thread.queue.resumed", json!({"thread_id": tid}));
+                }
+                let front = s.threads.queues.get(&tid).and_then(|q| q.queue.front().cloned());
+                (resumed, front)
+            };
+            if !resumed {
+                return Ok(json!({"resumed": false, "run": Value::Null}));
+            }
+            let Some(item) = front else {
+                return Ok(json!({"resumed": true, "run": Value::Null}));
+            };
+            let (harness_id, profile_id, model_id, effort_id) = {
+                let s = state.lock().await;
+                match s.threads.threads.get(&tid) {
+                    Some(thread) => (
+                        thread.harness_id.clone(),
+                        thread.profile_id.clone(),
+                        thread.model_id.clone(),
+                        thread.effort_id.clone(),
+                    ),
+                    None => (None, None, None, None),
+                }
+            };
+            let run = spawn_thread_run(
+                state.clone(),
+                terminals.clone(),
+                RunStartSpec {
+                    thread_id: tid.clone(),
+                    prompt: item.prompt.clone(),
+                    harness_id,
+                    profile_id,
+                    model_id,
+                    effort_id,
+                    permission_mode: Some(item.permission_mode.clone()),
+                    cwd: None,
+                    timeout_seconds: 900.0,
+                    client_id: None,
+                    queued_queue_id: Some(item.queue_id.clone()),
+                    orchestrator_id: None,
+                    worker_id: None,
+                },
             )
-                .await
-                .map_err(map_err)?;
-            Ok(json!({"run_id": run_id, "terminal_id": term.terminal_id, "status": "running"}))
+            .await?;
+            Ok(json!({"resumed": true, "run": run}))
+        }
+
+        // --- Agent Runs (EX08 / EX26) ---
+        "run.start" => {
+            spawn_thread_run(
+                state.clone(),
+                terminals.clone(),
+                RunStartSpec {
+                    thread_id: payload["thread_id"].as_str().unwrap_or("").to_string(),
+                    prompt: payload["prompt"].as_str().unwrap_or("").to_string(),
+                    harness_id: payload.get("harness_id").and_then(Value::as_str).map(str::to_string),
+                    profile_id: payload.get("profile_id").and_then(Value::as_str).map(str::to_string),
+                    model_id: payload.get("model_id").and_then(Value::as_str).map(str::to_string),
+                    effort_id: payload.get("effort_id").and_then(Value::as_str).map(str::to_string),
+                    permission_mode: payload.get("permission_mode").and_then(Value::as_str).map(str::to_string),
+                    cwd: payload.get("cwd").and_then(Value::as_str).map(str::to_string),
+                    timeout_seconds: payload
+                        .get("timeout_seconds")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(900.0),
+                    client_id: Some(client_id.to_string()),
+                    queued_queue_id: None,
+                    orchestrator_id: None,
+                    worker_id: None,
+                },
+            )
+            .await
         }
         "run.stop" => {
-            let run_id = payload["run_id"].as_str().unwrap_or("");
-            let mut s = state.lock().await;
-            let (tid_opt, cloned) = if let Some(rec) = s.domain.runs.get_mut(run_id) {
-                let tid = rec.get("thread_id").and_then(Value::as_str).map(str::to_string);
-                if let Some(obj) = rec.as_object_mut() {
-                    obj.insert("status".into(), json!("stopped"));
-                    obj.insert("finished_at_ms".into(), json!(now_ms()));
+            let run_id = payload["run_id"].as_str().unwrap_or("").to_string();
+            let (tid_opt, terminal_id) = {
+                let mut s = state.lock().await;
+                let (status, tid, terminal_id) = match s.domain.runs.get(&run_id) {
+                    Some(rec) => (
+                        rec.get("status").and_then(Value::as_str).unwrap_or("").to_string(),
+                        rec.get("thread_id").and_then(Value::as_str).map(str::to_string),
+                        rec.get("terminal_id").and_then(Value::as_str).map(str::to_string),
+                    ),
+                    None => {
+                        return Err(("invalid_request".into(), "unknown run_id".into()));
+                    }
+                };
+                if matches!(status.as_str(), "completed" | "failed" | "stopped") {
+                    return Ok(s.domain.runs.get(&run_id).cloned().unwrap_or(Value::Null));
                 }
-                (tid, Some(rec.clone()))
-            } else {
-                (None, None)
-            };
-            if let Some(cloned) = cloned {
-                if let Some(tid) = tid_opt {
-                    if let Some(q) = s.threads.queues.get_mut(&tid) {
-                        q.stop_active();
+                let now = now_ms();
+                if let Some(rec) = s.domain.runs.get_mut(&run_id) {
+                    rec["status"] = json!("stopping");
+                    rec["updated_at_ms"] = json!(now);
+                }
+                if let Some(tid) = tid.as_deref() {
+                    if let Some(q) = s.threads.queues.get_mut(tid) {
+                        q.stop_active_run(&run_id);
                     }
                 }
                 let _ = s.threads.save();
                 let _ = s.domain.save_runs();
-                let _ = s.emit_event("run.stopped", cloned.clone());
-                Ok(json!({"run": cloned}))
+                (tid, terminal_id)
+            };
+            let stop_result = if let Some(terminal_id) = terminal_id.as_deref() {
+                let mut tm = terminals.lock().await;
+                Some(tm.stop_terminal(terminal_id))
             } else {
-                Err(("invalid_request".into(), "unknown run_id".into()))
+                None
+            };
+            // EX32: stopping a parent run propagates to every active orchestrator worker
+            // before the parent run is finalized; stopping a worker run directly updates
+            // that worker's record.
+            let mut stop_requests: Vec<OrchestratorStopRequest> = Vec::new();
+            {
+                let s_plan = state.lock().await;
+                let linked_orch = s_plan
+                    .domain
+                    .runs
+                    .get(&run_id)
+                    .and_then(|r| r.get("orchestrator_id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                for orch in s_plan.domain.orchestrators.values() {
+                    if orch.is_terminal() {
+                        continue;
+                    }
+                    if tid_opt.as_deref() == Some(orch.parent_thread_id.as_str()) {
+                        stop_requests.push(OrchestratorStopRequest {
+                            orchestrator_id: orch.orchestrator_id.clone(),
+                            only_run_id: None,
+                            cancel_orchestrator: true,
+                        });
+                    } else if linked_orch.as_deref() == Some(orch.orchestrator_id.as_str()) {
+                        stop_requests.push(OrchestratorStopRequest {
+                            orchestrator_id: orch.orchestrator_id.clone(),
+                            only_run_id: Some(run_id.clone()),
+                            cancel_orchestrator: false,
+                        });
+                    }
+                }
             }
+            if !stop_requests.is_empty() {
+                let _ = stop_orchestrator_targets(&state, &terminals, stop_requests).await;
+            }
+            let mut s = state.lock().await;
+            let prior = s
+                .domain
+                .runs
+                .get(&run_id)
+                .cloned()
+                .ok_or_else(|| ("invalid_request".into(), "unknown run_id".into()))?;
+            if matches!(
+                prior.get("status").and_then(Value::as_str),
+                Some("completed" | "failed" | "stopped")
+            ) {
+                return Ok(prior);
+            }
+            let terminal_snapshot = match &stop_result {
+                Some(Ok(rec)) => Some(rec),
+                _ => None,
+            };
+            let mut final_rec = finalize_run_record(&prior, terminal_snapshot, "stopped");
+            if let Some(Err(err)) = &stop_result {
+                final_rec["error"] = json!(err);
+                final_rec["receipt"] = json!({
+                    "process_tree_gone": false,
+                    "process_group_alive": Value::Null,
+                    "leader_alive": Value::Null,
+                    "error": err,
+                });
+            }
+            let assistant_text = prior
+                .get("assistant_text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let has_message = prior
+                .get("assistant_message_id")
+                .and_then(Value::as_str)
+                .is_some();
+            if !has_message && !assistant_text.trim().is_empty() {
+                let redactor = s.redactor.clone();
+                let metadata = json!({
+                    "run_id": run_id,
+                    "harness_id": prior.get("harness_id").cloned().unwrap_or(Value::Null),
+                    "model_id": prior.get("model_id").cloned().unwrap_or(Value::Null),
+                    "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
+                    "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
+                    "status": "stopped",
+                });
+                if let Some(tid) = tid_opt.as_deref() {
+                    if let Ok(msg) = s.threads.append_message(
+                        tid,
+                        "assistant",
+                        "chat",
+                        &assistant_text,
+                        metadata,
+                        &redactor,
+                    ) {
+                        if let Some(obj) = final_rec.as_object_mut() {
+                            obj.insert("assistant_message_id".into(), json!(msg.message_id));
+                        }
+                        let _ = s.emit_event(
+                            "thread.message",
+                            json!({"thread_id": tid, "message": msg}),
+                        );
+                    }
+                }
+            }
+            if let Some(tid) = tid_opt.as_deref() {
+                if let Some(thread) = s.threads.threads.get_mut(tid) {
+                    thread.status = "settled".into();
+                    thread.updated_at_ms = now_ms();
+                }
+            }
+            s.domain.runs.insert(run_id.clone(), final_rec.clone());
+            let _ = s.threads.save();
+            let _ = s.domain.save_runs();
+            if let Some(Ok(rec)) = &stop_result {
+                let _ = s.emit_event(
+                    "terminal.stopped",
+                    serde_json::to_value(rec).unwrap_or(Value::Null),
+                );
+            }
+            let _ = s.emit_event("run.stopped", final_rec.clone());
+            Ok(final_rec)
         }
         "run.get" => {
             let s = state.lock().await;
@@ -1521,27 +4517,55 @@ async fn dispatch_rpc(
         }
         "run.list" => {
             let s = state.lock().await;
-            Ok(json!({"runs": s.domain.runs.values().cloned().collect::<Vec<_>>()}))
+            let thread_id = payload.get("thread_id").and_then(Value::as_str);
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(200)
+                .clamp(1, 500) as usize;
+            let mut runs: Vec<Value> = s
+                .domain
+                .runs
+                .values()
+                .filter(|run| {
+                    thread_id
+                        .map(|tid| run.get("thread_id").and_then(Value::as_str) == Some(tid))
+                        .unwrap_or(true)
+                })
+                .cloned()
+                .collect();
+            runs.sort_by_key(|run| {
+                std::cmp::Reverse(
+                    run.get("started_at_ms")
+                        .and_then(Value::as_i64)
+                        .or_else(|| run.get("created_at_ms").and_then(Value::as_i64))
+                        .unwrap_or(0),
+                )
+            });
+            runs.truncate(limit);
+            Ok(json!({"runs": runs}))
         }
 
         // --- Projects, Environment, Source Sheet, Worktrees, Git Writes, Checks, Ports, Editor, Notes, Snapshots ---
         "project.list" => {
             let s = state.lock().await;
-            Ok(json!({"projects": s.projects.projects.values().cloned().collect::<Vec<_>>()}))
+            Ok(json!({"projects": s.projects.list_projects()}))
         }
         "project.environment" => {
             let s = state.lock().await;
             let host = s.host_payload()["name"].as_str().unwrap_or("localhost").to_string();
+            let shell_path = s.shell_env.resolved_path();
             s.projects
-                .project_environment(payload.get("project_id").and_then(Value::as_str), &host)
+                .project_environment(project_ref(&payload), &host, &shell_path)
                 .map_err(map_err)
         }
         "project.open_editor" => {
             let mut s = state.lock().await;
             let editor = payload.get("editor").and_then(Value::as_str).unwrap_or("");
+            let shell_path = s.shell_env.resolved_path();
             let res = s
                 .projects
-                .open_editor(payload.get("project_id").and_then(Value::as_str), editor)
+                .open_editor(project_ref(&payload), editor, &shell_path)
                 .map_err(map_err)?;
             let _ = s.emit_event("editor.opened", res.clone());
             Ok(res)
@@ -1560,18 +4584,18 @@ async fn dispatch_rpc(
         }
         "project.files" => {
             let s = state.lock().await;
-            let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
-            let files = s
-                .projects
-                .list_files(payload.get("project_id").and_then(Value::as_str), limit)
-                .map_err(map_err)?;
-            Ok(json!({"files": files}))
+            s.projects
+                .list_files_entries(
+                    project_ref(&payload),
+                    payload["path"].as_str().unwrap_or(""),
+                )
+                .map_err(map_err)
         }
         "project.read" => {
             let s = state.lock().await;
             s.projects
                 .read_file(
-                    payload.get("project_id").and_then(Value::as_str),
+                    project_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                 )
                 .map_err(map_err)
@@ -1581,7 +4605,7 @@ async fn dispatch_rpc(
             let res = s
                 .projects
                 .write_file(
-                    payload.get("project_id").and_then(Value::as_str),
+                    project_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                     payload["content"].as_str().unwrap_or(""),
                     payload["base_sha256"].as_str().unwrap_or(""),
@@ -1594,30 +4618,93 @@ async fn dispatch_rpc(
         "project.diff" => {
             let s = state.lock().await;
             s.projects
-                .diff(payload.get("project_id").and_then(Value::as_str))
+                .diff(project_ref(&payload), worktree_ref(&payload))
                 .map_err(map_err)
         }
-        "project.pull_request" | "git.pr.checks" => {
+        "project.pull_request" => {
             let s = state.lock().await;
-            Ok(json!({"checks": [], "links": s.projects.links_cache}))
+            s.projects
+                .pull_request(project_ref(&payload), worktree_ref(&payload))
+                .map_err(map_err)
         }
         "worktree.create" => {
             let mut s = state.lock().await;
             let rec = s
                 .projects
                 .create_worktree(
-                    payload.get("project_id").and_then(Value::as_str),
+                    project_ref(&payload),
                     payload["name"].as_str().unwrap_or(""),
                     payload.get("branch").and_then(Value::as_str),
+                    payload.get("base").and_then(Value::as_str),
                 )
                 .map_err(map_err)?;
             let _ = s.emit_event("worktree.created", serde_json::to_value(&rec).unwrap());
             Ok(json!({"worktree": rec}))
         }
+        "worktree.cleanup" => {
+            let operation_id = payload
+                .get("operation_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if operation_id.is_empty() || operation_id.len() > 128 {
+                return Err((
+                    "invalid_request".into(),
+                    "worktree.cleanup requires a caller-stable operation_id".into(),
+                ));
+            }
+            let target_raw = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if target_raw.trim().is_empty() {
+                return Err(("invalid_request".into(), "worktree cleanup path is required".into()));
+            }
+            {
+                let s = state.lock().await;
+                if let Some(hit) = s.projects.effect_lookup(&operation_id) {
+                    return Ok(hit);
+                }
+            }
+            let active_terminal = terminals
+                .lock()
+                .await
+                .has_active_in_path(Path::new(&target_raw));
+            let _ = {
+                let mut s = state.lock().await;
+                s.emit_event(
+                    "worktree.cleanup_requested",
+                    json!({"operation_id": operation_id, "path": target_raw}),
+                )
+            };
+            let mut s = state.lock().await;
+            match s.projects.cleanup_worktree(
+                project_ref(&payload),
+                &target_raw,
+                active_terminal,
+            ) {
+                Ok(res) => {
+                    let _ = s.projects.effect_record(&operation_id, &res);
+                    let _ = s.emit_event(
+                        "worktree.cleaned",
+                        json!({"operation_id": operation_id, "result": res}),
+                    );
+                    Ok(res)
+                }
+                Err(err) => {
+                    let _ = s.emit_event(
+                        "worktree.cleanup_failed",
+                        json!({"operation_id": operation_id, "error": err}),
+                    );
+                    Err(map_err(err))
+                }
+            }
+        }
         "git.status" => {
             let s = state.lock().await;
             s.projects
-                .git_status(payload.get("project_id").and_then(Value::as_str))
+                .git_status(project_ref(&payload), worktree_ref(&payload))
                 .map_err(map_err)
         }
         "git.stage" | "git.commit" | "git.push" | "git.pr.create" => {
@@ -1628,17 +4715,24 @@ async fn dispatch_rpc(
                 _ => "pr_create",
             };
             let wt_id = payload["worktree_id"].as_str().unwrap_or("");
+            let operation_id = payload
+                .get("operation_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !operation_id.is_empty() {
+                let s = state.lock().await;
+                if let Some(hit) = s.projects.effect_lookup(&operation_id) {
+                    return Ok(hit);
+                }
+            }
             let active_terminal = {
                 let s = state.lock().await;
-                let wt_path = s
-                    .projects
-                    .projects
-                    .values()
-                    .flat_map(|p| p.worktrees.iter())
-                    .find(|w| w.id == wt_id)
-                    .map(|w| PathBuf::from(&w.path));
-                if let Some(p) = wt_path {
-                    terminals.lock().await.has_active_in_path(&p)
+                if let Some((_, wt)) = s.projects.find_worktree(wt_id) {
+                    terminals
+                        .lock()
+                        .await
+                        .has_active_in_path(Path::new(&wt.path))
                 } else {
                     false
                 }
@@ -1649,28 +4743,64 @@ async fn dispatch_rpc(
                 .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
                 .unwrap_or_default();
             let mut s = state.lock().await;
-            let res = s
-                .projects
-                .execute_git_write(
-                    wt_id,
-                    action,
-                    payload.get("approved").and_then(Value::as_bool).unwrap_or(false),
-                    payload.get("force").and_then(Value::as_bool).unwrap_or(false),
-                    active_terminal,
-                    paths,
-                    payload.get("message").and_then(Value::as_str),
-                    payload.get("title").and_then(Value::as_str),
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("git.action_completed", res.clone());
-            Ok(res)
+            let _ = s.emit_event(
+                "git.action_requested",
+                json!({
+                    "action": action,
+                    "worktree_id": wt_id,
+                    "operation_id": operation_id,
+                    "paths": paths,
+                }),
+            );
+            match s.projects.execute_git_write(
+                wt_id,
+                action,
+                payload.get("approved").and_then(Value::as_bool).unwrap_or(false),
+                payload.get("force").and_then(Value::as_bool).unwrap_or(false),
+                active_terminal,
+                paths,
+                payload.get("message").and_then(Value::as_str),
+                payload.get("title").and_then(Value::as_str),
+                payload.get("body").and_then(Value::as_str),
+            ) {
+                Ok(res) => {
+                    let _ = s.projects.effect_record(&operation_id, &res);
+                    let _ = s.emit_event("git.action_completed", res.clone());
+                    Ok(res)
+                }
+                Err(err) => {
+                    let _ = s.emit_event(
+                        "git.action_failed",
+                        json!({"action": action, "worktree_id": wt_id, "error": err}),
+                    );
+                    Err(map_err(err))
+                }
+            }
         }
-        "links.list" | "issues.list" | "workflow_runs.list" | "checks.list" => {
-            let s = state.lock().await;
-            Ok(json!({
-                "kind": msg_type,
-                "cache": s.projects.links_cache,
-            }))
+        "links.list" => {
+            let mut s = state.lock().await;
+            let project = s
+                .projects
+                .resolve_project(project_ref(&payload))
+                .ok()
+                .cloned();
+            let items = linked_thread_items(&s.threads, project.as_ref());
+            s.projects.cache_success("links", items).map_err(map_err)
+        }
+        "issues.list" => {
+            let mut s = state.lock().await;
+            Ok(s.projects
+                .refresh_issues(project_ref(&payload), worktree_ref(&payload)))
+        }
+        "workflow_runs.list" => {
+            let mut s = state.lock().await;
+            Ok(s.projects
+                .refresh_workflow_runs(project_ref(&payload), worktree_ref(&payload)))
+        }
+        "checks.list" | "git.pr.checks" => {
+            let mut s = state.lock().await;
+            Ok(s.projects
+                .refresh_checks(project_ref(&payload), worktree_ref(&payload)))
         }
         "ports.list" => {
             let s = state.lock().await;
@@ -1678,7 +4808,11 @@ async fn dispatch_rpc(
         }
         "notes.list" => {
             let s = state.lock().await;
-            Ok(json!({"notes": s.projects.list_notes()}))
+            let notes = s
+                .projects
+                .list_notes(project_ref(&payload))
+                .map_err(map_err)?;
+            Ok(json!({"notes": notes}))
         }
         "notes.save" => {
             let mut s = state.lock().await;
@@ -1686,54 +4820,150 @@ async fn dispatch_rpc(
                 .projects
                 .save_note(
                     payload.get("note_id").and_then(Value::as_str).map(str::to_string),
-                    payload.get("project_id").and_then(Value::as_str).map(str::to_string),
-                    payload["title"].as_str().unwrap_or("Untitled note").to_string(),
+                    project_ref(&payload).map(str::to_string),
+                    payload["title"].as_str().unwrap_or("").to_string(),
                     payload["body"].as_str().unwrap_or("").to_string(),
                 )
                 .map_err(map_err)?;
-            let _ = s.emit_event("notes.saved", json!({"note_id": rec.note_id, "sha256": rec.sha256}));
+            let _ = s.emit_event(
+                "notes.saved",
+                json!({
+                    "note_id": rec.note_id,
+                    "project_id": rec.project_id,
+                    "sha256": rec.sha256,
+                }),
+            );
             Ok(json!({"note": rec}))
+        }
+        "notes.delete" => {
+            let mut s = state.lock().await;
+            let res = s
+                .projects
+                .delete_note(
+                    payload["note_id"].as_str().unwrap_or(""),
+                    project_ref(&payload),
+                    payload.get("approved").and_then(Value::as_bool).unwrap_or(false),
+                )
+                .map_err(map_err)?;
+            let _ = s.emit_event("notes.deleted", res.clone());
+            Ok(res)
         }
         "snapshots.create" => {
             let mut s = state.lock().await;
-            let snap = s
+            let enabled = s.settings.preferences.snapshots_enabled;
+            let (snap, pruned) = s
                 .projects
                 .create_snapshot(
-                    payload.get("project_id").and_then(Value::as_str),
-                    payload.get("label").and_then(Value::as_str).unwrap_or("Snapshot"),
+                    project_ref(&payload),
+                    payload["label"].as_str().unwrap_or("Snapshot"),
+                    enabled,
                 )
                 .map_err(map_err)?;
-            let _ = s.emit_event("snapshot.created", json!({"snapshot_id": snap.snapshot_id, "digest_sha256": snap.digest_sha256}));
-            Ok(json!({"snapshot": snap}))
+            let file_count = snap.files.len();
+            let snapshot_summary = json!({
+                "snapshot_id": snap.snapshot_id,
+                "project_id": snap.project_id,
+                "label": snap.label,
+                "file_count": file_count,
+                "digest_sha256": snap.digest_sha256,
+                "created_at_ms": snap.created_at_ms,
+            });
+            let event = json!({
+                "snapshot_id": snap.snapshot_id,
+                "project_id": snap.project_id,
+                "label": snap.label,
+                "file_count": file_count,
+                "digest_sha256": snap.digest_sha256,
+                "pruned_count": pruned.len(),
+            });
+            if !pruned.is_empty() {
+                let _ = s.emit_event(
+                    "snapshot.retention_pruned",
+                    json!({
+                        "project_id": snap.project_id,
+                        "pruned_snapshot_ids": pruned,
+                        "limit": MAX_SNAPSHOTS_PER_PROJECT,
+                    }),
+                );
+            }
+            let _ = s.emit_event("snapshot.created", event);
+            Ok(json!({
+                "snapshot": snapshot_summary,
+                "pruned_snapshot_ids": pruned,
+                "retention_limit": MAX_SNAPSHOTS_PER_PROJECT,
+            }))
         }
         "snapshots.list" => {
             let s = state.lock().await;
-            Ok(json!({"snapshots": s.projects.list_snapshots()}))
+            let snapshots = s
+                .projects
+                .list_snapshots(project_ref(&payload))
+                .map_err(map_err)?;
+            Ok(json!({
+                "snapshots": snapshots,
+                "retention_limit": MAX_SNAPSHOTS_PER_PROJECT,
+            }))
+        }
+        "snapshots.delete" => {
+            let mut s = state.lock().await;
+            let res = s
+                .projects
+                .delete_snapshot(
+                    payload["snapshot_id"].as_str().unwrap_or(""),
+                    project_ref(&payload),
+                    payload.get("approved").and_then(Value::as_bool).unwrap_or(false),
+                )
+                .map_err(map_err)?;
+            let _ = s.emit_event("snapshot.deleted", res.clone());
+            Ok(res)
         }
         "snapshots.restore" => {
             let mut s = state.lock().await;
             let snapshot_id = payload["snapshot_id"].as_str().unwrap_or("");
             let approved = payload.get("approved").and_then(Value::as_bool).unwrap_or(false);
+            let snapshots_enabled = s.settings.preferences.snapshots_enabled;
+            if !snapshots_enabled {
+                return Err(map_err(
+                    "snapshots_disabled: enable snapshots in Settings before restoring one".into(),
+                ));
+            }
             if !approved {
                 return Err(map_err(
                     "save_without_approval: restoring a snapshot requires write approval".into(),
                 ));
             }
+            let requested_project = match project_ref(&payload) {
+                Some(raw) => Some(
+                    s.projects
+                        .resolve_project(Some(raw))
+                        .map_err(map_err)?
+                        .id
+                        .clone(),
+                ),
+                None => None,
+            };
             if let Some(snap) = s.projects.snapshots.get(snapshot_id).cloned() {
-                s.emit_event(
-                    "snapshot.restore_requested",
-                    json!({
-                        "snapshot_id": snap.snapshot_id,
-                        "project_id": snap.project_id,
-                        "file_count": snap.files.len(),
-                        "digest_sha256": snap.digest_sha256,
-                    }),
-                )
-                .map_err(map_err)?;
+                if requested_project.as_deref() == Some(snap.project_id.as_str()) {
+                    s.emit_event(
+                        "snapshot.restore_requested",
+                        json!({
+                            "snapshot_id": snap.snapshot_id,
+                            "project_id": snap.project_id,
+                            "file_count": snap.files.len(),
+                            "digest_sha256": snap.digest_sha256,
+                        }),
+                    )
+                    .map_err(map_err)?;
+                }
             }
             let res = s
                 .projects
-                .restore_snapshot(snapshot_id, approved)
+                .restore_snapshot(
+                    snapshot_id,
+                    project_ref(&payload),
+                    approved,
+                    snapshots_enabled,
+                )
                 .map_err(map_err)?;
             let _ = s.emit_event("snapshot.restored", res.clone());
             Ok(res)
@@ -1742,7 +4972,7 @@ async fn dispatch_rpc(
         // --- Artifacts (EX34), Plugins (EX35), Boards (EX36), Session Vault ---
         "artifacts.list" => {
             let s = state.lock().await;
-            Ok(json!({"artifacts": s.domain.artifacts.values().cloned().collect::<Vec<_>>()}))
+            Ok(json!({"artifacts": s.domain.list_artifacts()}))
         }
         "artifacts.ingest" => {
             let mut s = state.lock().await;
@@ -1767,46 +4997,145 @@ async fn dispatch_rpc(
                 .inspect_artifact(payload["artifact_id"].as_str().unwrap_or(""), &s.redactor)
                 .map_err(map_err)
         }
+        "artifacts.read" => {
+            let s = state.lock().await;
+            let offset = match payload.get("offset") {
+                None => 0usize,
+                Some(value) => value
+                    .as_u64()
+                    .ok_or_else(|| ("invalid_request".to_string(), "offset must be a nonnegative integer".to_string()))?
+                    as usize,
+            };
+            let max_bytes = match payload.get("max_bytes") {
+                None => 65_536usize,
+                Some(value) => value
+                    .as_u64()
+                    .ok_or_else(|| ("invalid_request".to_string(), "max_bytes must be a nonnegative integer".to_string()))?
+                    as usize,
+            };
+            s.domain
+                .read_artifact_chunk(
+                    payload["artifact_id"].as_str().unwrap_or(""),
+                    offset,
+                    max_bytes,
+                    &s.redactor,
+                )
+                .map_err(map_err)
+        }
+        "artifacts.provenance.update" => {
+            let mut s = state.lock().await;
+            let redactor = s.redactor.clone();
+            let rec = s
+                .domain
+                .update_artifact_provenance(
+                    payload["artifact_id"].as_str().unwrap_or(""),
+                    payload["name"].as_str().unwrap_or(""),
+                    payload["mime_type"].as_str().unwrap_or(""),
+                    payload["source_kind"].as_str().unwrap_or(""),
+                    payload["source_id"].as_str().unwrap_or(""),
+                    &redactor,
+                )
+                .map_err(map_err)?;
+            let _ = s.emit_event(
+                "artifact.provenance_updated",
+                json!({
+                    "artifact_id": rec.artifact_id,
+                    "name": rec.name,
+                    "mime_type": rec.mime_type,
+                    "source_kind": rec.source_kind,
+                    "source_id": rec.source_id,
+                    "sha256": rec.sha256,
+                }),
+            );
+            Ok(json!({"artifact": rec}))
+        }
         "plugins.list" => {
             let s = state.lock().await;
-            Ok(json!({"plugins": s.domain.plugins.values().cloned().collect::<Vec<_>>()}))
+            let mut plugins: Vec<PluginManifest> = s.domain.plugins.values().cloned().collect();
+            plugins.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
+            Ok(json!({"plugins": plugins}))
+        }
+        "plugins.receipts" => {
+            let s = state.lock().await;
+            let plugin_id = payload.get("plugin_id").and_then(Value::as_str);
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|value| value as usize)
+                .unwrap_or(20);
+            Ok(json!({
+                "receipts": s.domain.list_plugin_receipts(plugin_id, limit),
+                "issuer": "openbrowser-broker",
+            }))
+        }
+        "plugins.manifest_digest" => {
+            let manifest: PluginManifest = serde_json::from_value(payload)
+                .map_err(|e| ("invalid_request".into(), format!("invalid plugin manifest: {e}")))?;
+            let s = state.lock().await;
+            let digest = s
+                .domain
+                .preview_plugin_manifest_digest(&manifest, &s.redactor)
+                .map_err(map_err)?;
+            Ok(json!({
+                "manifest_sha256": digest,
+                "algorithm": "sha256",
+                "canonicalization": "openbrowser-plugin-manifest-v1",
+            }))
         }
         "plugins.install" => {
             let manifest: PluginManifest = serde_json::from_value(payload)
                 .map_err(|e| ("invalid_request".into(), format!("invalid plugin manifest: {e}")))?;
             let mut s = state.lock().await;
-            let installed = s.domain.install_plugin(manifest).map_err(map_err)?;
-            let _ = s.emit_event("plugin.installed", serde_json::to_value(&installed).unwrap());
-            Ok(json!({"plugin": installed}))
+            let redactor = s.redactor.clone();
+            let (installed, receipt) = s.domain.install_plugin(manifest, &redactor).map_err(map_err)?;
+            let _ = s.emit_event(
+                "plugin.installed",
+                json!({"plugin": installed, "receipt_id": receipt.receipt_id}),
+            );
+            Ok(json!({"plugin": installed, "receipt": receipt}))
         }
         "plugins.enable" => {
             let mut s = state.lock().await;
-            let p = s
+            let redactor = s.redactor.clone();
+            let (p, receipt) = s
                 .domain
                 .enable_plugin(
                     payload["plugin_id"].as_str().unwrap_or(""),
                     payload["verified_sha256"].as_str().unwrap_or(""),
+                    &redactor,
                 )
                 .map_err(map_err)?;
-            let _ = s.emit_event("plugin.enabled", serde_json::to_value(&p).unwrap());
-            Ok(json!({"plugin": p}))
+            let _ = s.emit_event(
+                "plugin.enabled",
+                json!({"plugin": p, "receipt_id": receipt.receipt_id}),
+            );
+            Ok(json!({"plugin": p, "receipt": receipt}))
         }
         "plugins.disable" => {
             let mut s = state.lock().await;
-            let p = s
+            let (p, receipt) = s
                 .domain
                 .disable_plugin(payload["plugin_id"].as_str().unwrap_or(""))
                 .map_err(map_err)?;
-            let _ = s.emit_event("plugin.disabled", serde_json::to_value(&p).unwrap());
-            Ok(json!({"plugin": p}))
+            let _ = s.emit_event(
+                "plugin.disabled",
+                json!({"plugin": p, "receipt_id": receipt.receipt_id}),
+            );
+            Ok(json!({"plugin": p, "receipt": receipt}))
         }
         "plugins.remove" => {
             let mut s = state.lock().await;
-            let removed = s
+            let (removed, receipt) = s
                 .domain
                 .remove_plugin(payload["plugin_id"].as_str().unwrap_or(""))
                 .map_err(map_err)?;
-            Ok(json!({"removed": removed}))
+            if let Some(receipt) = &receipt {
+                let _ = s.emit_event(
+                    "plugin.removed",
+                    json!({"plugin_id": receipt.plugin_id, "receipt_id": receipt.receipt_id}),
+                );
+            }
+            Ok(json!({"removed": removed, "receipt": receipt}))
         }
         "boards.get" => {
             let s = state.lock().await;
@@ -1838,11 +5167,156 @@ async fn dispatch_rpc(
         }
         "agent_sessions.list" => {
             let s = state.lock().await;
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let source = payload.get("source").and_then(Value::as_str);
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let vault = s.imports.list_sessions(query, source, limit, offset);
+            let runs: Vec<Value> = s.domain.runs.values().cloned().collect();
             Ok(json!({
                 "threads": s.threads.list_rows(),
-                "imported_sessions": s.imports.state.sessions,
-                "runs": s.domain.runs.values().cloned().collect::<Vec<_>>(),
+                "imported_sessions": vault.get("sessions").cloned().unwrap_or_else(|| json!([])),
+                "runs": runs,
+                "vault": vault,
+                "retention": s.imports.vault_retention(),
+                "tombstone_count": s.imports.state.session_tombstones.len(),
+                "source_files_changed": false,
             }))
+        }
+        "agent_sessions.open" | "agent_sessions.get" => {
+            let s = state.lock().await;
+            let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
+            let session_id = payload.get("session_id").and_then(Value::as_str).unwrap_or("");
+            if !source.is_empty() || !session_id.is_empty() {
+                s.imports.session_detail(source, session_id).map_err(map_err)
+            } else {
+                let thread_id = payload.get("thread_id").and_then(Value::as_str).unwrap_or("");
+                let limit = payload
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(50)
+                    .clamp(1, 200) as usize;
+                s.threads.detail(thread_id, limit).map_err(map_err)
+            }
+        }
+        "agent_sessions.delete" => {
+            let mut s = state.lock().await;
+            let approved = payload.get("approved").and_then(Value::as_bool).unwrap_or(false);
+            let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("session");
+            match kind {
+                "session" => {
+                    let source = payload.get("source").and_then(Value::as_str).unwrap_or("").to_string();
+                    let session_id = payload.get("session_id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let linked_active = s
+                        .imports
+                        .session_thread_id(&source, &session_id)
+                        .map(|thread_id| thread_has_active_run(&s.domain.runs, &thread_id))
+                        .unwrap_or(false);
+                    if linked_active || active_run_references_session(&s.domain.runs, &session_id) {
+                        return Err((
+                            "session_has_active_run".into(),
+                            "stop the active run before removing this session from the vault".into(),
+                        ));
+                    }
+                    let receipt = s.imports.delete_session(&source, &session_id, approved).map_err(map_err)?;
+                    let _ = s.emit_event("agent_session.removed", receipt.clone());
+                    Ok(receipt)
+                }
+                "run" => {
+                    let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let Some(existing) = s.domain.runs.get(&run_id).cloned() else {
+                        return Err(("unknown_run".into(), "unknown run_id".into()));
+                    };
+                    if run_record_active(&existing) {
+                        return Err((
+                            "run_active".into(),
+                            "stop the active run before removing it from the vault".into(),
+                        ));
+                    }
+                    if !approved {
+                        return Err((
+                            "run_delete_requires_approval".into(),
+                            "run removal requires explicit approval".into(),
+                        ));
+                    }
+                    s.domain.runs.remove(&run_id);
+                    s.domain.save_runs().map_err(map_err)?;
+                    let receipt = json!({
+                        "receipt_id": new_id(),
+                        "issuer": "openbrowser-broker",
+                        "action": "agent_run.removed",
+                        "run_id": run_id,
+                        "removed_at_ms": now_ms(),
+                        "source_files_changed": false,
+                        "run": existing,
+                    });
+                    let _ = s.emit_event("agent_run.removed", receipt.clone());
+                    Ok(receipt)
+                }
+                "thread" => Err((
+                    "thread_delete_refused".into(),
+                    "threads are archived instead of deleted from the vault".into(),
+                )),
+                _ => Err((
+                    "invalid_request".into(),
+                    "kind must be session, run, or thread".into(),
+                )),
+            }
+        }
+        "agent_sessions.retention.get" => {
+            let s = state.lock().await;
+            Ok(json!({
+                "retention": s.imports.vault_retention(),
+                "tombstone_count": s.imports.state.session_tombstones.len(),
+            }))
+        }
+        "agent_sessions.retention.set" => {
+            let mut s = state.lock().await;
+            let max_age_days = payload.get("max_age_days").and_then(Value::as_u64).unwrap_or(0);
+            let max_count = payload.get("max_count").and_then(Value::as_u64).unwrap_or(0);
+            if max_age_days > u64::from(u32::MAX) || max_count > u64::from(u32::MAX) {
+                return Err(("invalid_request".into(), "retention limits are out of range".into()));
+            }
+            let retention = s
+                .imports
+                .set_vault_retention(max_age_days as u32, max_count as u32)
+                .map_err(map_err)?;
+            let _ = s.emit_event("agent_sessions.retention.updated", retention.clone());
+            Ok(json!({"retention": retention}))
+        }
+        "agent_sessions.prune" => {
+            let mut s = state.lock().await;
+            let approved = payload.get("approved").and_then(Value::as_bool).unwrap_or(false);
+            let protected: BTreeSet<(String, String)> = s
+                .imports
+                .state
+                .sessions
+                .iter()
+                .filter_map(|record| {
+                    let source = record
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .or_else(|| record.get("harness_id").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_string();
+                    let session_id =
+                        record.get("session_id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let linked_active = record
+                        .get("thread_id")
+                        .and_then(Value::as_str)
+                        .map(|thread_id| thread_has_active_run(&s.domain.runs, thread_id))
+                        .unwrap_or(false);
+                    (linked_active || active_run_references_session(&s.domain.runs, &session_id))
+                        .then_some((source, session_id))
+                })
+                .collect();
+            let receipt = s.imports.prune_sessions(approved, &protected).map_err(map_err)?;
+            let _ = s.emit_event("agent_session.pruned", receipt.clone());
+            Ok(receipt)
         }
 
         // --- Settings & MCP Config (EX37) ---
@@ -1856,10 +5330,7 @@ async fn dispatch_rpc(
                 "protocol": PROTOCOL_VERSION,
                 "imports": s.imports.settings_summary(),
                 "preferences": s.settings.preferences,
-                "usage": {
-                    "measured_runs": s.domain.runs.len(),
-                    "billing_api_status": "unavailable_no_provider_billing_api",
-                },
+                "usage": build_usage_summary(&s.domain.runs),
                 "remote_hosts_count": s.domain.remote_hosts.len(),
             }))
         }
@@ -1881,30 +5352,80 @@ async fn dispatch_rpc(
         }
         "mcp.diff" => {
             let mut s = state.lock().await;
-            let preview = s.settings.mcp_diff(&payload, &s.redactor).map_err(map_err)?;
-            let _ = s.emit_event("mcp.config.diffed", preview.clone());
-            Ok(preview)
+            match s.settings.mcp_diff(&payload, &s.redactor) {
+                Ok(preview) => {
+                    let _ = s.emit_event("mcp.config.diffed", preview.clone());
+                    Ok(preview)
+                }
+                Err(err) => {
+                    let code = err.split(':').next().unwrap_or("mcp_diff_failed").trim().to_string();
+                    let harness_id = payload
+                        .get("harness_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    let relative_path = payload
+                        .get("relative_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    let _ = s.emit_event(
+                        "mcp.config.failed",
+                        json!({
+                            "operation": "diff",
+                            "code": code,
+                            "harness_id": harness_id,
+                            "relative_path": relative_path,
+                        }),
+                    );
+                    Err(map_err(err))
+                }
+            }
         }
         "mcp.apply" => {
             let mut s = state.lock().await;
-            let res = s.settings.mcp_apply(&payload, &s.redactor).map_err(map_err)?;
-            let _ = s.emit_event("mcp.config.applied", res.clone());
-            Ok(res)
+            match s.settings.mcp_apply(&payload, &s.redactor) {
+                Ok(res) => {
+                    let _ = s.emit_event("mcp.config.applied", res.clone());
+                    Ok(res)
+                }
+                Err(err) => {
+                    let code = err.split(':').next().unwrap_or("mcp_apply_failed").trim().to_string();
+                    let harness_id = payload
+                        .get("harness_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    let relative_path = payload
+                        .get("relative_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    let _ = s.emit_event(
+                        "mcp.config.failed",
+                        json!({
+                            "operation": "apply",
+                            "code": code,
+                            "harness_id": harness_id,
+                            "relative_path": relative_path,
+                        }),
+                    );
+                    Err(map_err(err))
+                }
+            }
         }
 
-        // --- Remote Hosts & Paired Devices (EX13) ---
+        // --- Remote Hosts, Routes, Devices, and Authenticated Execution (EX13) ---
         "remote.hosts.list" => {
             let s = state.lock().await;
             Ok(json!({
                 "remote_opt_in": s.settings.preferences.remote_opt_in,
+                "remote_permission_ceiling": s.settings.preferences.remote_permission_ceiling,
                 "hosts": s.domain.remote_hosts.values().cloned().collect::<Vec<_>>(),
                 "devices": s.domain.paired_devices.values().cloned().collect::<Vec<_>>(),
+                "routes": s.domain.remote_routes.values().cloned().collect::<Vec<_>>(),
             }))
         }
         "remote.pair.start" => {
             let mut s = state.lock().await;
             let opt_in = s.settings.preferences.remote_opt_in;
-            let rec = s
+            let (host, route) = s
                 .domain
                 .remote_pair_start(
                     payload["name"].as_str().unwrap_or("Remote host"),
@@ -1917,55 +5438,435 @@ async fn dispatch_rpc(
                     opt_in,
                 )
                 .map_err(map_err)?;
-            let _ = s.emit_event("remote.pairing_started", serde_json::to_value(&rec).unwrap());
-            Ok(json!({"host": rec}))
+            let _ = s.emit_event(
+                "remote.pairing_started",
+                json!({"host": host, "route": route}),
+            );
+            Ok(json!({"host": host, "route": route}))
         }
         "remote.pair.complete" => {
-            let mut s = state.lock().await;
-            let dev = s
-                .domain
-                .remote_pair_complete(
-                    payload["host_id"].as_str().unwrap_or(""),
-                    payload.get("label").and_then(Value::as_str).unwrap_or("Browser client"),
+            let host_id = payload["host_id"].as_str().unwrap_or("").to_string();
+            let label = payload
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Browser client")
+                .to_string();
+            let pairing_code = payload
+                .get("pairing_code")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let consent = payload.get("consent").and_then(Value::as_bool).unwrap_or(false);
+            if !consent {
+                return Err(map_err(
+                    "explicit_consent_required: explicit user consent is required to pair a remote device".into(),
+                ));
+            }
+            if pairing_code.trim().is_empty() {
+                return Err(map_err("pairing_code_required: enter the pairing code shown by the remote host".into()));
+            }
+            let (host, client_host_id) = {
+                let mut s = state.lock().await;
+                s.redactor.add_secret(&pairing_code);
+                let host = s
+                    .domain
+                    .remote_hosts
+                    .get(&host_id)
+                    .cloned()
+                    .ok_or_else(|| map_err("unknown remote host_id".into()))?;
+                if host.state != "pairing" {
+                    return Err(map_err(format!(
+                        "invalid_remote_state: pairing cannot complete while host is '{}'",
+                        host.state
+                    )));
+                }
+                (host, s.host_id.clone())
+            };
+            let (client, outcome, _event_rx) = match open_remote_client(
+                &host.route_url,
+                host.tls_pin_sha256.as_deref(),
+                &client_host_id,
+                RemoteAuth::Pairing {
+                    pairing_code: &pairing_code,
+                    requested_permission_ceiling: &host.permission_ceiling,
+                },
+            )
+            .await
+            {
+                Ok(value) => value,
+                Err(err) => {
+                    let mut s = state.lock().await;
+                    let _ = s.domain.remote_pair_failed(&host_id, &err);
+                    return Err(map_err(err));
+                }
+            };
+            let device_secret = match outcome.device_secret.clone() {
+                Some(secret) if !secret.is_empty() => secret,
+                _ => {
+                    client.close().await;
+                    return Err(map_err(
+                        "remote pairing response did not include a device credential".into(),
+                    ));
+                }
+            };
+            let finalized = {
+                let mut s = state.lock().await;
+                match s.domain.remote_pair_finalize(
+                    &host_id,
+                    &label,
                     client_id,
-                    payload.get("consent").and_then(Value::as_bool).unwrap_or(false),
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("remote.device_paired", serde_json::to_value(&dev).unwrap());
-            Ok(json!({"device": dev}))
+                    consent,
+                    &outcome.device_id,
+                    &outcome.server_host_id,
+                    &outcome.permission_ceiling,
+                ) {
+                    Ok((host_snapshot, device, route)) => {
+                        if let Err(err) = s
+                            .secrets
+                            .set(&remote_device_secret_account(&outcome.device_id), &device_secret)
+                        {
+                            let _ = s.domain.remote_revoke_host_or_device(&host_snapshot.host_id);
+                            Err(err)
+                        } else {
+                            s.redactor.add_secret(&device_secret);
+                            Ok((host_snapshot, device, route))
+                        }
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            client.close().await;
+            let (host, device, route) = finalized.map_err(map_err)?;
+            let mut s = state.lock().await;
+            let _ = s.emit_event(
+                "remote.device_paired",
+                json!({"host": host, "device": device, "route": route}),
+            );
+            Ok(json!({"host": host, "device": device, "route": route}))
         }
         "remote.host.connect" => {
+            let host_id = payload["host_id"].as_str().unwrap_or("").to_string();
+            let pending_devices = {
+                let s = state.lock().await;
+                s.domain
+                    .paired_devices
+                    .values()
+                    .filter(|d| d.host_id == host_id && d.revoked && d.peer_revoke_pending)
+                    .map(|d| d.device_id.clone())
+                    .collect::<Vec<_>>()
+            };
+            for pending_device in pending_devices {
+                let _ = attempt_offline_remote_revocation(&state, &pending_device).await;
+            }
+            let device_id = payload["device_id"].as_str().unwrap_or("").to_string();
+            let requested_mode = payload
+                .get("permission_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("supervised")
+                .to_string();
+            let fallback = payload
+                .get("fallback_to_loopback")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (host, device, device_secret, client_host_id, previous_link) = {
+                let mut s = state.lock().await;
+                let opt_in = s.settings.preferences.remote_opt_in;
+                let (host, device, _pre_effective) = s
+                    .domain
+                    .remote_connect_prepare(
+                        &host_id,
+                        &device_id,
+                        &requested_mode,
+                        fallback,
+                        opt_in,
+                    )
+                    .map_err(map_err)?;
+                let Some(device_secret) = s
+                    .secrets
+                    .get(&remote_device_secret_account(&device_id))
+                    .map_err(map_err)?
+                else {
+                    return Err(map_err(
+                        "remote_device_credential_missing: pair this device again".into(),
+                    ));
+                };
+                let previous_link = s.remote_links.remove(&host.host_id);
+                (host, device, device_secret, s.host_id.clone(), previous_link)
+            };
+            if let Some(link) = previous_link {
+                link.client.close().await;
+            }
+            let (client, outcome, event_rx) = match open_remote_client(
+                &host.route_url,
+                host.tls_pin_sha256.as_deref(),
+                &client_host_id,
+                RemoteAuth::Device {
+                    device_id: &device.device_id,
+                    device_secret: &device_secret,
+                },
+            )
+            .await
+            {
+                Ok(value) => value,
+                Err(err) => {
+                    let mut s = state.lock().await;
+                    let _ = s.domain.remote_connect_failed(&host.host_id, &err);
+                    return Err(map_err(err));
+                }
+            };
+            if outcome.device_id != device.device_id {
+                client.close().await;
+                let mut s = state.lock().await;
+                let _ = s.domain.remote_connect_failed(
+                    &host.host_id,
+                    "remote authenticated a different device",
+                );
+                return Err(map_err(
+                    "route_substitution: remote authenticated a different device".into(),
+                ));
+            }
+            let completed = {
+                let mut s = state.lock().await;
+                match s.domain.remote_connect_complete(
+                    &host.host_id,
+                    &device.device_id,
+                    &host.route_id,
+                    &outcome.server_host_id,
+                    &outcome.permission_ceiling,
+                    &requested_mode,
+                ) {
+                    Ok((host_after, device_after, route_after, effective)) => {
+                        let link = RemoteLink {
+                            host_id: host.host_id.clone(),
+                            route_id: host.route_id.clone(),
+                            device_id: device.device_id.clone(),
+                            permission_ceiling: effective.clone(),
+                            client,
+                        };
+                        let previous = s.remote_links.insert(host.host_id.clone(), link);
+                        Ok((host_after, device_after, route_after, effective, previous))
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            let (host_after, device_after, route_after, effective, previous_link) =
+                match completed {
+                    Ok(value) => value,
+                    Err(err) => {
+                        let mut s = state.lock().await;
+                        let _ = s.domain.remote_connect_failed(&host.host_id, &err);
+                        // The client is dropped here, which closes its tasks and transport.
+                        return Err(map_err(err));
+                    }
+                };
+            if let Some(link) = previous_link {
+                link.client.close().await;
+            }
+            let state_weak = Arc::downgrade(&state);
+            let event_host_id = host.host_id.clone();
+            tokio::spawn(async move {
+                let mut event_rx = event_rx;
+                while let Some(event) = event_rx.recv().await {
+                    let Some(st) = state_weak.upgrade() else {
+                        break;
+                    };
+                    let mut s = st.lock().await;
+                    let _ = s.emit_event(
+                        "remote.event",
+                        json!({"host_id": event_host_id, "event": event}),
+                    );
+                }
+            });
+            let response = json!({
+                "host": host_after,
+                "device_id": device_after.device_id,
+                "route": route_after,
+                "effective_permission_mode": effective,
+                "remote_host_id": outcome.server_host_id,
+            });
             let mut s = state.lock().await;
-            let opt_in = s.settings.preferences.remote_opt_in;
-            let res = s
-                .domain
-                .remote_connect(
-                    payload["host_id"].as_str().unwrap_or(""),
-                    payload["device_id"].as_str().unwrap_or(""),
-                    payload
-                        .get("permission_mode")
-                        .and_then(Value::as_str)
-                        .unwrap_or("supervised"),
-                    payload
-                        .get("fallback_to_loopback")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    opt_in,
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("remote.host_connected", res.clone());
-            Ok(res)
+            let _ = s.emit_event("remote.host_connected", response.clone());
+            Ok(response)
+        }
+        "remote.host.disconnect" => {
+            let host_id = payload["host_id"].as_str().unwrap_or("").to_string();
+            let (host, route, link) = {
+                let mut s = state.lock().await;
+                let link = s.remote_links.remove(&host_id);
+                let (host, route) = match s.domain.remote_disconnect(&host_id) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        if let Some(link) = link {
+                            s.remote_links.insert(host_id.clone(), link);
+                        }
+                        return Err(map_err(err));
+                    }
+                };
+                (host, route, link)
+            };
+            if let Some(link) = link {
+                link.client.close().await;
+            }
+            let response = json!({"host": host, "route": route});
+            let mut s = state.lock().await;
+            let _ = s.emit_event("remote.host_disconnected", response.clone());
+            Ok(response)
+        }
+        "remote.route.set" => {
+            let host_id = payload["host_id"].as_str().unwrap_or("").to_string();
+            let (host, route, link) = {
+                let mut s = state.lock().await;
+                let opt_in = s.settings.preferences.remote_opt_in;
+                let (host, route) = s
+                    .domain
+                    .remote_set_route(
+                        &host_id,
+                        payload["route_url"].as_str().unwrap_or(""),
+                        payload.get("tls_pin_sha256").and_then(Value::as_str),
+                        opt_in,
+                    )
+                    .map_err(map_err)?;
+                let link = s.remote_links.remove(&host_id);
+                (host, route, link)
+            };
+            if let Some(link) = link {
+                link.client.close().await;
+            }
+            let response = json!({"host": host, "route": route});
+            let mut s = state.lock().await;
+            let _ = s.emit_event("remote.route_updated", response.clone());
+            Ok(response)
         }
         "remote.host.revoke" => {
-            let mut s = state.lock().await;
             let id = payload
                 .get("host_id")
                 .or_else(|| payload.get("device_id"))
                 .and_then(Value::as_str)
-                .unwrap_or("");
-            let revoked = s.domain.remote_revoke_host_or_device(id).map_err(map_err)?;
-            let _ = s.emit_event("remote.host_revoked", json!({"id": id, "revoked": revoked}));
-            Ok(json!({"revoked": revoked}))
+                .unwrap_or("")
+                .to_string();
+            let (revocation, links) = {
+                let mut s = state.lock().await;
+                let revocation = s.domain.remote_revoke_host_or_device(&id).map_err(map_err)?;
+                let keys: Vec<String> = s
+                    .remote_links
+                    .iter()
+                    .filter(|(_, link)| {
+                        revocation.host_ids.contains(&link.host_id)
+                            || revocation.device_ids.contains(&link.device_id)
+                    })
+                    .map(|(host_id, _)| host_id.clone())
+                    .collect();
+                let links = keys
+                    .into_iter()
+                    .filter_map(|key| s.remote_links.remove(&key))
+                    .collect::<Vec<_>>();
+                (revocation, links)
+            };
+            let mut delivered: Vec<String> = Vec::new();
+            for link in links {
+                let handle = link.client.request_handle();
+                let ok = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    handle.request("remote.peer.revoke", json!({}), std::time::Duration::from_secs(2)),
+                )
+                .await
+                .map(|res| res.is_ok())
+                .unwrap_or(false);
+                link.client.close().await;
+                if ok {
+                    delivered.push(link.device_id.clone());
+                }
+            }
+            for device_id in &delivered {
+                let mut s = state.lock().await;
+                let _ = s.secrets.delete(&remote_device_secret_account(device_id));
+                let _ = s.domain.remote_peer_revocation_delivered(device_id);
+            }
+            for device_id in &revocation.device_ids {
+                if delivered.contains(device_id) {
+                    continue;
+                }
+                let _ = attempt_offline_remote_revocation(&state, device_id).await;
+            }
+            let mut s = state.lock().await;
+            let pending = s.domain.remote_pending_revocations();
+            let _ = s.emit_event(
+                "remote.host_revoked",
+                json!({
+                    "id": id,
+                    "revocation": revocation,
+                    "pending_peer_revocations": pending,
+                }),
+            );
+            Ok(json!({
+                "revoked": revocation.revoked,
+                "revocation": revocation,
+                "pending_peer_revocations": pending,
+            }))
+        }
+        "remote.rpc" => {
+            let host_id = payload["host_id"].as_str().unwrap_or("").to_string();
+            let method = payload
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mut forwarded = payload.get("payload").cloned().unwrap_or_else(|| json!({}));
+            let (handle, ceiling) = {
+                let s = state.lock().await;
+                let host = s
+                    .domain
+                    .remote_hosts
+                    .get(&host_id)
+                    .ok_or_else(|| map_err("unknown remote host_id".into()))?;
+                if host.state == "revoked" {
+                    return Err(map_err("revoked_host_reconnects: remote host has been revoked".into()));
+                }
+                if host.state != "connected" {
+                    return Err(map_err(format!(
+                        "remote_host_not_connected: connect the host before routing work (state '{}')",
+                        host.state
+                    )));
+                }
+                let link = s
+                    .remote_links
+                    .get(&host_id)
+                    .ok_or_else(|| map_err("remote host has no active authenticated link".into()))?;
+                if link.route_id != host.route_id {
+                    return Err(map_err(
+                        "route_substitution: active remote link belongs to a stale route".into(),
+                    ));
+                }
+                (link.client.request_handle(), link.permission_ceiling.clone())
+            };
+            let effective = authorize_remote_rpc(&method, &ceiling, &mut forwarded).map_err(map_err)?;
+            match handle
+                .request(&method, forwarded, std::time::Duration::from_secs(30))
+                .await
+            {
+                Ok(value) => Ok(json!({
+                    "host_id": host_id,
+                    "method": method,
+                    "effective_permission_mode": effective,
+                    "result": value,
+                })),
+                Err(RemoteRequestFailure::Remote { code, message }) => Err((code, message)),
+                Err(other) => {
+                    let error_text = other.to_string();
+                    let failed_link = {
+                        let mut s = state.lock().await;
+                        let _ = s.domain.remote_connect_failed(&host_id, &error_text);
+                        s.remote_links.remove(&host_id)
+                    };
+                    if let Some(link) = failed_link {
+                        link.client.close().await;
+                    }
+                    Err((
+                        "retryable".into(),
+                        format!("remote transport failed: {error_text}"),
+                    ))
+                }
+            }
         }
 
         // --- Orchestrator & Parallel Workers (EX32 / EX38) ---
@@ -1988,79 +5889,10 @@ async fn dispatch_rpc(
             Ok(json!({"orchestrator": run}))
         }
         "orchestrator.start" => {
-            let mut s = state.lock().await;
-            let oid = payload["orchestrator_id"].as_str().unwrap_or("").to_string();
-            let workers_spec = payload
-                .get("workers")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let mut added = Vec::new();
-            {
-                let orch = s
-                    .domain
-                    .orchestrators
-                    .get_mut(&oid)
-                    .ok_or_else(|| ("invalid_request".into(), "unknown orchestrator_id".into()))?;
-                for spec in workers_spec {
-                    let w = orch
-                        .add_worker(
-                            spec.get("worker_id")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                                .unwrap_or_else(new_id),
-                            spec.get("thread_id")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                                .unwrap_or_else(new_id),
-                            spec.get("worktree_slug")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                                .unwrap_or_else(|| format!("worker-{}", &new_id()[..8])),
-                            spec.get("harness_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("codex")
-                                .to_string(),
-                            spec.get("model_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("gpt-5.6-luna")
-                                .to_string(),
-                            spec.get("permission_mode")
-                                .and_then(Value::as_str)
-                                .unwrap_or("supervised"),
-                            spec.get("summary")
-                                .and_then(Value::as_str)
-                                .unwrap_or("worker task")
-                                .to_string(),
-                            now_ms(),
-                        )
-                        .map_err(map_err)?;
-                    added.push(w);
-                }
-            }
-            s.domain.save_orchestrators().map_err(map_err)?;
-            for w in &added {
-                let _ = s.emit_event("worker.started", serde_json::to_value(w).unwrap());
-            }
-            let orch = s.domain.orchestrators.get(&oid).cloned();
-            let _ = s.emit_event("orchestrator.started", json!({"orchestrator_id": oid, "workers": added.len()}));
-            Ok(json!({"orchestrator": orch}))
+            start_orchestrator(state.clone(), terminals.clone(), payload).await
         }
         "orchestrator.stop" => {
-            let mut s = state.lock().await;
-            let oid = payload["orchestrator_id"].as_str().unwrap_or("").to_string();
-            let stopped = {
-                let orch = s
-                    .domain
-                    .orchestrators
-                    .get_mut(&oid)
-                    .ok_or_else(|| ("invalid_request".into(), "unknown orchestrator_id".into()))?;
-                orch.stop_parent(now_ms())
-            };
-            s.domain.save_orchestrators().map_err(map_err)?;
-            let orch = s.domain.orchestrators.get(&oid).cloned();
-            let _ = s.emit_event("orchestrator.stopped", json!({"orchestrator_id": oid, "stopped_workers": stopped}));
-            Ok(json!({"orchestrator": orch, "stopped_workers": stopped}))
+            stop_orchestrator(state.clone(), terminals.clone(), payload).await
         }
         "orchestrator.get" => {
             let s = state.lock().await;
@@ -2072,14 +5904,66 @@ async fn dispatch_rpc(
                 .ok_or_else(|| ("invalid_request".into(), "unknown orchestrator_id".into()))?;
             Ok(json!({"orchestrator": orch}))
         }
-        "worker.list" => {
+        "orchestrator.list" => {
             let s = state.lock().await;
-            let workers: Vec<Value> = s
+            let parent_thread_id = payload
+                .get("parent_thread_id")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty());
+            let mut items: Vec<&openbrowser_broker_core::orchestrator::OrchestratorRun> = s
                 .domain
                 .orchestrators
                 .values()
-                .flat_map(|o| o.workers.iter().map(|w| serde_json::to_value(w).unwrap()))
+                .filter(|o| {
+                    parent_thread_id
+                        .map(|tid| o.parent_thread_id == tid)
+                        .unwrap_or(true)
+                })
                 .collect();
+            items.sort_by_key(|o| std::cmp::Reverse(o.created_at_ms));
+            Ok(json!({"orchestrators": items}))
+        }
+        "worker.list" => {
+            let s = state.lock().await;
+            let parent_thread_id = payload
+                .get("parent_thread_id")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty());
+            let orchestrator_id = payload
+                .get("orchestrator_id")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty());
+            let mut workers: Vec<Value> = Vec::new();
+            for orch in s.domain.orchestrators.values() {
+                if orchestrator_id
+                    .map(|oid| orch.orchestrator_id != oid)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                if parent_thread_id
+                    .map(|tid| orch.parent_thread_id != tid)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                for w in &orch.workers {
+                    let mut row = serde_json::to_value(w).unwrap_or_else(|_| json!({}));
+                    if let Some(obj) = row.as_object_mut() {
+                        obj.insert("orchestrator_id".into(), json!(orch.orchestrator_id));
+                        obj.insert("parent_thread_id".into(), json!(orch.parent_thread_id));
+                        obj.insert("orchestrator_state".into(), json!(orch.state));
+                        obj.insert(
+                            "parent_permission_mode".into(),
+                            json!(orch.parent_permission_mode),
+                        );
+                    }
+                    workers.push(row);
+                }
+            }
+            workers.sort_by_key(|w| {
+                std::cmp::Reverse(w.get("started_at_ms").and_then(Value::as_i64).unwrap_or(0))
+            });
             Ok(json!({"workers": workers}))
         }
 
@@ -2291,7 +6175,12 @@ async fn dispatch_rpc(
         }
         "connector.configure" => {
             let mut s = state.lock().await;
-            let id = payload["id"].as_str().unwrap_or("").to_string();
+            let id = payload
+                .get("connector_id")
+                .or_else(|| payload.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if id.is_empty() {
                 return Err(("invalid_request".into(), "connector id required".into()));
             }
@@ -2303,9 +6192,52 @@ async fn dispatch_rpc(
         "search.query" => {
             let s = state.lock().await;
             let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let q_lower = q.to_ascii_lowercase();
+            let projects: Vec<Value> = s
+                .projects
+                .list_projects()
+                .into_iter()
+                .filter(|p| {
+                    q_lower.is_empty()
+                        || p["name"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .contains(&q_lower)
+                        || p["path"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .contains(&q_lower)
+                })
+                .collect();
+            let skills: Vec<Value> = s
+                .skills
+                .inventory()
+                .get("skills")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|sk| {
+                    q_lower.is_empty()
+                        || sk["name"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .contains(&q_lower)
+                        || sk["path"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .contains(&q_lower)
+                })
+                .collect();
             Ok(json!({
                 "threads": s.threads.search(q),
-                "notes": s.projects.list_notes().into_iter().filter(|n| n.title.to_ascii_lowercase().contains(&q.to_ascii_lowercase()) || n.body.to_ascii_lowercase().contains(&q.to_ascii_lowercase())).collect::<Vec<_>>(),
+                "projects": projects,
+                "skills": skills,
+                "notes": s.projects.list_notes(None).unwrap_or_default().into_iter().filter(|n| n.title.to_ascii_lowercase().contains(&q_lower) || n.body.to_ascii_lowercase().contains(&q_lower)).collect::<Vec<_>>(),
             }))
         }
         _ => Err((

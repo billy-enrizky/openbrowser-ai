@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, CircleAlert, FolderGit2, GitPullRequest, Pin
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { elapsed, type Thread } from "../lib/workspace-types";
+import type { Capabilities } from "../lib/protocol";
 import { Button, Input, ShowMore } from "../components/ui";
 import { clampThreadSidebarWidth, THREAD_SIDEBAR_MAX, THREAD_SIDEBAR_MIN } from "../state/store";
 
@@ -24,6 +25,17 @@ function animateFold(update: () => void) {
   candidate.startViewTransition(() => flushSync(update));
 }
 
+function capabilityLabels(thread: Thread, capabilities: Capabilities | null) {
+  const harness = capabilities?.harnesses.find((item) => item.id === thread.harness_id);
+  const model = harness?.models.find((item) => item.id === thread.model_id);
+  const effort = model?.efforts.find((item) => item.id === thread.effort_id);
+  return {
+    harness: harness?.name ?? thread.harness_id,
+    model: model?.name ?? thread.model_id,
+    effort: effort?.name ?? thread.effort_id,
+  };
+}
+
 export function ThreadList({
   threads,
   activeThreadId,
@@ -37,6 +49,11 @@ export function ThreadList({
   hidden,
   width,
   onWidthChange,
+  loading = false,
+  error = null,
+  onRetry,
+  capabilities = null,
+  workerCounts = null,
 }: {
   threads: Thread[];
   activeThreadId: string | null;
@@ -50,11 +67,18 @@ export function ThreadList({
   hidden: boolean;
   width: number;
   onWidthChange: (width: number) => void;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+  capabilities?: Capabilities | null;
+  workerCounts?: Map<string, number> | null;
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ archived: true });
   const [limits, setLimits] = useState<Record<string, number>>({});
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; latest: number } | null>(null);
   const visible = useMemo(() => threads, [threads]);
+  const searchText = query.trim();
+  const showEmpty = !loading && !error && visible.length === 0;
 
   const resizeKey = (event: KeyboardEvent<HTMLDivElement>) => {
     let next: number | null = null;
@@ -102,8 +126,10 @@ export function ThreadList({
       className="thread-list"
       aria-label="Threads"
       aria-hidden={hidden || undefined}
+      aria-busy={loading || undefined}
       hidden={hidden}
       data-testid="thread-list"
+      data-loading={loading ? "true" : "false"}
     >
       <div className="thread-list-header">
         <div className="thread-search">
@@ -120,112 +146,194 @@ export function ThreadList({
           New thread
         </Button>
       </div>
-      <div className="thread-groups" role="list" aria-label="Thread groups">
-        {GROUPS.map((group) => {
-          const items = visible.filter(group.test);
-          if (items.length === 0) return null;
-          const isCollapsed = collapsed[group.id];
-          const limit = limits[group.id] ?? 5;
-          return (
-            <section key={group.id} className="thread-group" aria-label={group.label}>
-              <button
-                className="group-heading"
-                aria-expanded={!isCollapsed}
-                onClick={() => animateFold(() => setCollapsed((state) => ({ ...state, [group.id]: !state[group.id] })))}
-              >
-                {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                <span>{group.label}</span>
-              </button>
-              {!isCollapsed ? (
-                <div className="thread-group-items">
-                  {items.slice(0, limit).map((thread) => {
-                    const needsApproval = approvalThreadIds.has(thread.thread_id);
-                    return (
-                      <div
-                        key={thread.thread_id}
-                        role="listitem"
-                        className={`thread-row ${activeThreadId === thread.thread_id ? "selected" : ""}`}
-                        data-status={thread.status}
-                        aria-current={activeThreadId === thread.thread_id ? "true" : undefined}
-                        tabIndex={0}
-                        onClick={() => onSelect(thread.thread_id)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
+
+      {error ? (
+        <div className="thread-list-alert" role="alert" data-testid="thread-list-error">
+          <CircleAlert size={14} aria-hidden="true" />
+          <div className="thread-list-alert-body">
+            <p>{error}</p>
+            {onRetry ? (
+              <Button variant="secondary" size="sm" data-testid="thread-list-retry" onClick={onRetry}>
+                Retry
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {loading && !error && visible.length === 0 ? (
+        <div className="thread-list-skeleton" data-testid="thread-list-skeleton" aria-label="Loading threads">
+          {[0, 1, 2, 3].map((index) => (
+            <div className="thread-row-skeleton" key={index} aria-hidden="true">
+              <span className="skeleton-line skeleton-title" />
+              <span className="skeleton-line skeleton-meta" />
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {showEmpty ? (
+        searchText ? (
+          <div className="thread-list-empty" data-testid="thread-list-no-results">
+            <p>No threads match &quot;{searchText}&quot;</p>
+            <Button variant="ghost" size="sm" onClick={() => onSearch("")}>Clear search</Button>
+          </div>
+        ) : (
+          <div className="thread-list-empty" data-testid="thread-list-empty">
+            <p>No threads yet</p>
+            <Button variant="ghost" size="sm" onClick={onCreate}>
+              <Plus size={13} aria-hidden="true" />
+              New thread
+            </Button>
+          </div>
+        )
+      ) : null}
+
+      {visible.length > 0 ? (
+        <div className="thread-groups" role="list" aria-label="Thread groups">
+          {GROUPS.map((group) => {
+            const items = visible.filter(group.test);
+            if (items.length === 0) return null;
+            const isCollapsed = collapsed[group.id];
+            const limit = limits[group.id] ?? 5;
+            return (
+              <section key={group.id} className="thread-group" aria-label={group.label}>
+                <button
+                  className="group-heading"
+                  aria-expanded={!isCollapsed}
+                  onClick={() => animateFold(() => setCollapsed((state) => ({ ...state, [group.id]: !state[group.id] })))}
+                >
+                  {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                  <span>{group.label}</span>
+                </button>
+                {!isCollapsed ? (
+                  <div className="thread-group-items">
+                    {items.slice(0, limit).map((thread) => {
+                      const needsApproval = approvalThreadIds.has(thread.thread_id);
+                      const labels = capabilityLabels(thread, capabilities);
+                      const queueCount = thread.pending_queue_count ?? 0;
+                      return (
+                        <div
+                          key={thread.thread_id}
+                          role="listitem"
+                          className={`thread-row ${activeThreadId === thread.thread_id ? "selected" : ""}`}
+                          data-status={thread.status}
+                          data-testid="thread-row"
+                          data-thread-id={thread.thread_id}
+                          data-queue-count={queueCount}
+                          data-draft={thread.draft ? "true" : "false"}
+                          aria-current={activeThreadId === thread.thread_id ? "true" : undefined}
+                          tabIndex={0}
+                          onClick={() => onSelect(thread.thread_id)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              onSelect(thread.thread_id);
+                            }
+                            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                              event.preventDefault();
+                              const rows = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLElement>(".thread-row") ?? []);
+                              const index = rows.indexOf(event.currentTarget);
+                              const next = event.key === "ArrowDown" ? rows[index + 1] : rows[index - 1];
+                              next?.focus();
+                            }
+                            if (event.key === "Home" || event.key === "End") {
+                              event.preventDefault();
+                              const rows = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLElement>(".thread-row") ?? []);
+                              (event.key === "Home" ? rows[0] : rows[rows.length - 1])?.focus();
+                            }
+                          }}
+                          onDragOver={(event) => event.preventDefault()}
+                          onDrop={(event) => {
                             event.preventDefault();
-                            onSelect(thread.thread_id);
-                          }
-                          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                            event.preventDefault();
-                            const rows = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLElement>(".thread-row") ?? []);
-                            const index = rows.indexOf(event.currentTarget);
-                            const next = event.key === "ArrowDown" ? rows[index + 1] : rows[index - 1];
-                            next?.focus();
-                          }
-                          if (event.key === "Home" || event.key === "End") {
-                            event.preventDefault();
-                            const rows = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLElement>(".thread-row") ?? []);
-                            (event.key === "Home" ? rows[0] : rows[rows.length - 1])?.focus();
-                          }
-                        }}
-                        onDragOver={(event) => event.preventDefault()}
-                        onDrop={(event) => {
-                          event.preventDefault();
-                          const file = event.dataTransfer.files[0];
-                          if (file) onDropFile(thread.thread_id, file);
-                        }}
-                      >
-                        <div className="thread-row-main">
-                          <div className="thread-row-title">
-                            {needsApproval ? <CircleAlert className="thread-row-alert" size={13} aria-label="Approval needed" /> : null}
-                            <p className="thread-title">{thread.title}</p>
+                            const file = event.dataTransfer.files[0];
+                            if (file) onDropFile(thread.thread_id, file);
+                          }}
+                        >
+                          <div className="thread-row-main">
+                            <div className="thread-row-title">
+                              {needsApproval ? <CircleAlert className="thread-row-alert" size={13} aria-label="Approval needed" /> : null}
+                              <p className="thread-title">{thread.title}</p>
+                            </div>
+                            <div className="thread-meta">
+                              <FolderGit2 size={11} aria-hidden="true" />
+                              <span>{thread.project || "No project"}</span>
+                              {thread.branch ? <span className="thread-branch-text">{thread.branch}</span> : null}
+                            </div>
+                            {thread.worktree ? (
+                              <div className="thread-meta thread-worktree-meta">
+                                <span title={thread.worktree}>{thread.worktree}</span>
+                              </div>
+                            ) : null}
+                            <div className="thread-meta thread-capabilities">
+                              <span title={labels.harness}>{labels.harness}</span>
+                              <span title={labels.model}>{labels.model}</span>
+                              <span title={labels.effort}>{labels.effort}</span>
+                            </div>
+                            <div className="thread-row-badges">
+                              <span className="thread-status-label" data-testid="thread-status-label">{thread.status}</span>
+                              {thread.draft ? (
+                                <span className="thread-badge thread-badge-draft" data-testid="thread-draft-badge">Draft</span>
+                              ) : null}
+                              {queueCount > 0 ? (
+                                <span className="thread-badge thread-badge-queue" data-testid="thread-queue-badge">
+                                  {queueCount} queued
+                                </span>
+                              ) : null}
+                              {(workerCounts?.get(thread.thread_id) ?? 0) > 0 ? (
+                                <span
+                                  className="thread-badge thread-badge-worker"
+                                  data-testid={`thread-worker-badge-${thread.thread_id}`}
+                                  title="Orchestrated workers"
+                                >
+                                  {workerCounts?.get(thread.thread_id)} {workerCounts?.get(thread.thread_id) === 1 ? "worker" : "workers"}
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
-                          <div className="thread-meta">
-                            <FolderGit2 size={11} aria-hidden="true" />
-                            <span>{thread.project || "No project"}</span>
-                            {thread.branch ? <span className="thread-branch-text">{thread.branch}</span> : null}
-                          </div>
-                        </div>
-                        <div className="thread-row-side">
-                          <span className="thread-time">{elapsed(thread.updated_at_ms)}</span>
-                          {thread.pr_url ? (
-                            <a
-                              className="thread-pr-link"
-                              href={thread.pr_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              aria-label="Pull request"
-                              title="Pull request"
-                              onClick={(event) => event.stopPropagation()}
+                          <div className="thread-row-side">
+                            <span className="thread-time">{elapsed(thread.updated_at_ms)}</span>
+                            {thread.pr_url ? (
+                              <a
+                                className="thread-pr-link"
+                                href={thread.pr_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label="Pull request"
+                                title="Pull request"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                <GitPullRequest size={12} aria-hidden="true" />
+                              </a>
+                            ) : null}
+                            <span
+                              className={`thread-status-indicator thread-status-${thread.status}`}
+                              title={thread.status}
+                              role="img"
+                              aria-label={thread.status}
                             >
-                              <GitPullRequest size={12} aria-hidden="true" />
-                            </a>
-                          ) : null}
-                          <span
-                            className={`thread-status-indicator thread-status-${thread.status}`}
-                            title={thread.status}
-                            role="img"
-                            aria-label={thread.status}
-                          >
-                            <span className="status-dot" aria-hidden="true" />
-                          </span>
-                          <button
-                            className="pin-button"
-                            aria-label={thread.pinned ? "Unpin thread" : "Pin thread"}
-                            onClick={(event) => { event.stopPropagation(); onTogglePin(thread); }}
-                          >
-                            <Pin size={13} fill={thread.pinned ? "currentColor" : "none"} />
-                          </button>
+                              <span className="status-dot" aria-hidden="true" />
+                            </span>
+                            <button
+                              className="pin-button"
+                              aria-label={thread.pinned ? "Unpin thread" : "Pin thread"}
+                              onClick={(event) => { event.stopPropagation(); onTogglePin(thread); }}
+                            >
+                              <Pin size={13} fill={thread.pinned ? "currentColor" : "none"} />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                  {limit < items.length ? <ShowMore onClick={() => setLimits((state) => ({ ...state, [group.id]: limit + 5 }))} /> : null}
-                </div>
-              ) : null}
-            </section>
-          );
-        })}
-      </div>
+                      );
+                    })}
+                    {limit < items.length ? <ShowMore onClick={() => setLimits((state) => ({ ...state, [group.id]: limit + 5 }))} /> : null}
+                  </div>
+                ) : null}
+              </section>
+            );
+          })}
+        </div>
+      ) : null}
+
       <div
         className="thread-resize-seam"
         role="separator"

@@ -5,6 +5,10 @@ export const KEYBINDING_DEFAULTS = {
   reviewApproval: "Alt+A",
   stopActive: "Alt+S",
   searchWorkspace: "Mod+Shift+F",
+  openArtifacts: "Alt+R",
+  openPlugins: "Alt+P",
+  openBoards: "Alt+G",
+  openSessionVault: "Alt+V",
   openSettings: "Mod+,",
   commandPalette: "Mod+K",
 } as const;
@@ -18,6 +22,10 @@ export const KEYBINDING_LABELS: Record<KeybindingAction, string> = {
   reviewApproval: "Review next approval",
   stopActive: "Stop active run",
   searchWorkspace: "Search workspace",
+  openArtifacts: "Open artifacts",
+  openPlugins: "Open plugins",
+  openBoards: "Open boards",
+  openSessionVault: "Open session vault",
   openSettings: "Open settings",
   commandPalette: "Open command palette",
 };

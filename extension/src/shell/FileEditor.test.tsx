@@ -1,0 +1,420 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { BrokerError, type BrokerClient } from "../lib/protocol";
+import type { Project } from "../lib/workspace-types";
+import { FilesPanel } from "./RightInspector";
+
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+const project: Project = {
+  id: "project-1",
+  path: "/workspace/openbrowser",
+  name: "OpenBrowser",
+  branch: "main",
+  head: "abc123",
+  dirty: false,
+  changed_files: 0,
+  is_default: true,
+};
+
+function byteLength(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+const initialContent = "hello";
+const initialSha = "sha-initial-111";
+const readmeEntry = { name: "README.md", path: "README.md", type: "file", bytes: byteLength(initialContent) };
+
+function readPayload(content: string, sha256: string) {
+  return {
+    project_id: project.id,
+    path: "README.md",
+    content,
+    sha256,
+    bytes: byteLength(content),
+    binary: false,
+  };
+}
+
+type MockBroker = BrokerClient & {
+  request: ReturnType<typeof vi.fn>;
+};
+
+function makeMockBroker(handler: (method: string, params?: Record<string, unknown>) => Promise<any>): MockBroker {
+  return {
+    status: "connected",
+    request: vi.fn(handler),
+    requestWithOperation: vi.fn(async (method: string, _key: string, params?: Record<string, unknown>) => handler(method, params)),
+    onEvent: vi.fn(() => () => undefined),
+  } as unknown as MockBroker;
+}
+
+function setNativeValue(el: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+async function settle(ms = 10) {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
+
+describe("FilesPanel inline editor approval and recovery", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.mocked(toast.success).mockClear();
+    vi.mocked(toast.error).mockClear();
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  async function renderFiles(broker: MockBroker) {
+    await act(async () => {
+      root.render(<FilesPanel broker={broker} project={project} />);
+    });
+    await settle();
+  }
+
+  async function openReadme() {
+    const row = container.querySelector<HTMLButtonElement>('button.file-row[title="README.md"]');
+    expect(row).not.toBeNull();
+    await act(async () => {
+      row!.click();
+    });
+    await settle();
+    expect(container.querySelector(".editor-path")?.textContent).toBe("README.md");
+  }
+
+  async function startEditing(content: string) {
+    const toggle = container.querySelector<HTMLButtonElement>("[data-testid=file-edit-toggle]");
+    expect(toggle?.textContent).toBe("Edit");
+    await act(async () => {
+      toggle!.click();
+    });
+    expect(container.querySelector("[data-testid=file-edit-toggle]")?.textContent).toBe("Cancel");
+    expect(container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")?.disabled).toBe(true);
+    const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid=file-editor-textarea]");
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      setNativeValue(textarea!, content);
+    });
+  }
+
+  async function openSaveApproval() {
+    const save = container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]");
+    expect(save).not.toBeNull();
+    expect(save!.disabled).toBe(false);
+    await act(async () => {
+      save!.click();
+    });
+    return container.querySelector<HTMLElement>("[data-testid=file-editor-approval]");
+  }
+
+  async function approveSave() {
+    const approve = container.querySelector<HTMLButtonElement>("[data-testid=file-editor-approve-save]");
+    expect(approve).not.toBeNull();
+    await act(async () => {
+      approve!.click();
+    });
+    await settle();
+  }
+
+  it("opens inline approval without window.confirm and cancel does not write", async () => {
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.files") return { path: "", entries: [readmeEntry] };
+      if (method === "project.read") return readPayload(initialContent, initialSha);
+      if (method === "project.write") throw new Error("unexpected project.write");
+      return {};
+    });
+
+    await renderFiles(broker);
+    await openReadme();
+    await startEditing("local draft");
+
+    expect(container.querySelector("[data-testid=file-editor-dirty]")?.textContent).toContain("Unsaved changes");
+    const approval = await openSaveApproval();
+    expect(approval).not.toBeNull();
+    expect(approval?.getAttribute("role")).toBe("alert");
+    expect(approval?.getAttribute("aria-label")).toBe("File save approval");
+    expect(approval?.textContent).toContain("README.md");
+    expect(approval?.textContent).toContain(project.name);
+    expect(approval?.textContent).toContain(project.path);
+    expect(approval?.textContent).toContain("audit event");
+    expect(approval?.querySelector("[data-testid=file-editor-cancel-save]")).not.toBeNull();
+    expect(document.activeElement).toBe(approval?.querySelector("[data-testid=file-editor-approve-save]"));
+    expect(broker.request.mock.calls.filter(([method]) => method === "project.write")).toHaveLength(0);
+
+    const cancel = approval?.querySelector<HTMLButtonElement>("[data-testid=file-editor-cancel-save]");
+    await act(async () => {
+      cancel!.click();
+    });
+
+    expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
+    expect(container.querySelector<HTMLTextAreaElement>("[data-testid=file-editor-textarea]")?.value).toBe("local draft");
+    expect(container.querySelector("[data-testid=file-edit-toggle]")?.textContent).toBe("Cancel");
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Editing. Saves require explicit approval.");
+    expect(container.textContent).not.toContain("Read-only preview");
+    expect(document.activeElement).toBe(container.querySelector("[data-testid=file-editor-save]"));
+    expect(broker.request.mock.calls.filter(([method]) => method === "project.write")).toHaveLength(0);
+    expect(window.confirm).not.toHaveBeenCalled();
+  });
+
+  it("approved save sends the typed intent and refreshes digest plus read-only preview", async () => {
+    const updatedContent = "approved content\n";
+    const updatedSha = "sha-saved-222";
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.files") return { path: "", entries: [readmeEntry] };
+      if (method === "project.read") return readPayload(initialContent, initialSha);
+      if (method === "project.write") return { sha256: updatedSha, bytes: byteLength(updatedContent), state: "saved" };
+      return {};
+    });
+
+    await renderFiles(broker);
+    await openReadme();
+    await startEditing(updatedContent);
+    expect(container.querySelector("[data-testid=file-editor-dirty]")).not.toBeNull();
+    expect(await openSaveApproval()).not.toBeNull();
+    await approveSave();
+
+    expect(broker.request).toHaveBeenCalledWith("project.write", {
+      project_id: project.id,
+      root: project.path,
+      path: "README.md",
+      content: updatedContent,
+      base_sha256: initialSha,
+      approved: true,
+    });
+    expect(container.querySelector("[data-testid=file-editor-textarea]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-conflict]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-error]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-dirty]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-preview]")?.textContent).toBe(updatedContent);
+    expect(container.querySelector("[data-testid=file-editor-digest]")?.textContent).toContain(updatedSha);
+    expect(container.querySelector("[data-testid=file-editor-bytes]")?.textContent).toBe(`${byteLength(updatedContent)} B`);
+    expect(container.querySelector("[data-testid=file-edit-toggle]")?.textContent).toBe("Edit");
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Read-only preview. Writes require an approved typed intent.");
+    expect(toast.success).toHaveBeenCalledWith("Saved README.md");
+    expect(window.confirm).not.toHaveBeenCalled();
+  });
+
+  it("preserves edits on a stale base, reloads from disk, then retries with the refreshed base sha", async () => {
+    let diskContent = initialContent;
+    let diskSha = initialSha;
+    let readCount = 0;
+    const writePayloads: Array<Record<string, unknown>> = [];
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "project.files") return { path: "", entries: [readmeEntry] };
+      if (method === "project.read") {
+        readCount += 1;
+        return readPayload(diskContent, diskSha);
+      }
+      if (method === "project.write") {
+        const payload = params as Record<string, unknown>;
+        writePayloads.push(payload);
+        if (writePayloads.length === 1) {
+          diskContent = "external disk content";
+          diskSha = "sha-refreshed-333";
+          throw new BrokerError({
+            message: `overwrite_external_edit: file changed externally (expected ${String(payload.base_sha256)}, actual ${diskSha})`,
+            code: "invalid_request",
+            method: "project.write",
+            request_id: "req-conflict",
+          });
+        }
+        diskContent = String(payload.content);
+        diskSha = "sha-merged-444";
+        return { sha256: diskSha, bytes: byteLength(diskContent), state: "saved" };
+      }
+      return {};
+    });
+
+    await renderFiles(broker);
+    await openReadme();
+    await startEditing("local draft");
+    expect(await openSaveApproval()).not.toBeNull();
+    await approveSave();
+
+    expect(writePayloads).toHaveLength(1);
+    expect(writePayloads[0]?.base_sha256).toBe(initialSha);
+    const conflict = container.querySelector<HTMLElement>("[data-testid=file-editor-conflict]");
+    expect(conflict).not.toBeNull();
+    expect(conflict?.getAttribute("role")).toBe("alert");
+    expect(conflict?.textContent).toContain("preserved");
+    expect(conflict?.textContent).toContain("reload");
+    expect(container.querySelector("[data-testid=file-editor-error]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
+    expect(container.querySelector<HTMLTextAreaElement>("[data-testid=file-editor-textarea]")?.value).toBe("local draft");
+    expect(container.querySelector("[data-testid=file-editor-dirty]")).not.toBeNull();
+    expect(container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")?.disabled).toBe(true);
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Reload from disk before saving again.");
+    expect(document.activeElement).toBe(container.querySelector("[data-testid=file-editor-reload]"));
+
+    const reloadButton = container.querySelector<HTMLButtonElement>("[data-testid=file-editor-reload]");
+    await act(async () => {
+      reloadButton!.click();
+    });
+    await settle();
+
+    expect(readCount).toBe(2);
+    expect(broker.request).toHaveBeenCalledWith("project.read", {
+      project_id: project.id,
+      root: project.path,
+      path: "README.md",
+    });
+    expect(writePayloads).toHaveLength(1);
+    expect(container.querySelector("[data-testid=file-editor-conflict]")).toBeNull();
+    const refreshedTextarea = container.querySelector<HTMLTextAreaElement>("[data-testid=file-editor-textarea]");
+    expect(refreshedTextarea?.value).toBe("external disk content");
+    expect(container.querySelector("[data-testid=file-editor-dirty]")).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")?.disabled).toBe(true);
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Editing. Saves require explicit approval.");
+
+    await act(async () => {
+      setNativeValue(refreshedTextarea!, "merged content");
+    });
+    expect(await openSaveApproval()).not.toBeNull();
+    await approveSave();
+
+    expect(writePayloads).toHaveLength(2);
+    expect(writePayloads[1]).toEqual({
+      project_id: project.id,
+      root: project.path,
+      path: "README.md",
+      content: "merged content",
+      base_sha256: "sha-refreshed-333",
+      approved: true,
+    });
+    expect(container.querySelector("[data-testid=file-editor-preview]")?.textContent).toBe("merged content");
+    expect(container.querySelector("[data-testid=file-editor-digest]")?.textContent).toContain("sha-merged-444");
+    expect(window.confirm).not.toHaveBeenCalled();
+  });
+
+  it("clears editing and approval state when navigating back and selecting another file", async () => {
+    const notesEntry = { name: "NOTES.md", path: "NOTES.md", type: "file", bytes: byteLength("notes") };
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "project.files") return { path: "", entries: [readmeEntry, notesEntry] };
+      if (method === "project.read") {
+        const path = String(params?.path ?? "");
+        const content = path === "NOTES.md" ? "notes" : initialContent;
+        return {
+          project_id: project.id,
+          path,
+          content,
+          sha256: path === "NOTES.md" ? "sha-notes" : initialSha,
+          bytes: byteLength(content),
+          binary: false,
+        };
+      }
+      return {};
+    });
+
+    await renderFiles(broker);
+    await openReadme();
+    await startEditing("local draft");
+    expect(await openSaveApproval()).not.toBeNull();
+
+    await act(async () => {
+      (container.querySelector("button[aria-label='Back to files']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor]")).toBeNull();
+
+    const notesRow = container.querySelector<HTMLButtonElement>('button.file-row[title="NOTES.md"]');
+    expect(notesRow).not.toBeNull();
+    await act(async () => {
+      notesRow!.click();
+    });
+    await settle();
+
+    expect(container.querySelector(".editor-path")?.textContent).toBe("NOTES.md");
+    expect(container.querySelector("[data-testid=file-edit-toggle]")?.textContent).toBe("Edit");
+    expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-conflict]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-error]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-textarea]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Read-only preview. Writes require an approved typed intent.");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=file-edit-toggle]") as HTMLButtonElement).click();
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid=file-editor-textarea]");
+    expect(textarea?.value).toBe("notes");
+    await act(async () => {
+      setNativeValue(textarea!, "notes changed");
+    });
+    expect(container.querySelector("[data-testid=file-editor-dirty]")).not.toBeNull();
+    await act(async () => {
+      (container.querySelector("[data-testid=file-edit-toggle]") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid=file-editor-textarea]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-edit-toggle]")?.textContent).toBe("Edit");
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Read-only preview. Writes require an approved typed intent.");
+    expect(window.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "path traversal refusal",
+      message: "path_traversal_save: resolved path escapes the project root",
+      makeError: () => new Error("path_traversal_save: resolved path escapes the project root"),
+    },
+    {
+      name: "secret refusal",
+      message: "permission_denied: refusing to write secret-named file via editor",
+      makeError: () =>
+        new BrokerError({
+          message: "permission_denied: refusing to write secret-named file via editor",
+          code: "permission_denied",
+          method: "project.write",
+          request_id: "req-secret",
+        }),
+    },
+  ])("shows $name inline without discarding the edited text", async ({ message, makeError }) => {
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.files") return { path: "", entries: [readmeEntry] };
+      if (method === "project.read") return readPayload(initialContent, initialSha);
+      if (method === "project.write") throw makeError();
+      return {};
+    });
+
+    await renderFiles(broker);
+    await openReadme();
+    await startEditing("keep this draft");
+    expect(await openSaveApproval()).not.toBeNull();
+    await approveSave();
+
+    const errorPanel = container.querySelector<HTMLElement>("[data-testid=file-editor-error]");
+    expect(errorPanel).not.toBeNull();
+    expect(errorPanel?.getAttribute("role")).toBe("alert");
+    expect(errorPanel?.textContent).toContain(message);
+    expect(container.querySelector("[data-testid=file-editor-conflict]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
+    expect(container.querySelector<HTMLTextAreaElement>("[data-testid=file-editor-textarea]")?.value).toBe("keep this draft");
+    expect(container.querySelector("[data-testid=file-editor-dirty]")).not.toBeNull();
+    expect(container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")?.disabled).toBe(false);
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Editing. Saves require explicit approval.");
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(window.confirm).not.toHaveBeenCalled();
+  });
+});

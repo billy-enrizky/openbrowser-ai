@@ -2,7 +2,8 @@ use crate::protocol::{canonical_json, sha256_hex};
 use crate::redaction::Redactor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use url::Url;
 
 /// EX37: Versioned non-secret workspace preferences (`settings.json` schema v1).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -41,6 +42,8 @@ pub struct BrokerPreferences {
     pub snapshots_enabled: bool,
     #[serde(default)]
     pub remote_opt_in: bool,
+    #[serde(default = "default_remote_permission_ceiling")]
+    pub remote_permission_ceiling: String,
     #[serde(default)]
     pub keybindings: BTreeMap<String, String>,
     #[serde(default)]
@@ -86,6 +89,9 @@ fn default_open_links_behavior() -> String {
 fn default_max_workers() -> u32 {
     4
 }
+fn default_remote_permission_ceiling() -> String {
+    "supervised".into()
+}
 fn default_voice_status() -> String {
     "not_applicable_no_microphone_permission".into()
 }
@@ -93,14 +99,7 @@ fn default_people_status() -> String {
     "not_applicable_single_user_local_broker".into()
 }
 fn default_mcp_allowlist() -> Vec<String> {
-    vec![
-        "codex:.codex/config.toml".into(),
-        "claude-code:.claude.json".into(),
-        "claude-code:.claude/settings.json".into(),
-        "opencode:.config/opencode/opencode.json".into(),
-        "cursor:.cursor/mcp.json".into(),
-        "antigravity:.gemini/antigravity/mcp_config.json".into(),
-    ]
+    mcp_target_allowlist()
 }
 
 impl Default for BrokerPreferences {
@@ -123,6 +122,7 @@ impl Default for BrokerPreferences {
             max_parallel_workers: default_max_workers(),
             snapshots_enabled: false,
             remote_opt_in: false,
+            remote_permission_ceiling: default_remote_permission_ceiling(),
             keybindings: BTreeMap::new(),
             diff_defaults: BTreeMap::new(),
             voice_status: default_voice_status(),
@@ -226,6 +226,12 @@ impl BrokerPreferences {
         if let Some(v) = obj.get("remote_opt_in").and_then(Value::as_bool) {
             self.remote_opt_in = v;
         }
+        if let Some(v) = obj.get("remote_permission_ceiling").and_then(Value::as_str) {
+            if crate::capabilities::permission_rank(v).is_none() {
+                return Err("invalid remote_permission_ceiling".into());
+            }
+            self.remote_permission_ceiling = v.into();
+        }
         if let Some(value) = obj.get("keybindings") {
             let kb = value
                 .as_object()
@@ -281,13 +287,17 @@ impl BrokerPreferences {
 }
 
 /// EX37: Keybinding actions accepted by `settings.patch`. Mirrors extension/src/lib/keybindings.ts.
-pub const KEYBINDING_ACTIONS: [&str; 8] = [
+pub const KEYBINDING_ACTIONS: [&str; 12] = [
     "newThread",
     "newTerminal",
     "newBrowserTab",
     "reviewApproval",
     "stopActive",
     "searchWorkspace",
+    "openArtifacts",
+    "openPlugins",
+    "openBoards",
+    "openSessionVault",
     "openSettings",
     "commandPalette",
 ];
@@ -374,13 +384,193 @@ fn normalize_keybinding_key(token: &str) -> Result<String, String> {
     Err(format!("unsupported keybinding key '{token}'"))
 }
 
+const MAX_MCP_SERVERS: usize = 128;
+const MAX_MCP_SPEC_BYTES: usize = 64 * 1024;
+const MAX_MCP_SUMMARY_KEYS: usize = 20;
+
+#[derive(Debug, Clone, Copy)]
+struct McpTargetSpec {
+    harness_id: &'static str,
+    relative_path: &'static str,
+    label: &'static str,
+    format: &'static str,
+    servers_key: &'static str,
+    command_style: &'static str,
+    env_field: &'static str,
+    headers_field: &'static str,
+    remote_url_field: &'static str,
+    supports_remote: bool,
+    supports_enabled_toggle: bool,
+}
+
+const MCP_TARGET_SPECS: &[McpTargetSpec] = &[
+    McpTargetSpec {
+        harness_id: "codex",
+        relative_path: ".codex/config.toml",
+        label: "Codex",
+        format: "toml",
+        servers_key: "mcp_servers",
+        command_style: "string_args",
+        env_field: "env",
+        headers_field: "headers",
+        remote_url_field: "url",
+        supports_remote: true,
+        supports_enabled_toggle: false,
+    },
+    McpTargetSpec {
+        harness_id: "claude-code",
+        relative_path: ".claude.json",
+        label: "Claude Code",
+        format: "json",
+        servers_key: "mcpServers",
+        command_style: "string_args",
+        env_field: "env",
+        headers_field: "headers",
+        remote_url_field: "url",
+        supports_remote: true,
+        supports_enabled_toggle: false,
+    },
+    McpTargetSpec {
+        harness_id: "claude-code",
+        relative_path: ".claude/settings.json",
+        label: "Claude Code settings",
+        format: "json",
+        servers_key: "mcpServers",
+        command_style: "string_args",
+        env_field: "env",
+        headers_field: "headers",
+        remote_url_field: "url",
+        supports_remote: true,
+        supports_enabled_toggle: false,
+    },
+    McpTargetSpec {
+        harness_id: "antigravity",
+        relative_path: ".gemini/config/mcp_config.json",
+        label: "Antigravity MCP config",
+        format: "json",
+        servers_key: "mcpServers",
+        command_style: "string_args",
+        env_field: "env",
+        headers_field: "headers",
+        remote_url_field: "serverUrl",
+        supports_remote: true,
+        supports_enabled_toggle: false,
+    },
+    McpTargetSpec {
+        harness_id: "antigravity",
+        relative_path: ".gemini/antigravity-cli/settings.json",
+        label: "Antigravity CLI settings",
+        format: "json",
+        servers_key: "mcpServers",
+        command_style: "string_args",
+        env_field: "env",
+        headers_field: "headers",
+        remote_url_field: "serverUrl",
+        supports_remote: true,
+        supports_enabled_toggle: false,
+    },
+    McpTargetSpec {
+        harness_id: "antigravity",
+        relative_path: ".gemini/settings.json",
+        label: "Gemini and Antigravity settings",
+        format: "json",
+        servers_key: "mcpServers",
+        command_style: "string_args",
+        env_field: "env",
+        headers_field: "headers",
+        remote_url_field: "serverUrl",
+        supports_remote: true,
+        supports_enabled_toggle: false,
+    },
+    McpTargetSpec {
+        harness_id: "opencode",
+        relative_path: ".config/opencode/opencode.json",
+        label: "OpenCode",
+        format: "json",
+        servers_key: "mcp",
+        command_style: "argv_array",
+        env_field: "environment",
+        headers_field: "http_headers",
+        remote_url_field: "url",
+        supports_remote: true,
+        supports_enabled_toggle: true,
+    },
+    McpTargetSpec {
+        harness_id: "cursor",
+        relative_path: ".cursor/mcp.json",
+        label: "Cursor",
+        format: "json",
+        servers_key: "mcpServers",
+        command_style: "string_args",
+        env_field: "env",
+        headers_field: "headers",
+        remote_url_field: "url",
+        supports_remote: true,
+        supports_enabled_toggle: false,
+    },
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct McpTargetDescriptor {
+    pub harness_id: String,
+    pub relative_path: String,
+    pub label: String,
+    pub format: String,
+    pub servers_key: String,
+    pub command_style: String,
+    pub env_field: String,
+    pub headers_field: String,
+    pub remote_url_field: String,
+    pub supports_remote: bool,
+    pub supports_enabled_toggle: bool,
+}
+
+fn descriptor_from_spec(spec: &McpTargetSpec) -> McpTargetDescriptor {
+    McpTargetDescriptor {
+        harness_id: spec.harness_id.into(),
+        relative_path: spec.relative_path.into(),
+        label: spec.label.into(),
+        format: spec.format.into(),
+        servers_key: spec.servers_key.into(),
+        command_style: spec.command_style.into(),
+        env_field: spec.env_field.into(),
+        headers_field: spec.headers_field.into(),
+        remote_url_field: spec.remote_url_field.into(),
+        supports_remote: spec.supports_remote,
+        supports_enabled_toggle: spec.supports_enabled_toggle,
+    }
+}
+
+/// Canonical MCP config targets. This registry is the only editable allowlist.
+pub fn mcp_target_descriptors() -> Vec<McpTargetDescriptor> {
+    MCP_TARGET_SPECS.iter().map(descriptor_from_spec).collect()
+}
+
+pub fn mcp_target_allowlist() -> Vec<String> {
+    MCP_TARGET_SPECS
+        .iter()
+        .map(|spec| format!("{}:{}", spec.harness_id, spec.relative_path))
+        .collect()
+}
+
+fn mcp_target_descriptor(harness_id: &str, relative_path: &str) -> Option<McpTargetDescriptor> {
+    MCP_TARGET_SPECS
+        .iter()
+        .find(|spec| spec.harness_id == harness_id && spec.relative_path == relative_path)
+        .map(descriptor_from_spec)
+}
+
 /// EX37: Allowlisted MCP config targets per harness. Refuses path traversal or unknown targets.
 pub fn allowlisted_mcp_relative_path(harness_id: &str, relative_path: &str) -> Result<String, String> {
-    if relative_path.contains("..") || relative_path.starts_with('/') || relative_path.contains('\\') {
+    if relative_path.is_empty()
+        || relative_path.contains("..")
+        || relative_path.starts_with('/')
+        || relative_path.contains('\\')
+        || relative_path.contains('\0')
+    {
         return Err("config_path_escape: MCP target path must be a relative allowlisted path".into());
     }
-    let key = format!("{harness_id}:{relative_path}");
-    if default_mcp_allowlist().iter().any(|allowed| allowed == &key) {
+    if mcp_target_descriptor(harness_id, relative_path).is_some() {
         Ok(relative_path.to_string())
     } else {
         Err(format!(
@@ -390,9 +580,24 @@ pub fn allowlisted_mcp_relative_path(harness_id: &str, relative_path: &str) -> R
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct McpServerSummary {
+    pub name: String,
+    pub transport: String,
+    pub enabled: bool,
+    pub command: String,
+    pub args: Vec<String>,
+    pub url: Option<String>,
+    pub url_field: Option<String>,
+    pub env_keys: Vec<String>,
+    pub header_keys: Vec<String>,
+    pub redacted_config: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct McpDiffPreview {
     pub harness_id: String,
     pub relative_path: String,
+    pub servers_key: String,
     pub base_sha256: String,
     pub next_sha256: String,
     pub added_servers: Vec<String>,
@@ -404,27 +609,443 @@ pub struct McpDiffPreview {
     pub changed: bool,
 }
 
+fn truncate_chars(value: &str, limit: usize) -> String {
+    value.chars().take(limit).collect()
+}
+
+fn mcp_safe_url(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.is_empty() {
+        return None;
+    }
+    let mut out = format!("{}://{}", parsed.scheme(), host);
+    if let Some(port) = parsed.port() {
+        out.push(':');
+        out.push_str(&port.to_string());
+    }
+    out.push_str(parsed.path());
+    Some(out)
+}
+
+fn is_url_field(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "url" | "serverurl" | "server_url" | "httpurl" | "http_url"
+    )
+}
+
+fn is_secret_container_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "env" | "environment" | "headers" | "http_headers" | "env_http_headers"
+    )
+}
+
+fn redact_mcp_text(redactor: &Redactor, raw: &str) -> String {
+    let mut out = redactor.redact_text(raw);
+    if let Some(safe) = mcp_safe_url(&out) {
+        out = redactor.redact_text(&safe);
+    }
+    truncate_chars(&out, 1000)
+}
+
+fn is_secret_flag(raw: &str) -> bool {
+    let lower = raw.trim_start_matches('-').to_ascii_lowercase();
+    if lower.is_empty() || lower.contains(' ') {
+        return false;
+    }
+    [
+        "api_key",
+        "apikey",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "credential",
+        "auth",
+        "signature",
+        "cookie",
+        "bearer",
+        "header",
+        "key",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn redact_mcp_args(redactor: &Redactor, args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut redact_next = false;
+    for raw in args {
+        if redact_next {
+            out.push("[REDACTED]".into());
+            redact_next = false;
+            continue;
+        }
+        let text = redact_mcp_text(redactor, raw);
+        if let Some((name, _)) = text.split_once('=') {
+            if is_secret_flag(name) {
+                out.push(format!("{name}=[REDACTED]"));
+                continue;
+            }
+        }
+        if is_secret_flag(&text) {
+            redact_next = true;
+            out.push(text);
+            continue;
+        }
+        out.push(text);
+    }
+    out
+}
+
+fn redact_mcp_command_string(redactor: &Redactor, raw: &str) -> String {
+    let parts: Vec<String> = raw.split_whitespace().map(str::to_string).collect();
+    if parts.len() <= 1 {
+        return redact_mcp_text(redactor, raw);
+    }
+    truncate_chars(&redact_mcp_args(redactor, &parts).join(" "), 500)
+}
+
+fn redact_secret_container(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.keys()
+                .map(|key| (key.clone(), Value::String("[REDACTED]".into())))
+                .collect(),
+        ),
+        _ => Value::String("[REDACTED]".into()),
+    }
+}
+
 fn redact_mcp_value(redactor: &Redactor, value: &Value) -> Value {
     match value {
         Value::Object(map) => {
             let mut next = Map::new();
-            for (k, v) in map {
-                if Redactor::is_secret_key_name(k) {
-                    next.insert(k.clone(), Value::String("[REDACTED]".into()));
+            for (key, item) in map {
+                let lower = key.to_ascii_lowercase();
+                if is_secret_container_key(key) {
+                    next.insert(key.clone(), redact_secret_container(item));
+                } else if is_url_field(key) {
+                    let safe = item
+                        .as_str()
+                        .and_then(mcp_safe_url)
+                        .map(|url| Value::String(redactor.redact_text(&url)))
+                        .unwrap_or_else(|| Value::String("[REDACTED_URL]".into()));
+                    next.insert(key.clone(), safe);
+                } else if Redactor::is_secret_key_name(key) {
+                    next.insert(key.clone(), Value::String("[REDACTED]".into()));
+                } else if lower == "args" && item.is_array() {
+                    let args: Vec<String> = item
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|part| part.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    next.insert(key.clone(), serde_json::json!(redact_mcp_args(redactor, &args)));
+                } else if lower == "command" && item.is_array() {
+                    let args: Vec<String> = item
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|part| part.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    next.insert(key.clone(), serde_json::json!(redact_mcp_args(redactor, &args)));
+                } else if lower == "command" && item.is_string() {
+                    next.insert(
+                        key.clone(),
+                        Value::String(redact_mcp_command_string(
+                            redactor,
+                            item.as_str().unwrap_or_default(),
+                        )),
+                    );
                 } else {
-                    next.insert(k.clone(), redact_mcp_value(redactor, v));
+                    next.insert(key.clone(), redact_mcp_value(redactor, item));
                 }
             }
             Value::Object(next)
         }
-        Value::Array(items) => Value::Array(items.iter().map(|v| redact_mcp_value(redactor, v)).collect()),
-        Value::String(s) => Value::String(redactor.redact_text(s)),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| redact_mcp_value(redactor, item)).collect())
+        }
+        Value::String(text) => Value::String(redact_mcp_text(redactor, text)),
         other => other.clone(),
     }
 }
 
-/// Computes an EX37 MCP config diff that preserves all unknown top-level keys
-/// and redacts every secret-shaped value before display.
+fn mcp_key_names(redactor: &Redactor, value: Option<&Value>) -> Vec<String> {
+    let mut keys: Vec<String> = value
+        .and_then(Value::as_object)
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .take(MAX_MCP_SUMMARY_KEYS)
+        .map(|key| truncate_chars(&redactor.redact_text(&key), 100))
+        .collect()
+}
+
+fn find_mcp_url<'a>(object: &'a Map<String, Value>, descriptor: &McpTargetDescriptor) -> Option<(String, &'a str)> {
+    let mut candidates = vec![descriptor.remote_url_field.as_str(), "url", "serverUrl", "server_url", "httpUrl", "http_url"];
+    let mut seen = BTreeSet::new();
+    for candidate in candidates.drain(..) {
+        if !seen.insert(candidate) {
+            continue;
+        }
+        if let Some(raw) = object.get(candidate).and_then(Value::as_str) {
+            return Some((candidate.to_string(), raw));
+        }
+    }
+    None
+}
+
+/// Builds a secret-safe server summary for MCP discovery and editing.
+pub fn inspect_mcp_server(
+    name: &str,
+    spec: &Value,
+    descriptor: &McpTargetDescriptor,
+    redactor: &Redactor,
+) -> McpServerSummary {
+    let empty = Map::new();
+    let object = spec.as_object().unwrap_or(&empty);
+    let mut command = String::new();
+    let mut args = Vec::new();
+    match object.get("command") {
+        Some(Value::Array(items)) => {
+            let values: Vec<String> = items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect();
+            let clean = redact_mcp_args(redactor, &values);
+            if let Some((first, rest)) = clean.split_first() {
+                command = truncate_chars(first, 500);
+                args = rest.iter().take(8).cloned().collect();
+            }
+        }
+        Some(Value::String(raw)) => {
+            command = redact_mcp_command_string(redactor, raw);
+            if let Some(Value::Array(items)) = object.get("args") {
+                let values: Vec<String> = items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect();
+                let mut clean = redact_mcp_args(redactor, &values);
+                clean.truncate(8);
+                args = clean;
+            }
+        }
+        _ => {}
+    }
+    let url_match = find_mcp_url(object, descriptor);
+    let url = url_match
+        .as_ref()
+        .and_then(|(_, raw)| mcp_safe_url(raw))
+        .map(|safe| redactor.redact_text(&safe));
+    let declared_type = object.get("type").and_then(Value::as_str).unwrap_or_default();
+    let transport = if declared_type.eq_ignore_ascii_case("remote") || url.is_some() {
+        "http"
+    } else if !command.is_empty() {
+        "stdio"
+    } else {
+        "unknown"
+    };
+    let enabled = object
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| !object.get("disabled").and_then(Value::as_bool).unwrap_or(false));
+    let env_keys = mcp_key_names(
+        redactor,
+        object
+            .get(&descriptor.env_field)
+            .or_else(|| object.get("env"))
+            .or_else(|| object.get("environment")),
+    );
+    let header_keys = mcp_key_names(
+        redactor,
+        object
+            .get(&descriptor.headers_field)
+            .or_else(|| object.get("headers"))
+            .or_else(|| object.get("http_headers")),
+    );
+    McpServerSummary {
+        name: truncate_chars(&redactor.redact_text(name), 128),
+        transport: transport.into(),
+        enabled,
+        command,
+        args,
+        url,
+        url_field: url_match.map(|(field, _)| field),
+        env_keys,
+        header_keys,
+        redacted_config: redact_mcp_value(redactor, spec),
+    }
+}
+
+/// Reads only the allowlisted server container and returns secret-safe summaries.
+pub fn inspect_mcp_document(
+    harness_id: &str,
+    relative_path: &str,
+    document: &Value,
+    redactor: &Redactor,
+) -> Result<(McpTargetDescriptor, Vec<McpServerSummary>), String> {
+    allowlisted_mcp_relative_path(harness_id, relative_path)?;
+    let descriptor = mcp_target_descriptor(harness_id, relative_path)
+        .ok_or_else(|| "config_path_escape: unknown MCP target".to_string())?;
+    let root = document
+        .as_object()
+        .ok_or_else(|| "unsupported_mcp_structure: MCP config root must be an object".to_string())?;
+    let servers = match root.get(&descriptor.servers_key) {
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => {
+            return Err(format!(
+                "unsupported_mcp_structure: '{}' must be an object",
+                descriptor.servers_key
+            ))
+        }
+        None => Map::new(),
+    };
+    let mut names: Vec<String> = servers.keys().cloned().collect();
+    names.sort();
+    names.truncate(MAX_MCP_SERVERS);
+    let summaries = names
+        .iter()
+        .filter_map(|name| servers.get(name).map(|spec| inspect_mcp_server(name, spec, &descriptor, redactor)))
+        .collect();
+    Ok((descriptor, summaries))
+}
+
+fn validate_mcp_server_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name != name.trim()
+        || name.chars().count() > 128
+        || name.chars().any(char::is_control)
+    {
+        return Err("invalid_mcp_server_name: server name must be 1 to 128 trimmed characters without control characters".into());
+    }
+    Ok(())
+}
+
+fn validate_scalar_map(value: &Value, field: &str) -> Result<(), String> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| format!("invalid_mcp_server_spec: '{field}' must be an object"))?;
+    if map.len() > 128 {
+        return Err(format!("invalid_mcp_server_spec: '{field}' exceeds 128 entries"));
+    }
+    for (key, item) in map {
+        if key.is_empty() || key.chars().count() > 128 || key.chars().any(char::is_control) {
+            return Err(format!("invalid_mcp_server_spec: '{field}' contains an invalid key"));
+        }
+        if !(item.is_string() || item.is_number() || item.is_boolean()) {
+            return Err(format!(
+                "invalid_mcp_server_spec: '{field}.{key}' must be a string, number, or boolean"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_mcp_spec_fields(object: &Map<String, Value>, require_endpoint: bool) -> Result<(), String> {
+    let size = canonical_json(&Value::Object(object.clone())).len();
+    if size > MAX_MCP_SPEC_BYTES {
+        return Err("invalid_mcp_server_spec: spec exceeds 64 KiB".into());
+    }
+    if require_endpoint {
+        let has_command = match object.get("command") {
+            Some(Value::String(command)) => !command.trim().is_empty(),
+            Some(Value::Array(parts)) => !parts.is_empty() && parts.iter().all(|part| part.as_str().is_some()),
+            _ => false,
+        };
+        let has_url = object
+            .iter()
+            .any(|(key, value)| is_url_field(key) && value.as_str().and_then(mcp_safe_url).is_some());
+        if !has_command && !has_url {
+            return Err("invalid_mcp_server_spec: command or url is required".into());
+        }
+    }
+    for (key, value) in object {
+        let lower = key.to_ascii_lowercase();
+        match lower.as_str() {
+            "command" => match value {
+                Value::String(command) if command.trim().is_empty() => {
+                    return Err("invalid_mcp_server_spec: command cannot be empty".into())
+                }
+                Value::String(_) => {}
+                Value::Array(parts) => {
+                    if parts.is_empty()
+                        || parts.iter().any(|part| {
+                            part.as_str().map(str::trim).unwrap_or_default().is_empty()
+                        })
+                    {
+                        return Err("invalid_mcp_server_spec: command array must contain non-empty strings".into());
+                    }
+                }
+                _ => return Err("invalid_mcp_server_spec: command must be a string or string array".into()),
+            },
+            "args" => {
+                let parts = value
+                    .as_array()
+                    .ok_or_else(|| "invalid_mcp_server_spec: args must be an array".to_string())?;
+                if parts.len() > 64 || parts.iter().any(|part| part.as_str().is_none()) {
+                    return Err("invalid_mcp_server_spec: args must contain at most 64 strings".into());
+                }
+            }
+            "env" | "environment" | "headers" | "http_headers" | "env_http_headers" => {
+                validate_scalar_map(value, key)?;
+            }
+            "enabled" | "disabled" => {
+                if !value.is_boolean() {
+                    return Err(format!("invalid_mcp_server_spec: '{key}' must be a boolean"));
+                }
+            }
+            "type" => {
+                if value.as_str().map(str::trim).unwrap_or_default().is_empty() {
+                    return Err("invalid_mcp_server_spec: type must be a non-empty string".into());
+                }
+            }
+            _ if is_url_field(key) => {
+                if value.as_str().and_then(mcp_safe_url).is_none() {
+                    return Err("invalid_mcp_server_spec: url must be http, https, ws, or wss".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn redacted_server_snapshot(
+    redactor: &Redactor,
+    servers_key: &str,
+    servers: &Map<String, Value>,
+    preserved_unknown_keys: &[String],
+) -> Value {
+    serde_json::json!({
+        "servers_key": servers_key,
+        "servers": redact_mcp_value(redactor, &Value::Object(servers.clone())),
+        "preserved_unknown_keys": preserved_unknown_keys,
+    })
+}
+
+fn sorted_unique(mut values: Vec<String>) -> Vec<String> {
+    values.sort();
+    values.dedup();
+    values
+}
+
+/// Computes an EX37 MCP config diff that preserves unknown keys and returns only
+/// redacted MCP server containers plus preserved key names.
 pub fn compute_mcp_json_diff(
     harness_id: &str,
     relative_path: &str,
@@ -433,48 +1054,118 @@ pub fn compute_mcp_json_diff(
     remove_servers: &[String],
     redactor: &Redactor,
 ) -> Result<(McpDiffPreview, Value), String> {
+    compute_mcp_json_diff_with_patches(
+        harness_id,
+        relative_path,
+        existing_doc,
+        server_updates,
+        &Map::new(),
+        remove_servers,
+        redactor,
+    )
+}
+
+/// Computes an EX37 diff with shallow server patches. Unspecified fields such as
+/// hidden env and headers remain untouched in the merged config.
+pub fn compute_mcp_json_diff_with_patches(
+    harness_id: &str,
+    relative_path: &str,
+    existing_doc: &Value,
+    server_updates: &Map<String, Value>,
+    server_patches: &Map<String, Value>,
+    remove_servers: &[String],
+    redactor: &Redactor,
+) -> Result<(McpDiffPreview, Value), String> {
     allowlisted_mcp_relative_path(harness_id, relative_path)?;
-    let mut base_obj = existing_doc
+    let descriptor = mcp_target_descriptor(harness_id, relative_path)
+        .ok_or_else(|| "config_path_escape: unknown MCP target".to_string())?;
+    let base_obj = existing_doc
         .as_object()
         .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| "unsupported_mcp_structure: MCP config root must be an object".to_string())?;
     let base_sha256 = sha256_hex(canonical_json(&Value::Object(base_obj.clone())).as_bytes());
-
-    let preserved_unknown_keys: Vec<String> = base_obj
-        .keys()
-        .filter(|k| k.as_str() != "mcpServers" && k.as_str() != "mcp_servers")
-        .cloned()
-        .collect();
-
-    let servers_key = if base_obj.contains_key("mcp_servers") {
-        "mcp_servers"
-    } else {
-        "mcpServers"
+    let preserved_unknown_keys = sorted_unique(
+        base_obj
+            .keys()
+            .filter(|key| key.as_str() != descriptor.servers_key.as_str())
+            .cloned()
+            .collect(),
+    );
+    let original_servers = match base_obj.get(&descriptor.servers_key) {
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => {
+            return Err(format!(
+                "unsupported_mcp_structure: '{}' must be an object",
+                descriptor.servers_key
+            ))
+        }
+        None => Map::new(),
     };
-    let mut next_servers = base_obj
-        .get(servers_key)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let mut next_servers = original_servers.clone();
+
+    let mut remove_names = BTreeSet::new();
+    for name in remove_servers {
+        validate_mcp_server_name(name)?;
+        remove_names.insert(name.clone());
+    }
+    for name in server_updates.keys().chain(server_patches.keys()) {
+        if remove_names.contains(name) {
+            return Err(format!(
+                "conflicting_mcp_server_operations: server '{name}' cannot be removed and changed together"
+            ));
+        }
+    }
 
     let mut added_servers = Vec::new();
     let mut updated_servers = Vec::new();
     let mut removed_servers = Vec::new();
 
-    for name in remove_servers {
+    for name in &remove_names {
         if next_servers.remove(name).is_some() {
             removed_servers.push(name.clone());
         }
     }
+
+    for (name, patch_value) in server_patches {
+        validate_mcp_server_name(name)?;
+        let patch = patch_value
+            .as_object()
+            .ok_or_else(|| format!("invalid_mcp_server_spec: patch for '{name}' must be an object"))?;
+        let previous = next_servers
+            .get(name)
+            .and_then(Value::as_object)
+            .cloned()
+            .ok_or_else(|| format!("missing_mcp_server: server '{name}' does not exist"))?;
+        if patch.is_empty() {
+            continue;
+        }
+        let mut merged = previous.clone();
+        for (field, value) in patch {
+            if field.is_empty() || field.chars().count() > 128 || field.chars().any(char::is_control) {
+                return Err(format!("invalid_mcp_server_spec: invalid field name for '{name}'"));
+            }
+            if value.is_null() {
+                merged.remove(field);
+            } else {
+                merged.insert(field.clone(), value.clone());
+            }
+        }
+        validate_mcp_spec_fields(&merged, true)?;
+        let merged_value = Value::Object(merged);
+        if Value::Object(previous) != merged_value {
+            updated_servers.push(name.clone());
+        }
+        next_servers.insert(name.clone(), merged_value);
+    }
+
     for (name, spec) in server_updates {
-        if name.trim().is_empty() || name.len() > 128 {
-            return Err("invalid MCP server name".into());
-        }
-        if !spec.is_object() {
-            return Err(format!("MCP server '{name}' spec must be a JSON object"));
-        }
-        if let Some(prev) = next_servers.get(name) {
-            if prev != spec {
+        validate_mcp_server_name(name)?;
+        let object = spec
+            .as_object()
+            .ok_or_else(|| format!("invalid_mcp_server_spec: server '{name}' spec must be an object"))?;
+        validate_mcp_spec_fields(object, true)?;
+        if let Some(previous) = next_servers.get(name) {
+            if previous != spec {
                 updated_servers.push(name.clone());
             }
         } else {
@@ -483,22 +1174,38 @@ pub fn compute_mcp_json_diff(
         next_servers.insert(name.clone(), spec.clone());
     }
 
-    let before_val = Value::Object(base_obj.clone());
-    base_obj.insert(servers_key.into(), Value::Object(next_servers));
-    let after_val = Value::Object(base_obj);
-    let next_sha256 = sha256_hex(canonical_json(&after_val).as_bytes());
+    if next_servers.len() > MAX_MCP_SERVERS {
+        return Err(format!("invalid_mcp_server_spec: config exceeds {MAX_MCP_SERVERS} servers"));
+    }
 
+    let mut after_obj = base_obj.clone();
+    if !next_servers.is_empty() || base_obj.contains_key(&descriptor.servers_key) {
+        after_obj.insert(descriptor.servers_key.clone(), Value::Object(next_servers.clone()));
+    }
+    let after_val = Value::Object(after_obj);
+    let next_sha256 = sha256_hex(canonical_json(&after_val).as_bytes());
     let preview = McpDiffPreview {
         harness_id: harness_id.into(),
         relative_path: relative_path.into(),
+        servers_key: descriptor.servers_key.clone(),
         base_sha256: base_sha256.clone(),
         next_sha256: next_sha256.clone(),
-        added_servers,
-        updated_servers,
-        removed_servers,
-        preserved_unknown_keys,
-        redacted_before: redact_mcp_value(redactor, &before_val),
-        redacted_after: redact_mcp_value(redactor, &after_val),
+        added_servers: sorted_unique(added_servers),
+        updated_servers: sorted_unique(updated_servers),
+        removed_servers: sorted_unique(removed_servers),
+        preserved_unknown_keys: preserved_unknown_keys.clone(),
+        redacted_before: redacted_server_snapshot(
+            redactor,
+            &descriptor.servers_key,
+            &original_servers,
+            &preserved_unknown_keys,
+        ),
+        redacted_after: redacted_server_snapshot(
+            redactor,
+            &descriptor.servers_key,
+            &next_servers,
+            &preserved_unknown_keys,
+        ),
         changed: base_sha256 != next_sha256,
     };
     Ok((preview, after_val))
@@ -561,6 +1268,254 @@ mod tests {
     }
 
     #[test]
+    fn mcp_registry_matches_canonical_harness_paths_and_refuses_escape() {
+        let targets = mcp_target_descriptors();
+        let antigravity = targets
+            .iter()
+            .find(|target| target.relative_path == ".gemini/config/mcp_config.json")
+            .expect("antigravity target");
+        assert_eq!(antigravity.harness_id, "antigravity");
+        assert_eq!(antigravity.remote_url_field, "serverUrl");
+        let opencode = targets
+            .iter()
+            .find(|target| target.relative_path == ".config/opencode/opencode.json")
+            .expect("opencode target");
+        assert_eq!(opencode.servers_key, "mcp");
+        assert_eq!(opencode.command_style, "argv_array");
+        assert_eq!(opencode.env_field, "environment");
+        assert!(opencode.supports_enabled_toggle);
+        assert!(allowlisted_mcp_relative_path("claude-code", "../.ssh/id_rsa").is_err());
+        assert!(allowlisted_mcp_relative_path("unknown", ".claude.json").is_err());
+        assert!(allowlisted_mcp_relative_path("antigravity", ".gemini/antigravity/mcp_config.json").is_err());
+    }
+
+    #[test]
+    fn mcp_inspect_redacts_env_args_and_urls_across_formats() {
+        let mut redactor = Redactor::new();
+        redactor.add_secret("opaque-secret-value");
+        let opencode = mcp_target_descriptor("opencode", ".config/opencode/opencode.json").unwrap();
+        let summary = inspect_mcp_server(
+            "local",
+            &serde_json::json!({
+                "type": "local",
+                "command": ["npx", "--api-key", "opaque-secret-value", "--token=sk-inline-1234567890abcdef"],
+                "environment": {"API_KEY": "opaque-secret-value", "OPAQUE": "plain-value"},
+                "enabled": false
+            }),
+            &opencode,
+            &redactor,
+        );
+        assert_eq!(summary.transport, "stdio");
+        assert!(!summary.enabled);
+        assert_eq!(summary.command, "npx");
+        assert_eq!(summary.env_keys, vec!["API_KEY", "OPAQUE"]);
+        let summary_json = serde_json::to_string(&summary).unwrap();
+        assert!(!summary_json.contains("opaque-secret-value"));
+        assert!(!summary_json.contains("sk-inline-1234567890abcdef"));
+        assert!(!summary_json.contains("plain-value"));
+
+        let antigravity = mcp_target_descriptor("antigravity", ".gemini/config/mcp_config.json").unwrap();
+        let remote = inspect_mcp_server(
+            "remote",
+            &serde_json::json!({
+                "serverUrl": "https://user:pass@example.com/mcp?api_key=opaque-secret-value#fragment",
+                "headers": {"Authorization": "Bearer opaque-secret-value"}
+            }),
+            &antigravity,
+            &redactor,
+        );
+        assert_eq!(remote.transport, "http");
+        assert_eq!(remote.url.as_deref(), Some("https://example.com/mcp"));
+        assert_eq!(remote.url_field.as_deref(), Some("serverUrl"));
+        assert_eq!(remote.header_keys, vec!["Authorization"]);
+        let remote_json = serde_json::to_string(&remote).unwrap();
+        assert!(!remote_json.contains("user:pass"));
+        assert!(!remote_json.contains("api_key"));
+        assert!(!remote_json.contains("opaque-secret-value"));
+    }
+
+    #[test]
+    fn mcp_diff_patch_preserves_hidden_env_and_unknown_keys() {
+        let mut redactor = Redactor::new();
+        redactor.add_secret("sk-supersecret1234567890");
+        let existing = serde_json::json!({
+            "customUnknownKey": {"keep": true},
+            "privateUserID": "private-user-value",
+            "mcpServers": {
+                "existing": {
+                    "command": "node",
+                    "args": ["old.js"],
+                    "env": {"API_KEY": "sk-supersecret1234567890"}
+                }
+            }
+        });
+        let mut patches = Map::new();
+        patches.insert(
+            "existing".into(),
+            serde_json::json!({"command": "node-v2", "args": ["new.js"]}),
+        );
+        let (preview, merged) = compute_mcp_json_diff_with_patches(
+            "claude-code",
+            ".claude.json",
+            &existing,
+            &Map::new(),
+            &patches,
+            &[],
+            &redactor,
+        )
+        .unwrap();
+        assert_eq!(preview.updated_servers, vec!["existing"]);
+        assert_eq!(preview.preserved_unknown_keys, vec!["customUnknownKey", "privateUserID"]);
+        assert_eq!(merged["mcpServers"]["existing"]["command"], "node-v2");
+        assert_eq!(merged["mcpServers"]["existing"]["env"]["API_KEY"], "sk-supersecret1234567890");
+        assert_eq!(merged["customUnknownKey"]["keep"], Value::Bool(true));
+        assert_eq!(merged["privateUserID"], "private-user-value");
+        assert_eq!(
+            preview.redacted_after["servers"]["existing"]["env"]["API_KEY"],
+            Value::String("[REDACTED]".into())
+        );
+        let preview_json = serde_json::to_string(&preview).unwrap();
+        assert!(!preview_json.contains("sk-supersecret1234567890"));
+        assert!(!preview_json.contains("private-user-value"));
+    }
+
+    #[test]
+    fn mcp_diff_remove_guards_conflict_and_apply_binding() {
+        let redactor = Redactor::new();
+        let existing = serde_json::json!({
+            "mcpServers": {
+                "a": {"command": "node"},
+                "b": {"command": "python"}
+            }
+        });
+        let (removed, merged) = compute_mcp_json_diff_with_patches(
+            "claude-code",
+            ".claude.json",
+            &existing,
+            &Map::new(),
+            &Map::new(),
+            &["a".to_string()],
+            &redactor,
+        )
+        .unwrap();
+        assert_eq!(removed.removed_servers, vec!["a"]);
+        assert_eq!(removed.added_servers, Vec::<String>::new());
+        assert!(merged["mcpServers"].get("a").is_none());
+        assert!(merged["mcpServers"].get("b").is_some());
+
+        let (unchanged, _) = compute_mcp_json_diff_with_patches(
+            "claude-code",
+            ".claude.json",
+            &existing,
+            &Map::new(),
+            &Map::new(),
+            &["missing".to_string()],
+            &redactor,
+        )
+        .unwrap();
+        assert!(!unchanged.changed);
+
+        let mut updates = Map::new();
+        updates.insert("a".into(), serde_json::json!({"command": "node"}));
+        assert!(compute_mcp_json_diff_with_patches(
+            "claude-code",
+            ".claude.json",
+            &existing,
+            &updates,
+            &Map::new(),
+            &["a".to_string()],
+            &redactor,
+        )
+        .unwrap_err()
+        .contains("conflicting_mcp_server_operations"));
+
+        let mut missing_patch = Map::new();
+        missing_patch.insert("missing".into(), serde_json::json!({"command": "node"}));
+        assert!(compute_mcp_json_diff_with_patches(
+            "claude-code",
+            ".claude.json",
+            &existing,
+            &Map::new(),
+            &missing_patch,
+            &[],
+            &redactor,
+        )
+        .unwrap_err()
+        .contains("missing_mcp_server"));
+
+        assert!(verify_mcp_apply(false, "a", "a", "b", "b")
+            .unwrap_err()
+            .starts_with("apply_without_consent"));
+        assert!(verify_mcp_apply(true, "a", "x", "b", "b")
+            .unwrap_err()
+            .starts_with("conflict"));
+        assert!(verify_mcp_apply(true, "a", "a", "b", "x")
+            .unwrap_err()
+            .starts_with("write_without_diff"));
+        assert!(verify_mcp_apply(true, "a", "a", "b", "b").is_ok());
+    }
+
+    #[test]
+    fn mcp_diff_validation_rejects_malformed_specs() {
+        let redactor = Redactor::new();
+        let existing = serde_json::json!({"mcpServers": {}});
+        let mut updates = Map::new();
+        updates.insert("bad".into(), serde_json::json!("not-an-object"));
+        assert!(compute_mcp_json_diff_with_patches(
+            "claude-code",
+            ".claude.json",
+            &existing,
+            &updates,
+            &Map::new(),
+            &[],
+            &redactor,
+        )
+        .is_err());
+
+        let mut bad_url = Map::new();
+        bad_url.insert("bad".into(), serde_json::json!({"url": "file:///etc/passwd"}));
+        assert!(compute_mcp_json_diff_with_patches(
+            "claude-code",
+            ".claude.json",
+            &existing,
+            &bad_url,
+            &Map::new(),
+            &[],
+            &redactor,
+        )
+        .is_err());
+
+        let mut bad_env = Map::new();
+        bad_env.insert(
+            "bad".into(),
+            serde_json::json!({"command": "node", "env": {"API_KEY": {"nested": true}}}),
+        );
+        assert!(compute_mcp_json_diff_with_patches(
+            "claude-code",
+            ".claude.json",
+            &existing,
+            &bad_env,
+            &Map::new(),
+            &[],
+            &redactor,
+        )
+        .is_err());
+
+        let mut bad_name = Map::new();
+        bad_name.insert("bad\nname".into(), serde_json::json!({"command": "node"}));
+        assert!(compute_mcp_json_diff_with_patches(
+            "claude-code",
+            ".claude.json",
+            &existing,
+            &bad_name,
+            &Map::new(),
+            &[],
+            &redactor,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn settings_patch_normalizes_keybindings_and_supports_removal() {
         let mut prefs = BrokerPreferences::default();
         prefs
@@ -578,6 +1533,30 @@ mod tests {
             .unwrap();
         assert!(prefs.keybindings.get("newThread").is_none());
         assert!(prefs.keybindings.contains_key("commandPalette"));
+
+        // The full extension defaults map must be accepted so SettingsModal save and reset never fail.
+        prefs
+            .apply_patch(&serde_json::json!({
+                "keybindings": {
+                    "newThread": "Mod+Shift+N",
+                    "newTerminal": "Alt+N",
+                    "newBrowserTab": "Alt+B",
+                    "reviewApproval": "Alt+A",
+                    "stopActive": "Alt+S",
+                    "searchWorkspace": "Mod+Shift+F",
+                    "openArtifacts": "Alt+R",
+                    "openPlugins": "Alt+P",
+                    "openBoards": "Alt+G",
+                    "openSessionVault": "Alt+V",
+                    "openSettings": "Mod+,",
+                    "commandPalette": "Mod+K"
+                }
+            }))
+            .unwrap();
+        assert_eq!(prefs.keybindings.get("openArtifacts").unwrap(), "Alt+R");
+        assert_eq!(prefs.keybindings.get("openPlugins").unwrap(), "Alt+P");
+        assert_eq!(prefs.keybindings.get("openBoards").unwrap(), "Alt+G");
+        assert_eq!(prefs.keybindings.get("openSessionVault").unwrap(), "Alt+V");
 
         assert!(prefs
             .apply_patch(&serde_json::json!({"keybindings": {"unknownAction": "Mod+K"}}))

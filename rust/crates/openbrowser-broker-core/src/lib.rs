@@ -7,5 +7,6 @@ pub mod redaction;
 pub mod remote_policy;
 pub mod settings_mcp;
 pub mod shell_env;
+pub mod stream_parser;
 pub mod tab_audit;
 pub mod workspace_stores;

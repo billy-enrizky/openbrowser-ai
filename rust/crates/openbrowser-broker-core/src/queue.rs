@@ -93,11 +93,11 @@ impl ThreadQueueState {
             permission_mode,
             order_seq: self.next_order_seq,
             created_at_ms: now_ms,
-            status: "queued".into(),
+            status: if self.paused { "paused".into() } else { "queued".into() },
         };
         self.next_order_seq += 1;
         self.queue.push_back(item.clone());
-        if self.active_run_id.is_none() {
+        if self.active_run_id.is_none() && !self.paused {
             self.state = "queued".into();
         }
         Ok(item)
@@ -163,7 +163,22 @@ impl ThreadQueueState {
         self.state = "cancelled".into();
     }
 
+    /// Stops only when `run_id` is still the active run. A stale stop for an older run
+    /// must never clear or pause a newer run on the same thread.
+    pub fn stop_active_run(&mut self, run_id: &str) -> bool {
+        if self.active_run_id.as_deref() != Some(run_id) {
+            return false;
+        }
+        self.stop_active();
+        true
+    }
+
     pub fn complete_active(&mut self) -> Option<QueuedMessage> {
+        if self.active_run_id.is_none() {
+            // A user stop already cleared the active run and paused the queue. A late
+            // terminal exit must not overwrite that state or start the next item.
+            return None;
+        }
         self.active_run_id = None;
         self.active_permission_mode = None;
         if self.queue.is_empty() {
@@ -178,6 +193,66 @@ impl ThreadQueueState {
         }
     }
 
+    /// Explicit resume after a user stop. Paused items return to `queued`; the caller
+    /// then pops the front item with `start_drained`.
+    pub fn resume_after_stop(&mut self) -> bool {
+        if !self.paused || self.queue.is_empty() || self.active_run_id.is_some() {
+            return false;
+        }
+        self.paused = false;
+        for item in &mut self.queue {
+            if item.status == "paused" {
+                item.status = "queued".into();
+            }
+        }
+        self.state = "queued".into();
+        true
+    }
+
+    /// Explicit resume for either a stop-paused queue or a queue that became idle
+    /// without an active run (for example after a failed drain spawn). Automatic
+    /// draining owns the `draining` state and must not be raced.
+    pub fn resume_pending(&mut self) -> bool {
+        if self.active_run_id.is_some()
+            || self.queue.is_empty()
+            || self.state == "draining"
+        {
+            return false;
+        }
+        self.paused = false;
+        for item in &mut self.queue {
+            if item.status == "paused" || item.status == "failed" {
+                item.status = "queued".into();
+            }
+        }
+        self.state = "queued".into();
+        true
+    }
+
+    /// Atomically pops the expected front queue item for an automatic drain or an
+    /// explicit resume, then marks it the active run.
+    pub fn start_drained(&mut self, queue_id: &str, run_id: String) -> Result<QueuedMessage, String> {
+        if self.active_run_id.is_some() {
+            return Err("queue_starts_second_active_run: thread already has an active run".into());
+        }
+        if self.paused {
+            return Err("thread queue is paused after stop; resume explicitly before starting".into());
+        }
+        let front = self
+            .queue
+            .front()
+            .ok_or_else(|| "thread queue is empty".to_string())?;
+        if front.queue_id != queue_id {
+            return Err("queue_front_changed".into());
+        }
+        let mut next = self.queue.pop_front().unwrap();
+        next.status = "running".into();
+        self.active_run_id = Some(run_id);
+        self.active_permission_mode = Some(next.permission_mode.clone());
+        self.state = "running".into();
+        Ok(next)
+    }
+
     pub fn cancel_queued(&mut self, queue_id: &str) -> Result<QueuedMessage, String> {
         let pos = self
             .queue
@@ -187,23 +262,53 @@ impl ThreadQueueState {
         let mut removed = self.queue.remove(pos).unwrap();
         removed.status = "cancelled".into();
         if self.active_run_id.is_none() && self.queue.is_empty() {
+            self.paused = false;
             self.state = "idle".into();
         }
         Ok(removed)
     }
 
+    /// A queued run whose terminal could not start is restored to the front and the
+    /// queue is paused for an explicit retry. The prompt is never silently dropped.
+    pub fn fail_active(&mut self, restore_front: Option<QueuedMessage>) {
+        self.active_run_id = None;
+        self.active_permission_mode = None;
+        if let Some(mut item) = restore_front {
+            item.status = "paused".into();
+            self.queue.push_front(item);
+        }
+        if self.queue.is_empty() {
+            self.paused = false;
+            self.state = "idle".into();
+        } else {
+            self.paused = true;
+            for item in &mut self.queue {
+                if item.status == "queued" {
+                    item.status = "paused".into();
+                }
+            }
+            self.state = "failed".into();
+        }
+    }
+
     /// Reconciles after broker restart: active run is cleared to failed with receipt,
-    /// queued items remain durable and paused in FIFO order.
+    /// queued items remain durable and paused in FIFO order. Buffered work never
+    /// auto-starts after a restart; it requires explicit resume.
     pub fn reconcile_after_restart(&mut self) -> Option<String> {
         let interrupted = self.active_run_id.take();
         self.active_permission_mode = None;
         if interrupted.is_some() {
             self.state = "failed".into();
-            if !self.queue.is_empty() {
-                self.paused = true;
-                for item in &mut self.queue {
+        }
+        if !self.queue.is_empty() {
+            self.paused = true;
+            for item in &mut self.queue {
+                if item.status != "running" {
                     item.status = "paused".into();
                 }
+            }
+            if interrupted.is_none() && self.state != "failed" {
+                self.state = "queued".into();
             }
         }
         interrupted
@@ -234,5 +339,94 @@ mod tests {
         assert!(q.paused);
         assert!(q.steer_active("st-2".into(), "late".into(), "supervised", 103).is_err());
         assert!(q.start_next("run-3".into()).is_err());
+    }
+
+    #[test]
+    fn drains_next_after_completion_and_never_drains_after_stop() {
+        let mut q = ThreadQueueState::new("th-2");
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
+        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2).unwrap();
+        q.start_next("run-1".into()).unwrap();
+        let next = q.complete_active().expect("front queued item returned for drain");
+        assert_eq!(next.queue_id, "q2");
+        assert_eq!(q.state, "draining");
+        let started = q.start_drained("q2", "run-2".into()).unwrap();
+        assert_eq!(started.queue_id, "q2");
+        assert_eq!(q.active_run_id.as_deref(), Some("run-2"));
+        assert_eq!(q.state, "running");
+        q.enqueue("q3".into(), "third".into(), "supervised".into(), 3).unwrap();
+        // A stop clears the active run and pauses the queue. A late terminal exit must not drain.
+        q.stop_active();
+        assert_eq!(q.complete_active(), None);
+        assert_eq!(q.state, "cancelled");
+        assert!(q.paused);
+        assert!(q.start_drained("q3", "run-3".into()).is_err());
+        assert_eq!(q.queue.front().unwrap().queue_id, "q3");
+        assert_eq!(q.queue.front().unwrap().status, "paused");
+    }
+
+    #[test]
+    fn explicit_resume_returns_paused_items_to_queued() {
+        let mut q = ThreadQueueState::new("th-3");
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
+        q.start_next("run-1".into()).unwrap();
+        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2).unwrap();
+        q.stop_active();
+        assert!(q.paused);
+        assert!(q.resume_after_stop());
+        assert!(!q.paused);
+        assert_eq!(q.queue.front().unwrap().status, "queued");
+        let started = q.start_drained("q2", "run-2".into()).unwrap();
+        assert_eq!(started.status, "running");
+        assert_eq!(q.active_run_id.as_deref(), Some("run-2"));
+        assert!(!q.resume_after_stop());
+    }
+
+    #[test]
+    fn stale_stop_does_not_pause_new_run_and_cancel_clears_pause() {
+        let mut q = ThreadQueueState::new("th-4");
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
+        q.start_next("run-new".into()).unwrap();
+        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2).unwrap();
+        assert!(!q.stop_active_run("run-old"));
+        assert_eq!(q.active_run_id.as_deref(), Some("run-new"));
+        assert!(!q.paused);
+        q.cancel_queued("q2").unwrap();
+        q.stop_active_run("run-new");
+        assert!(!q.paused);
+        assert_eq!(q.state, "cancelled");
+    }
+
+    #[test]
+    fn restart_pauses_buffered_work_until_explicit_resume() {
+        let mut q = ThreadQueueState::new("th-5");
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
+        assert_eq!(q.state, "queued");
+        assert!(q.reconcile_after_restart().is_none());
+        assert!(q.paused);
+        assert_eq!(q.queue.front().unwrap().status, "paused");
+        assert!(q.resume_pending());
+        assert!(!q.paused);
+        let started = q.start_drained("q1", "run-1".into()).unwrap();
+        assert_eq!(started.status, "running");
+    }
+
+    #[test]
+    fn failed_drain_restores_prompt_and_pauses_queue() {
+        let mut q = ThreadQueueState::new("th-6");
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
+        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2).unwrap();
+        q.start_next("run-1".into()).unwrap();
+        let next = q.complete_active().unwrap();
+        assert_eq!(q.state, "draining");
+        let started = q.start_drained(&next.queue_id, "run-2".into()).unwrap();
+        assert_eq!(started.queue_id, "q2");
+        q.fail_active(Some(started));
+        assert_eq!(q.active_run_id, None);
+        assert!(q.paused);
+        assert_eq!(q.state, "failed");
+        assert_eq!(q.queue.len(), 1);
+        assert_eq!(q.queue.front().unwrap().queue_id, "q2");
+        assert_eq!(q.queue.front().unwrap().status, "paused");
     }
 }

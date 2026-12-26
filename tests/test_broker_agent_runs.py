@@ -13,6 +13,8 @@ from broker_test_utils import connect, pair, rpc, start_broker, stop_broker
 from openbrowser.broker import agent_runs as agent_runs_module
 from openbrowser.broker import run_rollback as run_rollback_module
 from openbrowser.broker.agent_runs import (
+    MAX_PARSER_BUFFER_CHARS,
+    MAX_PARSER_JSON_LINE_CHARS,
     MAX_RUN_ASSISTANT_BYTES,
     MAX_RUN_ASSISTANT_CHARS,
     MAX_RUN_RAW_BYTES,
@@ -78,6 +80,8 @@ if {mode!r} == "delayed":
 if {mode!r} == "error":
     emit({{"type": "error", "message": "fixture harness error"}})
     sys.exit(0)
+if {mode!r} == "long_reply":
+    emit({{"type": "item.completed", "item": {{"id": "msg-long", "type": "agent_message", "text": "x" * 140000}}}})
 emit({{"type": "turn.completed", "usage": {{"input_tokens": 12, "output_tokens": 7}}}})
 """
     path.write_text(script)
@@ -211,6 +215,54 @@ async def test_codex_fixture_run_streams_redacts_and_keeps_prompt_out_of_shell(t
         assert receipt["runs"][0]["run_id"] == run["run_id"]
         assert prompt not in json.dumps(receipt["terminal_records"])
         assert prompt not in json.dumps(receipt["runs"])
+        await ws.close()
+    finally:
+        await stop_broker(server, task)
+
+
+@pytest.mark.asyncio
+async def test_codex_long_reply_line_streams_parsed_through_pty(tmp_path):
+    fixture = write_codex_fixture(
+        tmp_path / "fixture-codex-long", tmp_path / "argv-long.json", mode="long_reply", secret="plain"
+    )
+    home = tmp_path / "home"
+    (home / ".codex").mkdir(parents=True)
+    server, task, port, secret = await start_broker(
+        tmp_path,
+        discover_local_harnesses=True,
+        harness_home=home,
+        harness_executables={"codex": str(fixture)},
+    )
+    try:
+        ws = await connect(port)
+        await pair(ws, secret)
+        thread = (await rpc(ws, "thread.create", {"title": "Long reply"}))["payload"]
+        started = await rpc(
+            ws,
+            "run.start",
+            {
+                "thread_id": thread["thread_id"],
+                "prompt": "large reply",
+                "harness_id": "codex",
+                "model_id": "gpt-5.6-luna",
+                "effort_id": "max",
+                "permission_mode": "auto-accept-edits",
+                "timeout_seconds": 30,
+            },
+        )
+        assert started["type"] == "run.start.ok", started
+        run = await wait_for_run(ws, started["payload"]["run_id"], max_wait=20)
+        assert run["status"] == "completed", run
+        prefix = "Done. Token plain."
+        text = run["assistant_text"]
+        assert run["assistant_chars"] == MAX_RUN_ASSISTANT_CHARS
+        assert run["output_truncated"] is True
+        assert text == prefix + "x" * (MAX_RUN_ASSISTANT_CHARS - len(prefix))
+        assert '"item.completed"' not in text
+        assert '"agent_message"' not in text
+        detail = (await rpc(ws, "thread.get", {"thread_id": thread["thread_id"]}))["payload"]
+        assistant = [message for message in detail["messages"] if message["role"] == "assistant"][-1]
+        assert assistant["content"] == text
         await ws.close()
     finally:
         await stop_broker(server, task)
@@ -602,6 +654,38 @@ def test_parser_unicode_offsets_truncation_malformed_and_usage_shape(tmp_path):
     assert parser.feed("malformed output\n") == [{"type": "delta", "text": "malformed output\n"}]
     overflow = parser.feed("x" * 70_000)
     assert overflow == [{"type": "delta", "text": "x" * 70_000}]
+
+
+def test_parser_reassembles_chunked_long_json_line_and_bounds_raw_spill():
+    text = "x" * 140000
+    line = json.dumps({"type": "item.completed", "item": {"id": "msg-large", "type": "agent_message", "text": text}})
+    parser = HarnessStreamParser("codex")
+    events = []
+    for index in range(0, len(line), 60_000):
+        events.extend(parser.feed(line[index : index + 60_000]))
+    events.extend(parser.feed("\n"))
+    assert events == [{"type": "delta", "text": text}]
+    assert parser.buffer == ""
+
+    plain = HarnessStreamParser("codex")
+    assert plain.feed("x" * MAX_PARSER_BUFFER_CHARS) == []
+    assert plain.feed("x") == [{"type": "delta", "text": "x" * (MAX_PARSER_BUFFER_CHARS + 1)}]
+
+    oversized = json.dumps(
+        {
+            "type": "item.completed",
+            "item": {"id": "msg-huge", "type": "agent_message", "text": "y" * (MAX_PARSER_JSON_LINE_CHARS + 5000)},
+        }
+    )
+    bounded = HarnessStreamParser("codex")
+    emitted = 0
+    for index in range(0, len(oversized), 65_536):
+        events = bounded.feed(oversized[index : index + 65_536])
+        assert len(bounded.buffer) <= MAX_PARSER_JSON_LINE_CHARS
+        emitted += sum(len(event.get("text", "")) for event in events)
+    emitted += sum(len(event.get("text", "")) for event in bounded.feed("\n"))
+    assert emitted == len(oversized)
+    assert bounded.buffer == ""
 
 
 def test_pruning_keeps_active_runs_and_caps_terminal_history(tmp_path):

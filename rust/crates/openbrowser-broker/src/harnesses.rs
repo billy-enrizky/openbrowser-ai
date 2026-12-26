@@ -1,10 +1,10 @@
 use openbrowser_broker_core::capabilities::{
-    resolve_selection, validate_run_prompt, AtomicHarnessSwitchResult, Effort, HarnessCapability,
-    ModelCapability, PermissionMode, ProviderCapability,
+    resolve_selection_with_profile, validate_run_prompt, AtomicHarnessSwitchResult, Effort,
+    HarnessCapability, ModelCapability, PermissionMode, ProfileCapability, ProviderCapability,
 };
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,11 @@ pub const ORCA_REFERENCE: &str = "orca@b53df22043f375832ffdddb5fee9483dcb5bcf39"
 fn model_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:/+\-\[\]]{0,119}$").unwrap())
+}
+
+fn profile_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").unwrap())
 }
 
 fn efforts(ids: &[&str]) -> Vec<Effort> {
@@ -62,6 +67,7 @@ pub struct HarnessRegistry {
     pub discover_local: bool,
     pub provider_config: Value,
     pub shell_path: Option<String>,
+    pub env_keys_present: BTreeSet<String>,
 }
 
 impl HarnessRegistry {
@@ -78,11 +84,388 @@ impl HarnessRegistry {
             discover_local,
             provider_config,
             shell_path: None,
+            env_keys_present: BTreeSet::new(),
         }
     }
 
     pub fn set_shell_path(&mut self, path: Option<String>) {
         self.shell_path = path;
+    }
+
+    pub fn set_env_keys(&mut self, keys: BTreeSet<String>) {
+        self.env_keys_present = keys;
+    }
+
+    fn has_env_key(&self, key: Option<&str>) -> bool {
+        let Some(k) = key.filter(|s| !s.trim().is_empty()) else {
+            return false;
+        };
+        if self.env_keys_present.contains(k) {
+            return true;
+        }
+        std::env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false)
+    }
+
+    fn read_abs_json_file(&self, raw_path: &str) -> Option<Value> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let path = if let Some(rest) = trimmed.strip_prefix("~/") {
+            self.home.join(rest)
+        } else {
+            PathBuf::from(trimmed)
+        };
+        let meta = fs::metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+            return None;
+        }
+        let text = fs::read_to_string(&path).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    fn load_codex_catalog(&self, raw_path: &str) -> Vec<ModelCapability> {
+        let Some(val) = self.read_abs_json_file(raw_path) else {
+            return Vec::new();
+        };
+        let Some(items) = val.get("models").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let default_eff = &["minimal", "low", "medium", "high", "xhigh", "max"];
+        let mut out = Vec::new();
+        for item in items.iter().take(60) {
+            let Some(slug) = item.get("slug").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if slug.is_empty() || !model_id_re().is_match(slug) {
+                continue;
+            }
+            if out.iter().any(|m: &ModelCapability| m.id == slug) {
+                continue;
+            }
+            let display = item
+                .get("display_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(slug);
+            let mut eff_ids: Vec<String> = item
+                .get("supported_reasoning_levels")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|lvl| lvl.get("effort").and_then(Value::as_str))
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if eff_ids.is_empty() {
+                eff_ids = default_eff.iter().map(|s| (*s).to_string()).collect();
+            }
+            let eff_refs: Vec<&str> = eff_ids.iter().map(String::as_str).collect();
+            out.push(model(slug, display, "codex", &eff_refs, false));
+        }
+        out
+    }
+
+    fn extract_provider_env_keys(cfg: &Value) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        if let Some(providers) = cfg.get("model_providers").and_then(Value::as_object) {
+            for (name, val) in providers {
+                if let Some(ek) = val.get("env_key").and_then(Value::as_str) {
+                    let trimmed = ek.trim();
+                    if !trimmed.is_empty() {
+                        map.insert(name.clone(), trimmed.to_string());
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    fn ensure_model_first(models: &mut Vec<ModelCapability>, model_id: &str, provider: &str, eff: &[&str]) {
+        if model_id.trim().is_empty() || !model_id_re().is_match(model_id.trim()) {
+            return;
+        }
+        let target = model_id.trim();
+        if let Some(pos) = models.iter().position(|m| m.id == target) {
+            let item = models.remove(pos);
+            models.insert(0, item);
+        } else {
+            models.insert(0, model(target, target, provider, eff, false));
+        }
+    }
+
+    fn discover_codex_profiles(&self, fallback_models: &[ModelCapability]) -> Vec<ProfileCapability> {
+        let codex_eff = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+        let base_cfg = self.read_config_file(".codex/config.toml");
+        let base_env_keys = base_cfg
+            .as_ref()
+            .map(Self::extract_provider_env_keys)
+            .unwrap_or_default();
+        let base_provider = base_cfg
+            .as_ref()
+            .and_then(|c| c.get("model_provider").and_then(Value::as_str))
+            .map(str::to_string);
+        let base_model = base_cfg
+            .as_ref()
+            .and_then(|c| c.get("model").and_then(Value::as_str))
+            .map(str::to_string);
+        let base_effort = base_cfg
+            .as_ref()
+            .and_then(|c| c.get("model_reasoning_effort").and_then(Value::as_str))
+            .map(str::to_string);
+        let base_catalog_path = base_cfg
+            .as_ref()
+            .and_then(|c| c.get("model_catalog_json").and_then(Value::as_str))
+            .map(str::to_string);
+        let base_catalog_models = base_catalog_path
+            .as_deref()
+            .map(|p| self.load_codex_catalog(p))
+            .unwrap_or_default();
+
+        let build_profile = |id: String,
+                             name: String,
+                             cfg_opt: Option<&Value>,
+                             is_default: bool,
+                             source: Option<String>|
+         -> ProfileCapability {
+            let mut prov_keys = base_env_keys.clone();
+            if let Some(cfg) = cfg_opt {
+                for (k, v) in Self::extract_provider_env_keys(cfg) {
+                    prov_keys.insert(k, v);
+                }
+            }
+            let model_provider = cfg_opt
+                .and_then(|c| c.get("model_provider").and_then(Value::as_str))
+                .map(str::to_string)
+                .or_else(|| base_provider.clone());
+            let env_key = model_provider
+                .as_deref()
+                .and_then(|p| prov_keys.get(p).cloned())
+                .or_else(|| {
+                    if model_provider.is_none() || model_provider.as_deref() == Some("openai") {
+                        Some("OPENAI_API_KEY".to_string())
+                    } else {
+                        None
+                    }
+                });
+            let default_model = cfg_opt
+                .and_then(|c| c.get("model").and_then(Value::as_str))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && model_id_re().is_match(s))
+                .or_else(|| if is_default { base_model.clone() } else { None });
+            let default_effort = cfg_opt
+                .and_then(|c| c.get("model_reasoning_effort").and_then(Value::as_str))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| if is_default { base_effort.clone() } else { None });
+            let catalog_path = cfg_opt
+                .and_then(|c| c.get("model_catalog_json").and_then(Value::as_str));
+            let mut models = if let Some(cp) = catalog_path {
+                let loaded = self.load_codex_catalog(cp);
+                if loaded.is_empty() {
+                    if !base_catalog_models.is_empty() {
+                        base_catalog_models.clone()
+                    } else {
+                        fallback_models.to_vec()
+                    }
+                } else {
+                    loaded
+                }
+            } else if !base_catalog_models.is_empty() {
+                base_catalog_models.clone()
+            } else {
+                fallback_models.to_vec()
+            };
+            if let Some(ref dm) = default_model {
+                Self::ensure_model_first(&mut models, dm, "codex", codex_eff);
+            }
+            let resolved_default_model = default_model.or_else(|| models.first().map(|m| m.id.clone()));
+            let resolved_default_effort = resolved_default_model.as_deref().and_then(|mid| {
+                let target_model = models.iter().find(|m| m.id == mid)?;
+                default_effort
+                    .as_deref()
+                    .filter(|eid| target_model.efforts.iter().any(|e| e.id == *eid))
+                    .map(str::to_string)
+                    .or_else(|| target_model.efforts.first().map(|e| e.id.clone()))
+            });
+            ProfileCapability {
+                id,
+                name,
+                model_provider,
+                env_key_detected: self.has_env_key(env_key.as_deref()),
+                env_key,
+                default_model: resolved_default_model,
+                default_effort: resolved_default_effort,
+                models,
+                is_default,
+                source,
+            }
+        };
+
+        let mut profiles = Vec::new();
+        let default_label = match base_provider.as_deref() {
+            Some(p) if !p.is_empty() => format!("Default ({p})"),
+            _ => "Default".to_string(),
+        };
+        profiles.push(build_profile(
+            "default".into(),
+            default_label,
+            base_cfg.as_ref(),
+            true,
+            base_cfg.as_ref().map(|_| "~/.codex/config.toml".to_string()),
+        ));
+
+        let mut seen: BTreeSet<String> = BTreeSet::from(["default".to_string()]);
+        let codex_dir = self.home.join(".codex");
+        if let Ok(entries) = fs::read_dir(&codex_dir) {
+            let mut profile_files: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    if !path.is_file() {
+                        return None;
+                    }
+                    let fname = path.file_name()?.to_str()?;
+                    let stem = fname.strip_suffix(".config.toml")?;
+                    if stem.is_empty() || stem == "default" || !profile_id_re().is_match(stem) {
+                        return None;
+                    }
+                    Some((stem.to_string(), path))
+                })
+                .collect();
+            profile_files.sort_by(|a, b| a.0.cmp(&b.0));
+            for (stem, path) in profile_files.into_iter().take(50) {
+                let rel = format!(".codex/{stem}.config.toml");
+                if let Some(parsed) = self.read_config_file(&rel) {
+                    seen.insert(stem.clone());
+                    profiles.push(build_profile(
+                        stem.clone(),
+                        stem,
+                        Some(&parsed),
+                        false,
+                        Some(format!("~/{rel}")),
+                    ));
+                }
+                let _ = path;
+            }
+        }
+        if let Some(inline_profiles) = base_cfg
+            .as_ref()
+            .and_then(|c| c.get("profiles"))
+            .and_then(Value::as_object)
+        {
+            for (name, val) in inline_profiles {
+                if seen.contains(name) || !profile_id_re().is_match(name) || !val.is_object() {
+                    continue;
+                }
+                seen.insert(name.clone());
+                profiles.push(build_profile(
+                    name.clone(),
+                    name.clone(),
+                    Some(val),
+                    false,
+                    Some("~/.codex/config.toml".into()),
+                ));
+            }
+        }
+        profiles
+    }
+
+    fn discover_profiles(&self, harness_id: &str, fallback_models: &[ModelCapability]) -> Vec<ProfileCapability> {
+        match harness_id {
+            "codex" => self.discover_codex_profiles(fallback_models),
+            "claude-code" => {
+                let default_model = fallback_models.first().map(|m| m.id.clone());
+                let default_effort = fallback_models
+                    .first()
+                    .and_then(|m| m.efforts.first())
+                    .map(|e| e.id.clone());
+                let env_key = Some("ANTHROPIC_API_KEY".to_string());
+                vec![ProfileCapability {
+                    id: "default".into(),
+                    name: "Default".into(),
+                    model_provider: Some("anthropic".into()),
+                    env_key_detected: self.has_env_key(env_key.as_deref()),
+                    env_key,
+                    default_model,
+                    default_effort,
+                    models: fallback_models.to_vec(),
+                    is_default: true,
+                    source: Some("~/.claude/settings.json".into()),
+                }]
+            }
+            "opencode" => {
+                let mut profiles = vec![ProfileCapability {
+                    id: "default".into(),
+                    name: "Default".into(),
+                    model_provider: None,
+                    env_key: None,
+                    env_key_detected: false,
+                    default_model: fallback_models.first().map(|m| m.id.clone()),
+                    default_effort: fallback_models
+                        .first()
+                        .and_then(|m| m.efforts.first())
+                        .map(|e| e.id.clone()),
+                    models: fallback_models.to_vec(),
+                    is_default: true,
+                    source: Some("~/.config/opencode/opencode.json".into()),
+                }];
+                if let Some(cfg) = self.read_config_file(".config/opencode/opencode.json") {
+                    if let Some(providers) = cfg.get("provider").and_then(Value::as_object) {
+                        for (prov_id, _) in providers {
+                            if prov_id == "default" || !profile_id_re().is_match(prov_id) {
+                                continue;
+                            }
+                            let prefix = format!("{prov_id}/");
+                            let scoped: Vec<ModelCapability> = fallback_models
+                                .iter()
+                                .filter(|m| m.id.starts_with(&prefix))
+                                .cloned()
+                                .collect();
+                            let models = if scoped.is_empty() {
+                                fallback_models.to_vec()
+                            } else {
+                                scoped
+                            };
+                            profiles.push(ProfileCapability {
+                                id: prov_id.clone(),
+                                name: prov_id.clone(),
+                                model_provider: Some(prov_id.clone()),
+                                env_key: None,
+                                env_key_detected: false,
+                                default_model: models.first().map(|m| m.id.clone()),
+                                default_effort: models
+                                    .first()
+                                    .and_then(|m| m.efforts.first())
+                                    .map(|e| e.id.clone()),
+                                models,
+                                is_default: false,
+                                source: Some("~/.config/opencode/opencode.json".into()),
+                            });
+                        }
+                    }
+                }
+                profiles
+            }
+            _ => vec![ProfileCapability {
+                id: "default".into(),
+                name: "Default".into(),
+                model_provider: None,
+                env_key: None,
+                env_key_detected: false,
+                default_model: fallback_models.first().map(|m| m.id.clone()),
+                default_effort: fallback_models
+                    .first()
+                    .and_then(|m| m.efforts.first())
+                    .map(|e| e.id.clone()),
+                models: fallback_models.to_vec(),
+                is_default: true,
+                source: None,
+            }],
+        }
     }
 
     fn oauth_desc(&self, provider: &str) -> Value {
@@ -388,9 +771,23 @@ impl HarnessRegistry {
             ("cursor", "Cursor", "cursor-agent"),
         ] {
             if let Some(exe) = self.find_executable(id, cmd) {
-                let models = self.local_catalog(id);
-                if models.is_empty() {
+                let base_models = self.local_catalog(id);
+                if base_models.is_empty() {
                     continue;
+                }
+                let profiles = self.discover_profiles(id, &base_models);
+                let mut models = Vec::new();
+                for p in &profiles {
+                    for m in &p.models {
+                        if !models.iter().any(|existing: &ModelCapability| existing.id == m.id) {
+                            models.push(m.clone());
+                        }
+                    }
+                }
+                for m in base_models {
+                    if !models.iter().any(|existing: &ModelCapability| existing.id == m.id) {
+                        models.push(m);
+                    }
                 }
                 let mut supports = BTreeMap::new();
                 for (k, v) in [
@@ -405,6 +802,7 @@ impl HarnessRegistry {
                     ("worktrees", true),
                     ("agent_run", true),
                     ("native_auth", true),
+                    ("profiles", profiles.len() > 1),
                 ] {
                     supports.insert(k.into(), v);
                 }
@@ -418,6 +816,7 @@ impl HarnessRegistry {
                         "adapter": if id == "codex" { "fixture-run-verified" } else { "cli-help-and-parser-verified" },
                         "authenticated_run_verified": false,
                     })),
+                    profiles,
                     models,
                     permission_modes: Self::permission_modes(id),
                     supports,
@@ -449,6 +848,12 @@ impl HarnessRegistry {
             providers.insert(h.id.clone(), Self::native_provider_cap(&h.id, &h.name));
         }
 
+        let ob_models = vec![
+            model("gemini-2.5-flash", "Gemini 2.5 Flash", "google", &["provider-default"], true),
+            model("gpt-5-mini", "GPT-5 mini", "openai", &["low", "medium", "high"], true),
+            model("claude-3-5-sonnet-latest", "Claude 3.5 Sonnet", "anthropic", &["provider-default"], true),
+        ];
+        let term_models = vec![model("none", "No model", "none", &["fixed"], false)];
         let fallback = vec![
             HarnessCapability {
                 id: "openbrowser-code".into(),
@@ -457,11 +862,8 @@ impl HarnessRegistry {
                 available: true,
                 experimental: false,
                 verification: None,
-                models: vec![
-                    model("gemini-2.5-flash", "Gemini 2.5 Flash", "google", &["provider-default"], true),
-                    model("gpt-5-mini", "GPT-5 mini", "openai", &["low", "medium", "high"], true),
-                    model("claude-3-5-sonnet-latest", "Claude 3.5 Sonnet", "anthropic", &["provider-default"], true),
-                ],
+                profiles: self.discover_profiles("openbrowser-code", &ob_models),
+                models: ob_models,
                 permission_modes: vec![
                     PermissionMode { id: "supervised".into(), name: "Supervised".into(), terminal: "approval-required".into() },
                     PermissionMode { id: "auto-accept-edits".into(), name: "Auto-accept edits".into(), terminal: "approval-required".into() },
@@ -491,7 +893,8 @@ impl HarnessRegistry {
                 available: true,
                 experimental: false,
                 verification: None,
-                models: vec![model("none", "No model", "none", &["fixed"], false)],
+                profiles: self.discover_profiles("local-terminal", &term_models),
+                models: term_models,
                 permission_modes: vec![
                     PermissionMode { id: "supervised".into(), name: "Supervised".into(), terminal: "approval-required".into() },
                     PermissionMode { id: "full-access".into(), name: "Full access".into(), terminal: "no-approval".into() },
@@ -526,17 +929,30 @@ impl HarnessRegistry {
         effort_id: &str,
         permission_mode: &str,
     ) -> Result<AtomicHarnessSwitchResult, String> {
+        self.resolve_with_profile(harness_id, None, model_id, effort_id, permission_mode)
+    }
+
+    pub fn resolve_with_profile(
+        &self,
+        harness_id: &str,
+        profile_id: Option<&str>,
+        model_id: &str,
+        effort_id: &str,
+        permission_mode: &str,
+    ) -> Result<AtomicHarnessSwitchResult, String> {
         let (harnesses, providers) = self.capabilities_parts();
-        resolve_selection(
+        resolve_selection_with_profile(
             &harnesses,
             &providers,
             harness_id,
+            profile_id,
             model_id,
             effort_id,
             permission_mode,
         )
     }
 
+    #[allow(dead_code)]
     pub fn build_run_argv(
         &self,
         harness_id: &str,
@@ -545,8 +961,21 @@ impl HarnessRegistry {
         permission_mode: &str,
         prompt: &str,
     ) -> Result<(Vec<String>, Vec<String>), String> {
+        self.build_run_argv_with_profile(harness_id, None, model_id, effort_id, permission_mode, prompt)
+    }
+
+    pub fn build_run_argv_with_profile(
+        &self,
+        harness_id: &str,
+        profile_id: Option<&str>,
+        model_id: &str,
+        effort_id: &str,
+        permission_mode: &str,
+        prompt: &str,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
         validate_run_prompt(prompt)?;
-        let resolved = self.resolve(harness_id, model_id, effort_id, permission_mode)?;
+        let resolved =
+            self.resolve_with_profile(harness_id, profile_id, model_id, effort_id, permission_mode)?;
         if !resolved.harness.supports.get("agent_run").copied().unwrap_or(false) {
             return Err("selected harness does not support agent runs".into());
         }
@@ -555,9 +984,18 @@ impl HarnessRegistry {
             .get(harness_id)
             .ok_or_else(|| "selected local harness is not installed".to_string())?
             .clone();
+        let active_profile = resolved
+            .selection
+            .profile_id
+            .as_deref()
+            .filter(|p| !p.is_empty() && *p != "default" && profile_id_re().is_match(p));
         let argv: Vec<String> = match harness_id {
             "codex" => {
-                let mut v = vec![exe, "exec".into(), "--json".into(), "--color".into(), "never".into(), "--ephemeral".into()];
+                let mut v = vec![exe, "exec".into()];
+                if let Some(prof) = active_profile {
+                    v.extend(["-p".into(), prof.into()]);
+                }
+                v.extend(["--json".into(), "--color".into(), "never".into(), "--ephemeral".into()]);
                 if permission_mode != "full-access" {
                     v.push("--no-subagents".into());
                 }

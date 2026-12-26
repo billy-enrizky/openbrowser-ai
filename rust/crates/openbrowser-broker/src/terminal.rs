@@ -84,15 +84,130 @@ pub struct TerminalRecord {
     pub process_tree_gone: bool,
 }
 
+fn process_state_is_dead(state: char) -> bool {
+    matches!(state, 'Z' | 'X' | 'x')
+}
+
+#[cfg(target_os = "linux")]
+fn process_state(pid: u32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let close = stat.rfind(')')?;
+    stat[close + 1..].split_whitespace().next()?.chars().next()
+}
+
+#[cfg(target_os = "macos")]
+fn process_state(pid: u32) -> Option<char> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).trim().chars().next()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_state(_pid: u32) -> Option<char> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn process_group_has_live_member(pgid: i32) -> Option<bool> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        let Some(close) = stat.rfind(')') else { continue };
+        let mut fields = stat[close + 1..].split_whitespace();
+        let state = fields.next().and_then(|value| value.chars().next());
+        let _ppid = fields.next();
+        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else { continue };
+        if group != pgid {
+            continue;
+        }
+        if let Some(state) = state {
+            if !process_state_is_dead(state) {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+#[cfg(target_os = "macos")]
+fn process_group_has_live_member(pgid: i32) -> Option<bool> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-eo", "pgid=,stat="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else { continue };
+        if group != pgid {
+            continue;
+        }
+        let stat = fields.next().unwrap_or("");
+        if !stat.starts_with('Z') {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_group_has_live_member(_pgid: i32) -> Option<bool> {
+    None
+}
+
+/// A zombie that has not been reaped yet still answers `kill( ..., 0)`, and
+/// macOS answers `EPERM` for a zombie-only group. A group whose members are all
+/// zombies is dead: the owned process tree is gone even before `wait` reaps it.
 pub fn process_group_alive(pgid: i32) -> bool {
     if pgid <= 1 {
         return false;
     }
     let rc = unsafe { libc::kill(-pgid, 0) };
-    if rc == 0 {
-        return true;
+    let errno = if rc == 0 {
+        0
+    } else {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    };
+    if rc != 0 && errno != libc::EPERM {
+        return false;
     }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    match process_group_has_live_member(pgid) {
+        Some(alive) => alive,
+        None => rc == 0 || errno == libc::EPERM,
+    }
+}
+
+pub fn process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid as i32, 0) };
+    let errno = if rc == 0 {
+        0
+    } else {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    };
+    if rc != 0 && errno != libc::EPERM {
+        return false;
+    }
+    match process_state(pid) {
+        Some(state) if process_state_is_dead(state) => false,
+        Some(_) => true,
+        None => rc == 0 || errno == libc::EPERM,
+    }
 }
 
 pub fn kill_process_group_bounded(pgid: i32) -> bool {
@@ -312,6 +427,7 @@ impl TerminalManager {
     /// and updates the durable terminal record.
     pub async fn spawn_terminal(
         manager: Arc<Mutex<Self>>,
+        terminal_id: String,
         req: ApprovalRequest,
         redactor: Redactor,
         shell_env: Option<openbrowser_broker_core::shell_env::ShellEnvSnapshot>,
@@ -319,7 +435,6 @@ impl TerminalManager {
         on_chunk: Arc<dyn Fn(String, String) + Send + Sync>,
         on_exit: Arc<dyn Fn(TerminalRecord) + Send + Sync>,
     ) -> Result<TerminalRecord, String> {
-        let terminal_id = new_id();
         let mut cmd = Command::new(&req.argv[0]);
         if req.argv.len() > 1 {
             cmd.args(&req.argv[1..]);
@@ -499,5 +614,61 @@ impl TerminalManager {
         let snapshot = rec.clone();
         let _ = self.persist();
         Ok(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    fn spawn_setsid(program: &str, args: &[&str]) -> std::process::Child {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        cmd.spawn().expect("spawn setsid child")
+    }
+
+    #[test]
+    fn zombie_process_group_counts_as_gone_before_reap() {
+        let mut child = spawn_setsid("/bin/sh", &["-c", "exit 0"]);
+        let pgid = child.id() as i32;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match process_state(child.id()) {
+                Some(state) if process_state_is_dead(state) => break,
+                _ => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "child did not become a zombie in time"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+        assert!(!process_alive(child.id()), "zombie leader must not count as alive");
+        assert!(
+            !process_group_alive(pgid),
+            "zombie-only process group must not count as alive"
+        );
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn bounded_kill_proves_gone_without_waiting_for_reap() {
+        let mut child = spawn_setsid("/bin/sleep", &["30"]);
+        let pgid = child.id() as i32;
+        assert!(process_alive(child.id()));
+        assert!(process_group_alive(pgid));
+        assert!(kill_process_group_bounded(pgid));
+        let _ = child.wait();
+        assert!(!process_group_alive(pgid));
     }
 }

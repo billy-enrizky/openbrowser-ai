@@ -677,20 +677,36 @@ class BrokerServer:
             )
             if harness is None:
                 raise ValueError("unknown harness")
+            profiles = harness.get("profiles") or []
+            requested_profile = payload.get("profile_id")
+            profile = None
+            if isinstance(requested_profile, str) and requested_profile.strip():
+                profile = next((item for item in profiles if item["id"] == requested_profile), None)
+                if profile is None and profiles:
+                    raise ValueError(f"profile '{requested_profile}' is not in the harness capability descriptor")
+            elif profiles:
+                profile = next((item for item in profiles if item.get("is_default")), profiles[0])
+            active_models = profile["models"] if profile and profile.get("models") else harness["models"]
             requested_model = payload.get("model_id")
+            profile_default_model = (
+                next((item for item in active_models if item["id"] == profile.get("default_model")), None)
+                if profile
+                else None
+            )
             model = (
-                next(
-                    (item for item in harness["models"] if item["id"] == requested_model),
-                    None,
-                )
-                or harness["models"][0]
+                next((item for item in active_models if item["id"] == requested_model), None)
+                or profile_default_model
+                or active_models[0]
             )
             requested_effort = payload.get("effort_id")
+            profile_default_effort = (
+                next((item for item in model["efforts"] if item["id"] == profile.get("default_effort")), None)
+                if profile
+                else None
+            )
             effort = (
-                next(
-                    (item for item in model["efforts"] if item["id"] == requested_effort),
-                    None,
-                )
+                next((item for item in model["efforts"] if item["id"] == requested_effort), None)
+                or profile_default_effort
                 or model["efforts"][0]
             )
             mode = (
@@ -702,20 +718,24 @@ class BrokerServer:
             )
             candidate = {
                 "harness_id": harness["id"],
+                "profile_id": profile["id"] if profile else None,
                 "model_id": model["id"],
                 "effort_id": effort["id"],
                 "permission_mode": mode["id"],
             }
         if candidate is None and thread is not None:
             try:
+                thread_profile = thread.get("profile_id") or None
                 self.registry.resolve(
                     str(thread.get("harness_id") or ""),
                     str(thread.get("model_id") or ""),
                     str(thread.get("effort_id") or ""),
                     str(thread.get("permission_mode") or ""),
+                    profile_id=thread_profile,
                 )
                 candidate = {
                     "harness_id": thread.get("harness_id"),
+                    "profile_id": thread_profile,
                     "model_id": thread.get("model_id"),
                     "effort_id": thread.get("effort_id"),
                     "permission_mode": thread.get("permission_mode"),
@@ -731,6 +751,7 @@ class BrokerServer:
                         str(saved_selection.get("model_id")),
                         str(saved_selection.get("effort_id")),
                         str(saved_selection.get("permission_mode")),
+                        profile_id=saved_selection.get("profile_id"),
                     )
                     candidate = saved_selection
                 except ValueError:
@@ -740,11 +761,23 @@ class BrokerServer:
                 (item for item in capabilities["harnesses"] if item.get("supports", {}).get("agent_run")),
                 capabilities["harnesses"][0],
             )
-            model = harness["models"][0]
-            effort = model["efforts"][0]
+            profiles = harness.get("profiles") or []
+            profile = next((item for item in profiles if item.get("is_default")), profiles[0]) if profiles else None
+            active_models = profile["models"] if profile and profile.get("models") else harness["models"]
+            model = (
+                next((item for item in active_models if item["id"] == profile.get("default_model")), None)
+                if profile
+                else None
+            ) or active_models[0]
+            effort = (
+                next((item for item in model["efforts"] if item["id"] == profile.get("default_effort")), None)
+                if profile
+                else None
+            ) or model["efforts"][0]
             mode = harness["permission_modes"][0]
             candidate = {
                 "harness_id": harness["id"],
+                "profile_id": profile["id"] if profile else None,
                 "model_id": model["id"],
                 "effort_id": effort["id"],
                 "permission_mode": mode["id"],
@@ -754,9 +787,11 @@ class BrokerServer:
             str(candidate.get("model_id")),
             str(candidate.get("effort_id")),
             str(candidate.get("permission_mode")),
+            profile_id=candidate.get("profile_id"),
         )
         selection = {
             "harness_id": resolved["harness"]["id"],
+            "profile_id": resolved["profile"]["id"] if resolved.get("profile") else None,
             "model_id": resolved["model"]["id"],
             "effort_id": resolved["effort"]["id"],
             "permission_mode": resolved["permission_mode"]["id"],
@@ -784,7 +819,7 @@ class BrokerServer:
             prompt = payload.get("prompt")
             if not isinstance(prompt, str) or not prompt.strip():
                 raise ValueError("prompt is required")
-            for field in ("harness_id", "model_id", "effort_id", "permission_mode", "provider_id"):
+            for field in ("harness_id", "profile_id", "model_id", "effort_id", "permission_mode", "provider_id"):
                 value = payload.get(field)
                 if value is not None and not isinstance(value, str):
                     raise ValueError(f"{field} must be a string")
@@ -800,6 +835,7 @@ class BrokerServer:
                 selection["effort_id"],
                 selection["permission_mode"],
                 prompt,
+                profile_id=selection.get("profile_id"),
             )
             env_keys = [key for key in SAFE_RUN_ENV_KEYS if self.shell_env.get(key) or os.environ.get(key)]
             raw_timeout = payload.get("timeout_seconds", 900)
@@ -844,11 +880,18 @@ class BrokerServer:
                     {
                         "status": "working",
                         "harness_id": selection["harness_id"],
+                        "profile_id": selection.get("profile_id") or "",
                         "model_id": selection["model_id"],
                         "effort_id": selection["effort_id"],
                         "permission_mode": selection["permission_mode"],
                     },
                 )
+                run_extra_env = dict(self.shell_env.user_config_env())
+                profile_env_key = (resolved.get("profile") or {}).get("env_key")
+                if isinstance(profile_env_key, str) and profile_env_key and profile_env_key not in run_extra_env:
+                    env_val = self.shell_env.get(profile_env_key) or os.environ.get(profile_env_key)
+                    if env_val:
+                        run_extra_env[profile_env_key] = env_val
                 terminal = await self.terminals.start_authorized(
                     {
                         "argv": built["argv"],
@@ -866,7 +909,7 @@ class BrokerServer:
                         "thread_id": thread_id,
                     },
                     reason="agent_run",
-                    extra_env=self.shell_env.user_config_env(),
+                    extra_env=run_extra_env,
                 )
             except Exception as error:
                 await self.runs.fail_before_start(run["run_id"], str(error))
@@ -892,21 +935,26 @@ class BrokerServer:
             await self.emit_event("env.refreshed", self.shell_env.sanitized_summary())
             return result
         if message_type == "selection.resolve":
+            raw_profile = payload.get("profile_id")
             return self.registry.resolve(
                 str(payload.get("harness_id")),
                 str(payload.get("model_id")),
                 str(payload.get("effort_id")),
                 str(payload.get("permission_mode")),
+                profile_id=str(raw_profile) if isinstance(raw_profile, str) and raw_profile.strip() else None,
             )
         if message_type == "selection.set":
+            raw_profile = payload.get("profile_id")
             resolved = self.registry.resolve(
                 str(payload.get("harness_id")),
                 str(payload.get("model_id")),
                 str(payload.get("effort_id")),
                 str(payload.get("permission_mode")),
+                profile_id=str(raw_profile) if isinstance(raw_profile, str) and raw_profile.strip() else None,
             )
             selection = {
                 "harness_id": resolved["harness"]["id"],
+                "profile_id": resolved["profile"]["id"] if resolved.get("profile") else None,
                 "model_id": resolved["model"]["id"],
                 "effort_id": resolved["effort"]["id"],
                 "permission_mode": resolved["permission_mode"]["id"],
@@ -914,7 +962,7 @@ class BrokerServer:
             }
             await self.emit_event("selection.changed", {"client_id": client_id, **selection})
             self.selections[client_id] = selection
-            return {"selection": selection}
+            return {"selection": selection, "profile": resolved.get("profile")}
         if message_type == "auth.status":
             provider = str(payload.get("provider"))
             return {"oauth": self.oauth.status(provider), "api_key": self.api_keys.status(provider)}

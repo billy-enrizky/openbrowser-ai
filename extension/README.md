@@ -134,10 +134,10 @@ Run the extension unit/lint/build checks, Rust workspace tests, and Python broke
 
 ```sh
 cd extension
-npm run lint
-npm run test
-npm run build
-npm run package
+bun run lint
+bun run test
+bun run build
+bun run package
 cd ../rust
 cargo test --workspace
 cd ..
