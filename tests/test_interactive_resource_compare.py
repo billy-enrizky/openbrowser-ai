@@ -373,7 +373,15 @@ def test_lane_writes_every_attempt_and_never_overwrites_evidence(monkeypatch, tm
 
     def run_sample(task, arm, sample, **kwargs):
         calls.append((task, arm, sample))
-        return {"task": task, "arm": arm, "sample": sample, "ok": arm == "a", "resources": {}}
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": arm == "a",
+            "resources": {},
+            "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "worker_timed_out": False,
+        }
 
     metadata = {"source_commit": "abc", "source_digest": "def"}
     monkeypatch.setattr(module, "source_manifest", lambda: metadata)
@@ -736,9 +744,11 @@ def test_lane_rechecks_actual_binary_binding_and_excludes_changed_source(monkeyp
         lambda task, arm, sample, **kw: {
             "task": task,
             "arm": arm,
+            "sample": sample,
             "ok": True,
             "resource_ok": True,
-            "cleanup": {"verified": True},
+            "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "worker_timed_out": False,
             "resources": {"peak_tree_rss_bytes": 100},
         },
     )
@@ -2933,6 +2943,7 @@ def test_lane_rejects_any_native_binding_change(monkeypatch, tmp_path, changed_k
             "ok": True,
             "resource_ok": True,
             "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "worker_timed_out": False,
             "resources": {"peak_tree_rss_bytes": 100},
         },
     )
@@ -2942,6 +2953,334 @@ def test_lane_rejects_any_native_binding_change(monkeypatch, tmp_path, changed_k
     assert end["binding_unchanged"] is False
     assert end["provenance_verified"] is False
     assert rows[0]["provenance_verified"] is False
+
+
+# ---------------------------------------------------------------------------
+# Warmup observation retention and fail-closed cleanup gate
+# ---------------------------------------------------------------------------
+
+
+def test_warmup_cleanup_failure_aborts_lane_and_appears_in_terminal_metadata(monkeypatch, tmp_path):
+    module = resource_module()
+    output = tmp_path / "warmup-failure.jsonl"
+    calls = []
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        calls.append(sample)
+        if sample < 1000:
+            pytest.fail("scored sample must not run after a warmup cleanup failure")
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": {
+                "verified": False,
+                "remaining": [{"pid": 1, "created_at": 1.0}],
+                "unverified_processes": 0,
+                "errors": ["leftover"],
+            },
+            "worker_timed_out": False,
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    records = module.run_lane(
+        ["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=1
+    )
+    raw = [json.loads(line) for line in output.read_text().splitlines()]
+    terminal = raw[-1]
+
+    assert records == []
+    assert calls == [1000]
+    assert any(row.get("record_type") == "warmup" and row.get("sample") == 1000 for row in raw)
+    assert terminal["aborted"] is True
+    assert terminal["abort_reason"] == "cleanup_unverified"
+    assert terminal["cleanup_verified"] is False
+    assert terminal["valid"] is False
+    assert terminal["warmup_observations"] == 1
+    assert terminal["expected_warmup_observations"] == 1
+    assert terminal["warmup_cleanup_verified"] is False
+    assert len(terminal["warmup_failures"]) == 1
+    assert terminal["warmup_failures"][0]["cleanup_verified"] is False
+    assert terminal["warmup_failures"][0]["cleanup_errors"] == ["leftover"]
+
+
+def test_warmup_success_is_kept_and_allows_a_valid_lane(monkeypatch, tmp_path):
+    module = resource_module()
+    output = tmp_path / "warmup-success.jsonl"
+    calls = []
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        calls.append(sample)
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "worker_timed_out": False,
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    records = module.run_lane(
+        ["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=1
+    )
+    raw = [json.loads(line) for line in output.read_text().splitlines()]
+    terminal = raw[-1]
+
+    assert calls == [1000, 0]
+    assert len(records) == 1
+    assert terminal["valid"] is True
+    assert terminal["cleanup_verified"] is True
+    assert terminal["warmup_observations"] == 1
+    assert terminal["warmup_cleanup_verified"] is True
+    assert terminal["warmup_failures"] == []
+    warmup_rows = [row for row in raw if row.get("record_type") == "warmup"]
+    assert len(warmup_rows) == 1
+    assert warmup_rows[0]["sample"] == 1000
+    assert warmup_rows[0]["provenance_verified"] is True
+
+
+def test_warmup_missing_cleanup_is_treated_as_failure_and_aborts(monkeypatch, tmp_path):
+    module = resource_module()
+    output = tmp_path / "warmup-missing-cleanup.jsonl"
+    calls = []
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        calls.append(sample)
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "resources": {"peak_tree_rss_bytes": 100},
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    module.run_lane(["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=1)
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert calls == [1000]
+    assert terminal["aborted"] is True
+    assert terminal["abort_reason"] == "cleanup_unverified"
+    assert terminal["valid"] is False
+    assert terminal["warmup_cleanup_verified"] is False
+    assert terminal["warmup_failures"][0]["cleanup_verified"] is False
+
+
+def test_warmup_exception_is_recorded_and_aborts(monkeypatch, tmp_path):
+    module = resource_module()
+    output = tmp_path / "warmup-exception.jsonl"
+    calls = []
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        calls.append(sample)
+        raise RuntimeError("warmup supervision failed")
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    module.run_lane(["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=1)
+    terminal = json.loads(output.read_text().splitlines()[-1])
+    assert calls == [1000]
+    assert terminal["aborted"] is True
+    assert terminal["valid"] is False
+    assert terminal["warmup_cleanup_verified"] is False
+    assert terminal["warmup_failures"][0]["error"] == "Warmup observation failed: RuntimeError"
+
+
+def test_warmup_spawn_failure_aborts_lane_before_scored_samples(monkeypatch, tmp_path):
+    module = resource_module()
+    output = tmp_path / "warmup-spawn.jsonl"
+    calls = []
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+    monkeypatch.setattr(
+        module.subprocess,
+        "Popen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(FileNotFoundError("worker interpreter missing")),
+    )
+    original_run_sample = module.run_sample
+
+    def tracked_run_sample(task, arm, sample, **kwargs):
+        calls.append(sample)
+        return original_run_sample(task, arm, sample, **kwargs)
+
+    monkeypatch.setattr(module, "run_sample", tracked_run_sample)
+
+    module.run_lane(["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=1)
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert calls == [1000]
+    assert terminal["aborted"] is True
+    assert terminal["abort_reason"] == "cleanup_unverified"
+    assert terminal["valid"] is False
+    assert terminal["warmup_observations"] == 1
+    assert terminal["observations"] == 0
+
+
+def test_run_lane_rejects_negative_warmups_before_writing_output(tmp_path):
+    module = resource_module()
+    output = tmp_path / "negative-warmups.jsonl"
+    with pytest.raises(ValueError, match="warmups"):
+        module.run_lane(
+            ["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=-1
+        )
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("option,value", [("--warmups", "-1")])
+def test_cli_rejects_negative_warmups_before_starting_any_worker(monkeypatch, tmp_path, capsys, option, value):
+    module = resource_module()
+    monkeypatch.setattr(
+        module.sys,
+        "argv",
+        ["resources", "--arms", "browser-use", "--output", str(tmp_path / "raw.jsonl"), option + "=" + value],
+    )
+    monkeypatch.setattr(
+        module, "run_lane", lambda *args, **kwargs: pytest.fail("Invalid warmups reached the worker lane")
+    )
+
+    with pytest.raises(SystemExit) as error:
+        module.main()
+
+    assert error.value.code == 2
+    assert "nonnegative warmups" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", ["unverified", "remaining", "errors", "timeout"])
+def test_warmup_terminal_failure_uses_full_cleanup_gate(monkeypatch, tmp_path, mode):
+    module = resource_module()
+    output = tmp_path / f"warmup-terminal-{mode}.jsonl"
+    calls = []
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        calls.append(sample)
+        cleanup = {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []}
+        record = {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": cleanup,
+            "worker_timed_out": False,
+        }
+        if mode == "unverified":
+            cleanup["unverified_processes"] = 1
+        elif mode == "remaining":
+            cleanup["remaining"] = [{"pid": 1, "created_at": 1.0}]
+        elif mode == "errors":
+            cleanup["errors"] = ["leftover"]
+        else:
+            record["worker_timed_out"] = True
+        return record
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    module.run_lane(["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=1)
+    raw = [json.loads(line) for line in output.read_text().splitlines()]
+    terminal = raw[-1]
+
+    assert calls == [1000]
+    assert terminal["aborted"] is True
+    assert terminal["valid"] is False
+    assert terminal["warmup_cleanup_verified"] is False
+    assert terminal["warmup_failures"][0]["cleanup_verified"] is False
+
+
+def test_warmup_records_cover_every_arm_task_cell_before_scored_samples(monkeypatch, tmp_path):
+    module = resource_module()
+    output = tmp_path / "warmup-grid.jsonl"
+    calls = []
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {arm: {"version": f"v-{arm}"} for arm in arms})
+
+    def run_sample(task, arm, sample, **kwargs):
+        calls.append((task, arm, sample))
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "worker_timed_out": False,
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    module.run_lane(
+        ["a", "b"], ["tabs", "modal"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=1
+    )
+    raw = [json.loads(line) for line in output.read_text().splitlines()]
+    warmups = [row for row in raw if row.get("record_type") == "warmup"]
+    samples = [row for row in raw if row.get("record_type") == "sample"]
+    terminal = raw[-1]
+
+    assert len(warmups) == 4
+    assert len(samples) == 4
+    assert {(row["task"], row["arm"]) for row in warmups} == {
+        ("tabs", "a"),
+        ("tabs", "b"),
+        ("modal", "a"),
+        ("modal", "b"),
+    }
+    assert all(row["sample"] == 1000 and row["warmup"] == 1 for row in warmups)
+    assert all(row["binary_version"] == f"v-{row['arm']}" for row in warmups)
+    assert terminal["warmup_observations"] == 4
+    assert terminal["expected_warmup_observations"] == 4
+    assert terminal["valid"] is True
+    assert calls[:4] == [(row["task"], row["arm"], 1000) for row in warmups]
+    assert all(sample == 0 for _task, _arm, sample in calls[4:])
 
 
 # ---------------------------------------------------------------------------

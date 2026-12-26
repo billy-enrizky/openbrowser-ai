@@ -2534,6 +2534,8 @@ def run_lane(
     gate_out: dict | None = None,
     warmups: int = 0,
 ) -> list[dict]:
+    if type(warmups) is not int or warmups < 0:
+        raise ValueError("warmups must be a nonnegative integer")
     records = []
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x") as handle:
@@ -2571,60 +2573,133 @@ def run_lane(
         handle.write(json.dumps(metadata) + "\n")
         handle.flush()
         aborted = False
-        for warmup in range(warmups):
-            for _sample, task, arm, _position, _order in sample_plan(arms, tasks, 1):
-                LOGGER.info("[warmup %s] %s %s", warmup + 1, task, arm)
-                run_sample(
-                    task,
-                    arm,
-                    1000 + warmup,
-                    workdir=workdir,
-                    interval=interval,
-                    worker_timeout=worker_timeout,
-                    native_cells=native_cells,
+        warmup_records: list[dict] = []
+        expected_warmup_observations = len(arms) * len(tasks) * warmups
+
+        def cleanup_record_verified(item: dict) -> bool:
+            cleanup = item.get("cleanup")
+            if not isinstance(cleanup, dict):
+                return False
+            remaining = cleanup.get("remaining")
+            errors = cleanup.get("errors")
+            unverified = cleanup.get("unverified_processes")
+            return (
+                cleanup.get("verified") is True
+                and isinstance(remaining, list)
+                and not remaining
+                and type(unverified) is int
+                and unverified == 0
+                and isinstance(errors, list)
+                and not errors
+                and item.get("worker_timed_out") is False
+            )
+
+        if warmups:
+            for warmup in range(warmups):
+                for _sample, task, arm, position, order in sample_plan(arms, tasks, 1):
+                    LOGGER.info("[warmup %s] %s %s", warmup + 1, task, arm)
+                    try:
+                        warmup_record = run_sample(
+                            task,
+                            arm,
+                            1000 + warmup,
+                            workdir=workdir,
+                            interval=interval,
+                            worker_timeout=worker_timeout,
+                            native_cells=native_cells,
+                        )
+                    except Exception as error:
+                        warmup_record = {
+                            "task": task,
+                            "arm": arm,
+                            "sample": 1000 + warmup,
+                            "ok": False,
+                            "resource_ok": False,
+                            "error": f"Warmup observation failed: {type(error).__name__}",
+                            "resources": {},
+                            "cleanup": {
+                                "verified": False,
+                                "remaining": [],
+                                "unverified_processes": 0,
+                                "errors": [type(error).__name__],
+                            },
+                        }
+                    warmup_record.update(
+                        {
+                            "record_type": "warmup",
+                            "warmup": warmup + 1,
+                            "order": position,
+                            "arm_order": order,
+                            "provisional": True,
+                            "binary_version": metadata["arm_versions"].get(arm, {}).get("version"),
+                            "binary_version_source": "preflight",
+                        }
+                    )
+                    warmup_records.append(warmup_record)
+                    handle.write(json.dumps(warmup_record) + "\n")
+                    handle.flush()
+                    LOGGER.info(
+                        "warmup %s %s %s correct=%s resource_ok=%s cleanup=%s",
+                        warmup + 1,
+                        task,
+                        arm,
+                        warmup_record.get("ok"),
+                        warmup_record.get("resource_ok"),
+                        cleanup_record_verified(warmup_record),
+                    )
+                    if not cleanup_record_verified(warmup_record):
+                        aborted = True
+                        break
+                if aborted:
+                    break
+        if not aborted:
+            for sample, task, arm, position, order in sample_plan(arms, tasks, samples):
+                try:
+                    record = run_sample(
+                        task,
+                        arm,
+                        sample,
+                        workdir=workdir,
+                        interval=interval,
+                        worker_timeout=worker_timeout,
+                        native_cells=native_cells,
+                    )
+                except Exception as error:
+                    record = {
+                        "task": task,
+                        "arm": arm,
+                        "sample": sample,
+                        "ok": False,
+                        "resource_ok": False,
+                        "error": f"Parent observation failed: {type(error).__name__}",
+                        "resources": {},
+                        "cleanup": {"verified": False, "errors": [type(error).__name__]},
+                    }
+                version = metadata["arm_versions"].get(arm, {}).get("version")
+                record.update(
+                    {
+                        "record_type": "sample",
+                        "order": position,
+                        "arm_order": order,
+                        "provisional": True,
+                        "binary_version": version,
+                        "binary_version_source": "preflight",
+                    }
                 )
-        for sample, task, arm, position, order in sample_plan(arms, tasks, samples):
-            try:
-                record = run_sample(
+                records.append(record)
+                handle.write(json.dumps(record) + "\n")
+                handle.flush()
+                LOGGER.info(
+                    "%s %s sample=%s correct=%s resource_ok=%s",
                     task,
                     arm,
                     sample,
-                    workdir=workdir,
-                    interval=interval,
-                    worker_timeout=worker_timeout,
-                    native_cells=native_cells,
+                    record["ok"],
+                    record.get("resource_ok"),
                 )
-            except Exception as error:
-                record = {
-                    "task": task,
-                    "arm": arm,
-                    "sample": sample,
-                    "ok": False,
-                    "resource_ok": False,
-                    "error": f"Parent observation failed: {type(error).__name__}",
-                    "resources": {},
-                    "cleanup": {"verified": False, "errors": [type(error).__name__]},
-                }
-            version = metadata["arm_versions"].get(arm, {}).get("version")
-            record.update(
-                {
-                    "record_type": "sample",
-                    "order": position,
-                    "arm_order": order,
-                    "provisional": True,
-                    "binary_version": version,
-                    "binary_version_source": "preflight",
-                }
-            )
-            records.append(record)
-            handle.write(json.dumps(record) + "\n")
-            handle.flush()
-            LOGGER.info(
-                "%s %s sample=%s correct=%s resource_ok=%s", task, arm, sample, record["ok"], record.get("resource_ok")
-            )
-            if not record.get("cleanup", {"verified": True})["verified"]:
-                aborted = True
-                break
+                if not cleanup_record_verified(record):
+                    aborted = True
+                    break
         try:
             after_source = source_manifest()
             after_binding = binding_snapshot(arms)
@@ -2636,6 +2711,8 @@ def run_lane(
         verified = bool(
             before_binding.get("verified") and after_binding.get("verified") and source_unchanged and binding_unchanged
         )
+        for record in warmup_records:
+            record["provenance_verified"] = verified
         for record in records:
             record["provenance_verified"] = verified
         expected_binary = before_binding.get("entry_sha256") if before_binding.get("verified") else None
@@ -2658,19 +2735,37 @@ def run_lane(
             native_gate["failures"].append({"error": "native lane has no verified installed-entry binding"})
         if gate_out is not None:
             gate_out.update(native_gate)
-        cleanup_verified = bool(records) and all(
-            isinstance(item.get("cleanup"), dict)
-            and item["cleanup"].get("verified") is True
-            and not item["cleanup"].get("remaining")
-            and item["cleanup"].get("unverified_processes") == 0
-            and not item["cleanup"].get("errors")
-            and item.get("worker_timed_out") is False
-            for item in records
+        warmup_cleanup_verified = all(cleanup_record_verified(item) for item in warmup_records)
+        warmup_ok = all(
+            item.get("ok") is True and item.get("resource_ok") is True and cleanup_record_verified(item)
+            for item in warmup_records
         )
+        all_observation_records = warmup_records + records
+        cleanup_verified = bool(all_observation_records) and all(
+            cleanup_record_verified(item) for item in all_observation_records
+        )
+        warmup_failures = [
+            {
+                "task": item.get("task"),
+                "arm": item.get("arm"),
+                "sample": item.get("sample"),
+                "warmup": item.get("warmup"),
+                "ok": item.get("ok"),
+                "resource_ok": item.get("resource_ok"),
+                "cleanup_verified": cleanup_record_verified(item),
+                "cleanup_errors": list((item.get("cleanup") or {}).get("errors") or []),
+                "worker_timed_out": item.get("worker_timed_out"),
+                "error": item.get("error"),
+            }
+            for item in warmup_records
+            if item.get("ok") is not True or item.get("resource_ok") is not True or not cleanup_record_verified(item)
+        ]
         valid = bool(
             not aborted
             and len(records) == expected_observations
+            and len(warmup_records) == expected_warmup_observations
             and cleanup_verified
+            and warmup_ok
             and verified
             and native_gate["verified"]
             and all(
@@ -2683,6 +2778,10 @@ def run_lane(
             "sampler_method_version": SAMPLER_METHOD_VERSION,
             "observations": len(records),
             "expected_observations": expected_observations,
+            "warmup_observations": len(warmup_records),
+            "expected_warmup_observations": expected_warmup_observations,
+            "warmup_cleanup_verified": warmup_cleanup_verified,
+            "warmup_failures": warmup_failures,
             "failures": sum(not item["ok"] or not item.get("resource_ok", True) for item in records),
             "provenance_verified": verified,
             "source_unchanged": source_unchanged,
@@ -2697,12 +2796,14 @@ def run_lane(
         if aborted:
             terminal.update({"aborted": True, "abort_reason": "cleanup_unverified"})
         handle.write(json.dumps(terminal) + "\n")
-    if native_cells:
+    if native_cells or warmup_records:
         # The per-row gate fields are computed after the lane; rewrite the file atomically so the raw
         # evidence carries them. A crash before this point keeps the streamed, unannotated rows intact.
         temporary = output.with_suffix(output.suffix + ".tmp")
         with temporary.open("x") as rewrite:
             rewrite.write(json.dumps(metadata) + "\n")
+            for record in warmup_records:
+                rewrite.write(json.dumps(record) + "\n")
             for record in records:
                 rewrite.write(json.dumps(record) + "\n")
             rewrite.write(json.dumps(terminal) + "\n")
@@ -2812,12 +2913,15 @@ def main() -> int:
     if (
         args.output is None
         or args.samples < 1
+        or args.warmups < 0
         or not math.isfinite(args.interval)
         or not math.isfinite(args.worker_timeout)
         or args.interval <= 0
         or args.worker_timeout <= 0
     ):
-        parser.error("Provide --output, positive samples, and finite positive interval and worker-timeout")
+        parser.error(
+            "Provide --output, positive samples, nonnegative warmups, and finite positive interval and worker-timeout"
+        )
     if any(arm.startswith("openbrowser") for arm in args.arms) and not os.environ.get("OPENBROWSER_BIN"):
         parser.error("Set OPENBROWSER_BIN to the exact build under test")
     try:
