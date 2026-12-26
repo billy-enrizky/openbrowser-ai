@@ -1,0 +1,138 @@
+{
+  "generated_at": "2026-12-26T13:23:50.634988+00:00",
+  "arms": [
+    "openbrowser-fast",
+    "openbrowser-mcp-fast"
+  ],
+  "tasks": [
+    "wizard",
+    "modal",
+    "download",
+    "tabs",
+    "auth"
+  ],
+  "samples": 2,
+  "warmups": 0,
+  "rotate_arms": true,
+  "load_before": [
+    1.45,
+    1.525,
+    0.736
+  ],
+  "load_after": [
+    0.284,
+    1.078,
+    0.668
+  ],
+  "mcp_transport": "lean",
+  "playwright_browsers_path_available": false,
+  "native_cells": [
+    "openbrowser-fast:wizard",
+    "openbrowser-fast:modal",
+    "openbrowser-fast:download",
+    "openbrowser-fast:tabs",
+    "openbrowser-fast:auth",
+    "openbrowser-mcp-fast:wizard",
+    "openbrowser-mcp-fast:modal",
+    "openbrowser-mcp-fast:download",
+    "openbrowser-mcp-fast:tabs",
+    "openbrowser-mcp-fast:auth"
+  ],
+  "native_m2": false,
+  "native_preflight_undeclared": [],
+  "native_program_sha256": null,
+  "native_program_template_sha256": null,
+  "native_cell_program_templates": {
+    "openbrowser-fast:download": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+    "openbrowser-fast:modal": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+    "openbrowser-fast:tabs": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+    "openbrowser-fast:wizard": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f",
+    "openbrowser-mcp-fast:download": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+    "openbrowser-mcp-fast:modal": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+    "openbrowser-mcp-fast:tabs": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+    "openbrowser-mcp-fast:wizard": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f"
+  },
+  "native_invocation_program_templates": {
+    "openbrowser-fast:auth": {
+      "login": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+      "read": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7"
+    },
+    "openbrowser-mcp-fast:auth": {
+      "login": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+      "read": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7"
+    }
+  },
+  "native_invocation_argv": {},
+  "native_recognizer_version": "native-program-v2",
+  "native_spec_sha256": null,
+  "native_binary_sha256": "cdfdcd85625182471828886e0e3585d339d9d81da7f05daaa39e753c94517fc0",
+  "native_gate": {
+    "declared": true,
+    "verified": true,
+    "cells": [
+      "openbrowser-fast:wizard",
+      "openbrowser-fast:modal",
+      "openbrowser-fast:download",
+      "openbrowser-fast:tabs",
+      "openbrowser-fast:auth",
+      "openbrowser-mcp-fast:wizard",
+      "openbrowser-mcp-fast:modal",
+      "openbrowser-mcp-fast:download",
+      "openbrowser-mcp-fast:tabs",
+      "openbrowser-mcp-fast:auth"
+    ],
+    "rows": 20,
+    "failures": [],
+    "binary_sha256": "cdfdcd85625182471828886e0e3585d339d9d81da7f05daaa39e753c94517fc0",
+    "program_sha256s": [
+      "03a4113c88e0cc1dd33e9cc5c3bbf5d605559dc28c98af70706c83d4b2e68dc2",
+      "05d84a98b3d34317480530693524042ed47d8f22ebfcf25a1fda1c249d975493",
+      "285732f3219727128fb080c1d8f42cc86122e11d940be743a91564272e6f7085",
+      "304973b542ae39199e7070c7c2e31a704381fbb90aa2f9ff161d0199cd69bf2c",
+      "4603dce317a8bcc0fe40f4e1fac8b9a7727877a30c6177b13b7494e1ed45f754",
+      "4b693b689612cce089119f72029ad1b59793cb4ae8f7027f1932bbc0430f3e20",
+      "7c7e63a39c20f41afc1e59b128a79a71cd8da294d4882a8099314e78302a7531",
+      "81af9354954acc05d1e310c40902f3adc33fb08b639d960fa6dc261eef57c333",
+      "8b4b3cc78893dc05bc5bdbe1d7734ab92d694f9261245b3854e1b6d031e23516",
+      "90decc5fae503a11706993d2eaa6e8b85077889dd699a4b4d022ebd236f51196",
+      "9cd1762c8b5147e01eb2b427b8f8a486f39f2439c2e0ae5e6c7c8e26d0b5b96a",
+      "a39b682cd42a762e73ac67b3dc02157dbaca248265acf7400c0259b9f9b984b7",
+      "bde8dee64a58312d05d5d185b17f08e499af5ba88d0517b917626aaac552c484",
+      "c1811fc77e1d487be9713bbd8b18be72a8cc82c042ed6334c7ebe12b4b0562bb",
+      "d94c592edf2e1d6e3abb2a891b2357af6868f0af2bd2f4ffce437677e4342175",
+      "db3ce5cfef079a78412bf32312ed6ccdd2bc39afbe1730a8325d241f71baeb18",
+      "dcb7dd96ebce4746e17f86dca838eedb84486554ba3bcbce872da6724eafc5b2",
+      "f0b2dfae9f0010c2b4aca971464b9f20b9744f1db0f4bbb3de8e4234808c6ab7",
+      "f62616f65afb937d5f18eb6574a81e0945039c89db8ff4270b747b6510cc6183",
+      "fc7bc439eeecf00e6cc568db981f90ea0d1d3bc49a1e62ccf877d8b0182ac0eb"
+    ],
+    "expected_binary_sha256": "cdfdcd85625182471828886e0e3585d339d9d81da7f05daaa39e753c94517fc0",
+    "expected_program_sha256": null,
+    "expected_program_template_sha256": null,
+    "expected_cell_program_templates": {
+      "openbrowser-fast:download": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+      "openbrowser-fast:modal": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+      "openbrowser-fast:tabs": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+      "openbrowser-fast:wizard": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f",
+      "openbrowser-mcp-fast:download": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+      "openbrowser-mcp-fast:modal": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+      "openbrowser-mcp-fast:tabs": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+      "openbrowser-mcp-fast:wizard": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f"
+    },
+    "expected_invocation_templates": {
+      "openbrowser-fast:auth": {
+        "login": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+        "read": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7"
+      },
+      "openbrowser-mcp-fast:auth": {
+        "login": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+        "read": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7"
+      }
+    },
+    "expected_invocation_argv": {},
+    "expected_recognizer_version": "native-program-v2",
+    "expected_spec_sha256": null,
+    "require_browser_identity": true,
+    "required_transport": "pipe"
+  }
+}

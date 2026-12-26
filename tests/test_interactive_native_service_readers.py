@@ -599,3 +599,60 @@ def test_a_foreign_closing_proof_cannot_complete_a_service_read():
     foreign = replace(result.closing_proof.proof, identity=ServiceIdentity(99, 99.0))
     closing = replace(result.closing_proof, proof=foreign)
     assert not replace(result, proof=closing, closing_proof=closing).eligible
+
+
+def test_openbrowser_pid_path_uses_the_run_socket_derivation():
+    from benchmarks.interactive.adapters import base
+
+    target = request(readers.NativeArm.OPENBROWSER_CLI)
+    assert readers._pid_path(target) == base.openbrowser_pid_path(target.scope.home)
+
+
+def test_openbrowser_native_service_accepts_the_private_long_home_socket_fallback(monkeypatch, tmp_path):
+    from benchmarks.interactive.adapters import base
+
+    monkeypatch.setattr(base.tempfile, "gettempdir", lambda: tmp_path)
+    scope = readers.NativeRunScope(
+        root=tmp_path,
+        home=tmp_path / ("h" * 120),
+        config=tmp_path / "config",
+        profile=tmp_path / "profile",
+        session="b123456789",
+    )
+    target = readers.NativeServiceRequest(
+        arm=readers.NativeArm.OPENBROWSER_CLI,
+        scope=scope,
+        executable="/opt/native/bin/service",
+    )
+    host, process, seen = fake_readers(target)
+    process.environment["OPENBROWSER_SOCKET"] = str(base.openbrowser_socket_path(scope.home))
+
+    result = capture(target, host)
+
+    assert result.eligible is True
+    assert seen[0][0] == base.openbrowser_pid_path(scope.home)
+    assert seen[0][0].parent.name == f"openbrowser-{os.geteuid()}"
+
+
+def test_openbrowser_native_service_rejects_the_legacy_unowned_tmp_socket(monkeypatch, tmp_path):
+    from benchmarks.interactive.adapters import base
+
+    monkeypatch.setattr(base.tempfile, "gettempdir", lambda: tmp_path)
+    scope = readers.NativeRunScope(
+        root=tmp_path,
+        home=tmp_path / ("h" * 120),
+        config=tmp_path / "config",
+        profile=tmp_path / "profile",
+        session="b123456789",
+    )
+    target = readers.NativeServiceRequest(
+        arm=readers.NativeArm.OPENBROWSER_CLI,
+        scope=scope,
+        executable="/opt/native/bin/service",
+    )
+    host, process, _ = fake_readers(target)
+    process.environment["OPENBROWSER_SOCKET"] = "/tmp/ob-bench-deadbeef.sock"
+
+    result = capture(target, host)
+
+    assert result.eligible is False

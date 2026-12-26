@@ -1,0 +1,82 @@
+{
+  "phases": [
+    {
+      "load_after": [
+        1.13,
+        1.538,
+        1.381
+      ],
+      "load_before": [
+        1.221,
+        1.802,
+        1.064
+      ],
+      "name": "cold"
+    },
+    {
+      "load_after": [
+        3.418,
+        2.943,
+        2.266
+      ],
+      "load_before": [
+        1.13,
+        1.538,
+        1.381
+      ],
+      "name": "cold_resources"
+    },
+    {
+      "load_after": [
+        0.663,
+        1.914,
+        1.979
+      ],
+      "load_before": [
+        3.418,
+        2.943,
+        2.266
+      ],
+      "name": "warm"
+    },
+    {
+      "load_after": [
+        1.174,
+        1.673,
+        1.88
+      ],
+      "load_before": [
+        0.663,
+        1.914,
+        1.979
+      ],
+      "name": "warm_resources"
+    },
+    {
+      "load_after": [
+        1.188,
+        1.474,
+        0.823
+      ],
+      "load_before": [
+        1.227,
+        1.523,
+        0.809
+      ],
+      "name": "scrape_latency"
+    },
+    {
+      "load_after": [
+        1.646,
+        1.529,
+        0.868
+      ],
+      "load_before": [
+        1.188,
+        1.474,
+        0.823
+      ],
+      "name": "scrape_resources"
+    }
+  ]
+}

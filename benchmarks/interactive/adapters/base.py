@@ -22,6 +22,7 @@ from ..chrome_resolver import matched_chrome as matched_chrome
 from ..measurement import validation_only
 
 _HOST_HOME = Path.home()
+OPENBROWSER_SOCKET_PATH_LIMIT = 100
 
 
 def host_playwright_cache() -> Path | None:
@@ -43,6 +44,38 @@ def host_playwright_cache() -> Path | None:
     else:
         candidate = _HOST_HOME / ".cache" / "ms-playwright"
     return candidate if candidate.is_dir() else None
+
+
+def openbrowser_socket_path(home: Path) -> Path:
+    """Return the exact daemon socket path for a run-owned home.
+
+    Mirror ``openbrowser.daemon.get_socket_path`` so the benchmark, the daemon
+    PID-file observer, and the native service reader all agree. A run-owned
+    home keeps the socket and PID file inside the ownership marker whenever the
+    AF_UNIX path fits; deep workdirs use the same private per-user fallback as
+    the product.
+    """
+    preferred = Path(home) / ".openbrowser" / "daemon.sock"
+    if len(os.fsencode(str(preferred))) <= OPENBROWSER_SOCKET_PATH_LIMIT:
+        return preferred
+    digest = hashlib.sha256(str(preferred).encode("utf-8")).hexdigest()[:12]
+    getuid = getattr(os, "getuid", None)
+    uid = str(getuid()) if callable(getuid) else "user"
+    candidates: list[Path] = []
+    for base in (Path(tempfile.gettempdir()), Path("/tmp")):
+        candidate = base / f"openbrowser-{uid}" / f"{digest}.sock"
+        if candidate not in candidates:
+            candidates.append(candidate)
+    for candidate in candidates:
+        if len(os.fsencode(str(candidate))) <= OPENBROWSER_SOCKET_PATH_LIMIT:
+            return candidate
+    return candidates[-1]
+
+
+def openbrowser_pid_path(home: Path) -> Path:
+    """Return the daemon PID file path derived from the run's socket path."""
+    socket_path = openbrowser_socket_path(home)
+    return socket_path.parent / (socket_path.stem + ".pid")
 
 
 @dataclass
@@ -89,8 +122,7 @@ class RunContext:
                 "BROWSER_USE_NO_UPDATE_CHECK": "1",
             }
         )
-        socket_key = hashlib.sha256(str(self.home).encode()).hexdigest()[:12]
-        env["OPENBROWSER_SOCKET"] = str(Path(tempfile.gettempdir()) / f"ob-bench-{socket_key}.sock")
+        env["OPENBROWSER_SOCKET"] = str(openbrowser_socket_path(self.home))
         browser_cache = host_playwright_cache()
         if browser_cache is not None:
             env["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_cache)

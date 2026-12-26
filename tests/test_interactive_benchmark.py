@@ -4,7 +4,13 @@ import json
 import tempfile
 from pathlib import Path
 
-from benchmarks.interactive.adapters.base import RunContext, _process_table, host_playwright_cache
+from benchmarks.interactive.adapters.base import (
+    RunContext,
+    _process_table,
+    host_playwright_cache,
+    openbrowser_pid_path,
+    openbrowser_socket_path,
+)
 from benchmarks.interactive.adapters.openbrowser import _env, _write_config
 
 
@@ -46,10 +52,21 @@ def test_openbrowser_benchmark_pins_the_daemon_socket(tmp_path: Path) -> None:
     assert env["HOME"] == str(ctx.home)
     assert env["OPENBROWSER_CONFIG_DIR"] == str(ctx.config)
     socket_path = env["OPENBROWSER_SOCKET"]
-    assert socket_path.startswith(tempfile.gettempdir())
+    assert socket_path == str(openbrowser_socket_path(ctx.home))
     assert socket_path.endswith(".sock")
     assert len(socket_path.encode()) <= 100
+    assert openbrowser_pid_path(ctx.home) == Path(socket_path).with_suffix(".pid")
     assert env["OPENBROWSER_IDLE_TIMEOUT"] == "86400"
+
+
+def test_short_run_home_keeps_socket_and_pid_inside_the_run_root():
+    with tempfile.TemporaryDirectory(prefix="obc-", dir="/tmp") as directory:
+        ctx = _context(Path(directory))
+        env = _env(ctx)
+
+        assert Path(env["OPENBROWSER_SOCKET"]) == ctx.home / ".openbrowser" / "daemon.sock"
+        assert openbrowser_pid_path(ctx.home) == ctx.home / ".openbrowser" / "daemon.pid"
+        assert len(env["OPENBROWSER_SOCKET"].encode()) <= 100
 
 
 def test_benchmark_environment_exposes_the_host_browser_cache(tmp_path: Path) -> None:

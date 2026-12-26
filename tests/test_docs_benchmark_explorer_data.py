@@ -25,9 +25,9 @@ def test_generated_docs_data_matches_its_sources():
     assert generated["render"](data) == OUTPUT.read_text(encoding="utf-8")
     lanes = {lane["id"]: lane for lane in data["lanes"]}
     expected_arms = {
-        "cold": 8,
-        "warm": 8,
-        "scraping": 8,
+        "cold": 7,
+        "warm": 7,
+        "scraping": 7,
     }
     assert set(lanes) == set(expected_arms)
     for lane in lanes.values():
@@ -39,20 +39,17 @@ def test_generated_docs_data_matches_its_sources():
                 assert len(task_rows) == expected_arms[lane["id"]]
 
 
-def test_ego_lite_is_a_normal_arm_in_every_lane_and_task():
+def test_ego_lite_is_excluded_from_the_default_cohort():
     generated = module()
     data = generated["build_dataset"]()
     assert [lane["id"] for lane in data["lanes"]] == ["cold", "warm", "scraping"]
     for lane in data["lanes"]:
         arms = [arm["id"] for arm in lane["arms"]]
-        assert arms.count("ego-lite") == 1, lane["id"]
-        labels = {arm["id"]: arm["label"] for arm in lane["arms"]}
-        assert labels["ego-lite"] == "ego lite"
+        assert "ego-lite" not in arms, lane["id"]
+        assert all("ego lite" not in arm["label"].lower() for arm in lane["arms"]), lane["id"]
         for task in lane["tasks"]:
             for metric in lane["metrics"]:
-                rows = metric["rows"][task["id"]]
-                assert "ego-lite" in rows, (lane["id"], task["id"], metric["id"])
-                assert isinstance(rows["ego-lite"], (int, float))
+                assert "ego-lite" not in metric["rows"][task["id"]], (lane["id"], task["id"], metric["id"])
 
 
 def test_docs_latency_medians_match_the_scored_cold_samples():
@@ -64,7 +61,9 @@ def test_docs_latency_medians_match_the_scored_cold_samples():
     rows = [json.loads(line) for line in generated["COLD_LATENCY"].read_text().splitlines() if line.strip()]
     grouped: dict[tuple[str, str], list[float]] = {}
     for row in rows:
-        if row.get("sample", 0) < 1 or row.get("ok") is not True:
+        if row.get("record_type") in {"run", "end", "warmup"}:
+            continue
+        if row.get("ok") is not True:
             continue
         if row.get("adapter_ok") is not True or row.get("oracle_ok") is not True:
             continue
@@ -75,28 +74,42 @@ def test_docs_latency_medians_match_the_scored_cold_samples():
         assert p95["rows"][task][arm] == ordered[round(0.95 * (len(ordered) - 1))]
 
 
-def test_docs_resource_medians_match_the_scored_warm_samples():
+def test_docs_resource_medians_match_the_scored_cold_and_warm_samples():
     generated = module()
     data = generated["build_dataset"]()
     cold = next(lane for lane in data["lanes"] if lane["id"] == "cold")
-    assert {metric["id"] for metric in cold["metrics"]} == {"latency", "p95"}
     warm = next(lane for lane in data["lanes"] if lane["id"] == "warm")
-    fields = {
-        "memory": "warm_peak_tree_rss_bytes",
-        "footprint": "warm_peak_child_footprint_bytes",
-        "cpu": "warm_task_tree_cpu_delta_seconds",
+    assert {metric["id"] for metric in cold["metrics"]} == {"latency", "p95", "memory", "cpu"}
+    assert {metric["id"] for metric in warm["metrics"]} == {"latency", "p95", "memory", "cpu"}
+    cold_fields = {
+        "memory": ("peak_tree_rss_bytes", 1024 * 1024),
+        "cpu": ("observed_tree_cpu_seconds", 1),
     }
-    rows = [json.loads(line) for line in generated["WARM_RESOURCES"].read_text().splitlines() if line.strip()]
-    for metric_id, field in fields.items():
-        metric = next(item for item in warm["metrics"] if item["id"] == metric_id)
-        grouped: dict[tuple[str, str], list[float]] = {}
-        for row in rows:
-            if row.get("record_type") != "sample" or row.get("ok") is not True or row.get("resource_ok") is not True:
-                continue
-            grouped.setdefault((row["task"], row["arm"]), []).append(float(row[field]))
-        divisor = 1024 * 1024 if metric_id != "cpu" else 1
-        for (task, arm), values in grouped.items():
-            assert metric["rows"][task][arm] == pytest.approx(statistics.median(values) / divisor)
+    warm_fields = {
+        "memory": ("warm_peak_tree_rss_bytes", 1024 * 1024),
+        "cpu": ("warm_task_tree_cpu_delta_seconds", 1),
+    }
+    cold_rows = [json.loads(line) for line in generated["COLD_RESOURCES"].read_text().splitlines() if line.strip()]
+    warm_rows = [json.loads(line) for line in generated["WARM_RESOURCES"].read_text().splitlines() if line.strip()]
+    for lane, rows, fields, getter in (
+        (cold, cold_rows, cold_fields, lambda row, field: (row.get("resources") or {}).get(field)),
+        (warm, warm_rows, warm_fields, lambda row, field: row.get(field)),
+    ):
+        for metric_id, (field, divisor) in fields.items():
+            metric = next(item for item in lane["metrics"] if item["id"] == metric_id)
+            grouped: dict[tuple[str, str], list[float]] = {}
+            for row in rows:
+                if row.get("record_type") not in (None, "sample"):
+                    continue
+                if row.get("ok") is not True or row.get("resource_ok") is not True:
+                    continue
+                value = getter(row, field)
+                if value is None:
+                    continue
+                grouped.setdefault((row["task"], row["arm"]), []).append(float(value))
+            assert grouped, (lane["id"], metric_id)
+            for (task, arm), values in grouped.items():
+                assert metric["rows"][task][arm] == pytest.approx(statistics.median(values) / divisor)
 
 
 def test_public_latency_tables_match_the_five_scored_samples():
@@ -110,7 +123,6 @@ def test_public_latency_tables_match_the_five_scored_samples():
         "OpenBrowser MCP": "openbrowser-mcp-fast",
         "Playwright CLI": "playwright-cli",
         "Playwright MCP": "playwright-mcp",
-        "ego lite": "ego-lite",
     }
     for heading, result_path in (
         ("### 2.1. Cold interactive", generated["COLD_LATENCY"]),
@@ -120,7 +132,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
         table_start = readme.index("| Task |", start)
         header_end = readme.find("\n", table_start)
         header = [cell.strip() for cell in readme[table_start:header_end].strip().strip("|").split("|")]
-        assert len(header) == 9, (heading, header)
+        assert len(header) == 8, (heading, header)
         rows = []
         cursor = header_end + 1
         cursor = readme.find("\n", cursor) + 1
@@ -141,7 +153,6 @@ def test_public_latency_tables_match_the_five_scored_samples():
                     for row in raw
                     if row.get("task") == task
                     and row.get("arm") == labels[label]
-                    and row.get("sample", 0) >= 1
                     and row.get("ok") is True
                     and row.get("adapter_ok") is True
                     and row.get("oracle_ok") is True

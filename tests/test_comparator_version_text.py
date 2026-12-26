@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.209.json"
+MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.263.json"
 
 
 def _measured_versions() -> dict[str, str]:
@@ -45,7 +45,6 @@ def test_docs_comparison_version_sentences_match_the_measured_arms() -> None:
         ("Chrome DevTools MCP", "chrome-devtools-mcp"),
         ("Playwright CLI", "playwright-cli"),
         ("Playwright MCP", "playwright-mcp"),
-        ("ego lite", "ego-lite"),
     ):
         assert f"{label} `{versions[arm]}`" in interactive.group(1), (label, versions[arm])
 
@@ -60,7 +59,6 @@ def test_docs_comparison_version_sentences_match_the_measured_arms() -> None:
         ("Lightpanda", "lightpanda"),
         ("Playwright CLI", "playwright-cli"),
         ("Playwright MCP", "playwright-mcp"),
-        ("ego lite", "ego-lite"),
     ):
         assert f"{label} `{versions[arm]}`" in scraping.group(1), (label, versions[arm])
 
@@ -73,14 +71,12 @@ def test_current_cohort_version_sentences_match_the_measured_arms() -> None:
         ("Chrome DevTools MCP", "chrome-devtools-mcp"),
         ("Playwright CLI", "playwright-cli"),
         ("Playwright MCP", "playwright-mcp"),
-        ("ego lite", "ego-lite"),
     )
     scraping_labels = (
         ("Firecrawl Local", "firecrawl-local"),
         ("Lightpanda", "lightpanda"),
         ("Playwright CLI", "playwright-cli"),
         ("Playwright MCP", "playwright-mcp"),
-        ("ego lite", "ego-lite"),
     )
     interactive = {
         "README.md": r"The interactive lanes use OpenBrowser `[^`]+`\. Comparator versions are (.*?)\. ",
@@ -115,4 +111,4 @@ def test_interactive_setup_pins_match_the_adapter_pins() -> None:
     assert f"playwright-native-{pwmcp}-{pwcli}" in text
     assert f"@playwright/mcp@{pwmcp} @playwright/cli@{pwcli}" in text
     assert f"The local `chrome-devtools-mcp` binary is the same {cdt} package" in text
-    assert "remain the 0.1.209 cohort pins" in text
+    assert "measured 0.1.263 cohort pins" in text

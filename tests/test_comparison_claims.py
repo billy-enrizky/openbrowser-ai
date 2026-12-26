@@ -139,7 +139,7 @@ def test_benchmark_readmes_have_current_sections_only():
     scraping = (ROOT / "benchmarks" / "scraping" / "README.md").read_text()
     assert _sections(interactive) == [
         "1. How to read these numbers",
-        "2. Current results, rotated, six cold and six warm collected samples",
+        "2. Current results, rotated, five scored cold and warm samples",
         "3. Interactive resource lane",
         "4. Arms",
         "5. Tasks",
@@ -315,7 +315,7 @@ def test_public_benchmark_markdown_uses_the_current_release():
         assert "0.1.71.dev1" not in text, name
         assert "OpenBrowser `0.1.71`" not in text, name
     for name in ("benchmarks/scraping/README.md", "docs/comparison.mdx"):
-        assert "Lightpanda `1.0.9`" in (ROOT / name).read_text(), name
+        assert "Lightpanda `1.0.11`" in (ROOT / name).read_text(), name
     public = [
         ROOT / "README.md",
         ROOT / "plugin/README.md",
@@ -396,11 +396,11 @@ def test_github_main_links_are_tracked() -> None:
 
 
 def test_current_interactive_sample_counts_are_not_stale() -> None:
-    manifest = json.loads((ROOT / "benchmarks/public_numbers/openbrowser-0.1.209.json").read_text(encoding="utf-8"))
+    manifest = json.loads((ROOT / "benchmarks/public_numbers/openbrowser-0.1.263.json").read_text(encoding="utf-8"))
     cold = manifest["interactive"]["cold"]
     warm = manifest["interactive"]["warm"]
-    assert cold["collected_rows"] == 240 and cold["scored_samples"] == 5
-    assert warm["collected_rows"] == 192 and warm["scored_samples"] == 5
+    assert cold["collected_rows"] == 175 and cold["scored_samples"] == 5
+    assert warm["collected_rows"] == 140 and warm["scored_samples"] == 5
     for name in ("docs/comparison.mdx", "benchmarks/interactive/README.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
         for stale in (

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-import tempfile
 from pathlib import Path
 
-from benchmarks.interactive.adapters.base import RunContext
+from benchmarks.interactive.adapters.base import RunContext, openbrowser_socket_path
 
 
 def _context(tmp_path: Path, task: str = "wizard") -> RunContext:
@@ -146,6 +145,6 @@ def test_ego_lite_launch_uses_the_onboarded_app_by_default(monkeypatch):
 def test_run_context_sets_a_short_daemon_socket(tmp_path):
     ctx = _context(tmp_path)
     socket_path = ctx.env["OPENBROWSER_SOCKET"]
-    assert socket_path.startswith(tempfile.gettempdir())
+    assert socket_path == str(openbrowser_socket_path(ctx.home))
     assert len(socket_path.encode()) <= 100
     assert socket_path.endswith(".sock")
