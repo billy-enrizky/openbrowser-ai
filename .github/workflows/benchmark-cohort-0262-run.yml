@@ -35,12 +35,15 @@ jobs:
           set -euo pipefail
           source .github/scripts/cohort-0262-env.sh
           BIN_SHA="$(sha256sum "$OPENBROWSER_BIN" | awk '{print $1}')"
+          mapfile -t NATIVE_TEMPLATE_FLAGS < <("$BENCH_PYTHON" .github/scripts/cohort-0262-native-template-flags.py run-gates/m2-ir-goldens-0.1.262.json)
           "$BENCH_PYTHON" -m benchmarks.interactive.run_benchmark \
             --arms openbrowser-fast openbrowser-mcp-fast \
             --tasks wizard modal download tabs auth \
             --samples 2 --warmups 0 --rotate-arms \
             --native-mixed --native-cells "$NATIVE_CELLS" \
+            "${NATIVE_TEMPLATE_FLAGS[@]}" \
             --native-binary-sha256 "$BIN_SHA" \
+            --native-recognizer-version native-program-v2 \
             --native-goldens run-gates/m2-ir-goldens-0.1.262.json \
             --native-pin-capture run-gates/native-pins-0.1.262.json \
             --native-require-all \
