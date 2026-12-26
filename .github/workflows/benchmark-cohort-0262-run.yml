@@ -1,0 +1,164 @@
+name: Cohort 0.1.262 run
+
+on:
+  push:
+    branches: [bench/cohort-0262-run]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NATIVE_CELLS: openbrowser-fast:wizard,openbrowser-fast:modal,openbrowser-fast:download,openbrowser-fast:tabs,openbrowser-fast:auth,openbrowser-mcp-fast:wizard,openbrowser-mcp-fast:modal,openbrowser-mcp-fast:download,openbrowser-mcp-fast:tabs,openbrowser-mcp-fast:auth
+
+jobs:
+  gates:
+    name: Native gates 1-2 (0.1.262)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Provision pinned seven-arm toolchain
+        run: bash .github/scripts/provision-cohort-0262.sh all_stages
+      - name: Gate 1 IR goldens
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          mkdir -p run-gates
+          "$BENCH_PYTHON" -m benchmarks.interactive.m2_ir_capture \
+            --binary "$OPENBROWSER_BIN" \
+            --artifact run-gates/m2-ir-goldens-0.1.262.json
+      - name: Gate 2 native pins capture
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          BIN_SHA="$(sha256sum "$OPENBROWSER_BIN" | awk '{print $1}')"
+          "$BENCH_PYTHON" -m benchmarks.interactive.run_benchmark \
+            --arms openbrowser-fast openbrowser-mcp-fast \
+            --tasks wizard modal download tabs auth \
+            --samples 2 --warmups 0 --rotate-arms \
+            --native-mixed --native-cells "$NATIVE_CELLS" \
+            --native-binary-sha256 "$BIN_SHA" \
+            --native-goldens run-gates/m2-ir-goldens-0.1.262.json \
+            --native-pin-capture run-gates/native-pins-0.1.262.json \
+            --native-require-all \
+            --workdir /tmp/ob-native-gates \
+            --output run-gates/native-mixed-0.1.262.jsonl
+      - name: Upload gates artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohort-0262-gates
+          path: run-gates/
+          if-no-files-found: error
+
+  interactive:
+    name: Interactive cold, cold resources, warm, warm resources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    needs: gates
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Provision pinned seven-arm toolchain
+        run: bash .github/scripts/provision-cohort-0262.sh all_stages
+      - name: Download gates artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cohort-0262-gates
+          path: run-gates
+      - name: Cold lane
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          mkdir -p run
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json cold
+          "$BENCH_PYTHON" -m benchmarks.interactive.run_benchmark \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --tasks wizard modal download tabs auth --samples 5 --warmups 1 --rotate-arms \
+            --native-mixed --native-cells "$NATIVE_CELLS" --native-pins run-gates/native-pins-0.1.262.json --native-require-all \
+            --workdir /tmp/ob-cold --output run/cold.jsonl
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json cold
+      - name: Cold resources lane
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json cold_resources
+          "$BENCH_PYTHON" -m benchmarks.interactive.resource_compare \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --tasks wizard modal download tabs auth --samples 5 --warmups 1 \
+            --native-mixed --native-cells "$NATIVE_CELLS" --native-pins run-gates/native-pins-0.1.262.json --native-require-all \
+            --interval 0.02 --workdir /tmp/ob-cold-res --output run/cold-resource.jsonl
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json cold_resources
+      - name: Warm lane
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json warm
+          "$BENCH_PYTHON" -m benchmarks.interactive.warm_benchmark \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --tasks wizard modal download tabs --samples 5 --rotate-arms --native-cli --native-mcp \
+            --workdir /tmp/ob-warm --output run/warm.jsonl
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json warm
+      - name: Warm resources lane
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json warm_resources
+          "$BENCH_PYTHON" -m benchmarks.interactive.warm_resource_compare \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --tasks wizard modal download tabs --samples 5 --native-cli --native-mcp \
+            --run-workdir /tmp/ob-warm-res --output run/warm-resource.jsonl
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json warm_resources
+      - name: Upload interactive artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohort-0262-interactive
+          path: run/
+          if-no-files-found: error
+
+  scrape:
+    name: Scrape latency and resources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Provision pinned seven-arm toolchain
+        run: bash .github/scripts/provision-cohort-0262.sh all_stages
+      - name: Scrape latency lane
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          mkdir -p run
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json scrape_latency
+          "$BENCH_PYTHON" -m benchmarks.scraping.scrape_compare \
+            --arms openbrowser-full openbrowser-lightweight openbrowser-no-render firecrawl-local lightpanda playwright-cli playwright-mcp \
+            --tasks static_article pagination table js_list asset_heavy --samples 5 --warmups 1 --interleave \
+            --chrome "$CHROME_BIN" --firecrawl-bin "$FIRECRAWL_LOCAL_BIN" --lightpanda-bin "$LIGHTPANDA_BIN" \
+            --output run/scrape-latency.json --raw-jsonl run/scrape-latency.jsonl
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json scrape_latency
+      - name: Scrape resources lane
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json scrape_resources
+          "$BENCH_PYTHON" -m benchmarks.scraping.resource_compare \
+            --arms openbrowser-full openbrowser-lightweight openbrowser-no-render firecrawl-local lightpanda playwright-cli playwright-mcp \
+            --tasks static_article pagination table js_list asset_heavy --samples 5 --warmups 1 \
+            --chrome "$CHROME_BIN" --ob-native-bin "$OPENBROWSER_BIN" --ob-native-browser "$HEADLESS_SHELL" \
+            --firecrawl-bin "$FIRECRAWL_LOCAL_BIN" --lightpanda-bin "$LIGHTPANDA_BIN" \
+            --output run/scrape-resource.json --raw-jsonl run/scrape-resource.jsonl
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json scrape_resources
+      - name: Upload scrape artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohort-0262-scrape
+          path: run/
+          if-no-files-found: error
