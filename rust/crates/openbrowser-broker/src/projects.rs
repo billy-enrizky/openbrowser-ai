@@ -119,21 +119,63 @@ fn git_failure(args: &[&str], out: &std::process::Output) -> String {
     }
 }
 
-/// Read-only git invocation. Mirrors the Python broker's safe env and never prompts.
+fn wait_output_bounded(mut child: std::process::Child, timeout: std::time::Duration) -> Result<std::process::Output, String> {
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .map_err(|e| format!("git output failed: {e}"));
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("git command timed out".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("git wait failed: {e}"));
+            }
+        }
+    }
+}
+
+
+/// Cross-platform path to a program that immediately exits non-zero so git never prompts.
+fn askpass_false_path() -> &'static str {
+    if Path::new("/usr/bin/false").exists() {
+        "/usr/bin/false"
+    } else if Path::new("/bin/false").exists() {
+        "/bin/false"
+    } else {
+        "false"
+    }
+}
+
+/// Read-only git invocation with bounded timeout. Mirrors the Python broker's safe env and never prompts.
 fn git_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let child = Command::new("git")
         .args(GIT_SAFE_GLOBAL_ARGS)
         .args(args)
         .current_dir(cwd)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "/bin/false")
+        .env("GIT_ASKPASS", askpass_false_path())
         .env("GIT_EXTERNAL_DIFF", "")
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("git failed: {e}"))?;
+    let out = wait_output_bounded(child, std::time::Duration::from_secs(5))?;
     if !out.status.success() {
         return Err(git_failure(args, &out));
     }
@@ -148,7 +190,7 @@ fn git_write_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
         .args(args)
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "/bin/false")
+        .env("GIT_ASKPASS", askpass_false_path())
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C")
         .output()
@@ -642,11 +684,11 @@ impl ProjectManager {
         }
     }
 
-    /// Canonical project listing used by the workspace and parity UI.
-    pub fn list_projects(&self) -> Vec<Value> {
-        let default_canon = self.default_root.canonicalize().ok();
-        self.projects
-            .values()
+    /// Snapshot helper so `project.list` can run git status probes without holding the broker state mutex.
+    pub fn list_projects_from(default_root: &Path, projects: &[ProjectRecord]) -> Vec<Value> {
+        let default_canon = default_root.canonicalize().ok();
+        projects
+            .iter()
             .map(|p| {
                 let root = Path::new(&p.path);
                 let branch = git_cmd(root, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -682,6 +724,12 @@ impl ProjectManager {
                 })
             })
             .collect()
+    }
+
+    /// Canonical project listing used by the workspace and parity UI.
+    pub fn list_projects(&self) -> Vec<Value> {
+        let items: Vec<ProjectRecord> = self.projects.values().cloned().collect();
+        Self::list_projects_from(&self.default_root, &items)
     }
 
     pub fn find_worktree(&self, worktree_id: &str) -> Option<(String, WorktreeRecord)> {
@@ -770,65 +818,533 @@ impl ProjectManager {
             "pid": pid,
         }))
     }
+}
 
-    /// T3-GAP-04: Validate project source before confirmation (`new_project`, `local_folder`, `git_url`, `github_repo`).
+fn expand_home_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        if trimmed == "~" {
+            return home;
+        }
+        return home.join(&trimmed[2..]);
+    }
+    PathBuf::from(trimmed)
+}
+
+fn default_projects_base(default_root: &Path) -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home_path = PathBuf::from(home);
+        // Never default into macOS TCC-protected Documents or Desktop: the broker is a
+        // separate process and would trigger a system permission prompt on first project.
+        return home_path.join("Projects");
+    }
+    default_root
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_root.to_path_buf())
+}
+
+fn validate_no_traversal(path: &Path) -> Result<(), String> {
+    if path.to_string_lossy().contains('\0') {
+        return Err("path must not contain NUL bytes".into());
+    }
+    for comp in path.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err("path must not contain '..' traversal segments".into());
+        }
+    }
+    Ok(())
+}
+
+fn repo_folder_name_from_url(target: &str) -> Option<String> {
+    let trimmed = target.trim().trim_end_matches('/');
+    let last = trimmed.rsplit(['/', ':']).next()?.trim();
+    let clean = last.strip_suffix(".git").unwrap_or(last).trim();
+    if clean.is_empty()
+        || clean == "."
+        || clean == ".."
+        || clean.contains('\0')
+        || clean.contains('/')
+        || clean.contains('\\')
+    {
+        return None;
+    }
+    Some(clean.to_string())
+}
+
+fn normalize_source_kind<'a>(kind: &'a str, target: &str) -> &'a str {
+    if kind != "auto" {
+        return kind;
+    }
+    let trimmed = target.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("git@") {
+        return "git_url";
+    }
+    let expanded = expand_home_path(trimmed);
+    if expanded.is_dir() {
+        "local_folder"
+    } else {
+        "new_project"
+    }
+}
+
+fn resolve_new_project_path(target: &str, name: &str, default_root: &Path) -> Result<PathBuf, String> {
+    let raw = if !target.trim().is_empty() {
+        target.trim()
+    } else {
+        name.trim()
+    };
+    if raw.is_empty() {
+        return Err("enter a project name or folder path".into());
+    }
+    let candidate = expand_home_path(raw);
+    validate_no_traversal(&candidate)?;
+    if candidate.parent().is_none() {
+        return Err("the filesystem root cannot be used as a project folder".into());
+    }
+    if candidate.is_absolute() {
+        Ok(candidate)
+    } else {
+        Ok(default_projects_base(default_root).join(candidate))
+    }
+}
+
+/// Opens the native OS file manager folder picker dialog and returns the selected local directory.
+pub fn pick_local_folder_dialog(
+    initial_dir: Option<&Path>,
+    prompt: Option<&str>,
+) -> Result<Value, String> {
+    let title = prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Choose a project folder");
+    let start_dir = initial_dir
+        .filter(|p| p.is_dir())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+        });
+
+    #[cfg(target_os = "macos")]
+    let picked: Option<String> = {
+        let script = r#"
+on run argv
+  set promptText to item 1 of argv
+  set defaultDir to item 2 of argv
+  try
+    if defaultDir is not "" then
+      set chosenFolder to choose folder with prompt promptText default location (POSIX file defaultDir)
+    else
+      set chosenFolder to choose folder with prompt promptText
+    end if
+    return POSIX path of chosenFolder
+  on error number -128
+    return "__OPENBROWSER_CANCELLED__"
+  end try
+end run
+"#;
+        let dir_arg = start_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let out = Command::new("/usr/bin/osascript")
+            .args(["-e", script, "--", title, &dir_arg])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("could not launch macOS folder picker: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if stdout == "__OPENBROWSER_CANCELLED__" {
+            None
+        } else if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
+                None
+            } else {
+                return Err(if stderr.is_empty() {
+                    "macOS folder picker failed".into()
+                } else {
+                    format!("macOS folder picker failed: {stderr}")
+                });
+            }
+        } else if stdout.is_empty() {
+            None
+        } else {
+            Some(stdout)
+        }
+    };
+
+    #[cfg(target_os = "linux")]
+    let picked: Option<String> = {
+        let dir_arg = start_dir
+            .as_ref()
+            .map(|p| format!("{}/", p.to_string_lossy().trim_end_matches('/')))
+            .unwrap_or_default();
+        let mut selected: Option<String> = None;
+        let mut launched = false;
+        let candidates: [(&str, Vec<String>); 3] = [
+            (
+                "zenity",
+                vec![
+                    "--file-selection".into(),
+                    "--directory".into(),
+                    format!("--title={title}"),
+                    format!("--filename={dir_arg}"),
+                ],
+            ),
+            (
+                "kdialog",
+                vec![
+                    "--getexistingdirectory".into(),
+                    if dir_arg.is_empty() {
+                        ".".into()
+                    } else {
+                        dir_arg.clone()
+                    },
+                    "--title".into(),
+                    title.into(),
+                ],
+            ),
+            (
+                "yad",
+                vec![
+                    "--file".into(),
+                    "--directory".into(),
+                    format!("--title={title}"),
+                    format!("--filename={dir_arg}"),
+                ],
+            ),
+        ];
+        for (bin, args) in candidates {
+            match Command::new(bin).args(&args).stdin(Stdio::null()).output() {
+                Ok(out) => {
+                    launched = true;
+                    if out.status.success() {
+                        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !s.is_empty() {
+                            selected = Some(s);
+                        }
+                    }
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => continue,
+            }
+        }
+        if !launched {
+            let py_code = "import os, tkinter as tk, tkinter.filedialog as fd; r=tk.Tk(); r.withdraw(); p=fd.askdirectory(title=os.environ.get('OB_PICK_TITLE','Choose a project folder'), initialdir=os.environ.get('OB_PICK_DIR') or None); print(p or '')";
+            let out = Command::new("python3")
+                .args(["-c", py_code])
+                .env("OB_PICK_TITLE", title)
+                .env("OB_PICK_DIR", start_dir.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("no Linux file dialog (zenity/kdialog/yad/tkinter) available: {e}"))?;
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    selected = Some(s);
+                }
+            }
+        }
+        selected
+    };
+
+    #[cfg(target_os = "windows")]
+    let picked: Option<String> = {
+        let ps_script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = $env:OB_PICK_TITLE
+$dlg.ShowNewFolderButton = $true
+if ($env:OB_PICK_DIR -and (Test-Path -LiteralPath $env:OB_PICK_DIR)) {
+  $dlg.SelectedPath = $env:OB_PICK_DIR
+}
+$res = $dlg.ShowDialog()
+if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
+  [Console]::Out.WriteLine($dlg.SelectedPath)
+}
+"#;
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", ps_script])
+            .env("OB_PICK_TITLE", title)
+            .env(
+                "OB_PICK_DIR",
+                start_dir
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("could not launch Windows folder picker: {e}"))?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let picked: Option<String> = {
+        return Err("native folder picker is not supported on this platform".into());
+    };
+
+    let Some(raw_path) = picked else {
+        return Ok(json!({
+            "cancelled": true,
+            "path": Value::Null,
+        }));
+    };
+    let trimmed = if raw_path.len() > 1 {
+        raw_path.trim_end_matches(['/', '\\'])
+    } else {
+        raw_path.as_str()
+    };
+    let canon = PathBuf::from(trimmed)
+        .canonicalize()
+        .map_err(|_| "selected folder does not exist".to_string())?;
+    if !canon.is_dir() {
+        return Err("selected path is not a directory".into());
+    }
+    let name = canon
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "project".into());
+    let is_git_repo = canon.join(".git").exists();
+    let branch = if is_git_repo {
+        git_cmd(&canon, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .ok()
+    } else {
+        None
+    };
+    Ok(json!({
+        "cancelled": false,
+        "path": canon.to_string_lossy(),
+        "name": name,
+        "is_git_repo": is_git_repo,
+        "branch": branch,
+    }))
+}
+
+impl ProjectManager {
+    /// T3-GAP-04: Auto-validate project source (`auto`, `new_project`, `local_folder`, `git_url`, `github_repo`).
     pub fn add_source_preview(&self, payload: &Value) -> Result<Value, String> {
-        let kind = payload
+        let raw_kind = payload
             .get("source_kind")
             .and_then(Value::as_str)
-            .ok_or_else(|| "source_kind is required".to_string())?;
+            .unwrap_or("auto");
         let target = payload
             .get("target")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
+        let name_hint = payload
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let effective_target = if target.is_empty() { name_hint } else { target };
+        let kind = normalize_source_kind(raw_kind, effective_target);
         match kind {
             "local_folder" => {
-                if target.is_empty() {
-                    return Err("local_folder target path is required".into());
+                if effective_target.is_empty() {
+                    return Ok(json!({
+                        "source_kind": kind,
+                        "target": effective_target,
+                        "valid": false,
+                        "reason": "Select a local folder or enter a directory path.",
+                        "prerequisites": [],
+                        "requires_confirmation": false,
+                    }));
                 }
-                let p = PathBuf::from(target);
-                let canon = p
-                    .canonicalize()
-                    .map_err(|_| "local folder does not exist".to_string())?;
-                if !canon.is_dir() {
-                    return Err("target path is not a directory".into());
+                let p = expand_home_path(effective_target);
+                if let Err(reason) = validate_no_traversal(&p) {
+                    return Ok(json!({
+                        "source_kind": kind,
+                        "target": effective_target,
+                        "valid": false,
+                        "reason": reason,
+                        "prerequisites": [],
+                        "requires_confirmation": false,
+                    }));
                 }
+                let canon = match p.canonicalize() {
+                    Ok(c) if c.is_dir() => c,
+                    Ok(_) => {
+                        return Ok(json!({
+                            "source_kind": kind,
+                            "target": effective_target,
+                            "valid": false,
+                            "reason": "Selected path is a file, not a folder.",
+                            "prerequisites": [],
+                            "requires_confirmation": false,
+                        }));
+                    }
+                    Err(_) => {
+                        return Ok(json!({
+                            "source_kind": kind,
+                            "target": effective_target,
+                            "valid": false,
+                            "reason": "Local folder does not exist.",
+                            "prerequisites": [],
+                            "requires_confirmation": false,
+                        }));
+                    }
+                };
+                if canon.parent().is_none() {
+                    return Ok(json!({
+                        "source_kind": kind,
+                        "target": effective_target,
+                        "valid": false,
+                        "reason": "The filesystem root cannot be opened as a project folder.",
+                        "prerequisites": [],
+                        "requires_confirmation": false,
+                    }));
+                }
+                let derived_name = canon
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "project".into());
+                let is_git_repo = canon.join(".git").exists();
+                let branch = if is_git_repo {
+                    git_cmd(&canon, &["rev-parse", "--abbrev-ref", "HEAD"])
+                        .map(|s| s.trim().to_string())
+                        .ok()
+                } else {
+                    None
+                };
                 Ok(json!({
                     "source_kind": kind,
+                    "target": effective_target,
                     "resolved_path": canon.to_string_lossy(),
+                    "name": if name_hint.is_empty() { derived_name } else { name_hint.to_string() },
+                    "exists": true,
+                    "will_create": false,
+                    "is_git_repo": is_git_repo,
+                    "branch": branch,
                     "valid": true,
                     "prerequisites": [],
-                    "requires_confirmation": true,
+                    "requires_confirmation": false,
                 }))
             }
             "git_url" => {
-                if !target.starts_with("https://") && !target.starts_with("git@") {
-                    return Err("git_url must start with https:// or git@".into());
+                if !effective_target.starts_with("https://") && !effective_target.starts_with("git@")
+                {
+                    return Ok(json!({
+                        "source_kind": kind,
+                        "target": effective_target,
+                        "valid": false,
+                        "reason": "Git URL must start with https:// or git@.",
+                        "prerequisites": ["git CLI available"],
+                        "requires_confirmation": false,
+                    }));
                 }
+                let repo_name = match repo_folder_name_from_url(effective_target) {
+                    Some(n) => n,
+                    None => {
+                        return Ok(json!({
+                            "source_kind": kind,
+                            "target": effective_target,
+                            "valid": false,
+                            "reason": "Could not determine repository folder name from Git URL.",
+                            "prerequisites": ["git CLI available"],
+                            "requires_confirmation": false,
+                        }));
+                    }
+                };
+                let dest = default_projects_base(&self.default_root).join(&repo_name);
                 Ok(json!({
                     "source_kind": kind,
-                    "target": target,
+                    "target": effective_target,
+                    "clone_url": effective_target,
+                    "resolved_path": dest.to_string_lossy(),
+                    "name": if name_hint.is_empty() { repo_name } else { name_hint.to_string() },
+                    "will_create": !dest.exists(),
                     "valid": true,
                     "prerequisites": ["git CLI available"],
-                    "requires_confirmation": true,
+                    "requires_confirmation": false,
                 }))
             }
-            "github_repo" => Ok(json!({
-                "source_kind": kind,
-                "target": target,
-                "valid": !target.is_empty() && target.contains('/'),
-                "setup_required": true,
-                "prerequisites": ["GitHub OAuth or CLI auth disclosed before clone; no token in URL"],
-                "requires_confirmation": true,
-            })),
-            "new_project" => Ok(json!({
-                "source_kind": kind,
-                "target": target,
-                "valid": !target.is_empty(),
-                "prerequisites": [],
-                "requires_confirmation": true,
-            })),
+            "github_repo" => {
+                let valid = !effective_target.is_empty()
+                    && effective_target.contains('/')
+                    && !effective_target.contains(' ')
+                    && !effective_target.contains("..");
+                let repo_name = repo_folder_name_from_url(effective_target).unwrap_or_default();
+                let dest = if valid && !repo_name.is_empty() {
+                    Some(
+                        default_projects_base(&self.default_root)
+                            .join(&repo_name)
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                } else {
+                    None
+                };
+                Ok(json!({
+                    "source_kind": kind,
+                    "target": effective_target,
+                    "resolved_path": dest,
+                    "name": if name_hint.is_empty() { repo_name } else { name_hint.to_string() },
+                    "valid": valid,
+                    "reason": if valid { Value::Null } else { json!("Enter owner/repository (for example, org/repo).") },
+                    "setup_required": true,
+                    "prerequisites": ["GitHub OAuth or CLI auth disclosed before clone; no token in URL"],
+                    "requires_confirmation": false,
+                }))
+            }
+            "new_project" => {
+                let resolved = match resolve_new_project_path(target, name_hint, &self.default_root)
+                {
+                    Ok(p) => p,
+                    Err(reason) => {
+                        return Ok(json!({
+                            "source_kind": kind,
+                            "target": effective_target,
+                            "valid": false,
+                            "reason": reason,
+                            "prerequisites": [],
+                            "requires_confirmation": false,
+                        }));
+                    }
+                };
+                if resolved.exists() && !resolved.is_dir() {
+                    return Ok(json!({
+                        "source_kind": kind,
+                        "target": effective_target,
+                        "resolved_path": resolved.to_string_lossy(),
+                        "valid": false,
+                        "reason": "A file already exists at that path.",
+                        "prerequisites": [],
+                        "requires_confirmation": false,
+                    }));
+                }
+                let derived_name = resolved
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "project".into());
+                Ok(json!({
+                    "source_kind": kind,
+                    "target": effective_target,
+                    "resolved_path": resolved.to_string_lossy(),
+                    "name": if name_hint.is_empty() { derived_name } else { name_hint.to_string() },
+                    "exists": resolved.exists(),
+                    "will_create": !resolved.exists(),
+                    "is_git_repo": resolved.join(".git").exists(),
+                    "valid": true,
+                    "prerequisites": [],
+                    "requires_confirmation": false,
+                }))
+            }
             _ => Err("unsupported source_kind".into()),
         }
     }
@@ -841,20 +1357,106 @@ impl ProjectManager {
         {
             return Err("explicit confirmation is required to register a project source".into());
         }
-        let kind = payload
+        let raw_kind = payload
             .get("source_kind")
             .and_then(Value::as_str)
             .unwrap_or("local_folder");
         let target = payload
             .get("target")
             .and_then(Value::as_str)
-            .ok_or_else(|| "target is required".to_string())?;
-        let canon = PathBuf::from(target)
-            .canonicalize()
-            .map_err(|_| "target directory must exist before registering".to_string())?;
-        if !canon.is_dir() {
-            return Err("target must be a directory".into());
+            .unwrap_or("")
+            .trim();
+        let name_hint = payload
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let effective_target = if target.is_empty() { name_hint } else { target };
+        if effective_target.is_empty() {
+            return Err("target is required".into());
         }
+        let kind = normalize_source_kind(raw_kind, effective_target);
+
+        let canon = match kind {
+            "new_project" => {
+                let resolved = resolve_new_project_path(target, name_hint, &self.default_root)?;
+                if resolved.exists() && !resolved.is_dir() {
+                    return Err("target path exists and is a file, not a directory".into());
+                }
+                if !resolved.exists() {
+                    fs::create_dir_all(&resolved)
+                        .map_err(|e| format!("could not create project directory: {e}"))?;
+                    if !resolved.join(".git").exists() {
+                        let _ = git_write_cmd(&resolved, &["init", "-b", "main"])
+                            .or_else(|_| git_write_cmd(&resolved, &["init"]));
+                    }
+                }
+                resolved
+                    .canonicalize()
+                    .map_err(|e| format!("could not resolve created project directory: {e}"))?
+            }
+            "local_folder" => {
+                let expanded = expand_home_path(effective_target);
+                validate_no_traversal(&expanded)?;
+                let c = expanded
+                    .canonicalize()
+                    .map_err(|_| "target directory must exist before registering".to_string())?;
+                if !c.is_dir() {
+                    return Err("target must be a directory".into());
+                }
+                if c.parent().is_none() {
+                    return Err("the filesystem root cannot be opened as a project folder".into());
+                }
+                c
+            }
+            "git_url" | "github_repo" => {
+                let clone_url = if kind == "github_repo"
+                    && !effective_target.starts_with("https://")
+                    && !effective_target.starts_with("git@")
+                {
+                    if !effective_target.contains('/')
+                        || effective_target.contains(' ')
+                        || effective_target.contains("..")
+                    {
+                        return Err("github_repo must be in owner/repo format".into());
+                    }
+                    format!("https://github.com/{effective_target}.git")
+                } else {
+                    if !effective_target.starts_with("https://")
+                        && !effective_target.starts_with("git@")
+                    {
+                        return Err("git_url must start with https:// or git@".into());
+                    }
+                    effective_target.to_string()
+                };
+                let repo_name = repo_folder_name_from_url(&clone_url)
+                    .ok_or_else(|| "invalid repository URL".to_string())?;
+                let dest = default_projects_base(&self.default_root).join(&repo_name);
+                if !dest.exists() {
+                    if let Some(parent) = dest.parent() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("could not create parent directory: {e}"))?;
+                    }
+                    let out = Command::new("git")
+                        .args(GIT_SAFE_GLOBAL_ARGS)
+                        .args(["clone", "--", &clone_url, &dest.to_string_lossy()])
+                        .env("GIT_TERMINAL_PROMPT", "0")
+                        .env("GIT_ASKPASS", askpass_false_path())
+                        .output()
+                        .map_err(|e| format!("git clone failed: {e}"))?;
+                    if !out.status.success() {
+                        return Err(format!(
+                            "git clone failed: {}",
+                            git_failure(&["clone"], &out)
+                        ));
+                    }
+                }
+                dest.canonicalize()
+                    .map_err(|e| format!("could not resolve cloned directory: {e}"))?
+            }
+            _ => return Err("unsupported source_kind".into()),
+        };
+
         if let Some(existing) = self
             .projects
             .values()
@@ -862,16 +1464,14 @@ impl ProjectManager {
         {
             return Ok(existing.clone());
         }
-        let name = payload
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                canon
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "project".into())
-            });
+        let name = if !name_hint.is_empty() {
+            name_hint.to_string()
+        } else {
+            canon
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "project".into())
+        };
         let branch = git_cmd(&canon, &["rev-parse", "--abbrev-ref", "HEAD"])
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|_| "main".into());
@@ -2748,6 +3348,130 @@ mod tests {
         assert!(escaped.contains("symlink_escape_save"), "{escaped}");
         assert!(!repo.join("a-good.txt").exists());
         assert!(!outside_dir.join("escape.txt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn new_project_creates_directory_and_auto_preview_validates() {
+        let root = std::env::temp_dir().join(format!("ob-new-proj-{}", new_id()));
+        let base_repo = root.join("base");
+        fs::create_dir_all(&base_repo).unwrap();
+        let mut manager = ProjectManager::open(base_repo.clone(), &root.join("data")).unwrap();
+
+        let new_dir = root.join("brand-new-app");
+        let preview = manager
+            .add_source_preview(&json!({
+                "source_kind": "new_project",
+                "target": new_dir.to_string_lossy(),
+            }))
+            .unwrap();
+        assert_eq!(preview["valid"], true);
+        assert_eq!(preview["will_create"], true);
+
+        let created = manager
+            .add_source_commit(&json!({
+                "source_kind": "new_project",
+                "target": new_dir.to_string_lossy(),
+                "confirmed": true,
+            }))
+            .unwrap();
+        assert_eq!(created.name, "brand-new-app");
+        assert!(new_dir.is_dir());
+        assert!(new_dir.join(".git").exists());
+
+        let auto_existing = manager
+            .add_source_preview(&json!({
+                "source_kind": "auto",
+                "target": new_dir.to_string_lossy(),
+            }))
+            .unwrap();
+        assert_eq!(auto_existing["source_kind"], "local_folder");
+        assert_eq!(auto_existing["valid"], true);
+
+        let missing_local = manager
+            .add_source_preview(&json!({
+                "source_kind": "local_folder",
+                "target": root.join("does-not-exist").to_string_lossy(),
+            }))
+            .unwrap();
+        assert_eq!(missing_local["valid"], false);
+        assert!(missing_local["reason"].as_str().unwrap_or("").contains("does not exist"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn typed_relative_new_project_name_resolves_under_home_projects_without_creating() {
+        let root = std::env::temp_dir().join(format!("ob-typed-proj-{}", new_id()));
+        let base_repo = root.join("base");
+        fs::create_dir_all(&base_repo).unwrap();
+        let manager = ProjectManager::open(base_repo.clone(), &root.join("data")).unwrap();
+
+        let name = format!("ob-typed-{}", new_id());
+        let preview = manager
+            .add_source_preview(&json!({
+                "source_kind": "auto",
+                "target": name,
+            }))
+            .unwrap();
+        assert_eq!(preview["valid"], true, "{preview}");
+        assert_eq!(preview["source_kind"], "new_project");
+        assert_eq!(preview["will_create"], true);
+        let resolved = PathBuf::from(preview["resolved_path"].as_str().unwrap());
+        assert_eq!(resolved.file_name().unwrap().to_string_lossy(), name);
+        assert_eq!(resolved.parent().unwrap().file_name().unwrap(), "Projects");
+        assert!(!resolved.exists(), "preview must not create the directory");
+        assert_eq!(preview["name"].as_str().unwrap_or(""), name);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_preview_rejects_traversal_and_filesystem_root() {
+        let root = std::env::temp_dir().join(format!("ob-guard-proj-{}", new_id()));
+        let base_repo = root.join("base");
+        fs::create_dir_all(&base_repo).unwrap();
+        let mut manager = ProjectManager::open(base_repo.clone(), &root.join("data")).unwrap();
+
+        let traversal = manager
+            .add_source_preview(&json!({
+                "source_kind": "auto",
+                "target": "../escape-project",
+            }))
+            .unwrap();
+        assert_eq!(traversal["valid"], false, "{traversal}");
+        assert!(traversal["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("traversal"));
+
+        let root_folder = manager
+            .add_source_preview(&json!({
+                "source_kind": "auto",
+                "target": "/",
+            }))
+            .unwrap();
+        assert_eq!(root_folder["valid"], false, "{root_folder}");
+        assert!(root_folder["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("filesystem root"));
+
+        let root_new = manager
+            .add_source_preview(&json!({
+                "source_kind": "new_project",
+                "target": "/",
+            }))
+            .unwrap();
+        assert_eq!(root_new["valid"], false, "{root_new}");
+
+        let commit = manager.add_source_commit(&json!({
+            "source_kind": "local_folder",
+            "target": "/",
+            "confirmed": true,
+        }));
+        assert!(commit.is_err(), "root must never register as a project");
+
         let _ = fs::remove_dir_all(&root);
     }
 }

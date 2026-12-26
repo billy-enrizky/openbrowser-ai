@@ -436,3 +436,54 @@ def test_codex_profile_discovery_and_cascade_argv(tmp_path: Path) -> None:
     assert built["argv"][1:4] == ["exec", "-p", "litellm-ergo"]
     assert "-m" in built["argv"] and "rits/Amazon-FMR/Ergo" in built["argv"]
     assert "model_reasoning_effort=max" in built["argv"]
+
+
+def test_codex_stream_parser_filters_stdin_notice_and_tracing_stderr() -> None:
+    from openbrowser.broker.agent_runs import HarnessStreamParser
+
+    parser = HarnessStreamParser("codex")
+    rejected_line = (
+        "2026-12-26T05:41:05.379716Z ERROR codex_core::tools::router: "
+        'error=exec_command failed: CreateProcess { message: "Rejected(\\"python3 -c ...\\")" }\n'
+    )
+    warn_item = '{"type":"item.completed","item":{"id":"item_0","type":"error","message":"old","severity":"warning"}}\n'
+    events = parser.feed(
+        "Reading additional input from stdin. Close stdin to start the turn.\n"
+        + rejected_line
+        + "2026-12-26T05:38:55.632699Z  WARN codex_mcp_startup: MCP server unavailable\n"
+        + warn_item
+        + '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Clean reply"}}\n'
+    )
+    deltas = [ev["text"] for ev in events if ev.get("type") == "delta"]
+    assert deltas == ["Clean reply"]
+    assert not any(ev.get("type") == "tool" for ev in events)
+
+
+def test_project_registry_new_project_creates_dir_and_auto_validates(tmp_path: Path) -> None:
+    from openbrowser.broker.projects import ProjectRegistry
+
+    base = tmp_path / "base"
+    base.mkdir()
+    reg = ProjectRegistry(base, config_path=tmp_path / "projects.json")
+
+    new_dir = tmp_path / "brand-new-project"
+    preview = reg.add_source_preview({"source_kind": "new_project", "target": str(new_dir)})
+    assert preview["valid"] is True
+    assert preview["will_create"] is True
+
+    created = reg.add_source_commit({"source_kind": "new_project", "target": str(new_dir), "confirmed": True})
+    assert created["name"] == "brand-new-project"
+    assert new_dir.is_dir()
+    assert (new_dir / ".git").exists()
+
+    auto_existing = reg.add_source_preview({"source_kind": "auto", "target": str(new_dir)})
+    assert auto_existing["source_kind"] == "local_folder"
+    assert auto_existing["valid"] is True
+
+    traversal = reg.add_source_preview({"source_kind": "auto", "target": "../escape-project"})
+    assert traversal["valid"] is False
+    assert "traversal" in traversal["reason"]
+
+    blocked_root = reg.add_source_preview({"source_kind": "local_folder", "target": "/"})
+    assert blocked_root["valid"] is False
+    assert "filesystem root" in blocked_root["reason"]

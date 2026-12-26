@@ -1,7 +1,8 @@
 import { act } from "react";
+import { toast } from "sonner";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrokerClient, Capabilities } from "../lib/protocol";
+import { BrokerError, type BrokerClient, type Capabilities } from "../lib/protocol";
 import type { Orchestrator, Thread } from "../lib/workspace-types";
 import { useWorkspaceStore } from "../state/store";
 import {
@@ -449,6 +450,196 @@ describe("OrchestratorPanel", () => {
     expect(container.querySelector('[data-testid="orchestrator-run-orch-1"]')?.getAttribute("data-state")).toBe("cancelled");
   });
 
+  it("stops one orchestrated worker by run id without cancelling the orchestrator", async () => {
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    let listCalls = 0;
+    const broker = makeMockBroker(async (method, params) => {
+      calls.push({ method, params });
+      if (method === "orchestrator.list") {
+        listCalls += 1;
+        if (listCalls === 1) return { orchestrators: [orchestrator()] };
+        const base = orchestrator();
+        return {
+          orchestrators: [
+            orchestrator({
+              workers: [
+                {
+                  ...base.workers[0],
+                  status: "stopped",
+                  process_tree_gone: true,
+                  exit_code: null,
+                  finished_at_ms: 2_000_000,
+                },
+                base.workers[1],
+              ],
+            }),
+          ],
+        };
+      }
+      if (method === "run.stop") return { run_id: params?.run_id, status: "stopped" };
+      return {};
+    });
+    await act(async () => {
+      root.render(<OrchestratorPanel broker={broker} thread={thread} onOpenThread={() => undefined} />);
+    });
+    await settle();
+
+    expect(container.querySelector('[data-testid="worker-stop-worker-b"]')).toBeNull();
+    const stop = container.querySelector('[data-testid="worker-stop-worker-a"]') as HTMLButtonElement;
+    expect(stop).toBeTruthy();
+    await act(async () => {
+      stop.click();
+    });
+    await settle(40);
+
+    expect(calls.some((call) => call.method === "run.stop" && call.params?.run_id === "run-a")).toBe(true);
+    expect(calls.some((call) => call.method === "orchestrator.stop")).toBe(false);
+    expect(container.querySelector('[data-testid="worker-card-worker-a"]')?.getAttribute("data-status")).toBe("stopped");
+    expect(container.querySelector('[data-testid="worker-stop-worker-a"]')).toBeNull();
+    expect(container.querySelector('[data-testid="orchestrator-run-orch-1"]')?.getAttribute("data-state")).toBe("running");
+  });
+
+  it("keeps the worker active and reports a toast when the worker stop fails", async () => {
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const errorSpy = vi.spyOn(toast, "error");
+    const broker = makeMockBroker(async (method, params) => {
+      calls.push({ method, params });
+      if (method === "orchestrator.list") return { orchestrators: [orchestrator()] };
+      if (method === "run.stop") throw new Error("worker already finished");
+      return {};
+    });
+    await act(async () => {
+      root.render(<OrchestratorPanel broker={broker} thread={thread} onOpenThread={() => undefined} />);
+    });
+    await settle();
+
+    const stop = container.querySelector('[data-testid="worker-stop-worker-a"]') as HTMLButtonElement;
+    await act(async () => {
+      stop.click();
+    });
+    await settle(40);
+
+    expect(calls.some((call) => call.method === "run.stop" && call.params?.run_id === "run-a")).toBe(true);
+    expect(errorSpy).toHaveBeenCalledWith("worker already finished");
+    expect(container.querySelector('[data-testid="worker-card-worker-a"]')?.getAttribute("data-status")).toBe("working");
+    expect((container.querySelector('[data-testid="worker-stop-worker-a"]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("steers only the chosen active worker and shows the recorded steer on its card", async () => {
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    let listCalls = 0;
+    const broker = makeMockBroker(async (method, params) => {
+      calls.push({ method, params });
+      if (method === "orchestrator.list") {
+        listCalls += 1;
+        if (listCalls === 1) return { orchestrators: [orchestrator()] };
+        const base = orchestrator();
+        return {
+          orchestrators: [
+            orchestrator({
+              workers: [
+                {
+                  ...base.workers[0],
+                  steers: [
+                    {
+                      steer_id: "s-1",
+                      run_id: "run-a",
+                      thread_id: "worker-thread-a",
+                      instruction: "focus on the parser tests",
+                      effective_permission_mode: "supervised",
+                      created_at_ms: 1_000_100,
+                    },
+                  ],
+                },
+                base.workers[1],
+              ],
+            }),
+          ],
+        };
+      }
+      if (method === "orchestrator.worker.steer") return { steer: { steer_id: "s-1" } };
+      return {};
+    });
+    await act(async () => {
+      root.render(<OrchestratorPanel broker={broker} thread={thread} onOpenThread={() => undefined} />);
+    });
+    await settle();
+
+    expect(container.querySelector('[data-testid="worker-steer-toggle-worker-b"]')).toBeNull();
+    expect(container.querySelector('[data-testid="worker-steer-record-worker-a"]')).toBeNull();
+    const toggle = container.querySelector('[data-testid="worker-steer-toggle-worker-a"]') as HTMLButtonElement;
+    expect(toggle).toBeTruthy();
+    await act(async () => {
+      toggle.click();
+    });
+    await settle();
+
+    const input = container.querySelector('[data-testid="worker-steer-input-worker-a"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+    const send = container.querySelector('[data-testid="worker-steer-send-worker-a"]') as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    await act(async () => {
+      setNativeValue(input, "focus on the parser tests");
+    });
+    await settle();
+    expect(send.disabled).toBe(false);
+    await act(async () => {
+      container
+        .querySelector('[data-testid="worker-steer-form-worker-a"]')
+        ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle(40);
+
+    expect(
+      calls.some(
+        (call) =>
+          call.method === "orchestrator.worker.steer" &&
+          call.params?.orchestrator_id === "orch-1" &&
+          call.params?.worker_id === "worker-a" &&
+          call.params?.instruction === "focus on the parser tests" &&
+          call.params?.permission_mode === "supervised",
+      ),
+    ).toBe(true);
+    expect(calls.some((call) => call.method === "run.stop")).toBe(false);
+    expect(calls.some((call) => call.method === "orchestrator.worker.steer" && call.params?.worker_id === "worker-b")).toBe(false);
+    const record = container.querySelector('[data-testid="worker-steer-record-worker-a"]');
+    expect(record?.textContent).toContain("focus on the parser tests");
+    expect(container.querySelector('[data-testid="worker-steer-record-worker-b"]')).toBeNull();
+  });
+
+  it("keeps the steer form open and reports an inline error when the runtime refuses the steer", async () => {
+    const errorSpy = vi.spyOn(toast, "error");
+    const broker = makeMockBroker(async (method) => {
+      if (method === "orchestrator.list") return { orchestrators: [orchestrator()] };
+      if (method === "orchestrator.worker.steer") throw new Error("steer_terminal_worker: cannot steer a terminal worker");
+      return {};
+    });
+    await act(async () => {
+      root.render(<OrchestratorPanel broker={broker} thread={thread} onOpenThread={() => undefined} />);
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector('[data-testid="worker-steer-toggle-worker-a"]') as HTMLButtonElement).click();
+    });
+    await settle();
+    const input = container.querySelector('[data-testid="worker-steer-input-worker-a"]') as HTMLInputElement;
+    await act(async () => {
+      setNativeValue(input, "try again");
+    });
+    await settle();
+    await act(async () => {
+      container
+        .querySelector('[data-testid="worker-steer-form-worker-a"]')
+        ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle(40);
+
+    expect(errorSpy).toHaveBeenCalledWith("steer_terminal_worker: cannot steer a terminal worker");
+    expect(container.querySelector('[data-testid="worker-steer-error-worker-a"]')?.textContent).toContain("Steer was not recorded");
+    expect(container.querySelector('[data-testid="worker-steer-form-worker-a"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="worker-steer-record-worker-a"]')).toBeNull();
+  });
+
   it("shows the empty state and a retryable error state", async () => {
     let fail = true;
     const broker = makeMockBroker(async (method) => {
@@ -472,6 +663,31 @@ describe("OrchestratorPanel", () => {
     });
     await settle();
     expect(container.textContent).toContain("No orchestrated workers yet");
+  });
+
+  it("shows a calm unavailable notice when the broker does not implement orchestrator methods", async () => {
+    const broker = makeMockBroker(async (method) => {
+      if (method === "orchestrator.list") {
+        throw new BrokerError({
+          message: "unsupported message type: orchestrator.list",
+          code: "invalid_request",
+          method: "orchestrator.list",
+          request_id: "orchestrator-list-1",
+        });
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(<OrchestratorPanel broker={broker} thread={thread} onOpenThread={() => undefined} />);
+    });
+    await settle();
+
+    const notice = container.querySelector('[data-testid="orchestrator-unsupported"]') as HTMLElement;
+    expect(notice).toBeTruthy();
+    expect(notice.textContent).toContain("This runtime does not support orchestrated workers.");
+    expect(container.textContent).not.toContain("The runtime rejected the request as invalid");
+    expect(container.querySelector('[data-testid="orchestrator-launch"]')).toBeNull();
+    expect(Array.from(container.querySelectorAll("button")).some((button) => button.textContent?.includes("Retry"))).toBe(false);
   });
 
   it("shows the disconnected notice without a connected broker", async () => {

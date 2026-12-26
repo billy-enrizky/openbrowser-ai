@@ -13,6 +13,13 @@ function makeMockBroker(handler: (method: string, params?: Record<string, unknow
   } as unknown as BrokerClient & { request: ReturnType<typeof vi.fn> };
 }
 
+function setNativeValue(el: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 async function settle(ms = 15) {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, ms));
@@ -171,5 +178,87 @@ describe("Settings panes", () => {
     await settle();
     expect(broker.request).toHaveBeenCalledWith("auth.api_key.clear", { provider: "codex" });
     expect(container.querySelector("[data-testid=provider-apikey-status-codex]")?.textContent).toContain("Not configured");
+  });
+
+  it("runs OAuth PKCE sign-in through chrome.identity and clears the API key input after validation", async () => {
+    let oauthAuthenticated = false;
+    const broker = makeMockBroker(async (method) => {
+      if (method === "capabilities.get") {
+        return {
+          providers: {
+            codex: {
+              id: "codex",
+              name: "Codex",
+              auth: {
+                oauth: { supported: true, configured: true },
+                api_key: { supported: true },
+              },
+            },
+          },
+        };
+      }
+      if (method === "auth.status") {
+        return {
+          oauth: { authenticated: oauthAuthenticated, expired: false, has_refresh_token: oauthAuthenticated },
+          api_key: { authenticated: false, stored: false },
+        };
+      }
+      if (method === "auth.oauth.start") {
+        return { authorization_url: "https://auth.example.invalid/authorize?state=state-1&code_challenge=challenge-1" };
+      }
+      if (method === "auth.oauth.complete") {
+        oauthAuthenticated = true;
+        return { ok: true };
+      }
+      if (method === "auth.api_key.validate") return { valid: true };
+      return {};
+    });
+    const chromeMock = {
+      permissions: { request: vi.fn(async () => true) },
+      identity: {
+        launchWebAuthFlow: vi.fn(async () => "https://extension-id.chromiumapp.org/?code=code-1&state=state-1"),
+      },
+    };
+    const previousChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = chromeMock;
+    try {
+      await act(async () => {
+        root.render(<ProviderAccountsPane broker={broker} onOpenView={vi.fn()} />);
+      });
+      await settle();
+
+      await act(async () => {
+        (container.querySelector("[data-testid=provider-oauth-signin-codex]") as HTMLButtonElement).click();
+      });
+      await settle();
+      expect(chromeMock.permissions.request).toHaveBeenCalledWith({ permissions: ["identity"] });
+      expect(broker.request).toHaveBeenCalledWith("auth.oauth.start", { provider: "codex" });
+      expect(chromeMock.identity.launchWebAuthFlow).toHaveBeenCalledWith({
+        url: "https://auth.example.invalid/authorize?state=state-1&code_challenge=challenge-1",
+        interactive: true,
+      });
+      expect(broker.request).toHaveBeenCalledWith("auth.oauth.complete", {
+        provider: "codex",
+        callback_url: "https://extension-id.chromiumapp.org/?code=code-1&state=state-1",
+      });
+      expect(container.querySelector("[data-testid=provider-oauth-status-codex]")?.textContent).toContain("Signed in");
+
+      const keyInput = container.querySelector("[data-testid=provider-apikey-input-codex]") as HTMLInputElement;
+      await act(async () => {
+        setNativeValue(keyInput, "test-key-not-a-real-secret");
+      });
+      await act(async () => {
+        (container.querySelector("[data-testid=provider-apikey-save-codex]") as HTMLButtonElement).click();
+      });
+      await settle();
+      expect(broker.request).toHaveBeenCalledWith("auth.api_key.validate", {
+        provider: "codex",
+        api_key: "test-key-not-a-real-secret",
+      });
+      expect((container.querySelector("[data-testid=provider-apikey-input-codex]") as HTMLInputElement).value).toBe("");
+      expect(container.innerHTML).not.toContain("test-key-not-a-real-secret");
+    } finally {
+      (globalThis as { chrome?: unknown }).chrome = previousChrome;
+    }
   });
 });

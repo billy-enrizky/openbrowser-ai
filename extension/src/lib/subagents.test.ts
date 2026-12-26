@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeSubagents, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel } from "./subagents";
+import { activeSubagents, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel, subagentStepLabel, subagentStepStatusVisible } from "./subagents";
 import type { RunSubagent } from "./workspace-types";
 
 function worker(overrides: Partial<RunSubagent> = {}): RunSubagent {
@@ -62,5 +62,29 @@ describe("subagent state helpers", () => {
     expect(subagentActionLabel("spawn_agent")).toBe("Started");
     expect(subagentDuration(worker({ started_at_ms: 1_000, finished_at_ms: 39_000 }), 50_000)).toBe("38s");
     expect(subagentDuration(worker({ started_at_ms: 1_000, finished_at_ms: 65_000 }), 80_000)).toBe("1m 4s");
+  });
+
+  it("preserves subagent steps across merges and labels step types and statuses", () => {
+    const first = worker({
+      steps: [{ index: 0, type: "status", status: "working", text: "Inspecting", tool_calls: [] }],
+      steps_truncated: false,
+    });
+    const preserved = mergeSubagent([first], { ...first, steps: undefined, summary: "Updated" })[0];
+    expect(preserved.steps).toHaveLength(1);
+    expect(preserved.steps?.[0].text).toBe("Inspecting");
+    expect(preserved.summary).toBe("Updated");
+    const replaced = mergeSubagent([first], {
+      ...first,
+      steps: [{ index: 1, type: "assistant", status: null, text: "Done", tool_calls: [{ name: "Read", input: "{}" }] }],
+      steps_truncated: true,
+    })[0];
+    expect(replaced.steps?.[0].type).toBe("assistant");
+    expect(replaced.steps_truncated).toBe(true);
+    expect(subagentStepLabel("tool_result")).toBe("Tool result");
+    expect(subagentStepLabel("STATUS")).toBe("Status");
+    expect(subagentStepStatusVisible("completed")).toBe(false);
+    expect(subagentStepStatusVisible("DONE")).toBe(false);
+    expect(subagentStepStatusVisible("failed")).toBe(true);
+    expect(subagentStepStatusVisible(null)).toBe(false);
   });
 });

@@ -1,9 +1,12 @@
 use crate::capabilities::intersect_permission_mode;
+use crate::queue::SteerRecord;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const MAX_OBSERVED_WORKERS: usize = 64;
 pub const MAX_OBSERVED_WORKERS_BYTES: usize = 32_768;
+pub const MAX_WORKER_STEERS: usize = 20;
+pub const MAX_WORKER_STEER_INSTRUCTION_BYTES: usize = 4_096;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkerRecord {
@@ -41,6 +44,8 @@ pub struct WorkerRecord {
     pub exit_code: Option<i32>,
     #[serde(default)]
     pub finished_at_ms: Option<i64>,
+    #[serde(default)]
+    pub steers: Vec<SteerRecord>,
 }
 
 impl WorkerRecord {
@@ -181,6 +186,7 @@ impl OrchestratorRun {
             process_tree_gone: None,
             exit_code: None,
             finished_at_ms: None,
+            steers: Vec::new(),
         };
         self.workers.push(record.clone());
         let bytes = serde_json::to_vec(&self.workers).unwrap_or_default().len();
@@ -403,6 +409,67 @@ impl OrchestratorRun {
         self.updated_at_ms = now_ms;
     }
 
+    pub fn steer_worker(
+        &mut self,
+        worker_id: &str,
+        steer_id: String,
+        instruction: String,
+        requested_permission: &str,
+        now_ms: i64,
+    ) -> Result<SteerRecord, String> {
+        if instruction.trim().is_empty() {
+            return Err("steer instruction is required".into());
+        }
+        if instruction.contains('\0') {
+            return Err("steer instruction must not contain NUL bytes".into());
+        }
+        if instruction.len() > MAX_WORKER_STEER_INSTRUCTION_BYTES {
+            return Err(format!(
+                "steer instruction exceeds the {MAX_WORKER_STEER_INSTRUCTION_BYTES}-byte budget"
+            ));
+        }
+        let prior: Vec<SteerRecord>;
+        let record = {
+            let worker = self
+                .workers
+                .iter_mut()
+                .find(|w| w.worker_id == worker_id)
+                .ok_or_else(|| "unknown worker_id".to_string())?;
+            if worker.is_terminal() {
+                return Err("steer_terminal_worker: cannot steer a terminal worker".into());
+            }
+            let run_id = worker
+                .run_id
+                .clone()
+                .ok_or_else(|| "worker_steer_without_run: worker has no active run to steer".to_string())?;
+            let effective = intersect_permission_mode(&worker.permission_mode, requested_permission)?;
+            let record = SteerRecord {
+                steer_id,
+                run_id,
+                thread_id: worker.thread_id.clone(),
+                instruction,
+                effective_permission_mode: effective,
+                created_at_ms: now_ms,
+            };
+            prior = worker.steers.clone();
+            worker.steers.push(record.clone());
+            if worker.steers.len() > MAX_WORKER_STEERS {
+                let overflow = worker.steers.len() - MAX_WORKER_STEERS;
+                worker.steers.drain(0..overflow);
+            }
+            worker.updated_at_ms = now_ms;
+            record
+        };
+        if serde_json::to_vec(&self.workers).unwrap_or_default().len() > MAX_OBSERVED_WORKERS_BYTES {
+            if let Some(worker) = self.workers.iter_mut().find(|w| w.worker_id == worker_id) {
+                worker.steers = prior;
+            }
+            return Err("worker list exceeds 32 KiB bound".into());
+        }
+        self.updated_at_ms = now_ms;
+        Ok(record)
+    }
+
     pub fn update_worker_status(
         &mut self,
         worker_id: &str,
@@ -512,6 +579,19 @@ impl OrchestratorRun {
             if bounded != w.permission_mode {
                 return Err("worker_escalates_permission".into());
             }
+            for steer in &w.steers {
+                if w.run_id.as_deref() != Some(steer.run_id.as_str()) {
+                    return Err("worker_steer_run_mismatch".into());
+                }
+                if steer.thread_id != w.thread_id {
+                    return Err("worker_steer_thread_mismatch".into());
+                }
+                let steer_bounded =
+                    intersect_permission_mode(&w.permission_mode, &steer.effective_permission_mode)?;
+                if steer_bounded != steer.effective_permission_mode {
+                    return Err("worker_steer_escalates_permission".into());
+                }
+            }
         }
         if self.state == "completed" && self.active_worker_count() > 0 {
             return Err("parent_complete_with_running_workers".into());
@@ -596,5 +676,61 @@ mod tests {
         assert_eq!(orch.workers[0].status, "failed");
         assert!(orch.workers[0].error.as_deref().unwrap_or("").contains("restarted"));
         assert_eq!(orch.workers[0].finished_at_ms, Some(103));
+    }
+
+    #[test]
+    fn worker_steer_targets_only_working_worker_run_and_clamps_permission() {
+        let mut orch = OrchestratorRun::new("orch-5".into(), "th-parent".into(), "supervised".into(), 4, 100);
+        orch.mark_launching(101);
+        for (id, thread, slug, now) in [
+            ("w-1", "th-w1", "wt-w1", 102),
+            ("w-2", "th-w2", "wt-w2", 103),
+        ] {
+            orch.add_worker(id.into(), thread.into(), slug.into(), "codex".into(), "gpt-5.6-luna".into(), "supervised", format!("task {id}"), now)
+                .unwrap();
+        }
+        assert!(orch
+            .steer_worker("w-1", "s-0".into(), "too early".into(), "supervised", 104)
+            .unwrap_err()
+            .contains("worker_steer_without_run"));
+        for (id, _thread, slug, run, now) in [
+            ("w-1", "th-w1", "wt-w1", "run-1", 105),
+            ("w-2", "th-w2", "wt-w2", "run-2", 106),
+        ] {
+            orch.attach_worktree(id.into(), format!("{slug}-id"), format!("/tmp/{slug}"), format!("task/{slug}"), slug.into(), now)
+                .unwrap();
+            orch.attach_run(id.into(), run.into(), format!("term-{id}"), Some(10), Some(10), now)
+                .unwrap();
+        }
+
+        assert!(orch
+            .steer_worker("w-1", "s-empty".into(), "   ".into(), "supervised", 107)
+            .unwrap_err()
+            .contains("steer instruction is required"));
+        let steer = orch
+            .steer_worker("w-1", "s-1".into(), "focus on the parser tests".into(), "full-access", 108)
+            .unwrap();
+        assert_eq!(steer.run_id, "run-1");
+        assert_eq!(steer.thread_id, "th-w1");
+        assert_eq!(steer.effective_permission_mode, "supervised");
+        assert_eq!(orch.workers[0].steers.len(), 1);
+        assert_eq!(orch.workers[0].steers[0].instruction, "focus on the parser tests");
+        assert!(orch.workers[1].steers.is_empty());
+        orch.validate_invariants().unwrap();
+
+        for index in 0..(MAX_WORKER_STEERS + 3) {
+            orch.steer_worker("w-1", format!("s-cap-{index}"), format!("steer {index}"), "supervised", 109 + index as i64)
+                .unwrap();
+        }
+        assert_eq!(orch.workers[0].steers.len(), MAX_WORKER_STEERS);
+        assert_eq!(orch.workers[0].steers[0].steer_id, "s-cap-3");
+
+        orch.apply_run_outcome("run-2", "completed", None, Some(0), Some(true), 200)
+            .unwrap();
+        assert!(orch
+            .steer_worker("w-2", "s-late".into(), "late".into(), "supervised", 201)
+            .unwrap_err()
+            .contains("steer_terminal_worker"));
+        assert!(orch.workers[1].steers.is_empty());
     }
 }

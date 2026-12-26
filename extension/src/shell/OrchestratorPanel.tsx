@@ -1,8 +1,8 @@
-import { Bot, Check, CircleAlert, Clock3, FolderGit2, GitBranch, LoaderCircle, Play, RefreshCw, Square, Users } from "lucide-react";
+import { Bot, Check, CircleAlert, Clock3, FolderGit2, GitBranch, LoaderCircle, MessageSquare, Play, RefreshCw, Square, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button, EmptyState, Field, Input, Select, Skeleton } from "../components/ui";
-import { userErrorMessage, type BrokerClient, type Capabilities } from "../lib/protocol";
+import { BrokerError, userErrorMessage, type BrokerClient, type Capabilities } from "../lib/protocol";
 import type { Orchestrator, OrchestratorWorker, Thread } from "../lib/workspace-types";
 import { useWorkspaceStore } from "../state/store";
 
@@ -48,6 +48,15 @@ export interface OrchestratorDraft {
 
 export function isActiveWorker(status: string): boolean {
   return ACTIVE_STATUSES.has(status);
+}
+
+/** Some brokers do not implement the optional orchestrator RPCs. */
+export function isUnsupportedOrchestratorError(error: unknown): boolean {
+  return (
+    error instanceof BrokerError &&
+    error.code === "invalid_request" &&
+    /unsupported message type|unknown method|method not found|not supported/i.test(error.message)
+  );
 }
 
 export function isTerminalOrchestrator(state: string): boolean {
@@ -163,17 +172,43 @@ function WorkerCard({
   orchestrator,
   harnessName,
   onOpenThread,
+  onStopWorker,
+  onSteerWorker,
+  stopping,
   now,
 }: {
   worker: OrchestratorWorker;
   orchestrator: Orchestrator;
   harnessName: (id: string) => string;
   onOpenThread: (threadId: string) => void;
+  onStopWorker: (worker: OrchestratorWorker) => void;
+  onSteerWorker: (worker: OrchestratorWorker, instruction: string) => Promise<boolean>;
+  stopping: boolean;
   now: number;
 }) {
   const active = isActiveWorker(worker.status);
   const capped = capPermission(orchestrator.parent_permission_mode, worker.permission_mode);
   const modelName = worker.model_id || "model";
+  const [steerOpen, setSteerOpen] = useState(false);
+  const [steerText, setSteerText] = useState("");
+  const [steering, setSteering] = useState(false);
+  const [steerError, setSteerError] = useState<string | null>(null);
+  const steers = Array.isArray(worker.steers) ? worker.steers : [];
+  const lastSteer = steers.length ? steers[steers.length - 1] : null;
+  const submitSteer = async () => {
+    const instruction = steerText.trim();
+    if (!instruction || steering) return;
+    setSteering(true);
+    setSteerError(null);
+    const recorded = await onSteerWorker(worker, instruction);
+    setSteering(false);
+    if (recorded) {
+      setSteerText("");
+      setSteerOpen(false);
+    } else {
+      setSteerError("Steer was not recorded. The worker may have finished or the runtime refused the instruction.");
+    }
+  };
   return (
     <article
       className={`worker-card orchestrator-worker-card orchestrator-worker-${worker.status}`}
@@ -210,17 +245,99 @@ function WorkerCard({
         {worker.run_id ? <span className="orchestrator-fact orchestrator-mono">run {worker.run_id.slice(0, 8)}</span> : null}
       </div>
       {worker.error ? <p className="orchestrator-worker-error" role="alert">{worker.error}</p> : null}
+      {active && worker.run_id ? (
+        <div className="orchestrator-worker-steer" data-testid={`worker-steer-panel-${worker.worker_id}`}>
+          {lastSteer ? (
+            <p className="orchestrator-steer-record" data-testid={`worker-steer-record-${worker.worker_id}`}>
+              <MessageSquare size={11} aria-hidden="true" />
+              <span className="orchestrator-steer-instruction">{lastSteer.instruction}</span>
+              <span className="orchestrator-steer-mode">{lastSteer.effective_permission_mode}</span>
+            </p>
+          ) : null}
+          {steerOpen ? (
+            <form
+              className="orchestrator-steer-form"
+              data-testid={`worker-steer-form-${worker.worker_id}`}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitSteer();
+              }}
+            >
+              <Input
+                aria-label={`Steer worker ${worker.summary || worker.worker_id}`}
+                data-testid={`worker-steer-input-${worker.worker_id}`}
+                value={steerText}
+                placeholder="Tell this worker what to change"
+                onChange={(event) => setSteerText(event.target.value)}
+              />
+              <Button
+                data-testid={`worker-steer-send-${worker.worker_id}`}
+                size="sm"
+                variant="secondary"
+                type="submit"
+                loading={steering}
+                disabled={!steerText.trim() || steering}
+              >
+                Send steer
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                type="button"
+                onClick={() => {
+                  setSteerOpen(false);
+                  setSteerError(null);
+                }}
+              >
+                Cancel
+              </Button>
+            </form>
+          ) : null}
+          {steerError ? (
+            <p className="orchestrator-worker-error" role="alert" data-testid={`worker-steer-error-${worker.worker_id}`}>
+              {steerError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <div className="orchestrator-worker-foot">
         <WorkerReceipt worker={worker} />
-        <button
-          className="orchestrator-open-thread"
-          type="button"
-          data-testid={`worker-open-${worker.worker_id}`}
-          aria-label={`Open child thread ${worker.summary || worker.worker_id}`}
-          onClick={() => onOpenThread(worker.thread_id)}
-        >
-          Open thread
-        </button>
+        <div className="orchestrator-worker-actions">
+          {active && worker.run_id ? (
+            <Button
+              data-testid={`worker-steer-toggle-${worker.worker_id}`}
+              size="sm"
+              variant="secondary"
+              aria-expanded={steerOpen}
+              aria-label={`Steer worker ${worker.summary || worker.worker_id}`}
+              onClick={() => setSteerOpen((open) => !open)}
+            >
+              <MessageSquare size={11} aria-hidden="true" /> Steer
+            </Button>
+          ) : null}
+          {active && worker.run_id ? (
+            <Button
+              className="orchestrator-worker-stop"
+              data-testid={`worker-stop-${worker.worker_id}`}
+              size="sm"
+              variant="danger"
+              loading={stopping}
+              aria-label={`Stop worker ${worker.summary || worker.worker_id}`}
+              onClick={() => onStopWorker(worker)}
+            >
+              <Square size={11} aria-hidden="true" /> Stop
+            </Button>
+          ) : null}
+          <button
+            className="orchestrator-open-thread"
+            type="button"
+            data-testid={`worker-open-${worker.worker_id}`}
+            aria-label={`Open child thread ${worker.summary || worker.worker_id}`}
+            onClick={() => onOpenThread(worker.thread_id)}
+          >
+            Open thread
+          </button>
+        </div>
       </div>
     </article>
   );
@@ -246,11 +363,13 @@ export function OrchestratorPanel({
   const [orchestrators, setOrchestrators] = useState<Orchestrator[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unsupported, setUnsupported] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [draft, setDraft] = useState<OrchestratorDraft>(() => defaultsFor(capabilities, thread, selection));
   const [launching, setLaunching] = useState(false);
   const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [stoppingWorkerId, setStoppingWorkerId] = useState<string | null>(null);
   const [, setTick] = useState(0);
   const now = Date.now();
 
@@ -266,9 +385,17 @@ export function OrchestratorPanel({
         "orchestrator.list",
         thread ? { parent_thread_id: thread.thread_id } : {},
       );
+      setUnsupported(false);
       setOrchestrators(Array.isArray(result.orchestrators) ? result.orchestrators : []);
     } catch (err) {
-      setError(userErrorMessage(err, "Could not load workers"));
+      if (isUnsupportedOrchestratorError(err)) {
+        setUnsupported(true);
+        setOrchestrators([]);
+        setError(null);
+      } else {
+        setUnsupported(false);
+        setError(userErrorMessage(err, "Could not load workers"));
+      }
     } finally {
       setLoading(false);
     }
@@ -316,6 +443,7 @@ export function OrchestratorPanel({
         event.event === "orchestrator.stopped" ||
         event.event === "worker.started" ||
         event.event === "worker.updated" ||
+        event.event === "worker.steered" ||
         event.event === "worker.error"
       ) {
         void refresh();
@@ -422,9 +550,52 @@ export function OrchestratorPanel({
           // A planning-only orchestrator left behind is inert; reconcile on the next list refresh.
         }
       }
-      setFormError(userErrorMessage(err, "Could not start worker"));
+      if (isUnsupportedOrchestratorError(err)) {
+        setUnsupported(true);
+        setFormOpen(false);
+        setError(null);
+      } else {
+        setFormError(userErrorMessage(err, "Could not start worker"));
+      }
     } finally {
       setLaunching(false);
+    }
+  };
+
+  const stopWorker = async (worker: OrchestratorWorker) => {
+    if (!worker.run_id) return;
+    setStoppingWorkerId(worker.worker_id);
+    try {
+      await broker.request("run.stop", { run_id: worker.run_id });
+      toast.success("Worker stopped");
+      onWorkersChanged?.();
+      await refresh();
+    } catch (err) {
+      toast.error(userErrorMessage(err, "Could not stop worker"));
+    } finally {
+      setStoppingWorkerId(null);
+    }
+  };
+
+  const steerWorker = async (
+    orchestratorId: string,
+    worker: OrchestratorWorker,
+    instruction: string,
+  ): Promise<boolean> => {
+    try {
+      await broker.request("orchestrator.worker.steer", {
+        orchestrator_id: orchestratorId,
+        worker_id: worker.worker_id,
+        instruction,
+        permission_mode: worker.permission_mode,
+      });
+      toast.success("Steer sent to worker");
+      onWorkersChanged?.();
+      await refresh();
+      return true;
+    } catch (err) {
+      toast.error(userErrorMessage(err, "Could not steer worker"));
+      return false;
     }
   };
 
@@ -449,7 +620,7 @@ export function OrchestratorPanel({
     }
   };
 
-  if (!thread && orchestrators.length === 0 && !loading && connected) {
+  if (!thread && orchestrators.length === 0 && !loading && connected && !unsupported) {
     return (
       <div className="orchestrator-panel" data-testid="orchestrator-panel">
         <EmptyState title="No orchestrated workers yet" detail="Select a thread to launch parallel workers." />
@@ -463,13 +634,15 @@ export function OrchestratorPanel({
         <div>
           <strong>Orchestrated workers</strong>
           <span>
-            {orchestrators.length
-              ? `${orchestrators.reduce((count, item) => count + item.workers.length, 0)} workers across ${orchestrators.length} ${orchestrators.length === 1 ? "orchestrator" : "orchestrators"}`
-              : "Parallel child threads with real worktrees and runs"}
+            {unsupported
+              ? "Unavailable on this runtime"
+              : orchestrators.length
+                ? `${orchestrators.reduce((count, item) => count + item.workers.length, 0)} workers across ${orchestrators.length} ${orchestrators.length === 1 ? "orchestrator" : "orchestrators"}`
+                : "Parallel child threads with real worktrees and runs"}
           </span>
         </div>
         <div className="orchestrator-head-actions">
-          {thread ? (
+          {thread && !unsupported ? (
             <Button
               data-testid="orchestrator-launch"
               size="sm"
@@ -609,16 +782,22 @@ export function OrchestratorPanel({
         </form>
       ) : null}
 
-      {error ? (
+      {unsupported ? (
+        <div className="orchestrator-notice" role="status" data-testid="orchestrator-unsupported">
+          <span>This runtime does not support orchestrated workers. Harness-native workers from the selected run still appear below.</span>
+        </div>
+      ) : null}
+
+      {!unsupported && error ? (
         <div className="orchestrator-notice orchestrator-notice-error" role="alert">
           <span>{error}</span>
           <Button size="sm" variant="secondary" onClick={() => void refresh()}>Retry</Button>
         </div>
       ) : null}
 
-      {loading && orchestrators.length === 0 ? <Skeleton rows={3} label="Loading orchestrated workers" /> : null}
+      {!unsupported && loading && orchestrators.length === 0 ? <Skeleton rows={3} label="Loading orchestrated workers" /> : null}
 
-      {!loading && orchestrators.length === 0 && connected && thread ? (
+      {!unsupported && !loading && orchestrators.length === 0 && connected && thread ? (
         <div className="worker-empty">
           <span className="worker-empty-icon" aria-hidden="true"><Users size={18} /></span>
           <p className="empty-title">No orchestrated workers yet</p>
@@ -669,6 +848,9 @@ export function OrchestratorPanel({
                     orchestrator={orchestrator}
                     harnessName={harnessName}
                     onOpenThread={onOpenThread}
+                    onStopWorker={(target) => void stopWorker(target)}
+                    onSteerWorker={(target, instruction) => steerWorker(orchestrator.orchestrator_id, target, instruction)}
+                    stopping={stoppingWorkerId === worker.worker_id}
                     now={now}
                   />
                 ))}

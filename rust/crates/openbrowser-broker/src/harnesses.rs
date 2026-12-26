@@ -995,7 +995,13 @@ impl HarnessRegistry {
                 if let Some(prof) = active_profile {
                     v.extend(["-p".into(), prof.into()]);
                 }
-                v.extend(["--json".into(), "--color".into(), "never".into(), "--ephemeral".into()]);
+                v.extend([
+                    "--json".into(),
+                    "--color".into(),
+                    "never".into(),
+                    "--ephemeral".into(),
+                    "--skip-git-repo-check".into(),
+                ]);
                 if permission_mode != "full-access" {
                     v.push("--no-subagents".into());
                 }

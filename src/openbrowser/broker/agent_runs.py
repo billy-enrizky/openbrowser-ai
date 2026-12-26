@@ -39,6 +39,11 @@ MAX_SUBAGENT_NAME_CHARS = 80
 MAX_SUBAGENT_TASK_CHARS = 500
 MAX_SUBAGENT_SUMMARY_CHARS = 500
 MAX_SUBAGENT_MODEL_CHARS = 120
+MAX_SUBAGENT_STEPS = 24
+MAX_SUBAGENT_STEP_TEXT_CHARS = 2000
+MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS = 500
+MAX_SUBAGENT_STEP_TOOL_CALLS = 8
+MAX_RUN_SUBAGENT_STEPS_JSON_BYTES = 12 * 1024
 MAX_RUN_SUBAGENTS_JSON_BYTES = 32 * 1024
 MAX_RUN_ASSISTANT_JSON_BYTES = 262144
 MAX_RUN_RAW_JSON_BYTES = 65536
@@ -128,6 +133,22 @@ def _normalise_subagent_status(value: Any) -> str | None:
     return mapping.get(text)
 
 
+_TRACING_LOG_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+"
+)
+
+
+def _is_harness_stderr_noise(harness_id: str, line: str) -> bool:
+    if harness_id not in ("codex", "claude-code", "opencode"):
+        return False
+    trimmed = line.strip()
+    if not trimmed:
+        return True
+    if trimmed.startswith("Reading additional input from stdin."):
+        return True
+    return bool(_TRACING_LOG_RE.match(trimmed))
+
+
 class HarnessStreamParser:
     """Convert harness JSONL streams into assistant deltas and tool events.
 
@@ -146,6 +167,7 @@ class HarnessStreamParser:
         self.stream_tool_indices: dict[int, str] = {}
         self.subagent_names: dict[str, str] = {}
         self.subagent_calls: dict[str, str] = {}
+        self.subagent_last_message: dict[str, str] = {}
         self.subagent_counter = 0
         self.saw_text = False
         self.saw_stream_delta = False
@@ -196,6 +218,8 @@ class HarnessStreamParser:
         try:
             event = json.loads(line)
         except ValueError:
+            if _is_harness_stderr_noise(self.harness_id, line):
+                return []
             self.saw_text = True
             return [{"type": "delta", "text": line + "\n"}]
         if not isinstance(event, dict):
@@ -349,6 +373,48 @@ class HarnessStreamParser:
             }
         ]
 
+    def _subagent_step(
+        self,
+        *,
+        agent_id: Any,
+        step_type: str,
+        status: str | None = None,
+        text: Any = None,
+        tool_calls: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        normalized_agent_id = str(agent_id or "").strip()[:160]
+        if not normalized_agent_id:
+            return []
+        normalized_text = (
+            _bounded_text(text, MAX_SUBAGENT_STEP_TEXT_CHARS) if isinstance(text, str) and text.strip() else None
+        )
+        normalized_calls: list[dict[str, Any]] = []
+        for call in (tool_calls or [])[:MAX_SUBAGENT_STEP_TOOL_CALLS]:
+            if not isinstance(call, dict):
+                continue
+            name = str(call.get("name") or "tool").strip()[:100] or "tool"
+            raw_input = call.get("input")
+            normalized_calls.append(
+                {
+                    "name": name,
+                    "input": _bounded_text(
+                        raw_input if isinstance(raw_input, str) else "", MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS
+                    ),
+                }
+            )
+        if normalized_text is None and not normalized_calls:
+            return []
+        return [
+            {
+                "type": "subagent_step",
+                "agent_id": normalized_agent_id,
+                "step_type": step_type,
+                "status": status,
+                "text": normalized_text,
+                "tool_calls": normalized_calls,
+            }
+        ]
+
     def _parse_collab_item(self, event: dict[str, Any], item: dict[str, Any], item_kind: str) -> list[dict[str, Any]]:
         call_id = item.get("id") if item.get("id") is not None else event.get("id")
         tool = self._normalise_collab_tool(item.get("tool") or item.get("name") or "collab")
@@ -420,6 +486,19 @@ class HarnessStreamParser:
                     harness_id=harness_id,
                 )
             )
+            if isinstance(state_message, str) and state_message.strip():
+                trimmed = state_message.strip()
+                if self.subagent_last_message.get(agent_id) != trimmed:
+                    self.subagent_last_message[agent_id] = trimmed
+                    self._trim_mapping(self.subagent_last_message, MAX_PARSER_TRACKED_TOOLS)
+                    events.extend(
+                        self._subagent_step(
+                            agent_id=agent_id,
+                            step_type="status",
+                            status=status,
+                            text=trimmed,
+                        )
+                    )
         return events
 
     def _parse_codex(self, event: dict[str, Any]) -> list[dict[str, Any]]:
@@ -435,6 +514,8 @@ class HarnessStreamParser:
             if item_type == "agent_message" and kind == "item.completed":
                 return self._delta(item.get("text"))
             if item_type in ("reasoning", "todo_list"):
+                return []
+            if item_type == "error" and item.get("severity") == "warning":
                 return []
             if item_type:
                 status = "completed" if kind == "item.completed" else "started"
@@ -530,8 +611,60 @@ class HarnessStreamParser:
                 )
         return events
 
+    def _parse_claude_child(self, parent_id: str, kind: str, event: dict[str, Any]) -> list[dict[str, Any]]:
+        message = _mapping(event.get("message"))
+        blocks = message.get("content")
+        if not isinstance(blocks, list):
+            return []
+        if kind == "assistant":
+            texts: list[str] = []
+            tool_calls: list[dict[str, Any]] = []
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                block_type = str(block.get("type") or "")
+                if block_type == "text":
+                    text = block.get("text")
+                    if isinstance(text, str) and text.strip():
+                        texts.append(text)
+                elif block_type == "tool_use":
+                    raw_input = block.get("input")
+                    tool_calls.append(
+                        {
+                            "name": str(block.get("name") or "tool"),
+                            "input": _json_summary(raw_input) if raw_input is not None else "",
+                        }
+                    )
+            return self._subagent_step(
+                agent_id=parent_id,
+                step_type="assistant",
+                text="\n".join(texts) if texts else None,
+                tool_calls=tool_calls,
+            )
+        if kind == "user":
+            events: list[dict[str, Any]] = []
+            for block in blocks:
+                if not isinstance(block, dict) or block.get("type") != "tool_result":
+                    continue
+                events.extend(
+                    self._subagent_step(
+                        agent_id=parent_id,
+                        step_type="tool_result",
+                        status="failed" if block.get("is_error") is True else "completed",
+                        text=self._tool_result_summary(block.get("content")),
+                    )
+                )
+            return events
+        return []
+
     def _parse_claude(self, event: dict[str, Any]) -> list[dict[str, Any]]:
         kind = str(event.get("type") or "")
+        parent_id = event.get("parent_tool_use_id")
+        if isinstance(parent_id, str) and parent_id.strip():
+            if kind == "stream_event":
+                return []
+            if kind in ("assistant", "user"):
+                return self._parse_claude_child(parent_id.strip(), kind, event)
         if kind == "system":
             session_id = event.get("session_id")
             return [{"type": "session", "session_id": session_id}] if isinstance(session_id, str) else []
@@ -1329,6 +1462,19 @@ class AgentRunManager:
                             },
                         )
                     )
+            elif kind == "subagent_step":
+                entry = self._append_subagent_step(run, item)
+                if entry is not None:
+                    outgoing.append(
+                        (
+                            "run.subagent",
+                            {
+                                "run_id": run["run_id"],
+                                "thread_id": run.get("thread_id"),
+                                "subagent": copy.deepcopy(entry),
+                            },
+                        )
+                    )
             elif kind == "usage":
                 usage = item.get("usage")
                 if isinstance(usage, dict):
@@ -1436,6 +1582,11 @@ class AgentRunManager:
                 int(existing.get("finished_at_ms") or timestamp) if status in SUBAGENT_TERMINAL_STATUSES else None
             ),
         }
+        existing_steps = existing.get("steps")
+        if isinstance(existing_steps, list) and existing_steps:
+            entry["steps"] = copy.deepcopy(existing_steps)
+        if existing.get("steps_truncated") is True:
+            entry["steps_truncated"] = True
         if existing_index >= 0:
             subagents[existing_index] = entry
         else:
@@ -1452,6 +1603,116 @@ class AgentRunManager:
             entry["name"] = _bounded_json_text(entry.get("name") or "", MAX_SUBAGENT_NAME_CHARS // 2, 128)
             run["subagents_truncated"] = True
         return entry
+
+    @staticmethod
+    def _subagent_steps_json_bytes(subagents: list[dict[str, Any]]) -> int:
+        total = 0
+        for entry in subagents:
+            steps = entry.get("steps") if isinstance(entry, dict) else None
+            if steps is None:
+                continue
+            try:
+                total += len(json.dumps(steps, ensure_ascii=False).encode("utf-8"))
+            except (TypeError, ValueError):
+                return MAX_RUN_SUBAGENT_STEPS_JSON_BYTES + 1
+        return total
+
+    @staticmethod
+    def _trim_oldest_subagent_step(subagents: list[dict[str, Any]]) -> bool:
+        for entry in subagents:
+            if not isinstance(entry, dict):
+                continue
+            steps = entry.get("steps")
+            if not isinstance(steps, list) or not steps:
+                continue
+            steps.pop(0)
+            if not steps:
+                entry.pop("steps", None)
+            entry["steps_truncated"] = True
+            return True
+        return False
+
+    def _append_subagent_step(self, run: dict[str, Any], item: dict[str, Any]) -> dict[str, Any] | None:
+        raw_agent_id = item.get("agent_id")
+        if not isinstance(raw_agent_id, str) or not raw_agent_id.strip():
+            return None
+        agent_id = raw_agent_id.strip()[:160]
+        subagents = run.get("subagents")
+        if not isinstance(subagents, list):
+            return None
+        index = next(
+            (
+                position
+                for position, entry in enumerate(subagents)
+                if isinstance(entry, dict) and entry.get("agent_id") == agent_id
+            ),
+            -1,
+        )
+        if index < 0:
+            return None
+        step_type = str(item.get("step_type") or "step").strip()[:40] or "step"
+        raw_status = item.get("status")
+        status = str(raw_status).strip()[:40] if isinstance(raw_status, str) and raw_status.strip() else None
+        raw_text = item.get("text")
+        text = (
+            _bounded_text(raw_text, MAX_SUBAGENT_STEP_TEXT_CHARS)
+            if isinstance(raw_text, str) and raw_text.strip()
+            else None
+        )
+        tool_calls: list[dict[str, Any]] = []
+        raw_calls = item.get("tool_calls")
+        if isinstance(raw_calls, list):
+            for call in raw_calls[:MAX_SUBAGENT_STEP_TOOL_CALLS]:
+                if not isinstance(call, dict):
+                    continue
+                name = str(call.get("name") or "tool").strip()[:100] or "tool"
+                raw_input = call.get("input")
+                tool_calls.append(
+                    {
+                        "name": name,
+                        "input": _bounded_text(
+                            raw_input if isinstance(raw_input, str) else "", MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS
+                        ),
+                    }
+                )
+        if text is None and not tool_calls:
+            return None
+        entry = copy.deepcopy(subagents[index])
+        existing_steps = entry.get("steps")
+        steps = copy.deepcopy(existing_steps) if isinstance(existing_steps, list) else []
+        next_index = 0
+        if steps and isinstance(steps[-1], dict) and isinstance(steps[-1].get("index"), int):
+            next_index = steps[-1]["index"] + 1
+        step = {"index": next_index, "type": step_type, "status": status, "text": text, "tool_calls": tool_calls}
+        if steps:
+            last = steps[-1]
+            if (
+                isinstance(last, dict)
+                and last.get("type") == step["type"]
+                and last.get("status") == step["status"]
+                and last.get("text") == step["text"]
+                and last.get("tool_calls") == step["tool_calls"]
+            ):
+                return None
+        steps.append(step)
+        truncated = entry.get("steps_truncated") is True
+        while len(steps) > MAX_SUBAGENT_STEPS:
+            steps.pop(0)
+            truncated = True
+        entry["steps"] = steps
+        if truncated:
+            entry["steps_truncated"] = True
+        entry["updated_at_ms"] = now_ms()
+        subagents[index] = entry
+        guard = 0
+        while self._subagent_steps_json_bytes(subagents) > MAX_RUN_SUBAGENT_STEPS_JSON_BYTES and guard < 10_000:
+            guard += 1
+            if not self._trim_oldest_subagent_step(subagents):
+                break
+        while self._subagent_json_bytes(subagents) > MAX_RUN_SUBAGENTS_JSON_BYTES:
+            if not self._trim_oldest_subagent_step(subagents):
+                break
+        return subagents[index]
 
     @staticmethod
     def _finalize_subagents(run: dict[str, Any], final_status: str) -> None:

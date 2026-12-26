@@ -16,7 +16,7 @@ import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, 
 import { captureTab, focusTab, listDebuggerGrants, listTabsAndWindows, permissionSummary, readTab, type BrowserTab } from "./lib/chrome";
 import { activeProfileForHarness, BrokerClient, defaultSelectionForHarness, modelsForProfile, openSidePanelForWindow, profilesForHarness, selectionForProfile, userErrorMessage, type BrokerEvent, type Capabilities, type ModelCapability, type Selection } from "./lib/protocol";
 import { useWorkspaceStore, type LocalReceipt, type StopReceipt, type TerminalRequest } from "./state/store";
-import { eventLabel } from "./lib/workspace-types";
+import { eventLabel, terminalOutputText } from "./lib/workspace-types";
 import { flushPendingTabAudits, subscribePendingTabAuditCount } from "./lib/tab-audit";
 import { closeAuditedTab, createAuditedTab, groupAuditedTabs } from "./lib/tab-actions";
 import { isWasmCoreReady, wasmAtomicHarnessSwitchSync } from "./lib/wasm-core";
@@ -195,9 +195,11 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
       let line: string | null = null;
       const eventTerminalId = String(event.payload.terminal_id ?? "");
       if (event.event === "terminal.output") {
+        const text = terminalOutputText(event.payload);
+        if (eventTerminalId && text) useWorkspaceStore.getState().appendTerminalOutput(eventTerminalId, text);
         const current = useWorkspaceStore.getState().terminal;
         if (current && current.terminal_id === eventTerminalId) {
-          useWorkspaceStore.getState().appendOutput(String(event.payload.data ?? ""));
+          useWorkspaceStore.getState().appendOutput(text);
         }
       } else if (event.event === "terminal.started") {
         const provenance = event.payload.provenance as Record<string, unknown> | undefined;
@@ -816,7 +818,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
       </header>
       )}
 
-      {!store.starDismissed ? <StarPrompt onDismiss={dismissStar} /> : null}
+      {!store.starDismissed ? <StarPrompt broker={broker} onDismiss={dismissStar} /> : null}
 
       <main className="workspace-main">
         <h1 className="sr-only">Workspace</h1>

@@ -78,7 +78,7 @@ GIT_SAFE_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_TERMINAL_PROMPT": "0",
-    "GIT_ASKPASS": "/bin/false",
+    "GIT_ASKPASS": "/usr/bin/false" if os.path.exists("/usr/bin/false") else "/bin/false",
     "GIT_EXTERNAL_DIFF": "",
     "GIT_PAGER": "cat",
     "LC_ALL": "C",
@@ -522,4 +522,331 @@ class ProjectRegistry:
             "archive": str(archive_path) if archive_path else None,
             "quarantined_secrets": sorted(quarantined_secrets) if archive_path else [],
             "branch_preserved": True,
+        }
+
+    def _default_projects_base(self) -> Path:
+        # Never default into macOS TCC-protected Documents or Desktop: the broker is a
+        # separate process and would trigger a system permission prompt on first project.
+        return Path.home() / "Projects"
+
+    def _resolve_new_project_path(self, target: str, name: str) -> Path:
+        raw = target.strip() or name.strip()
+        if not raw:
+            raise ValueError("enter a project name or folder path")
+        if "\x00" in raw:
+            raise ValueError("path must not contain NUL bytes")
+        candidate = Path(raw).expanduser()
+        if ".." in candidate.parts:
+            raise ValueError("path must not contain '..' traversal segments")
+        if candidate.parent == candidate:
+            raise ValueError("the filesystem root cannot be used as a project folder")
+        if candidate.is_absolute():
+            return candidate
+        return self._default_projects_base() / candidate
+
+    def _persist_registered_root(self, resolved: Path) -> None:
+        self.roots[str(resolved)] = resolved
+        if not self.config_path:
+            return
+        configured: list[str] = []
+        if self.config_path.exists():
+            try:
+                raw = json.loads(self.config_path.read_text())
+                if isinstance(raw, list):
+                    configured = [item for item in raw if isinstance(item, str)]
+            except ValueError:
+                configured = []
+        path_str = str(resolved)
+        if path_str not in configured:
+            configured.append(path_str)
+            _write_private(self.config_path, (json.dumps(configured, indent=1) + "\n").encode())
+
+    def add_source_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raw_kind = str(payload.get("source_kind") or "auto")
+        target = str(payload.get("target") or "").strip()
+        name_hint = str(payload.get("name") or "").strip()
+        effective = target or name_hint
+        kind = raw_kind
+        if kind == "auto":
+            if effective.startswith(("https://", "git@")):
+                kind = "git_url"
+            elif effective and Path(effective).expanduser().is_dir():
+                kind = "local_folder"
+            else:
+                kind = "new_project"
+        if kind == "local_folder":
+            if not effective:
+                return {
+                    "source_kind": kind,
+                    "target": effective,
+                    "valid": False,
+                    "reason": "Select a local folder or enter a directory path.",
+                    "prerequisites": [],
+                    "requires_confirmation": False,
+                }
+            candidate = Path(effective).expanduser()
+            if "\x00" in effective or ".." in candidate.parts:
+                return {
+                    "source_kind": kind,
+                    "target": effective,
+                    "valid": False,
+                    "reason": "path must not contain '..' traversal segments",
+                    "prerequisites": [],
+                    "requires_confirmation": False,
+                }
+            if not candidate.exists():
+                return {
+                    "source_kind": kind,
+                    "target": effective,
+                    "valid": False,
+                    "reason": "Local folder does not exist.",
+                    "prerequisites": [],
+                    "requires_confirmation": False,
+                }
+            if not candidate.is_dir():
+                return {
+                    "source_kind": kind,
+                    "target": effective,
+                    "valid": False,
+                    "reason": "Selected path is a file, not a folder.",
+                    "prerequisites": [],
+                    "requires_confirmation": False,
+                }
+            resolved = candidate.resolve()
+            if resolved.parent == resolved:
+                return {
+                    "source_kind": kind,
+                    "target": effective,
+                    "valid": False,
+                    "reason": "The filesystem root cannot be opened as a project folder.",
+                    "prerequisites": [],
+                    "requires_confirmation": False,
+                }
+            is_git = (resolved / ".git").exists()
+            branch_res = _git(["rev-parse", "--abbrev-ref", "HEAD"], resolved) if is_git else None
+            branch = branch_res.stdout.strip() if branch_res and branch_res.returncode == 0 else None
+            return {
+                "source_kind": kind,
+                "target": effective,
+                "resolved_path": str(resolved),
+                "name": name_hint or resolved.name or "project",
+                "exists": True,
+                "will_create": False,
+                "is_git_repo": is_git,
+                "branch": branch,
+                "valid": True,
+                "prerequisites": [],
+                "requires_confirmation": False,
+            }
+        if kind == "new_project":
+            try:
+                resolved = self._resolve_new_project_path(target, name_hint)
+            except ValueError as err:
+                return {
+                    "source_kind": kind,
+                    "target": effective,
+                    "valid": False,
+                    "reason": str(err),
+                    "prerequisites": [],
+                    "requires_confirmation": False,
+                }
+            if resolved.exists() and not resolved.is_dir():
+                return {
+                    "source_kind": kind,
+                    "target": effective,
+                    "resolved_path": str(resolved),
+                    "valid": False,
+                    "reason": "A file already exists at that path.",
+                    "prerequisites": [],
+                    "requires_confirmation": False,
+                }
+            return {
+                "source_kind": kind,
+                "target": effective,
+                "resolved_path": str(resolved),
+                "name": name_hint or resolved.name or "project",
+                "exists": resolved.exists(),
+                "will_create": not resolved.exists(),
+                "is_git_repo": (resolved / ".git").exists(),
+                "valid": True,
+                "prerequisites": [],
+                "requires_confirmation": False,
+            }
+        if kind == "git_url":
+            if not effective.startswith(("https://", "git@")):
+                return {
+                    "source_kind": kind,
+                    "target": effective,
+                    "valid": False,
+                    "reason": "Git URL must start with https:// or git@.",
+                    "prerequisites": ["git CLI available"],
+                    "requires_confirmation": False,
+                }
+            repo_name = effective.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git")
+            dest = self._default_projects_base() / repo_name
+            return {
+                "source_kind": kind,
+                "target": effective,
+                "clone_url": effective,
+                "resolved_path": str(dest),
+                "name": name_hint or repo_name,
+                "will_create": not dest.exists(),
+                "valid": bool(repo_name and repo_name not in (".", "..")),
+                "prerequisites": ["git CLI available"],
+                "requires_confirmation": False,
+            }
+        if kind == "github_repo":
+            valid = bool(effective and "/" in effective and " " not in effective and ".." not in effective)
+            repo_name = effective.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git") if valid else ""
+            dest = str(self._default_projects_base() / repo_name) if valid and repo_name else None
+            return {
+                "source_kind": kind,
+                "target": effective,
+                "resolved_path": dest,
+                "name": name_hint or repo_name,
+                "valid": valid,
+                "reason": None if valid else "Enter owner/repository (for example, org/repo).",
+                "setup_required": True,
+                "prerequisites": ["GitHub OAuth or CLI auth disclosed before clone; no token in URL"],
+                "requires_confirmation": False,
+            }
+        raise ValueError("unsupported source_kind")
+
+    def add_source_commit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not bool(payload.get("confirmed")):
+            raise ValueError("explicit confirmation is required to register a project source")
+        preview = self.add_source_preview(payload)
+        if not preview.get("valid"):
+            raise ValueError(str(preview.get("reason") or "invalid project source"))
+        kind = str(preview["source_kind"])
+        resolved_path = Path(str(preview["resolved_path"]))
+        if kind == "new_project":
+            if resolved_path.exists() and not resolved_path.is_dir():
+                raise ValueError("target path exists and is a file, not a directory")
+            if not resolved_path.exists():
+                resolved_path.mkdir(parents=True, exist_ok=True)
+                if not (resolved_path / ".git").exists():
+                    init = _git(["init", "-b", "main"], resolved_path)
+                    if init.returncode != 0:
+                        _git(["init"], resolved_path)
+            resolved_path = resolved_path.resolve()
+        elif kind == "local_folder":
+            resolved_path = resolved_path.resolve()
+            if not resolved_path.is_dir():
+                raise ValueError("target must be a directory")
+            if resolved_path.parent == resolved_path:
+                raise ValueError("the filesystem root cannot be opened as a project folder")
+        elif kind in ("git_url", "github_repo"):
+            target = str(preview["target"])
+            clone_url = (
+                f"https://github.com/{target}.git"
+                if kind == "github_repo" and not target.startswith(("https://", "git@"))
+                else target
+            )
+            if not resolved_path.exists():
+                resolved_path.parent.mkdir(parents=True, exist_ok=True)
+                clone = _run(
+                    [*GIT_SAFE_ARGS, "clone", "--", clone_url, str(resolved_path)],
+                    resolved_path.parent,
+                    timeout=120,
+                )
+                if clone.returncode != 0:
+                    raise RuntimeError(clone.stderr.strip() or "git clone failed")
+            resolved_path = resolved_path.resolve()
+        self._persist_registered_root(resolved_path)
+        branch_res = _git(["rev-parse", "--abbrev-ref", "HEAD"], resolved_path)
+        branch = branch_res.stdout.strip() if branch_res.returncode == 0 else "main"
+        return {
+            "id": str(resolved_path),
+            "name": str(preview.get("name") or resolved_path.name or "project"),
+            "path": str(resolved_path),
+            "branch": branch,
+            "source_kind": kind,
+            "worktrees": [],
+            "created_at_ms": now_ms(),
+        }
+
+    def pick_local_folder(self, initial_dir: str | None = None, prompt: str | None = None) -> dict[str, Any]:
+        import sys
+
+        title = (prompt or "").strip() or "Choose a project folder"
+        start = Path(initial_dir).expanduser() if initial_dir else self.default_root
+        if not start.is_dir():
+            start = Path.home()
+        picked: str | None = None
+        if sys.platform == "darwin":
+            script = (
+                "on run argv\n"
+                "  set promptText to item 1 of argv\n"
+                "  set defaultDir to item 2 of argv\n"
+                "  try\n"
+                '    if defaultDir is not "" then\n'
+                "      set chosenFolder to choose folder with prompt promptText "
+                "default location (POSIX file defaultDir)\n"
+                "    else\n"
+                "      set chosenFolder to choose folder with prompt promptText\n"
+                "    end if\n"
+                "    return POSIX path of chosenFolder\n"
+                "  on error number -128\n"
+                '    return "__OPENBROWSER_CANCELLED__"\n'
+                "  end try\n"
+                "end run\n"
+            )
+            proc = subprocess.run(
+                ["/usr/bin/osascript", "-e", script, "--", title, str(start)],
+                text=True,
+                capture_output=True,
+                timeout=300,
+                check=False,
+            )
+            out = proc.stdout.strip()
+            if out and out != "__OPENBROWSER_CANCELLED__":
+                picked = out
+        elif sys.platform == "win32":
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                "$d.Description = $env:OB_PICK_TITLE; $d.ShowNewFolderButton = $true; "
+                "if ($env:OB_PICK_DIR -and (Test-Path -LiteralPath $env:OB_PICK_DIR)) "
+                "{ $d.SelectedPath = $env:OB_PICK_DIR }; "
+                "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) "
+                "{ [Console]::Out.WriteLine($d.SelectedPath) }"
+            )
+            env = {**os.environ, "OB_PICK_TITLE": title, "OB_PICK_DIR": str(start)}
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps],
+                text=True,
+                capture_output=True,
+                timeout=300,
+                env=env,
+                check=False,
+            )
+            if proc.stdout.strip():
+                picked = proc.stdout.strip()
+        else:
+            filename_arg = f"--filename={str(start).rstrip('/')}/"
+            for cmd in (
+                ["zenity", "--file-selection", "--directory", f"--title={title}", filename_arg],
+                ["kdialog", "--getexistingdirectory", str(start), "--title", title],
+                ["yad", "--file", "--directory", f"--title={title}", filename_arg],
+            ):
+                if shutil.which(cmd[0]):
+                    proc = subprocess.run(cmd, text=True, capture_output=True, timeout=300, check=False)
+                    if proc.returncode == 0 and proc.stdout.strip():
+                        picked = proc.stdout.strip()
+                    break
+        if not picked:
+            return {"cancelled": True, "path": None}
+        resolved = Path(picked.rstrip("/\\") or picked).resolve()
+        if not resolved.is_dir():
+            raise ValueError("selected path is not a directory")
+        is_git = (resolved / ".git").exists()
+        branch_res = _git(["rev-parse", "--abbrev-ref", "HEAD"], resolved) if is_git else None
+        branch = branch_res.stdout.strip() if branch_res and branch_res.returncode == 0 else None
+        return {
+            "cancelled": False,
+            "path": str(resolved),
+            "name": resolved.name or "project",
+            "is_git_repo": is_git,
+            "branch": branch,
         }

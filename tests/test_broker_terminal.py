@@ -962,7 +962,8 @@ async def test_stop_output_is_bounded_and_replay_identical(tmp_path):
             {"request_id": payload["request_id"], "command_hash": payload["command_hash"], "decision": "approved"},
         )
         started = await rpc(ws, "terminal.start", {"request_id": payload["request_id"]})
-        for _ in range(150):
+        exit_deadline = time.monotonic() + 180
+        while time.monotonic() < exit_deadline:
             listing = await rpc(ws, "terminal.list", {})
             current = next(
                 item
@@ -1374,7 +1375,8 @@ async def test_redaction_created_bearer_boundary_is_redacted(tmp_path):
     request.decision = "approved"
     terminal = await manager.start(request.request_id)
     try:
-        for _ in range(400):
+        exit_deadline = time.monotonic() + 30
+        while time.monotonic() < exit_deadline:
             if terminal.status in {"exited", "failed", "orphaned"}:
                 break
             await asyncio.sleep(0.01)
@@ -1383,6 +1385,51 @@ async def test_redaction_created_bearer_boundary_is_redacted(tmp_path):
         assert "abcdefghijklmnoe" not in streamed
     finally:
         await manager.shutdown()
+
+
+def _block_until_child_exits_or_timeout(terminal, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and terminal.process.poll() is None:
+        time.sleep(0.005)
+
+
+def test_fast_exit_output_survives_reader_starting_after_exit(tmp_path):
+    from openbrowser.broker.redaction import Redactor
+    from openbrowser.broker.terminal import TerminalManager
+
+    async def scenario():
+        for attempt in range(3):
+            events = []
+
+            async def emit(event_type, payload, events=events):
+                events.append((event_type, payload))
+
+            manager = TerminalManager(emit, Redactor(), state_path=tmp_path / f"terminals-{attempt}.json")
+            request = manager.request(_request_payload(["/bin/sh", "-c", "printf '%s' fast-exit-output"], tmp_path))
+            request.decision = "approved"
+            terminal = await manager.start(request.request_id)
+            try:
+                # Keep the event loop blocked so the reader cannot start yet. When the
+                # manager holds the slave fd open the child stays in exit until the
+                # reader drains the PTY; when the slave fd is closed early the child
+                # exits and macOS discards the unread output. The wait is bounded
+                # because the fixed code never lets the child finish while blocked.
+                _block_until_child_exits_or_timeout(terminal, 3)
+                exit_deadline = time.monotonic() + 10
+                while time.monotonic() < exit_deadline:
+                    if terminal.status in {"exited", "failed", "orphaned"}:
+                        break
+                    await asyncio.sleep(0.01)
+                streamed = "".join(
+                    str(payload.get("data", "")) for event, payload in events if event == "terminal.output"
+                )
+                assert terminal.status == "exited", attempt
+                assert terminal.output == "fast-exit-output", attempt
+                assert "fast-exit-output" in streamed, attempt
+            finally:
+                await manager.shutdown()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.asyncio
@@ -1879,17 +1926,26 @@ async def test_coalesced_benign_header_and_begin_prefix(tmp_path):
         return None
 
     manager = TerminalManager(emit, Redactor(), state_path=tmp_path / "terminals.json")
+    barrier = tmp_path / "first-chunk-processed"
     script = (
-        "import os, time; "
-        "os.write(1, b'-----BEGIN CERTIFICATE-----B'); "
-        "time.sleep(0.3); "
-        "os.write(1, b'EGIN PRIVATE KEY-----\\nSECRET\\n-----END PRIVATE KEY-----\\n')"
+        "import os, time\n"
+        "os.write(1, b'-----BEGIN CERTIFICATE-----B')\n"
+        "deadline = time.monotonic() + 10\n"
+        f"while not os.path.exists({str(barrier)!r}) and time.monotonic() < deadline:\n"
+        "    time.sleep(0.005)\n"
+        "os.write(1, b'EGIN PRIVATE KEY-----\\nSECRET\\n-----END PRIVATE KEY-----\\n')\n"
     )
     request = manager.request(_request_payload([sys.executable, "-c", script], tmp_path))
     request.decision = "approved"
     terminal = await manager.start(request.request_id)
     try:
-        for _ in range(400):
+        for _ in range(500):
+            if terminal.output.startswith("-----BEGIN CERTIFICATE-----B"):
+                break
+            await asyncio.sleep(0.01)
+        assert terminal.output.startswith("-----BEGIN CERTIFICATE-----B")
+        barrier.write_text("go", encoding="utf-8")
+        for _ in range(500):
             if terminal.status in {"exited", "failed", "orphaned"}:
                 break
             await asyncio.sleep(0.01)

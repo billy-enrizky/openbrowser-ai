@@ -9,6 +9,8 @@ export const THREAD_SIDEBAR_MAX = 500;
 export const INSPECTOR_MIN = 300;
 export const INSPECTOR_DEFAULT = 420;
 export const INSPECTOR_MAX = 720;
+export const TERMINAL_OUTPUT_LIMIT = 120_000;
+export const TERMINAL_OUTPUT_MAX_IDS = 16;
 
 export function clampThreadSidebarWidth(value: number): number {
   if (!Number.isFinite(value)) return THREAD_SIDEBAR_DEFAULT;
@@ -98,6 +100,7 @@ interface WorkspaceState {
   stop: StopReceipt | null;
   debuggerTabId: number | null;
   output: string;
+  terminalOutputs: Record<string, string>;
   log: string[];
   receipt: LocalReceipt | null;
   starDismissed: boolean;
@@ -105,6 +108,7 @@ interface WorkspaceState {
   preferences: Record<string, unknown>;
   composerRequest: ComposerRequest | null;
   pendingTabAuditCount: number;
+  browserActions: Array<Record<string, unknown>>;
   setStatus: (status: BrokerStatus, detail?: string) => void;
   setCapabilities: (capabilities: Capabilities | null) => void;
   setSelection: (selection: Selection | null) => void;
@@ -115,12 +119,15 @@ interface WorkspaceState {
   setStop: (stop: StopReceipt | null) => void;
   setDebuggerTabId: (tabId: number | null) => void;
   appendOutput: (text: string) => void;
+  appendTerminalOutput: (terminalId: string, text: string) => void;
   appendLog: (line: string) => void;
   setReceipt: (receipt: LocalReceipt | null) => void;
   setStarDismissed: (value: boolean) => void;
   setRunSnapshot: (snapshot: RunSnapshot | null) => void;
   setPreferences: (preferences: Record<string, unknown>) => void;
   setPendingTabAuditCount: (count: number) => void;
+  appendBrowserAction: (action: Record<string, unknown>) => void;
+  clearBrowserActions: () => void;
   requestComposer: (text: string) => void;
   consumeComposerRequest: (id: number) => void;
   resetRun: () => void;
@@ -140,6 +147,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   stop: null,
   debuggerTabId: null,
   output: "",
+  terminalOutputs: {},
   log: [],
   receipt: null,
   starDismissed: false,
@@ -147,6 +155,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   preferences: {},
   composerRequest: null,
   pendingTabAuditCount: 0,
+  browserActions: [],
   setStatus: (status, detail = "") => set({ status, statusDetail: detail }),
   setCapabilities: (capabilities) => set({ capabilities, host: capabilities?.host ?? null }),
   setSelection: (selection) => set({ selection }),
@@ -188,14 +197,27 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   setStop: (stop) => set({ stop }),
   setDebuggerTabId: (debuggerTabId) => set({ debuggerTabId }),
   appendOutput: (text) => set((state) => ({ output: state.output + text })),
+  appendTerminalOutput: (terminalId, text) => set((state) => {
+    if (!terminalId || !text) return {};
+    let next = (state.terminalOutputs[terminalId] ?? "") + text;
+    if (next.length > TERMINAL_OUTPUT_LIMIT) next = next.slice(-TERMINAL_OUTPUT_LIMIT);
+    const terminalOutputs = { ...state.terminalOutputs, [terminalId]: next };
+    const ids = Object.keys(terminalOutputs);
+    if (ids.length > TERMINAL_OUTPUT_MAX_IDS) {
+      for (const stale of ids.slice(0, ids.length - TERMINAL_OUTPUT_MAX_IDS)) delete terminalOutputs[stale];
+    }
+    return { terminalOutputs };
+  }),
   appendLog: (line) => set((state) => ({ log: [...state.log.slice(-499), line] })),
   setReceipt: (receipt) => set({ receipt }),
   setStarDismissed: (starDismissed) => set({ starDismissed }),
   setRunSnapshot: (runSnapshot) => set({ runSnapshot }),
   setPreferences: (preferences) => set({ preferences }),
   setPendingTabAuditCount: (pendingTabAuditCount) => set({ pendingTabAuditCount }),
+  appendBrowserAction: (action) => set((state) => ({ browserActions: [...state.browserActions.slice(-99), action] })),
+  clearBrowserActions: () => set({ browserActions: [] }),
   requestComposer: (text) => set({ composerRequest: { id: (composerRequestId += 1), text } }),
   consumeComposerRequest: (id) =>
     set((state) => (state.composerRequest?.id === id ? { composerRequest: null } : {})),
-  resetRun: () => set({ terminalRequest: null, terminal: null, stop: null, debuggerTabId: null, output: "", receipt: null }),
+  resetRun: () => set({ terminalRequest: null, terminal: null, stop: null, debuggerTabId: null, output: "", receipt: null, browserActions: [] }),
 }));

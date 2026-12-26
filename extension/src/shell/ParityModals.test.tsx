@@ -157,7 +157,7 @@ describe("Parity modals and workbench surfaces", () => {
       root.unmount();
     });
     container.remove();
-    useWorkspaceStore.setState({ status: "disconnected", capabilities: null, selection: null, host: null });
+    useWorkspaceStore.setState({ status: "disconnected", capabilities: null, selection: null, host: null, preferences: {} });
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -219,6 +219,46 @@ describe("Parity modals and workbench surfaces", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses duplicate keybinding chords and saves a normalized chord when unique", async () => {
+    const broker = makeMockBroker(async (method) => {
+      if (method === "settings.get") return { preferences: {}, usage: {} };
+      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "mcp.inspect") return { targets: [] };
+      if (method === "settings.patch") return { preferences: {} };
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />,
+      );
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-keybindings]") as HTMLButtonElement).click();
+    });
+    const newThread = container.querySelector("[data-testid=keybinding-input-newThread]") as HTMLInputElement;
+    expect(newThread).not.toBeNull();
+    await act(async () => {
+      setNativeValue(newThread, "Alt+B");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=keybindings-save]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(broker.request).not.toHaveBeenCalledWith("settings.patch", expect.objectContaining({ keybindings: expect.anything() }));
+
+    await act(async () => {
+      setNativeValue(newThread, "shift+mod+j");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=keybindings-save]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("settings.patch", {
+      keybindings: expect.objectContaining({ newThread: "Mod+Shift+J" }),
+    });
   });
 
   it("traps focus inside SettingsModal and restores focus to the trigger on close", async () => {
@@ -388,11 +428,17 @@ describe("Parity modals and workbench surfaces", () => {
     expect(popover?.textContent).toContain("~/.zshrc");
   });
 
-  it("renders ProjectSourceSheet four sources, previews local folder, and supports Escape back navigation", async () => {
+  it("renders ProjectSourceSheet four sources, auto-validates without Validate source button, supports folder picker, and Escape back navigation", async () => {
     const onClose = vi.fn();
     const broker = makeMockBroker(async (method, params) => {
       if (method === "project.add_source.preview") {
-        return { source_kind: params?.source_kind, resolved_path: "/tmp/repo", ready: true };
+        return { source_kind: params?.source_kind, target: params?.target, resolved_path: "/tmp/repo", valid: true };
+      }
+      if (method === "project.pick_folder") {
+        return { cancelled: false, path: "/tmp/repo", name: "repo", is_git_repo: true, branch: "main" };
+      }
+      if (method === "project.add_source.commit") {
+        return { project: { id: "p-1", name: "repo", path: "/tmp/repo", branch: "main" } };
       }
       return {};
     });
@@ -413,6 +459,9 @@ describe("Parity modals and workbench surfaces", () => {
       localBtn.click();
     });
     expect(container.querySelector("[data-testid=project-source-target]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=project-source-browse]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=project-source-validate]")).toBeNull();
+    expect(container.textContent).not.toContain("Validate source");
 
     // Backspace outside a text input returns to the source list without closing the sheet
     await act(async () => {
@@ -715,6 +764,143 @@ describe("Parity modals and workbench surfaces", () => {
       await patchPromise;
     });
     expect(broker.request).toHaveBeenCalledWith("settings.patch", { snapshots_enabled: true });
+  });
+
+  it("cascades new-thread defaults from harness through profile, model, effort, and fallback model", async () => {
+    const codexHarness: HarnessCapability = {
+      ...testHarness,
+      profiles: [
+        {
+          id: "default",
+          name: "Default",
+          is_default: true,
+          default_model: "gpt-5-codex",
+          default_effort: "high",
+          models: [
+            { id: "gpt-5-codex", name: "GPT-5 Codex", provider: "openai", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
+            { id: "gpt-5-mini", name: "GPT-5 Mini", provider: "openai", efforts: [{ id: "minimal", name: "Minimal" }], image_support: false },
+          ],
+        },
+        {
+          id: "litellm-ergo",
+          name: "litellm-ergo",
+          default_model: "rits/Amazon-FMR/Ergo",
+          default_effort: "max",
+          models: [
+            { id: "rits/Amazon-FMR/Ergo", name: "Ergo", provider: "codex", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
+          ],
+        },
+      ],
+    };
+    const claudeHarness: HarnessCapability = {
+      id: "claude-code",
+      name: "Claude Code",
+      kind: "local",
+      available: true,
+      models: [
+        { id: "opus", name: "Opus", provider: "anthropic", efforts: [{ id: "high", name: "High" }], image_support: false },
+      ],
+      permission_modes: [{ id: "supervised", name: "Supervised", terminal: "supervised" }],
+      supports: { agent_run: true },
+      rate_limits: {},
+    };
+    const cascadeCapabilities: Capabilities = { ...testCapabilities, harnesses: [codexHarness, claudeHarness] };
+    const patchCalls: Array<Record<string, unknown>> = [];
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "settings.get") {
+        return {
+          preferences: {
+            default_harness: "codex",
+            default_profile: null,
+            default_model: null,
+            default_effort: null,
+            fallback_model: null,
+            max_parallel_workers: 4,
+            default_permission_mode: "supervised",
+          },
+          usage: {},
+        };
+      }
+      if (method === "snapshots.list") return { snapshots: [], retention_limit: 20 };
+      if (method === "project.list") return { projects: [] };
+      if (method === "settings.patch") {
+        patchCalls.push((params ?? {}) as Record<string, unknown>);
+        return { preferences: { ...params } };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(
+        <SettingsModal
+          open
+          onClose={vi.fn()}
+          broker={broker}
+          capabilities={cascadeCapabilities}
+          theme="dark"
+          onThemeChange={vi.fn()}
+        />,
+      );
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-threads]") as HTMLButtonElement).click();
+    });
+
+    const harnessSelect = () => container.querySelector("[data-testid=threads-default-harness-select]") as HTMLSelectElement;
+    const profileSelect = () => container.querySelector("[data-testid=threads-default-profile-select]") as HTMLSelectElement;
+    const modelSelect = () => container.querySelector("[data-testid=threads-default-model-select]") as HTMLSelectElement;
+    const effortSelect = () => container.querySelector("[data-testid=threads-default-effort-select]") as HTMLSelectElement;
+    const fallbackSelect = () => container.querySelector("[data-testid=threads-fallback-model-select]") as HTMLSelectElement;
+
+    expect([...harnessSelect().options].map((item) => item.value)).toEqual(["codex", "claude-code"]);
+    expect([...profileSelect().options].map((item) => item.value)).toEqual(["", "default", "litellm-ergo"]);
+    expect([...modelSelect().options].map((item) => item.value)).toEqual(["", "gpt-5-codex", "gpt-5-mini"]);
+    expect([...effortSelect().options].map((item) => item.value)).toEqual(["", "high", "max"]);
+    expect([...fallbackSelect().options].map((item) => item.value)).toEqual(["", "gpt-5-codex", "gpt-5-mini"]);
+
+    await act(async () => {
+      setNativeValue(profileSelect(), "litellm-ergo");
+    });
+    await settle();
+    expect(patchCalls[0]).toEqual({
+      default_profile: "litellm-ergo",
+      default_model: null,
+      default_effort: null,
+      fallback_model: null,
+    });
+    expect([...modelSelect().options].map((item) => item.value)).toEqual(["", "rits/Amazon-FMR/Ergo"]);
+
+    await act(async () => {
+      setNativeValue(modelSelect(), "rits/Amazon-FMR/Ergo");
+    });
+    await settle();
+    expect(patchCalls[1]).toEqual({ default_model: "rits/Amazon-FMR/Ergo", default_effort: null });
+
+    await act(async () => {
+      setNativeValue(effortSelect(), "high");
+    });
+    await settle();
+    expect(patchCalls[2]).toEqual({ default_effort: "high" });
+
+    await act(async () => {
+      setNativeValue(fallbackSelect(), "rits/Amazon-FMR/Ergo");
+    });
+    await settle();
+    expect(patchCalls[3]).toEqual({ fallback_model: "rits/Amazon-FMR/Ergo" });
+
+    await act(async () => {
+      setNativeValue(harnessSelect(), "claude-code");
+    });
+    await settle();
+    expect(patchCalls[4]).toEqual({
+      default_harness: "claude-code",
+      default_profile: null,
+      default_model: null,
+      default_effort: null,
+      fallback_model: null,
+    });
+    expect([...modelSelect().options].map((item) => item.value)).toEqual(["", "opus"]);
+    expect([...effortSelect().options].map((item) => item.value)).toEqual(["", "high"]);
   });
 
   it("serializes settings.patch and keeps the newest local edit over stale server snapshots (settings race)", async () => {
@@ -1365,12 +1551,13 @@ describe("Parity modals and workbench surfaces", () => {
     expect(container.querySelector("[data-testid=thread-draft-status]")).toBeNull();
   });
 
-  it("sends prompt and instruction payloads for queue follow-up and steer while a run is active (T3-SB-05)", async () => {
+  it("routes the active-run follow-up control and Enter through the stored Chat preference (T3-SB-05, T3-SET-04)", async () => {
     useWorkspaceStore.setState({
       status: "connected",
       capabilities: testCapabilities,
       selection: testSelection,
       host: testCapabilities.host,
+      preferences: { followup_mode: "steer" },
     });
     const broker = makeMockBroker(async (method) => {
       if (method === "thread.get") return { messages: [], queue: null };
@@ -1393,10 +1580,33 @@ describe("Parity modals and workbench surfaces", () => {
 
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
     await act(async () => {
-      setNativeValue(textarea, "Follow up task");
+      setNativeValue(textarea, "Steer now");
+    });
+    const steerButton = container.querySelector("[data-testid=steer-run]") as HTMLButtonElement;
+    expect(steerButton?.getAttribute("data-followup-mode")).toBe("steer");
+    expect(container.querySelector("[data-testid=queue-followup]")).toBeNull();
+    expect(container.querySelector("[data-testid=send-message]")).toBeNull();
+    await act(async () => {
+      steerButton.click();
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("thread.queue.steer", {
+      thread_id: "t-1",
+      instruction: "Steer now",
+      permission_mode: "supervised",
+    });
+
+    await act(async () => {
+      useWorkspaceStore.setState({ preferences: { followup_mode: "queue" } });
     });
     await act(async () => {
-      (container.querySelector("[data-testid=queue-followup]") as HTMLButtonElement).click();
+      setNativeValue(textarea, "Follow up task");
+    });
+    const queueButton = container.querySelector("[data-testid=queue-followup]") as HTMLButtonElement;
+    expect(queueButton?.getAttribute("data-followup-mode")).toBe("queue");
+    expect(container.querySelector("[data-testid=steer-run]")).toBeNull();
+    await act(async () => {
+      queueButton.click();
     });
     await settle();
     expect(broker.request).toHaveBeenCalledWith("thread.queue.add", {
@@ -1409,17 +1619,150 @@ describe("Parity modals and workbench surfaces", () => {
     });
 
     await act(async () => {
-      setNativeValue(textarea, "Steer now");
+      setNativeValue(textarea, "Enter queues");
     });
     await act(async () => {
-      (container.querySelector("[data-testid=steer-run]") as HTMLButtonElement).click();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("thread.queue.add", {
+      thread_id: "t-1",
+      prompt: "Enter queues",
+      harness_id: "codex",
+      model_id: "gpt-5-codex",
+      effort_id: "high",
+      permission_mode: "supervised",
+    });
+
+    await act(async () => {
+      setNativeValue(textarea, "Modifier takes the other route");
+    });
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
     });
     await settle();
     expect(broker.request).toHaveBeenCalledWith("thread.queue.steer", {
       thread_id: "t-1",
-      instruction: "Steer now",
+      instruction: "Modifier takes the other route",
       permission_mode: "supervised",
     });
+  });
+
+  it("ignores Escape for stopping the active run while a dialog is open", async () => {
+    useWorkspaceStore.setState({
+      status: "connected",
+      capabilities: testCapabilities,
+      selection: testSelection,
+      host: testCapabilities.host,
+      preferences: { followup_mode: "steer" },
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [activeRunFixture] };
+      if (method === "run.get") return { run: activeRunFixture };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      if (method === "run.stop")
+        return {
+          ...activeRunFixture,
+          status: "cancelled",
+          finished_at_ms: 3,
+          receipt: { process_group_alive: false, leader_alive: false },
+        };
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+      );
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=run-state]")?.getAttribute("data-status")).toBe("streaming");
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.appendChild(dialog);
+    try {
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      });
+      await settle();
+      expect(broker.request).not.toHaveBeenCalledWith("run.stop", expect.anything());
+    } finally {
+      dialog.remove();
+    }
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("run.stop", { run_id: "r-1" });
+  });
+
+  it("renders live workers inline or as a Subagents inspector link from the stored Chat preference (T3-SET-04)", async () => {
+    const runWithWorkers: AgentRun = {
+      ...activeRunFixture,
+      subagents: [
+        {
+          agent_id: "worker-tax",
+          name: "tax-rules",
+          harness_id: "codex",
+          model_id: "gpt-5-codex",
+          task: "Fix EU tax",
+          status: "working",
+          summary: "Inspecting",
+          action: "spawn_agent",
+          call_id: "call-1",
+          permission_mode: "supervised",
+          started_at_ms: 1,
+          updated_at_ms: 2,
+          finished_at_ms: null,
+        },
+      ],
+    };
+    const renderView = async (preference: "inline" | "side-panel") => {
+      useWorkspaceStore.setState({
+        status: "connected",
+        capabilities: testCapabilities,
+        selection: testSelection,
+        host: testCapabilities.host,
+        preferences: { subagent_surface: preference },
+      });
+      const broker = makeMockBroker(async (method) => {
+        if (method === "thread.get") return { messages: [], queue: null };
+        if (method === "run.list") return { runs: [runWithWorkers] };
+        if (method === "run.get") return { run: runWithWorkers };
+        if (method === "audit.list") return { events: [] };
+        if (method === "thread.queue.list") return { queue: null };
+        return {};
+      });
+      await act(async () => {
+        root.render(
+          <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={openWorkers} />,
+        );
+      });
+      await settle();
+    };
+    const openWorkers = vi.fn();
+
+    await renderView("side-panel");
+    expect(container.querySelector("[data-testid=run-worker-worker-tax]")).toBeNull();
+    const summary = container.querySelector("[data-testid=run-workers-open-inspector]") as HTMLButtonElement;
+    expect(summary?.getAttribute("data-subagent-surface")).toBe("side-panel");
+    expect(summary?.textContent).toContain("1 worker started");
+    await act(async () => {
+      summary.click();
+    });
+    expect(openWorkers).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    await renderView("inline");
+    expect(container.querySelector("[data-testid=run-workers-open-inspector]")).toBeNull();
+    expect(container.querySelector("[data-testid=run-worker-worker-tax]")?.getAttribute("data-status")).toBe("working");
   });
 
   it("keeps the newest thread load when an older response resolves late (thread load race)", async () => {

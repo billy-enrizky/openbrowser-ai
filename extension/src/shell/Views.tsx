@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   Activity,
@@ -7,9 +7,12 @@ import {
   ChevronUp,
   CircleAlert,
   Clock3,
+  CornerUpRight,
   FileText,
   FolderGit2,
+  FolderOpen,
   GitBranch,
+  ListPlus,
   LoaderCircle,
   Paperclip,
   Pin,
@@ -22,9 +25,11 @@ import {
   X,
 } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton } from "../components/ui";
+import { ExternalLink } from "../components/ExternalLink";
 import { activeProfileForHarness, defaultSelectionForHarness, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, profilesForHarness, selectionForProfile, usageTotal, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentStatusLabel } from "../lib/subagents";
+import { followupActionHint, followupActionLabel, followupModeFromPreferences, resolveFollowupMode, type FollowupMode } from "../lib/followup";
 import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
 import { HostsSettings } from "./HostsSettings";
 
@@ -32,6 +37,7 @@ const ACTIVE_RUN_STATUSES = new Set(["starting", "running", "streaming", "stoppi
 const MAX_RUN_ASSISTANT_CHARS = 131_072;
 const ASSISTANT_RENDER_CHARS = 16_000;
 const ASSISTANT_RENDER_STEP = 8_000;
+const ASSISTANT_WBR_CHUNK = 500;
 const RUN_STATUS_LABEL: Record<string, string> = {
   starting: "Starting",
   running: "Running",
@@ -42,14 +48,31 @@ const RUN_STATUS_LABEL: Record<string, string> = {
   stopped: "Stopped",
 };
 
-function AssistantText({ text }: { text: string }) {
+export function assistantTextChildren(text: string): ReactNode[] {
+  const children: ReactNode[] = [];
+  let key = 0;
+  for (const part of text.split(/(\s+)/)) {
+    if (!part) continue;
+    if (/^\s+$/.test(part) || part.length <= ASSISTANT_WBR_CHUNK) {
+      children.push(part);
+      continue;
+    }
+    for (let offset = 0; offset < part.length; offset += ASSISTANT_WBR_CHUNK) {
+      if (offset > 0) children.push(<wbr key={`assistant-wbr-${key++}`} />);
+      children.push(part.slice(offset, offset + ASSISTANT_WBR_CHUNK));
+    }
+  }
+  return children;
+}
+
+export function AssistantText({ text }: { text: string }) {
   const [rendered, setRendered] = useState(ASSISTANT_RENDER_CHARS);
   const bounded = text.length > ASSISTANT_RENDER_CHARS;
   const complete = !bounded || rendered >= text.length;
   const shown = complete ? text : text.slice(0, rendered);
   return (
     <>
-      <div className="assistant-text">{shown}</div>
+      <div className="assistant-text">{assistantTextChildren(shown)}</div>
       {bounded ? (
         <div className="assistant-expand">
           <Button
@@ -220,6 +243,8 @@ export function ThreadsView({
     [profileModels, selectedHarness, selection],
   );
   const canRun = Boolean(selectedHarness?.supports.agent_run);
+  const followupMode = followupModeFromPreferences(store.preferences);
+  const subagentSurface = store.preferences.subagent_surface === "inline" ? "inline" : "side-panel";
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [timeline, setTimeline] = useState<any[]>([]);
@@ -297,7 +322,7 @@ export function ThreadsView({
         broker.request("audit.list", { limit: 300 }).catch(() => ({ events: [] })),
         broker.request("thread.queue.list", { thread_id: thread.thread_id }).catch(() => ({ queue: null })),
       ]);
-      const records = (runs.runs ?? []) as AgentRun[];
+      const records = ((runs.runs ?? []) as AgentRun[]).filter((run) => run.surface !== "side");
       const latest = records[0] ?? null;
       let latestFull: AgentRun | null = null;
       if (latest) {
@@ -309,7 +334,7 @@ export function ThreadsView({
         }
       }
       if (seq !== loadSeqRef.current) return;
-      setMessages(detail.messages ?? []);
+      setMessages((detail.messages ?? []).filter((message: ThreadMessage) => message.kind !== "side"));
       const detailQueue = (detail.queue ?? null) as ThreadQueueState | null;
       const listedQueue = (queueResult?.queue ?? null) as ThreadQueueState | null;
       const nextQueue = listedQueue ?? detailQueue;
@@ -483,6 +508,7 @@ export function ThreadsView({
     return broker.onEvent((event) => {
       const payload = event.payload as Record<string, unknown>;
       if (String(payload.thread_id ?? "") !== thread.thread_id) return;
+      if (payload.surface === "side") return;
       if (event.event === "thread.message") {
         void load();
         return;
@@ -695,6 +721,39 @@ export function ThreadsView({
     }
   };
 
+  const followUp = async (mode: FollowupMode) => {
+    if (!thread || !draft.trim() || queuePausedWithPending) return;
+    const prompt = draft.trim();
+    try {
+      if (mode === "queue") {
+        await broker.request("thread.queue.add", {
+          thread_id: thread.thread_id,
+          prompt,
+          harness_id: selection?.harness_id,
+          model_id: selection?.model_id,
+          effort_id: selection?.effort_id,
+          permission_mode: selection?.permission_mode ?? "supervised",
+        });
+        await clearServerDraft();
+        await refreshQueue();
+        onRefresh();
+        toast.success("Follow-up queued (FIFO)");
+      } else {
+        await broker.request("thread.queue.steer", {
+          thread_id: thread.thread_id,
+          instruction: prompt,
+          permission_mode: selection?.permission_mode ?? "supervised",
+        });
+        await clearServerDraft();
+        await refreshQueue();
+        onRefresh();
+        toast.success("Steer sent to active run");
+      }
+    } catch (err) {
+      toast.error(userErrorMessage(err, mode === "queue" ? "Could not queue follow-up" : "Could not steer run"));
+    }
+  };
+
   const stopRun = async () => {
     const target = activeRun ?? lastRun;
     if (!target || stopping) return;
@@ -720,8 +779,8 @@ export function ThreadsView({
     if (!activeRun) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || stopping) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[role="dialog"]')) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[role="dialog"]') || document.querySelector('[role="dialog"]')) return;
       event.preventDefault();
       void stopRun();
     };
@@ -759,6 +818,7 @@ export function ThreadsView({
   if (!thread) {
     return (
       <div className="thread-empty">
+        <h1 className="sr-only">Threads and Tasks</h1>
         <EmptyState title="Select a thread to open its conversation" />
       </div>
     );
@@ -779,13 +839,14 @@ export function ThreadsView({
 
   return (
     <div className="thread-view thread-workspace" data-testid="thread-workspace">
+      <h1 className="sr-only">{thread.title || "Thread conversation"}</h1>
       <header className="thread-topline">
         <div className="thread-breadcrumb">
           <span>{thread.project || "No project"}</span>
           <span aria-hidden="true">/</span>
           <strong title={thread.title}>{thread.title}</strong>
           {thread.branch ? <span className="thread-branch"><GitBranch size={12} aria-hidden="true" /> {thread.branch}</span> : null}
-          {thread.pr_url ? <a className="thread-pr" href={thread.pr_url} target="_blank" rel="noreferrer">Pull request</a> : null}
+          {thread.pr_url ? <ExternalLink broker={broker} className="thread-pr" href={thread.pr_url}>Pull request</ExternalLink> : null}
         </div>
         <div className="thread-actions">
           <span className={`run-state run-state-${activeRun?.status ?? lastRun?.status ?? thread.status}`} data-testid="run-state" data-status={activeRun?.status ?? lastRun?.status ?? thread.status}>
@@ -867,20 +928,35 @@ export function ThreadsView({
                   <span className="assistant-identity">{[selectedHarness?.name, selectedModel?.name].filter(Boolean).join(" / ")}</span>
                 </div>
                 {runDraft.subagents.length > 0 ? (
-                  <div className="run-worker-list" aria-label="Workers started by this run">
-                    {runDraft.subagents.map((worker) => (
-                      <div className="run-worker-line" key={worker.agent_id} data-testid={`run-worker-${worker.agent_id}`} data-status={worker.status}>
-                        <span className={`run-worker-state run-worker-${worker.status}`} aria-hidden="true">
-                          {isActiveSubagent(worker) ? <LoaderCircle size={13} className="spin" /> : worker.status === "failed" ? <CircleAlert size={13} /> : <Check size={13} />}
-                        </span>
-                        <span className="run-worker-copy">
-                          <strong>{`Started ${worker.name}`}</strong>
-                          <span>{` on ${selectedHarness?.name ?? "harness"}${worker.task ? ` / ${worker.task}` : worker.summary ? ` / ${worker.summary}` : ""}`}</span>
-                        </span>
-                        <span className="run-worker-status">{subagentStatusLabel(worker.status)}</span>
-                      </div>
-                    ))}
-                  </div>
+                  subagentSurface === "inline" ? (
+                    <div className="run-worker-list" aria-label="Workers started by this run" data-subagent-surface="inline">
+                      {runDraft.subagents.map((worker) => (
+                        <div className="run-worker-line" key={worker.agent_id} data-testid={`run-worker-${worker.agent_id}`} data-status={worker.status}>
+                          <span className={`run-worker-state run-worker-${worker.status}`} aria-hidden="true">
+                            {isActiveSubagent(worker) ? <LoaderCircle size={13} className="spin" /> : worker.status === "failed" ? <CircleAlert size={13} /> : <Check size={13} />}
+                          </span>
+                          <span className="run-worker-copy">
+                            <strong>{`Started ${worker.name}`}</strong>
+                            <span>{` on ${selectedHarness?.name ?? "harness"}${worker.task ? ` / ${worker.task}` : worker.summary ? ` / ${worker.summary}` : ""}`}</span>
+                          </span>
+                          <span className="run-worker-status">{subagentStatusLabel(worker.status)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="run-worker-summary"
+                      data-testid="run-workers-open-inspector"
+                      data-subagent-surface="side-panel"
+                      title="Subagents open in the Subagents inspector"
+                      onClick={onOpenWorkers}
+                    >
+                      <Users size={13} aria-hidden="true" />
+                      <span>{runDraft.subagents.length} {runDraft.subagents.length === 1 ? "worker" : "workers"} started</span>
+                      <span className="run-worker-summary-action">Open Subagents</span>
+                    </button>
+                  )
                 ) : null}
                 <ToolActivity tools={runDraft.tools} />
                 {runDraft.text ? <AssistantText text={runDraft.text} /> : ACTIVE_RUN_STATUSES.has(runDraft.status) ? <div className="thinking-line"><span /><span /><span /></div> : null}
@@ -973,7 +1049,11 @@ export function ThreadsView({
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              void submit();
+              if (activeRun) {
+                void followUp(resolveFollowupMode(followupMode, event.metaKey || event.ctrlKey));
+              } else {
+                void submit();
+              }
             }
           }}
           placeholder="Ask anything, @ to mention files, / for commands"
@@ -1042,69 +1122,33 @@ export function ThreadsView({
             ) : null}
             {usageLabel(runDraft?.usage ?? {}) ? <span className="usage-chip"><Wrench size={13} /> {usageLabel(runDraft?.usage ?? {})}</span> : null}
             {activeRun && draft.trim() ? (
-              <>
-                <Button
-                  data-testid="queue-followup"
-                  size="sm"
-                  variant="secondary"
-                  onClick={async () => {
-                    try {
-                      await broker.request("thread.queue.add", {
-                        thread_id: thread.thread_id,
-                        prompt: draft.trim(),
-                        harness_id: selection?.harness_id,
-                        model_id: selection?.model_id,
-                        effort_id: selection?.effort_id,
-                        permission_mode: selection?.permission_mode ?? "supervised",
-                      });
-                      await clearServerDraft();
-                      await refreshQueue();
-                      onRefresh();
-                      toast.success("Follow-up queued (FIFO)");
-                    } catch (err) {
-                      toast.error(userErrorMessage(err, "Could not queue follow-up"));
-                    }
-                  }}
-                >
-                  Queue
-                </Button>
-                <Button
-                  data-testid="steer-run"
-                  size="sm"
-                  variant="secondary"
-                  onClick={async () => {
-                    try {
-                      await broker.request("thread.queue.steer", {
-                        thread_id: thread.thread_id,
-                        instruction: draft.trim(),
-                        permission_mode: selection?.permission_mode ?? "supervised",
-                      });
-                      await clearServerDraft();
-                      await refreshQueue();
-                      onRefresh();
-                      toast.success("Steer sent to active run");
-                    } catch (err) {
-                      toast.error(userErrorMessage(err, "Could not steer run"));
-                    }
-                  }}
-                >
-                  Steer
-                </Button>
-              </>
+              <Button
+                data-testid={followupMode === "queue" ? "queue-followup" : "steer-run"}
+                data-followup-mode={followupMode}
+                size="sm"
+                variant="secondary"
+                title={followupActionHint(followupMode)}
+                onClick={(event) => void followUp(resolveFollowupMode(followupMode, event.metaKey || event.ctrlKey))}
+              >
+                {followupMode === "queue" ? <ListPlus size={14} aria-hidden="true" /> : <CornerUpRight size={14} aria-hidden="true" />}
+                {followupActionLabel(followupMode)}
+              </Button>
             ) : null}
             {activeRun ? <Button data-testid="stop-run-composer" size="sm" variant="danger" onClick={() => void stopRun()} loading={stopping}><Square size={13} /> Stop</Button> : null}
-            <Button
-              data-testid="send-message"
-              size="icon"
-              variant="primary"
-              aria-label={canRun ? "Send message" : "Save note"}
-              title={canRun ? "Send message" : "Save note"}
-              loading={sending}
-              disabled={!draft.trim() || Boolean(activeRun) || queuePausedWithPending}
-              onClick={() => void submit()}
-            >
-              <ArrowUp size={17} />
-            </Button>
+            {activeRun ? null : (
+              <Button
+                data-testid="send-message"
+                size="icon"
+                variant="primary"
+                aria-label={canRun ? "Send message" : "Save note"}
+                title={canRun ? "Send message" : "Save note"}
+                loading={sending}
+                disabled={!draft.trim() || queuePausedWithPending}
+                onClick={() => void submit()}
+              >
+                <ArrowUp size={17} />
+              </Button>
+            )}
           </div>
         </div>
         {!canRun ? <p className="composer-note">Notes only. Choose a local harness to run an agent.</p> : null}
@@ -1133,13 +1177,31 @@ export function ThreadsView({
   );
 }
 
-export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; onOpenProject: (project: Project, tab: "files" | "diff") => void }) {
+export function ProjectsView({
+  broker,
+  onOpenProject,
+  onSelectProject,
+  revision = 0,
+}: {
+  broker: BrokerClient;
+  onOpenProject: (project: Project, tab: "files" | "diff") => void;
+  onSelectProject?: (project: Project) => void;
+  revision?: number;
+}) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [projectInput, setProjectInput] = useState("");
+  const [preview, setPreview] = useState<Record<string, any> | null>(null);
+  const [validating, setValidating] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [chooseError, setChooseError] = useState("");
   const [worktreeName, setWorktreeName] = useState("");
   const [worktreeBranch, setWorktreeBranch] = useState("");
   const [worktreeTarget, setWorktreeTarget] = useState("");
+  const previewSeqRef = useRef(0);
+
   const load = async () => {
     setLoading(true);
     try {
@@ -1155,7 +1217,126 @@ export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; 
   useEffect(() => {
     if (broker.status === "connected") void load();
     else setLoading(false);
-  }, [broker.status]);
+  }, [broker.status, revision]);
+
+  // Auto-validate typed project name or path by default (no manual Validate source step).
+  useEffect(() => {
+    const trimmed = projectInput.trim();
+    if (!trimmed || broker.status !== "connected") {
+      setPreview(null);
+      setChooseError("");
+      setValidating(false);
+      return;
+    }
+    const seq = ++previewSeqRef.current;
+    setValidating(true);
+    setChooseError("");
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await broker.request("project.add_source.preview", {
+            source_kind: "auto",
+            target: trimmed,
+          });
+          if (seq !== previewSeqRef.current) return;
+          setPreview(res);
+          if (res?.valid === false && typeof res.reason === "string" && res.reason.trim()) {
+            setChooseError(res.reason);
+          } else {
+            setChooseError("");
+          }
+        } catch (err) {
+          if (seq !== previewSeqRef.current) return;
+          setPreview(null);
+          setChooseError(userErrorMessage(err, "Could not check project path"));
+        } finally {
+          if (seq === previewSeqRef.current) setValidating(false);
+        }
+      })();
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [projectInput, broker, broker.status]);
+
+  const pickLocalFolder = async () => {
+    if (broker.status !== "connected") {
+      setChooseError("Connect the runtime first to open the file manager.");
+      return;
+    }
+    setPicking(true);
+    setChooseError("");
+    try {
+      const picked = await broker.request("project.pick_folder", {
+        initial_dir: projectInput.trim() || undefined,
+        prompt: "Choose a local project folder",
+      });
+      if (picked?.cancelled || !picked?.path) return;
+      const pickedPath = String(picked.path);
+      setProjectInput(pickedPath);
+      const committed = await broker.request("project.add_source.commit", {
+        source_kind: "local_folder",
+        target: pickedPath,
+        name: typeof picked.name === "string" ? picked.name : undefined,
+        confirmed: true,
+      });
+      await load();
+      const added = committed?.project as Project | undefined;
+      toast.success(`Opened ${added?.name ?? picked.name ?? "project"}`);
+      setProjectInput("");
+      setPreview(null);
+      if (added) onSelectProject?.(added);
+    } catch (err) {
+      setChooseError(userErrorMessage(err, "Could not select local folder"));
+    } finally {
+      setPicking(false);
+    }
+  };
+
+  const submitProject = async () => {
+    const trimmed = projectInput.trim();
+    if (!trimmed) return;
+    if (broker.status !== "connected") {
+      setChooseError("Connect the runtime first.");
+      return;
+    }
+    setCreating(true);
+    setChooseError("");
+    try {
+      let resolved = preview;
+      if (!resolved || resolved.target !== trimmed) {
+        resolved = await broker.request("project.add_source.preview", {
+          source_kind: "auto",
+          target: trimmed,
+        });
+        setPreview(resolved);
+      }
+      if (resolved && resolved.valid === false) {
+        setChooseError(String(resolved.reason || "Invalid project path"));
+        return;
+      }
+      const kind = String(resolved?.source_kind ?? "auto");
+      const commitTarget =
+        kind === "git_url" || kind === "github_repo"
+          ? trimmed
+          : String(resolved?.resolved_path ?? trimmed);
+      const committed = await broker.request("project.add_source.commit", {
+        source_kind: kind,
+        target: commitTarget,
+        name: typeof resolved?.name === "string" ? resolved.name : undefined,
+        confirmed: true,
+      });
+      await load();
+      const added = committed?.project as Project | undefined;
+      toast.success(resolved?.will_create ? `Created ${added?.name ?? "project"}` : `Opened ${added?.name ?? "project"}`);
+      setProjectInput("");
+      setPreview(null);
+      if (added) onSelectProject?.(added);
+    } catch (err) {
+      setChooseError(userErrorMessage(err, "Could not open or create project"));
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const selectedProject = projects.find((project) => (project.id || project.path) === worktreeTarget) ?? null;
   const removeWorktree = async (project: Project, worktree: Worktree) => {
     if (!window.confirm(`Remove worktree ${worktree.slug}? Dirty work is archived first.`)) return;
@@ -1172,35 +1353,62 @@ export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; 
       toast.error(err instanceof Error ? err.message : "Worktree cleanup failed");
     }
   };
+  const canSubmit = Boolean(projectInput.trim()) && !creating && !picking && preview?.valid !== false;
   return (
-    <div className="view-stack">
-      <header className="view-header"><h1>Projects and worktrees</h1><Button variant="secondary" onClick={load}>Refresh</Button></header>
+    <div className="view-stack" data-testid="choose-project-view">
+      <header className="view-header"><h1>Choose a project</h1><Button variant="secondary" onClick={load}>Refresh</Button></header>
+      {broker.status !== "connected" ? <RuntimeConnectionCard broker={broker} /> : null}
+      <Card>
+        <div className="choose-project-card" data-testid="choose-project-card">
+          <CardHeader title="Open or create a project" />
+          <p className="muted">Type a project name or local path, or open your file manager to pick an existing folder.</p>
+          <div className="choose-project-row">
+            <Input
+              aria-label="Project name or local folder path"
+              data-testid="choose-project-input"
+              value={projectInput}
+              onChange={(event) => setProjectInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && canSubmit) {
+                  event.preventDefault();
+                  void submitProject();
+                }
+              }}
+              placeholder="Type a project name or path (e.g. my-app or ~/Documents/repo)"
+            />
+            <Button
+              variant="secondary"
+              data-testid="choose-project-pick-folder"
+              loading={picking}
+              disabled={creating}
+              onClick={() => void pickLocalFolder()}
+            >
+              <FolderOpen size={15} /> Select local folder
+            </Button>
+            <Button
+              variant="primary"
+              data-testid="choose-project-submit"
+              loading={creating}
+              disabled={!canSubmit}
+              onClick={() => void submitProject()}
+            >
+              {preview?.source_kind === "local_folder" ? "Open project" : "Create project"}
+            </Button>
+          </div>
+          {chooseError ? <p className="error-text" role="alert" data-testid="choose-project-error">{chooseError}</p> : null}
+          {!chooseError && validating ? <p className="muted choose-project-preview" data-testid="choose-project-validating">Checking project path...</p> : null}
+          {!chooseError && preview?.valid ? (
+            <p className="muted choose-project-preview" data-testid="choose-project-preview">
+              {preview.will_create
+                ? `Will create new project folder: ${preview.resolved_path}`
+                : `Ready to open folder: ${preview.resolved_path ?? preview.target}${preview.branch ? ` (${preview.branch})` : ""}`}
+            </p>
+          ) : null}
+        </div>
+      </Card>
       {error ? <p className="error-text">{error}</p> : null}
       {loading && projects.length === 0 ? <Skeleton rows={4} label="Loading projects" /> : null}
-      {!loading && projects.length === 0 ? <EmptyState title="No projects" /> : null}
-      <Card>
-        <CardHeader title="Create worktree" />
-        <div className="form-grid">
-          <Field label="Project" htmlFor="worktree-root"><Select id="worktree-root" value={worktreeTarget} onChange={(event) => setWorktreeTarget(event.target.value)}><option value="">Select project</option>{projects.map((project) => <option key={project.id || project.path} value={project.id || project.path}>{project.name}</option>)}</Select></Field>
-          <Field label="Worktree name" htmlFor="worktree-name"><Input id="worktree-name" value={worktreeName} onChange={(event) => setWorktreeName(event.target.value)} /></Field>
-          <Field label="Branch" htmlFor="worktree-branch"><Input id="worktree-branch" value={worktreeBranch} onChange={(event) => setWorktreeBranch(event.target.value)} placeholder="agent/my-task" /></Field>
-        </div>
-        <div className="button-row"><Button data-testid="create-worktree" variant="primary" disabled={!worktreeTarget || !worktreeName} onClick={async () => {
-          try {
-            const payload: Record<string, unknown> = { name: worktreeName, branch: worktreeBranch || undefined, base: "HEAD" };
-            if (selectedProject?.id) payload.project_id = selectedProject.id;
-            if (selectedProject?.path) payload.root = selectedProject.path;
-            if (!payload.project_id && !payload.root) payload.root = worktreeTarget;
-            await broker.request("worktree.create", payload);
-            setWorktreeName("");
-            setWorktreeBranch("");
-            await load();
-            toast.success("Worktree created");
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Worktree creation failed");
-          }
-        }}>Create worktree</Button></div>
-      </Card>
+      {!loading && projects.length === 0 ? <EmptyState title="No projects yet" /> : null}
       <div className="card-grid">
         {projects.map((project) => {
           const worktrees = Array.isArray(project.worktrees) ? project.worktrees : [];
@@ -1222,7 +1430,7 @@ export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; 
                         <span className="machine-text">{worktree.slug}</span>
                         <span>{worktree.branch}</span>
                         {worktree.pushed ? <Badge tone="success">Pushed</Badge> : <Badge tone="warning">Not pushed</Badge>}
-                        {worktree.pr_url ? <a href={worktree.pr_url} target="_blank" rel="noreferrer">Pull request</a> : null}
+                        {worktree.pr_url ? <ExternalLink broker={broker} href={worktree.pr_url}>Pull request</ExternalLink> : null}
                       </div>
                       <div className="button-row">
                         <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "diff")}>Diff</Button>
@@ -1233,6 +1441,11 @@ export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; 
                 </ul>
               ) : null}
               <div className="button-row">
+                {onSelectProject ? (
+                  <Button size="sm" variant="secondary" data-testid={`open-project-${project.name}`} onClick={() => onSelectProject(project)}>
+                    Open
+                  </Button>
+                ) : null}
                 <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "files")}>Files</Button>
                 <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "diff")}>Diff</Button>
                 {!project.is_default && !project.id && worktrees.length === 0 ? <Button data-testid={`cleanup-${project.name}`} size="sm" variant="danger" onClick={async () => {
@@ -1252,6 +1465,29 @@ export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; 
           );
         })}
       </div>
+      <Card>
+        <CardHeader title="Create worktree" />
+        <div className="form-grid">
+          <Field label="Project" htmlFor="worktree-root"><Select id="worktree-root" value={worktreeTarget} onChange={(event) => setWorktreeTarget(event.target.value)}><option value="">Select project</option>{projects.map((project) => <option key={project.id || project.path} value={project.id || project.path}>{project.name}</option>)}</Select></Field>
+          <Field label="Worktree name" htmlFor="worktree-name"><Input id="worktree-name" value={worktreeName} onChange={(event) => setWorktreeName(event.target.value)} /></Field>
+          <Field label="Branch" htmlFor="worktree-branch"><Input id="worktree-branch" value={worktreeBranch} onChange={(event) => setWorktreeBranch(event.target.value)} placeholder="agent/my-task" /></Field>
+        </div>
+        <div className="button-row"><Button data-testid="create-worktree" variant="secondary" disabled={!worktreeTarget || !worktreeName} onClick={async () => {
+          try {
+            const payload: Record<string, unknown> = { name: worktreeName, branch: worktreeBranch || undefined, base: "HEAD" };
+            if (selectedProject?.id) payload.project_id = selectedProject.id;
+            if (selectedProject?.path) payload.root = selectedProject.path;
+            if (!payload.project_id && !payload.root) payload.root = worktreeTarget;
+            await broker.request("worktree.create", payload);
+            setWorktreeName("");
+            setWorktreeBranch("");
+            await load();
+            toast.success("Worktree created");
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : "Worktree creation failed");
+          }
+        }}>Create worktree</Button></div>
+      </Card>
       <section className="view-remote-hosts" aria-label="Remote hosts" data-testid="projects-remote-hosts">
         <header className="view-section-header">
           <div>
@@ -1268,39 +1504,113 @@ export function ProjectsView({ broker, onOpenProject }: { broker: BrokerClient; 
 export function AutomationsView({ broker }: { broker: BrokerClient }) {
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<{ scope: "list" | "action"; message: string } | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [argv, setArgv] = useState("");
   const [cwd, setCwd] = useState("");
   const [interval, setInterval] = useState("3600");
-  const load = async () => {
+  const loadSequence = useRef(0);
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
-    const result = await broker.request("automation.list");
-    setAutomations(result.automations);
-    setLoading(false);
-  };
+    try {
+      const result = await broker.request("automation.list");
+      if (sequence !== loadSequence.current) return;
+      setAutomations(Array.isArray(result?.automations) ? result.automations : []);
+      setError((current) => (current?.scope === "list" ? null : current));
+    } catch (caught) {
+      if (sequence !== loadSequence.current) return;
+      setError({ scope: "list", message: userErrorMessage(caught, "Could not load automations.") });
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false);
+    }
+  }, [broker]);
   useEffect(() => {
-    if (broker.status === "connected") void load();
-    else setLoading(false);
-  }, [broker.status]);
+    if (broker.status !== "connected") {
+      setLoading(false);
+      return;
+    }
+    void load();
+    return () => {
+      loadSequence.current += 1;
+    };
+  }, [broker.status, load]);
   const create = async () => {
-    await broker.request("automation.create", {
-      name,
-      prompt,
-      argv: argv.trim() ? argv.trim().split(" ") : null,
-      cwd,
-      interval_seconds: Number(interval),
-      enabled: true,
-    });
-    setName("");
-    setPrompt("");
-    setArgv("");
-    await load();
-    toast.success("Automation scheduled. Each run creates a thread and an approval request.");
+    setCreating(true);
+    try {
+      await broker.request("automation.create", {
+        name,
+        prompt,
+        argv: argv.trim() ? argv.trim().split(" ") : null,
+        cwd,
+        interval_seconds: Number(interval),
+        enabled: true,
+      });
+      setName("");
+      setPrompt("");
+      setArgv("");
+      setError(null);
+      await load();
+      toast.success("Automation scheduled. Each run creates a thread and an approval request.");
+    } catch (caught) {
+      const message = userErrorMessage(caught, "Could not create the automation.");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setCreating(false);
+    }
+  };
+  const toggle = async (automation: Automation) => {
+    setBusyId(automation.automation_id);
+    try {
+      await broker.request("automation.update", {
+        automation_id: automation.automation_id,
+        patch: { enabled: !automation.enabled },
+      });
+      setError(null);
+      await load();
+    } catch (caught) {
+      const message = userErrorMessage(caught, automation.enabled ? "Could not pause the automation." : "Could not resume the automation.");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+  const remove = async (automation: Automation) => {
+    setBusyId(automation.automation_id);
+    try {
+      await broker.request("automation.delete", { automation_id: automation.automation_id });
+      setError(null);
+      await load();
+      toast.success("Automation deleted");
+    } catch (caught) {
+      const message = userErrorMessage(caught, "Could not delete the automation.");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setBusyId(null);
+    }
   };
   return (
     <div className="view-stack">
-      <header className="view-header"><h1>Scheduled work and bots</h1></header>
+      <header className="view-header">
+        <h1>Scheduled work and bots</h1>
+        <Button variant="secondary" data-testid="automations-refresh" onClick={() => void load()}>Refresh</Button>
+      </header>
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="automations-error">
+          <span>{error.message}</span>
+          {error.scope === "list" ? (
+            <Button variant="secondary" size="sm" data-testid="automations-retry" onClick={() => void load()}>Retry</Button>
+          ) : (
+            <Button variant="secondary" size="sm" data-testid="automations-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
+          )}
+        </div>
+      ) : null}
       <Card>
         <CardHeader title="Create automation" />
         <div className="form-grid">
@@ -1310,10 +1620,10 @@ export function AutomationsView({ broker }: { broker: BrokerClient }) {
           <Field label="Command" htmlFor="automation-argv" help="Space-separated arguments for a simple command. Complex commands should use the terminal composer."><Input id="automation-argv" value={argv} onChange={(event) => setArgv(event.target.value)} /></Field>
         </div>
         <Field label="Prompt" htmlFor="automation-prompt"><textarea id="automation-prompt" rows={3} value={prompt} onChange={(event) => setPrompt(event.target.value)} /></Field>
-        <div className="button-row"><Button variant="primary" onClick={create} disabled={!name.trim()}>Create automation</Button></div>
+        <div className="button-row"><Button variant="primary" onClick={() => void create()} disabled={!name.trim() || creating} loading={creating}>Create automation</Button></div>
       </Card>
       {loading && automations.length === 0 ? <Skeleton rows={4} label="Loading automations" /> : null}
-      {!loading && automations.length === 0 ? <EmptyState title="No automations" /> : null}
+      {!loading && !error && automations.length === 0 ? <EmptyState title={broker.status === "connected" ? "No automations" : "Connect the runtime to load automations"} /> : null}
       <div className="card-grid">
         {automations.map((automation) => (
           <Card key={automation.automation_id}>
@@ -1325,8 +1635,8 @@ export function AutomationsView({ broker }: { broker: BrokerClient }) {
             {automation.prompt ? <p>{automation.prompt}</p> : null}
             {automation.argv ? <code>{automation.argv.join(" ")}</code> : null}
             <div className="button-row">
-              <Button size="sm" variant="secondary" onClick={async () => { await broker.request("automation.update", { automation_id: automation.automation_id, patch: { enabled: !automation.enabled } }); await load(); }}>{automation.enabled ? "Pause" : "Resume"}</Button>
-              <Button size="sm" variant="danger" onClick={async () => { await broker.request("automation.delete", { automation_id: automation.automation_id }); await load(); }}>Delete</Button>
+              <Button size="sm" variant="secondary" onClick={() => void toggle(automation)} loading={busyId === automation.automation_id}>{automation.enabled ? "Pause" : "Resume"}</Button>
+              <Button size="sm" variant="danger" onClick={() => void remove(automation)} loading={busyId === automation.automation_id}>Delete</Button>
             </div>
           </Card>
         ))}
@@ -1338,25 +1648,40 @@ export function AutomationsView({ broker }: { broker: BrokerClient }) {
 export function ConnectorsView({ broker }: { broker: BrokerClient }) {
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<{ scope: "list" | "action"; message: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [selected, setSelected] = useState<string>("github");
   const [secret, setSecret] = useState("");
   const [webhookUrl, setWebhookUrl] = useState("");
-  const load = async () => {
+  const loadSequence = useRef(0);
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
       const result = await broker.request("connector.list");
+      if (sequence !== loadSequence.current) return;
       setConnectors(Array.isArray(result?.connectors) ? result.connectors : []);
-    } catch {
-      setConnectors([]);
+      setError((current) => (current?.scope === "list" ? null : current));
+    } catch (caught) {
+      if (sequence !== loadSequence.current) return;
+      setError({ scope: "list", message: userErrorMessage(caught, "Could not load connectors.") });
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
-  };
+  }, [broker]);
   useEffect(() => {
-    if (broker.status === "connected") void load();
-    else setLoading(false);
-  }, [broker.status]);
+    if (broker.status !== "connected") {
+      setLoading(false);
+      return;
+    }
+    void load();
+    return () => {
+      loadSequence.current += 1;
+    };
+  }, [broker.status, load]);
   const configure = async () => {
+    setSaving(true);
     try {
       const payload: Record<string, unknown> = { connector_id: selected };
       if (selected === "webhooks") {
@@ -1367,17 +1692,49 @@ export function ConnectorsView({ broker }: { broker: BrokerClient }) {
       }
       const result = await broker.request("connector.configure", payload);
       setSecret("");
+      setError(null);
       await load();
       toast.success(result.verified ? "Connector verified" : "Connector saved with the stated verification status");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Connector configuration failed");
+    } catch (caught) {
+      const message = userErrorMessage(caught, "Connector configuration failed.");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const testWebhook = async () => {
+    setTesting(true);
+    try {
+      const result = await broker.requestWithOperation("connector.test_webhook", "connector.test_webhook:webhooks", {});
+      setError(null);
+      toast.success(JSON.stringify(result));
+    } catch (caught) {
+      const message = userErrorMessage(caught, "Webhook test failed.");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setTesting(false);
     }
   };
   return (
     <div className="view-stack">
-      <header className="view-header"><h1>Services and webhooks</h1></header>
+      <header className="view-header">
+        <h1>Services and webhooks</h1>
+        <Button variant="secondary" data-testid="connectors-refresh" onClick={() => void load()}>Refresh</Button>
+      </header>
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="connectors-error">
+          <span>{error.message}</span>
+          {error.scope === "list" ? (
+            <Button variant="secondary" size="sm" data-testid="connectors-retry" onClick={() => void load()}>Retry</Button>
+          ) : (
+            <Button variant="secondary" size="sm" data-testid="connectors-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
+          )}
+        </div>
+      ) : null}
       {loading && connectors.length === 0 ? <Skeleton rows={4} label="Loading connectors" /> : null}
-      {!loading && connectors.length === 0 ? <EmptyState title="No connectors" /> : null}
+      {!loading && !error && connectors.length === 0 ? <EmptyState title={broker.status === "connected" ? "No connectors" : "Connect the runtime to load connectors"} /> : null}
       <div className="card-grid">
         {connectors.map((connector) => (
           <Card key={connector.id}>
@@ -1395,14 +1752,10 @@ export function ConnectorsView({ broker }: { broker: BrokerClient }) {
           {selected === "webhooks" ? <Field label="Webhook URL" htmlFor="webhook-url"><Input id="webhook-url" value={webhookUrl} onChange={(event) => setWebhookUrl(event.target.value)} /></Field> : null}
           <Field label={selected === "webhooks" ? "Shared secret" : "API key or token"} htmlFor="connector-secret"><Input id="connector-secret" type="password" value={secret} onChange={(event) => setSecret(event.target.value)} autoComplete="off" /></Field>
         </div>
-        <div className="button-row"><Button variant="primary" onClick={configure} disabled={!secret && selected !== "webhooks"}>Save connector</Button>{selected === "webhooks" ? <Button variant="secondary" onClick={async () => {
-              try {
-                const result = await broker.requestWithOperation("connector.test_webhook", "connector.test_webhook:webhooks", {});
-                toast.success(JSON.stringify(result));
-              } catch (error) {
-                toast.error(error instanceof Error ? error.message : "Webhook test failed");
-              }
-            }}>Send test</Button> : null}</div>
+        <div className="button-row">
+          <Button variant="primary" onClick={() => void configure()} disabled={(!secret && selected !== "webhooks") || saving} loading={saving}>Save connector</Button>
+          {selected === "webhooks" ? <Button variant="secondary" onClick={() => void testWebhook()} loading={testing}>Send test</Button> : null}
+        </div>
       </Card>
     </div>
   );
@@ -1412,12 +1765,16 @@ export function SkillsView({ broker }: { broker: BrokerClient }) {
   const [inventory, setInventory] = useState<SkillInventory | null>(null);
   const [receipt, setReceipt] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ scope: "list" | "action"; message: string } | null>(null);
+  const [installing, setInstalling] = useState(false);
   const [skillLimit, setSkillLimit] = useState(20);
-  const load = async () => {
+  const loadSequence = useRef(0);
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
       const raw = await broker.request("skills.inventory");
+      if (sequence !== loadSequence.current) return;
       if (raw && typeof raw === "object") {
         const rawSkills = Array.isArray(raw.skills) ? raw.skills : [];
         const normalizedSkills = rawSkills.map((item: any) => ({
@@ -1452,35 +1809,63 @@ export function SkillsView({ broker }: { broker: BrokerClient }) {
       } else {
         setInventory(null);
       }
-      setError("");
+      setError((current) => (current?.scope === "list" ? null : current));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load skill inventory");
+      if (sequence !== loadSequence.current) return;
+      setError({ scope: "list", message: userErrorMessage(err, "Could not load skill inventory.") });
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
-  };
+  }, [broker]);
   useEffect(() => {
-    if (broker.status === "connected") void load();
-    else setLoading(false);
-  }, [broker.status]);
+    if (broker.status !== "connected") {
+      setLoading(false);
+      return;
+    }
+    void load();
+    return () => {
+      loadSequence.current += 1;
+    };
+  }, [broker.status, load]);
   const install = async () => {
+    setInstalling(true);
     try {
       const result = await broker.request("skills.install");
       setReceipt(result);
+      setError(null);
       await load();
       toast.success("Skill installation finished. Review target statuses in the receipt.");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Skill installation failed");
+      const message = userErrorMessage(err, "Skill installation failed.");
+      setError({ scope: "action", message });
+      toast.error(message);
+    } finally {
+      setInstalling(false);
     }
   };
   const targets = Array.isArray(inventory?.targets) ? inventory.targets : [];
   const skills = Array.isArray(inventory?.skills) ? inventory.skills : [];
   return (
     <div className="view-stack">
-      <header className="view-header"><h1>OpenBrowser CLI and MCP skills</h1><Button variant="primary" onClick={install} disabled={!inventory?.valid}>Install or refresh</Button></header>
-      {error ? <p className="error-text">{error}</p> : null}
+      <header className="view-header">
+        <h1>OpenBrowser CLI and MCP skills</h1>
+        <div className="view-header-actions">
+          <Button variant="secondary" data-testid="skills-refresh" onClick={() => void load()}>Refresh</Button>
+          <Button variant="primary" onClick={() => void install()} disabled={!inventory?.valid || installing} loading={installing}>Install or refresh</Button>
+        </div>
+      </header>
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="skills-error">
+          <span>{error.message}</span>
+          {error.scope === "list" ? (
+            <Button variant="secondary" size="sm" data-testid="skills-retry" onClick={() => void load()}>Retry</Button>
+          ) : (
+            <Button variant="secondary" size="sm" data-testid="skills-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
+          )}
+        </div>
+      ) : null}
       {loading && !inventory ? <Skeleton rows={5} label="Loading skill inventory" /> : null}
-      {!loading && !inventory ? <EmptyState title="No skill inventory" /> : null}
+      {!loading && !inventory && !error ? <EmptyState title={broker.status === "connected" ? "No skill inventory" : "Connect the runtime to load skill inventory"} /> : null}
       {inventory ? (
         <>
           <Card>
@@ -1586,6 +1971,97 @@ export function SearchView({ broker, query, onQueryChange, onOpenThread }: { bro
   );
 }
 
+export function RuntimeConnectionCard({ broker }: { broker: BrokerClient }) {
+  const [brokerUrl, setBrokerUrl] = useState(broker.connectedUrl ?? "ws://127.0.0.1:8765");
+  const [pairingCode, setPairingCode] = useState("");
+  const [busy, setBusy] = useState<null | "auto" | "manual">(null);
+  const editedUrlRef = useRef(false);
+  useEffect(() => {
+    if (!editedUrlRef.current && broker.status === "connected" && broker.connectedUrl) {
+      setBrokerUrl(broker.connectedUrl);
+    }
+  }, [broker.status, broker.connectedUrl]);
+  const autoConnect = async () => {
+    setBusy("auto");
+    try {
+      const result = await broker.autoConnect(brokerUrl);
+      if (result.connected) toast.success("Runtime connected");
+      else toast.error(result.reason || "Could not auto-connect to runtime");
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not auto-connect to runtime"));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const manualConnect = async () => {
+    if (!pairingCode.trim()) return;
+    setBusy("manual");
+    try {
+      await broker.connect(brokerUrl, pairingCode);
+      setPairingCode("");
+      toast.success("Runtime connected");
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not connect to runtime"));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const connected = broker.status === "connected";
+  return (
+    <Card>
+      <CardHeader title="Runtime connection" />
+      <p className="muted" data-testid="runtime-connection-state">
+        Status: {broker.status}
+        {connected && broker.connectedUrl ? ` at ${broker.connectedUrl}` : ""}
+      </p>
+      <div className="form-grid">
+        <Field label="Runtime URL" htmlFor="runtime-broker-url">
+          <Input
+            id="runtime-broker-url"
+            data-testid="broker-url"
+            value={brokerUrl}
+            onChange={(event) => {
+              editedUrlRef.current = true;
+              setBrokerUrl(event.target.value);
+            }}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </Field>
+        <Field label="Pairing code" htmlFor="runtime-pairing-code">
+          <Input
+            id="runtime-pairing-code"
+            data-testid="pairing-code"
+            type="password"
+            value={pairingCode}
+            onChange={(event) => setPairingCode(event.target.value)}
+            autoComplete="off"
+          />
+        </Field>
+      </div>
+      <div className="button-row">
+        <Button data-testid="auto-connect-button" variant="secondary" loading={busy === "auto"} onClick={() => void autoConnect()}>
+          Auto-connect
+        </Button>
+        <Button
+          data-testid="connect-button"
+          variant={connected ? "secondary" : "primary"}
+          loading={busy === "manual"}
+          disabled={!pairingCode.trim()}
+          onClick={() => void manualConnect()}
+        >
+          {connected ? "Reconnect with code" : "Connect with code"}
+        </Button>
+        {broker.status !== "disconnected" ? (
+          <Button variant="ghost" onClick={() => void broker.disconnect()}>
+            Disconnect
+          </Button>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
+
 export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient; theme: "dark" | "light"; setTheme: (theme: "dark" | "light") => void }) {
   const [settings, setSettings] = useState<any>(null);
   const [audit, setAudit] = useState<any[]>([]);
@@ -1602,6 +2078,7 @@ export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient
   return (
     <div className="view-stack">
       <header className="view-header"><h1>Workspace settings</h1></header>
+      <RuntimeConnectionCard broker={broker} />
       <Card>
         <CardHeader title="Appearance" />
         <div className="button-row"><Button variant={theme === "dark" ? "primary" : "secondary"} onClick={() => setTheme("dark")}>Dark</Button><Button variant={theme === "light" ? "primary" : "secondary"} onClick={() => setTheme("light")}>Light</Button></div>

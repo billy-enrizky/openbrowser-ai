@@ -20,6 +20,11 @@ pub const MAX_SUBAGENT_TASK_CHARS: usize = 500;
 pub const MAX_SUBAGENT_SUMMARY_CHARS: usize = 500;
 pub const MAX_SUBAGENT_MODEL_CHARS: usize = 120;
 pub const MAX_SUBAGENT_HARNESS_CHARS: usize = 80;
+pub const MAX_SUBAGENT_STEPS: usize = 24;
+pub const MAX_SUBAGENT_STEP_TEXT_CHARS: usize = 2_000;
+pub const MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS: usize = 500;
+pub const MAX_SUBAGENT_STEP_TOOL_CALLS: usize = 8;
+pub const MAX_RUN_SUBAGENT_STEPS_JSON_BYTES: usize = 12 * 1024;
 
 #[derive(Debug, Clone)]
 struct ToolState {
@@ -218,6 +223,49 @@ fn normalise_collab_tool(value: &str) -> String {
     truncate_chars(&result, 60)
 }
 
+fn is_timestamp_tracing_log(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 24 {
+        return false;
+    }
+    let is_iso_prefix = bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && bytes[10] == b'T'
+        && bytes[11..13].iter().all(u8::is_ascii_digit)
+        && bytes[13] == b':'
+        && bytes[14..16].iter().all(u8::is_ascii_digit)
+        && bytes[16] == b':'
+        && bytes[17..19].iter().all(u8::is_ascii_digit);
+    if !is_iso_prefix {
+        return false;
+    }
+    let Some(ws_idx) = trimmed.find(char::is_whitespace) else {
+        return false;
+    };
+    let rest = trimmed[ws_idx..].trim_start();
+    let Some(level) = rest.split_whitespace().next() else {
+        return false;
+    };
+    matches!(level, "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR")
+}
+
+pub fn is_harness_stderr_noise(harness_id: &str, line: &str) -> bool {
+    if !matches!(harness_id, "codex" | "claude-code" | "opencode") {
+        return false;
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.starts_with("Reading additional input from stdin.") {
+        return true;
+    }
+    is_timestamp_tracing_log(trimmed)
+}
+
 pub struct HarnessStreamParser {
     harness_id: String,
     buffer: String,
@@ -228,6 +276,7 @@ pub struct HarnessStreamParser {
     stream_tool_indices: HashMap<i64, String>,
     subagent_names: HashMap<String, String>,
     subagent_calls: HashMap<String, String>,
+    subagent_last_message: HashMap<String, String>,
     subagent_counter: usize,
     saw_text: bool,
     saw_stream_delta: bool,
@@ -245,6 +294,7 @@ impl HarnessStreamParser {
             stream_tool_indices: HashMap::new(),
             subagent_names: HashMap::new(),
             subagent_calls: HashMap::new(),
+            subagent_last_message: HashMap::new(),
             subagent_counter: 0,
             saw_text: false,
             saw_stream_delta: false,
@@ -293,6 +343,9 @@ impl HarnessStreamParser {
         let event: Value = match serde_json::from_str::<Value>(line) {
             Ok(value) if value.is_object() => value,
             _ => {
+                if is_harness_stderr_noise(&self.harness_id, line) {
+                    return Vec::new();
+                }
                 self.saw_text = true;
                 return vec![json!({"type": "delta", "text": format!("{line}\n")})];
             }
@@ -454,6 +507,47 @@ impl HarnessStreamParser {
         })]
     }
 
+    fn subagent_step(
+        &mut self,
+        agent_id: &str,
+        step_type: &str,
+        status: Option<&str>,
+        text: Option<String>,
+        tool_calls: Vec<Value>,
+    ) -> Vec<Value> {
+        let normalized_agent_id = truncate_chars(agent_id.trim(), 160);
+        if normalized_agent_id.is_empty() {
+            return Vec::new();
+        }
+        let text = text
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| truncate_chars(&value, MAX_SUBAGENT_STEP_TEXT_CHARS));
+        let tool_calls: Vec<Value> = tool_calls
+            .into_iter()
+            .filter_map(|call| call.as_object().cloned())
+            .take(MAX_SUBAGENT_STEP_TOOL_CALLS)
+            .map(|call| {
+                let name = call.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let input = call.get("input").and_then(Value::as_str).unwrap_or("");
+                json!({
+                    "name": truncate_chars(name, 100),
+                    "input": truncate_chars(input, MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS),
+                })
+            })
+            .collect();
+        if text.is_none() && tool_calls.is_empty() {
+            return Vec::new();
+        }
+        vec![json!({
+            "type": "subagent_step",
+            "agent_id": normalized_agent_id,
+            "step_type": step_type,
+            "status": status,
+            "text": text,
+            "tool_calls": tool_calls,
+        })]
+    }
+
     fn parse_collab_item(
         &mut self,
         event: &Map<String, Value>,
@@ -597,6 +691,7 @@ impl HarnessStreamParser {
             } else {
                 None
             };
+            let state_text = state_message.clone();
             let mut summary = state_message;
             if summary.is_none()
                 && ["send_input", "send_message"].contains(&tool.as_str())
@@ -614,6 +709,26 @@ impl HarnessStreamParser {
                 model_id.clone(),
                 harness_id.clone(),
             ));
+            if let Some(message) = state_text {
+                let trimmed = message.trim();
+                let unchanged = self
+                    .subagent_last_message
+                    .get(&agent_id)
+                    .map(String::as_str)
+                    == Some(trimmed);
+                if !trimmed.is_empty() && !unchanged {
+                    self.subagent_last_message
+                        .insert(agent_id.clone(), trimmed.to_string());
+                    trim_map(&mut self.subagent_last_message, MAX_PARSER_TRACKED_TOOLS);
+                    events.extend(self.subagent_step(
+                        &agent_id,
+                        "status",
+                        status.as_deref(),
+                        Some(trimmed.to_string()),
+                        Vec::new(),
+                    ));
+                }
+            }
         }
         events
     }
@@ -643,6 +758,11 @@ impl HarnessStreamParser {
                 return self.delta_value(item.get("text"));
             }
             if item_type == "reasoning" || item_type == "todo_list" {
+                return Vec::new();
+            }
+            if item_type == "error"
+                && item.get("severity").and_then(Value::as_str) == Some("warning")
+            {
                 return Vec::new();
             }
             if !item_type.is_empty() {
@@ -809,11 +929,101 @@ impl HarnessStreamParser {
         events
     }
 
+    fn claude_child_id(obj: &Map<String, Value>) -> Option<String> {
+        obj.get("parent_tool_use_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+
+    fn parse_claude_child(
+        &mut self,
+        parent_id: &str,
+        kind: &str,
+        obj: &Map<String, Value>,
+    ) -> Vec<Value> {
+        let blocks = obj
+            .get("message")
+            .and_then(Value::as_object)
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_array);
+        let Some(blocks) = blocks else {
+            return Vec::new();
+        };
+        if kind == "assistant" {
+            let mut text_parts: Vec<String> = Vec::new();
+            let mut tool_calls: Vec<Value> = Vec::new();
+            for block in blocks {
+                let Some(block) = block.as_object() else {
+                    continue;
+                };
+                match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "text" => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            if !text.trim().is_empty() {
+                                text_parts.push(text.to_string());
+                            }
+                        }
+                    }
+                    "tool_use" => {
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool");
+                        let input = json_summary(
+                            block.get("input").unwrap_or(&Value::Null),
+                            MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS,
+                        );
+                        tool_calls.push(json!({"name": name, "input": input}));
+                    }
+                    _ => {}
+                }
+            }
+            let text = if text_parts.is_empty() {
+                None
+            } else {
+                Some(text_parts.join("\n"))
+            };
+            return self.subagent_step(parent_id, "assistant", None, text, tool_calls);
+        }
+        if kind == "user" {
+            let mut events = Vec::new();
+            for block in blocks {
+                let Some(block) = block.as_object() else {
+                    continue;
+                };
+                if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                    continue;
+                }
+                let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                let text = tool_result_summary(block.get("content").unwrap_or(&Value::Null));
+                events.extend(self.subagent_step(
+                    parent_id,
+                    "tool_result",
+                    Some(if is_error { "failed" } else { "completed" }),
+                    Some(text),
+                    Vec::new(),
+                ));
+            }
+            return events;
+        }
+        Vec::new()
+    }
+
     fn parse_claude(&mut self, event: &Value) -> Vec<Value> {
         let Some(obj) = event.as_object() else {
             return Vec::new();
         };
         let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+        if let Some(parent_id) = Self::claude_child_id(obj) {
+            if kind == "stream_event" {
+                return Vec::new();
+            }
+            if kind == "assistant" || kind == "user" {
+                return self.parse_claude_child(&parent_id, kind, obj);
+            }
+        }
         if kind == "system" {
             return match obj.get("session_id").and_then(Value::as_str) {
                 Some(session_id) => vec![json!({"type": "session", "session_id": session_id})],
@@ -1384,5 +1594,90 @@ mod tests {
         assert_eq!(events[0]["agent_id"], "agent-1");
         assert_eq!(events[0]["action"], "spawn_agent");
         assert_eq!(events[0]["status"], "starting");
+    }
+
+    #[test]
+    fn codex_filters_stdin_notice_tracing_logs_and_warning_items() {
+        let mut parser = HarnessStreamParser::new("codex");
+        let events = parser.feed(concat!(
+            "Reading additional input from stdin. Close stdin to start the turn.\n",
+            "2026-12-26T05:41:05.379716Z ERROR codex_core::tools::router: error=exec_command failed: CreateProcess { message: \"Rejected(\\\"...\\\")\" }\n",
+            "2026-12-26T05:38:55.632699Z  WARN codex_mcp_startup: MCP server unavailable\n",
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"error\",\"message\":\"deprecated\",\"severity\":\"warning\"}}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"Clean answer\"}}\n"
+        ));
+        let deltas: Vec<&str> = events
+            .iter()
+            .filter(|event| event["type"] == "delta")
+            .map(|event| event["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(deltas, vec!["Clean answer"]);
+        assert!(!events.iter().any(|event| event["type"] == "tool"));
+    }
+
+    #[test]
+    fn codex_collab_state_messages_become_deduped_subagent_steps() {
+        let mut parser = HarnessStreamParser::new("codex");
+        let spawn = concat!(
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"c1\",\"type\":\"collab_tool_call\",\"tool\":\"spawn_agent\",\"status\":\"completed\",",
+            "\"receiver_thread_ids\":[\"agent-1\"],\"receiver_agents\":[{\"thread_id\":\"agent-1\",\"agent_nickname\":\"tax-rules\"}],",
+            "\"prompt\":\"Fix EU tax\",\"agents_states\":{\"agent-1\":{\"status\":\"running\",\"message\":\"Inspecting tax rules\"}}}}\n"
+        );
+        let first = parser.feed(spawn);
+        assert!(first.iter().any(|event| event["type"] == "subagent"));
+        let steps: Vec<&Value> = first.iter().filter(|event| event["type"] == "subagent_step").collect();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["agent_id"], "agent-1");
+        assert_eq!(steps[0]["step_type"], "status");
+        assert_eq!(steps[0]["status"], "working");
+        assert_eq!(steps[0]["text"], "Inspecting tax rules");
+        let repeat = parser.feed(spawn);
+        assert!(!repeat.iter().any(|event| event["type"] == "subagent_step"));
+        let finished = parser.feed(concat!(
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"c2\",\"type\":\"collab_tool_call\",\"tool\":\"wait\",\"status\":\"completed\",",
+            "\"receiver_thread_ids\":[\"agent-1\"],\"agents_states\":{\"agent-1\":{\"status\":\"completed\",\"message\":\"Done.\"}}}}\n"
+        ));
+        let steps: Vec<&Value> = finished.iter().filter(|event| event["type"] == "subagent_step").collect();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["status"], "completed");
+        assert_eq!(steps[0]["text"], "Done.");
+    }
+
+    #[test]
+    fn claude_child_assistant_and_tool_result_become_subagent_steps() {
+        let mut parser = HarnessStreamParser::new("claude-code");
+        let events = parser.feed(concat!(
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_task\",\"name\":\"Task\",\"input\":{\"description\":\"tax-rules\",\"prompt\":\"Fix EU tax\"}}]}}\n",
+            "{\"type\":\"stream_event\",\"parent_tool_use_id\":\"toolu_task\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"child leak\"}}}\n",
+            "{\"type\":\"assistant\",\"parent_tool_use_id\":\"toolu_task\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Inspecting the tax table\"},{\"type\":\"tool_use\",\"id\":\"tu_2\",\"name\":\"Read\",\"input\":{\"file_path\":\"tax.ts\"}}]}}\n",
+            "{\"type\":\"user\",\"parent_tool_use_id\":\"toolu_task\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tu_2\",\"content\":\"ok\",\"is_error\":false}]}}\n",
+            "{\"type\":\"assistant\",\"parent_tool_use_id\":\"toolu_task\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_3\",\"name\":\"Bash\",\"input\":{\"command\":\"echo boom\"}}]}}\n",
+            "{\"type\":\"user\",\"parent_tool_use_id\":\"toolu_task\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tu_3\",\"content\":\"boom\",\"is_error\":true}]}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Parent reply\"}]}}\n"
+        ));
+        let deltas: Vec<&str> = events
+            .iter()
+            .filter(|event| event["type"] == "delta")
+            .map(|event| event["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(deltas, vec!["Parent reply"]);
+        assert!(!events.iter().any(|event| event["type"] == "tool"));
+        let subagents: Vec<&Value> = events.iter().filter(|event| event["type"] == "subagent").collect();
+        assert_eq!(subagents.len(), 1);
+        assert_eq!(subagents[0]["agent_id"], "toolu_task");
+        let steps: Vec<&Value> = events.iter().filter(|event| event["type"] == "subagent_step").collect();
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0]["step_type"], "assistant");
+        assert_eq!(steps[0]["text"], "Inspecting the tax table");
+        assert_eq!(steps[0]["tool_calls"][0]["name"], "Read");
+        assert!(steps[0]["tool_calls"][0]["input"].as_str().unwrap().contains("tax.ts"));
+        assert_eq!(steps[1]["step_type"], "tool_result");
+        assert_eq!(steps[1]["status"], "completed");
+        assert_eq!(steps[1]["text"], "ok");
+        assert_eq!(steps[2]["step_type"], "assistant");
+        assert_eq!(steps[2]["tool_calls"][0]["name"], "Bash");
+        assert_eq!(steps[3]["step_type"], "tool_result");
+        assert_eq!(steps[3]["status"], "failed");
+        assert_eq!(steps[3]["text"], "boom");
     }
 }

@@ -275,7 +275,21 @@ describe("typed broker errors", () => {
     const guidance = brokerErrorGuidance(error);
     expect(guidance.message).not.toContain("raw broker detail");
     expect(guidance.action.length).toBeGreaterThan(0);
-    expect(userErrorMessage(error)).toBe(`${guidance.message} ${guidance.action}`);
+    expect(userErrorMessage(error)).toBe(`${guidance.message} raw broker detail ${guidance.action}`);
+  });
+
+  it("keeps bounded, scrubbed broker detail in the user-facing message", () => {
+    const error = new BrokerError({
+      message: `target directory must exist https://example.test/repo?token=tok-123 Bearer abc.def ${"x".repeat(400)}`,
+      code: "invalid_request",
+      method: "project.add_source.commit",
+      request_id: "42",
+    });
+    const message = userErrorMessage(error);
+    expect(message).toContain("target directory must exist");
+    expect(message).not.toContain("tok-123");
+    expect(message).not.toContain("abc.def");
+    expect(message.length).toBeLessThan(420);
   });
 
   it("maps the four broker codes to distinct UI-safe messages and actions", () => {

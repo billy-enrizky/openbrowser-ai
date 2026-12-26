@@ -3,16 +3,47 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrokerClient, HarnessCapability } from "../lib/protocol";
 import { modelsForProfile, selectionForProfile } from "../lib/protocol";
-import { ImportsView, ProjectsView, SearchView, SkillsView } from "./Views";
+import { ActivityRail } from "./ActivityRail";
+import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SkillsView } from "./Views";
 
-function makeBroker(handler: (method: string, params?: Record<string, unknown>) => Promise<any>): BrokerClient {
+function makeBroker(handler: (method: string, params?: Record<string, unknown>) => Promise<any>, status = "connected"): BrokerClient {
   return {
-    status: "connected",
+    status,
     request: vi.fn(handler),
     requestWithOperation: vi.fn(async (method: string, _op: string, params?: Record<string, unknown>) => handler(method, params)),
     onStatus: vi.fn(() => () => undefined),
     onEvent: vi.fn(() => () => undefined),
   } as unknown as BrokerClient;
+}
+
+function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+async function settle(ms = 15) {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
+
+function automationRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    automation_id: "auto-1",
+    name: "Nightly audit",
+    prompt: "Check the fixture",
+    argv: ["printf", "automation-ok"],
+    cwd: "/tmp",
+    interval_seconds: 60,
+    enabled: true,
+    created_at_ms: 1,
+    last_run_at_ms: null,
+    next_run_at_ms: 2,
+    ...overrides,
+  };
 }
 
 describe("Workspace views schema resilience", () => {
@@ -57,9 +88,63 @@ describe("Workspace views schema resilience", () => {
       root.render(<ProjectsView broker={broker} onOpenProject={vi.fn()} />);
     });
 
-    expect(container.textContent).toContain("Projects and worktrees");
+    expect(container.textContent).toContain("Choose a project");
     expect(container.textContent).toContain("openbrowser");
     expect(container.textContent).toContain("0 changed");
+    expect(container.querySelector("[data-testid=choose-project-pick-folder]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=project-source-validate]")).toBeNull();
+  });
+
+  it("removes Home from ActivityRail and supports Choose Project via file manager picker without manual validation", async () => {
+    const onSelectProject = vi.fn();
+    const broker = makeBroker(async (method, params) => {
+      if (method === "project.list") return { projects: [] };
+      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "project.pick_folder") {
+        return { cancelled: false, path: "/tmp/picked-repo", name: "picked-repo", is_git_repo: true, branch: "main" };
+      }
+      if (method === "project.add_source.commit") {
+        return {
+          project: {
+            id: "proj-picked",
+            name: String(params?.name ?? "picked-repo"),
+            path: String(params?.target ?? "/tmp/picked-repo"),
+            branch: "main",
+            source_kind: "local_folder",
+            worktrees: [],
+          },
+        };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(
+        <>
+          <ActivityRail active="projects" onChange={vi.fn()} />
+          <ProjectsView broker={broker} onOpenProject={vi.fn()} onSelectProject={onSelectProject} />
+        </>,
+      );
+    });
+
+    expect(container.querySelector('[data-view="home"]')).toBeNull();
+    expect(container.querySelector('[data-view="projects"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Validate source");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=choose-project-pick-folder]") as HTMLButtonElement).click();
+    });
+
+    expect((broker.request as any)).toHaveBeenCalledWith("project.pick_folder", expect.any(Object));
+    expect((broker.request as any)).toHaveBeenCalledWith(
+      "project.add_source.commit",
+      expect.objectContaining({
+        source_kind: "local_folder",
+        target: "/tmp/picked-repo",
+        confirmed: true,
+      }),
+    );
+    expect(onSelectProject).toHaveBeenCalledWith(expect.objectContaining({ path: "/tmp/picked-repo" }));
   });
 
   it("renders SkillsView with minimal Rust inventory lacking targets or path", async () => {
@@ -177,5 +262,334 @@ describe("Workspace views schema resilience", () => {
       "rits/Amazon-FMR/Ergo",
       "rits/zai-org/glm-5-3",
     ]);
+  });
+
+  it("auto-validates a typed project path and creates the project with no manual validate control", async () => {
+    const onSelectProject = vi.fn();
+    const broker = makeBroker(async (method, params) => {
+      if (method === "project.list") return { projects: [] };
+      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "project.add_source.preview") {
+        return {
+          source_kind: "new_project",
+          target: String(params?.target ?? ""),
+          resolved_path: String(params?.target ?? ""),
+          name: "e2e-typed-project",
+          valid: true,
+          will_create: true,
+          exists: false,
+          prerequisites: [],
+          requires_confirmation: false,
+        };
+      }
+      if (method === "project.add_source.commit") {
+        return {
+          project: {
+            id: "proj-typed",
+            name: "e2e-typed-project",
+            path: String(params?.target ?? ""),
+            branch: "main",
+            source_kind: "new_project",
+            worktrees: [],
+          },
+        };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<ProjectsView broker={broker} onOpenProject={vi.fn()} onSelectProject={onSelectProject} />);
+    });
+
+    expect(container.textContent).not.toContain("Validate source");
+    const input = container.querySelector("[data-testid=choose-project-input]") as HTMLInputElement;
+    expect(input).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(input, "/tmp/e2e-typed-project");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 320));
+    });
+    expect(broker.request).toHaveBeenCalledWith("project.add_source.preview", {
+      source_kind: "auto",
+      target: "/tmp/e2e-typed-project",
+    });
+    const preview = container.querySelector("[data-testid=choose-project-preview]");
+    expect(preview?.textContent).toContain("/tmp/e2e-typed-project");
+    expect(container.textContent).toContain("Will create new project folder");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=choose-project-submit]") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(broker.request).toHaveBeenCalledWith(
+      "project.add_source.commit",
+      expect.objectContaining({
+        source_kind: "new_project",
+        target: "/tmp/e2e-typed-project",
+        confirmed: true,
+      }),
+    );
+    expect(onSelectProject).toHaveBeenCalledWith(expect.objectContaining({ path: "/tmp/e2e-typed-project" }));
+  });
+
+  it("renders AutomationsView with an inline load error and Retry that preserves the loaded automations", async () => {
+    let attempts = 0;
+    const broker = makeBroker(async (method) => {
+      if (method === "automation.list") {
+        attempts += 1;
+        if (attempts === 1) return { automations: [automationRecord()] };
+        if (attempts === 2) throw new Error("automation.list unavailable");
+        return { automations: [] };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<AutomationsView broker={broker} />);
+    });
+    await settle();
+    expect(container.textContent).toContain("Nightly audit");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=automations-refresh]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=automations-error]")?.textContent).toContain("automation.list unavailable");
+    expect(container.querySelector("[data-testid=automations-retry]")).not.toBeNull();
+    expect(container.textContent).toContain("Nightly audit");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=automations-retry]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=automations-error]")).toBeNull();
+    expect(container.textContent).toContain("No automations");
+  });
+
+  it("shows the AutomationsView disconnected state and an inline error after Refresh", async () => {
+    const broker = makeBroker(async (method) => {
+      if (method === "automation.list") throw new Error("Broker is not connected.");
+      return {};
+    }, "disconnected");
+
+    await act(async () => {
+      root.render(<AutomationsView broker={broker} />);
+    });
+    await settle();
+    expect(container.textContent).toContain("Connect the runtime to load automations");
+    expect(broker.request).not.toHaveBeenCalled();
+
+    await act(async () => {
+      (container.querySelector("[data-testid=automations-refresh]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=automations-error]")?.textContent?.toLowerCase()).toContain("not connected");
+    expect(container.querySelector("[data-testid=automations-retry]")).not.toBeNull();
+    expect(broker.request).toHaveBeenCalledWith("automation.list");
+  });
+
+  it("keeps the form draft and shows a dismissible inline action error when automation create fails", async () => {
+    const broker = makeBroker(async (method) => {
+      if (method === "automation.list") return { automations: [] };
+      if (method === "automation.create") throw new Error("interval must be at least 5 seconds");
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<AutomationsView broker={broker} />);
+    });
+    await settle();
+
+    await act(async () => {
+      setNativeValue(container.querySelector("#automation-name") as HTMLInputElement, "Nightly audit");
+    });
+    const createButton = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Create automation") as HTMLButtonElement;
+    await act(async () => {
+      createButton.click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=automations-error]")?.textContent).toContain("interval must be at least 5 seconds");
+    expect(container.querySelector("[data-testid=automations-error-dismiss]")).not.toBeNull();
+    expect((container.querySelector("#automation-name") as HTMLInputElement).value).toBe("Nightly audit");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=automations-error-dismiss]") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid=automations-error]")).toBeNull();
+  });
+
+  it("shows an inline action error and keeps the card when automation delete fails", async () => {
+    const broker = makeBroker(async (method) => {
+      if (method === "automation.list") return { automations: [automationRecord()] };
+      if (method === "automation.delete") throw new Error("automation.delete unavailable");
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<AutomationsView broker={broker} />);
+    });
+    await settle();
+    const deleteButton = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Delete") as HTMLButtonElement;
+    await act(async () => {
+      deleteButton.click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=automations-error]")?.textContent).toContain("automation.delete unavailable");
+    expect(container.querySelector("[data-testid=automations-error-dismiss]")).not.toBeNull();
+    expect(container.textContent).toContain("Nightly audit");
+  });
+
+  it("shows an inline load error with Retry in SkillsView and recovers the inventory", async () => {
+    let attempts = 0;
+    const broker = makeBroker(async (method) => {
+      if (method === "skills.inventory") {
+        attempts += 1;
+        if (attempts === 1) throw new Error("skills.inventory unavailable");
+        return { source_root: "/tmp/skills", skills: [{ name: "setup", source_path: "/tmp/skills/setup", frontmatter_valid: true }] };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SkillsView broker={broker} />);
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=skills-error]")?.textContent).toContain("skills.inventory unavailable");
+    await act(async () => {
+      (container.querySelector("[data-testid=skills-retry]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=skills-error]")).toBeNull();
+    expect(container.textContent).toContain("setup/SKILL.md");
+  });
+
+  it("shows the SkillsView disconnected empty state without calling the broker", async () => {
+    const broker = makeBroker(async () => ({}), "disconnected");
+
+    await act(async () => {
+      root.render(<SkillsView broker={broker} />);
+    });
+    await settle();
+    expect(container.textContent).toContain("Connect the runtime to load skill inventory");
+    expect(broker.request).not.toHaveBeenCalled();
+  });
+
+  it("shows a dismissible inline action error when skill install fails and keeps the inventory", async () => {
+    const broker = makeBroker(async (method) => {
+      if (method === "skills.inventory") {
+        return { source_root: "/tmp/skills", skills: [{ name: "setup", source_path: "/tmp/skills/setup", frontmatter_valid: true }] };
+      }
+      if (method === "skills.install") throw new Error("skill installation failed");
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SkillsView broker={broker} />);
+    });
+    await settle();
+    const installButton = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Install or refresh") as HTMLButtonElement;
+    expect(installButton.disabled).toBe(false);
+    await act(async () => {
+      installButton.click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=skills-error]")?.textContent).toContain("skill installation failed");
+    expect(container.querySelector("[data-testid=skills-error-dismiss]")).not.toBeNull();
+    expect(container.textContent).toContain("setup/SKILL.md");
+    await act(async () => {
+      (container.querySelector("[data-testid=skills-error-dismiss]") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid=skills-error]")).toBeNull();
+  });
+
+  it("shows an inline load error with Retry in ConnectorsView and keeps the loaded connectors", async () => {
+    let attempts = 0;
+    const connector = { id: "github", name: "GitHub", auth: "api_key", configured: true, verified: true, config: {} };
+    const broker = makeBroker(async (method) => {
+      if (method === "connector.list") {
+        attempts += 1;
+        if (attempts === 1) return { connectors: [connector] };
+        if (attempts === 2) throw new Error("connector.list unavailable");
+        return { connectors: [] };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<ConnectorsView broker={broker} />);
+    });
+    await settle();
+    expect(container.textContent).toContain("GitHub");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=connectors-refresh]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=connectors-error]")?.textContent).toContain("connector.list unavailable");
+    expect(container.querySelector("[data-testid=connectors-retry]")).not.toBeNull();
+    expect(container.textContent).toContain("GitHub");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=connectors-retry]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=connectors-error]")).toBeNull();
+    expect(container.textContent).toContain("No connectors");
+  });
+
+  it("shows the ConnectorsView disconnected state and an inline error after Refresh", async () => {
+    const broker = makeBroker(async (method) => {
+      if (method === "connector.list") throw new Error("Broker is not connected.");
+      return {};
+    }, "disconnected");
+
+    await act(async () => {
+      root.render(<ConnectorsView broker={broker} />);
+    });
+    await settle();
+    expect(container.textContent).toContain("Connect the runtime to load connectors");
+    expect(broker.request).not.toHaveBeenCalled();
+
+    await act(async () => {
+      (container.querySelector("[data-testid=connectors-refresh]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=connectors-error]")?.textContent?.toLowerCase()).toContain("not connected");
+    expect(container.querySelector("[data-testid=connectors-retry]")).not.toBeNull();
+  });
+
+  it("shows a dismissible inline action error when connector save fails and keeps the secret draft", async () => {
+    const connector = { id: "github", name: "GitHub", auth: "api_key", configured: false, verified: false, config: {} };
+    const broker = makeBroker(async (method) => {
+      if (method === "connector.list") return { connectors: [connector] };
+      if (method === "connector.configure") throw new Error("invalid GitHub token");
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<ConnectorsView broker={broker} />);
+    });
+    await settle();
+    await act(async () => {
+      setNativeValue(container.querySelector("#connector-secret") as HTMLInputElement, "ghp_bad_token");
+    });
+    const saveButton = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Save connector") as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+    await act(async () => {
+      saveButton.click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=connectors-error]")?.textContent).toContain("invalid GitHub token");
+    expect(container.querySelector("[data-testid=connectors-error-dismiss]")).not.toBeNull();
+    expect((container.querySelector("#connector-secret") as HTMLInputElement).value).toBe("ghp_bad_token");
+    await act(async () => {
+      (container.querySelector("[data-testid=connectors-error-dismiss]") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid=connectors-error]")).toBeNull();
   });
 });
