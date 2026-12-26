@@ -227,6 +227,41 @@ class TestCodeExecutor:
         assert "Suggestion: use `await evaluate('document.body.innerText')`" in result.output
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('call', 'suggestion'),
+        [
+            ("await get_url()", "Suggestion: use `await evaluate('location.href')` to read the current URL"),
+            ("await page_url()", "Suggestion: use `await evaluate('location.href')` to read the current URL"),
+            ("await get_title()", "Suggestion: use `await evaluate('document.title')` to read the page title"),
+            (
+                "await current_page_title()",
+                "Suggestion: use `await evaluate('document.title')` to read the page title",
+            ),
+            (
+                "await get_text()",
+                "Suggestion: use `await evaluate('document.body.innerText')` to read visible page text",
+            ),
+        ],
+    )
+    async def test_missing_url_title_and_text_helpers_get_suggestions(self, mock_namespace, call, suggestion):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        namespace = dict(mock_namespace)
+
+        async def evaluate(code: str):
+            return 'probe'
+
+        namespace['evaluate'] = evaluate
+        executor = CodeExecutor()
+        executor._namespace = namespace
+
+        result = await executor.execute(call)
+
+        assert result.success is False
+        assert 'not defined in the CodeAgent namespace' in result.output
+        assert suggestion in result.output
+
+    @pytest.mark.asyncio
     async def test_missing_variable_suggests_a_close_namespace_name(self, mock_namespace):
         from openbrowser.code_use.executor import CodeExecutor
 
