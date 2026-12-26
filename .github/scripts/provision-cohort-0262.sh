@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Provision the pinned 0.1.262 seven-arm benchmark toolchain on a clean Ubuntu 24.04 runner.
+# Mirrors the macOS cache layout under ~/.cache/openbrowser-interactive-bench.
+set -euo pipefail
+
+ROOT="${COHORT_ROOT:-$HOME/.cache/openbrowser-interactive-bench}"
+NODE_VERSION="22.24.0"
+UV_VERSION="0.14.0"
+CHROME_VERSION="159.0.8154.112"
+
+apt_stage() {
+  sudo apt-get update -qq
+  sudo apt-get install -y --no-install-recommends \
+    curl ca-certificates git xz-utils unzip zip build-essential pkg-config \
+    python3 python3-venv python3-dev \
+    libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
+    libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 \
+    libasound2t64 libxshmfence1 libx11-xcb1 libxcb-dri3-0 libxcursor1 libxi6 libxtst6 \
+    fonts-liberation >/tmp/cohort-apt.log 2>&1
+  echo "apt=ok"
+}
+
+node_stage() {
+  if [ -x "$ROOT/node-$NODE_VERSION/bin/node" ]; then
+    "$ROOT/node-$NODE_VERSION/bin/node" --version
+    return
+  fi
+  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" -o /tmp/cohort-node.tar.xz
+  mkdir -p "$ROOT/node-$NODE_VERSION"
+  tar -xJf /tmp/cohort-node.tar.xz -C "$ROOT/node-$NODE_VERSION" --strip-components=1
+  "$ROOT/node-$NODE_VERSION/bin/node" --version
+}
+
+uv_stage() {
+  if [ -x "$ROOT/uv/uv" ]; then
+    "$ROOT/uv/uv" --version
+    return
+  fi
+  curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" -o /tmp/cohort-uv-install.sh
+  env UV_INSTALL_DIR="$ROOT/uv" sh /tmp/cohort-uv-install.sh >/tmp/cohort-uv-install.log 2>&1
+  "$ROOT/uv/uv" --version
+}
+
+chrome_stage() {
+  mkdir -p "$ROOT/chrome-$CHROME_VERSION" "$ROOT/chrome-headless-shell-$CHROME_VERSION" /tmp/cohort-cft
+  if [ ! -x "$ROOT/chrome-$CHROME_VERSION/chrome-linux64/chrome" ]; then
+    curl -fsSL "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-linux64.zip" -o /tmp/cohort-cft/chrome.zip
+    unzip -q -o /tmp/cohort-cft/chrome.zip -d "$ROOT/chrome-$CHROME_VERSION"
+  fi
+  if [ ! -x "$ROOT/chrome-headless-shell-$CHROME_VERSION/chrome-headless-shell-linux64/chrome-headless-shell" ]; then
+    curl -fsSL "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-headless-shell-linux64.zip" -o /tmp/cohort-cft/headless.zip
+    unzip -q -o /tmp/cohort-cft/headless.zip -d "$ROOT/chrome-headless-shell-$CHROME_VERSION"
+  fi
+  # Ubuntu 24.04 blocks unprivileged user namespaces via AppArmor; give Chrome for Testing its
+  # SUID sandbox helper instead of passing --no-sandbox (which the pinned harness never passes).
+  sudo chown root:root "$ROOT/chrome-$CHROME_VERSION/chrome-linux64/chrome_sandbox"
+  sudo chmod 4755 "$ROOT/chrome-$CHROME_VERSION/chrome-linux64/chrome_sandbox"
+  "$ROOT/chrome-$CHROME_VERSION/chrome-linux64/chrome" --version
+  "$ROOT/chrome-headless-shell-$CHROME_VERSION/chrome-headless-shell-linux64/chrome-headless-shell" --version
+  stat -c '%a %U:%G %n' "$ROOT/chrome-$CHROME_VERSION/chrome-linux64/chrome_sandbox"
+}
+
+npm_stage() {
+  export PATH="$ROOT/node-$NODE_VERSION/bin:$PATH"
+  mkdir -p "$ROOT/npm" "$ROOT/playwright-native-0.0.88-0.1.27"
+  if [ ! -x "$ROOT/npm/node_modules/.bin/agent-browser" ]; then
+    (cd "$ROOT/npm" && npm init -y >/dev/null 2>&1 && npm install --no-audit --no-fund agent-browser@0.45.1 chrome-devtools-mcp@1.17.0 >>/tmp/cohort-npm.log 2>&1)
+  fi
+  if [ ! -x "$ROOT/playwright-native-0.0.88-0.1.27/node_modules/.bin/playwright-cli" ]; then
+    (cd "$ROOT/playwright-native-0.0.88-0.1.27" && npm init -y >/dev/null 2>&1 && npm install --no-audit --no-fund @playwright/cli@0.1.27 @playwright/mcp@0.0.88 >>/tmp/cohort-npm.log 2>&1)
+  fi
+  "$ROOT/npm/node_modules/.bin/agent-browser" --version
+  node -p "require('$ROOT/npm/node_modules/chrome-devtools-mcp/package.json').version"
+  node -p "require('$ROOT/playwright-native-0.0.88-0.1.27/node_modules/@playwright/cli/package.json').version"
+  node -p "require('$ROOT/playwright-native-0.0.88-0.1.27/node_modules/@playwright/mcp/package.json').version"
+}
+
+python_stage() {
+  export PATH="$ROOT/uv:$PATH"
+  if [ ! -x "$ROOT/browser-use-venv/bin/browser-use" ]; then
+    "$ROOT/uv/uv" venv --python 3.12 "$ROOT/browser-use-venv" >/tmp/cohort-venv.log 2>&1
+    "$ROOT/uv/uv" pip install --python "$ROOT/browser-use-venv/bin/python" browser-use==1.0.12 >>/tmp/cohort-venv.log 2>&1
+  fi
+  if [ ! -x "$ROOT/release-0.1.262-venv/bin/openbrowser-ai" ]; then
+    "$ROOT/uv/uv" venv --python 3.12 "$ROOT/release-0.1.262-venv" >>/tmp/cohort-venv.log 2>&1
+    "$ROOT/uv/uv" pip install --python "$ROOT/release-0.1.262-venv/bin/python" "openbrowser-ai[mcp]==0.1.262" >>/tmp/cohort-venv.log 2>&1
+  fi
+  "$ROOT/browser-use-venv/bin/browser-use" --version
+  "$ROOT/release-0.1.262-venv/bin/openbrowser-ai" --version
+}
+
+bench_env_stage() {
+  export PATH="$ROOT/uv:$PATH"
+  cd "${GITHUB_WORKSPACE:-$PWD}"
+  if [ ! -x "$ROOT/openbrowser-env/bin/python" ]; then
+    UV_PROJECT_ENVIRONMENT="$ROOT/openbrowser-env" "$ROOT/uv/uv" sync --locked --all-extras >/tmp/cohort-uv-sync.log 2>&1
+  fi
+  "$ROOT/openbrowser-env/bin/python" -c "import psutil, selectolax; print('bench_python=ok')"
+}
+
+lightpanda_stage() {
+  mkdir -p "$ROOT/lightpanda-1.0.11"
+  if [ ! -x "$ROOT/lightpanda-1.0.11/lightpanda" ]; then
+    curl -fsSL https://github.com/lightpanda-io/browser/releases/download/1.0.11/lightpanda-x86_64-linux -o "$ROOT/lightpanda-1.0.11/lightpanda"
+    chmod +x "$ROOT/lightpanda-1.0.11/lightpanda"
+  fi
+  "$ROOT/lightpanda-1.0.11/lightpanda" version
+}
+
+firecrawl_stage() {
+  mkdir -p "$ROOT/firecrawl-tools"
+  if [ ! -x "$ROOT/firecrawl-tools/bin/firecrawl-local" ]; then
+    if ! command -v cargo >/dev/null 2>&1; then
+      curl -sSf https://sh.rustup.rs -o /tmp/cohort-rustup.sh
+      env CARGO_HOME="$ROOT/cargo" RUSTUP_HOME="$ROOT/rustup" sh /tmp/cohort-rustup.sh -y --profile minimal --default-toolchain stable >/tmp/cohort-rustup.log 2>&1
+      export PATH="$ROOT/cargo/bin:$PATH"
+    fi
+    cargo install firecrawl-local --version 0.1.1 --locked --root "$ROOT/firecrawl-tools" >/tmp/cohort-firecrawl.log 2>&1
+  fi
+  "$ROOT/firecrawl-tools/bin/firecrawl-local" --version
+}
+
+all_stages() {
+  apt_stage
+  node_stage
+  uv_stage
+  chrome_stage
+  npm_stage
+  python_stage
+  bench_env_stage
+  lightpanda_stage
+  firecrawl_stage
+}
+
+"${1:-all_stages}"
