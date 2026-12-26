@@ -1,0 +1,75 @@
+name: Cohort 0.1.262
+
+on:
+  push:
+    branches: [bench/cohort-0262-preflight]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Quiet-host preflight (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Host fingerprint
+        run: |
+          mkdir -p preflight
+          {
+            date -u
+            uname -a
+            head -3 /etc/os-release
+            echo "nproc=$(nproc)"
+            echo "cpuinfo_processors=$(grep -c ^processor /proc/cpuinfo)"
+            grep MemTotal /proc/meminfo
+            cat /proc/loadavg
+            echo "cpu_max=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo none)"
+            echo "memory_max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo none)"
+            cat /sys/fs/cgroup/cpu.pressure 2>/dev/null || echo "no cpu.pressure"
+            echo "apparmor_userns=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo none)"
+            echo "unprivileged_userns_clone=$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo none)"
+            id
+            echo "runner=$RUNNER_NAME image=$ImageOS $ImageVersion"
+          } | tee preflight/host-fingerprint.txt
+      - name: Provision pinned seven-arm toolchain
+        run: bash .github/scripts/provision-cohort-0262.sh all_stages
+      - name: Export cohort environment
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          for name in COHORT_ROOT CHROME_BIN CHROME_DEVEL_SANDBOX HEADLESS_SHELL OPENBROWSER_BIN BROWSER_USE_BIN AGENT_BROWSER_BIN CHROME_DEVTOOLS_MCP_BIN PLAYWRIGHT_CLI_BIN PLAYWRIGHT_MCP_BIN LIGHTPANDA_BIN FIRECRAWL_LOCAL_BIN BENCH_PYTHON PLAYWRIGHT_BENCH_BROWSER_VERSION OPENBROWSER_SOURCE_COMMIT; do
+            echo "${name}=${!name}" >> "$GITHUB_ENV"
+          done
+      - name: Chrome SUID sandbox launch probe
+        run: |
+          set +e
+          timeout 90 "$CHROME_BIN" --headless=new --use-mock-keychain --no-first-run --user-data-dir=/tmp/cohort-chrome-ud --dump-dom about:blank > /tmp/cohort-chrome-dom.txt 2> /tmp/cohort-chrome-err.txt
+          code=$?
+          {
+            echo "chrome_exit=$code"
+            head -5 /tmp/cohort-chrome-err.txt
+            head -3 /tmp/cohort-chrome-dom.txt
+          } | tee preflight/chrome-probe.txt
+          if [ "$code" -ne 0 ]; then exit 1; fi
+          grep -q "<html" /tmp/cohort-chrome-dom.txt
+      - name: Load samples
+        run: |
+          sleep 30
+          for i in $(seq 1 12); do date -u +%T; cat /proc/loadavg; sleep 5; done | tee preflight/load-samples.txt
+      - name: Verify pins and write preflight receipt
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          "$BENCH_PYTHON" .github/scripts/verify-cohort-0262.py preflight/preflight.json preflight/host-fingerprint.txt preflight/load-samples.txt
+      - name: Upload preflight receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohort-0262-preflight
+          path: preflight/
+          if-no-files-found: error
