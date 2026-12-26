@@ -1,0 +1,772 @@
+{
+  "samples": 5,
+  "warmups": 1,
+  "arms": [
+    "openbrowser-full",
+    "openbrowser-lightweight",
+    "openbrowser-no-render",
+    "firecrawl-local",
+    "lightpanda",
+    "playwright-cli",
+    "playwright-mcp"
+  ],
+  "tasks": [
+    "static_article",
+    "pagination",
+    "table",
+    "js_list",
+    "asset_heavy"
+  ],
+  "environment": {
+    "platform": "Linux-7.0.0-1018-aws-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "python": "3.12.3",
+    "openbrowser": "0.1.263",
+    "openbrowser_version_source": "src/openbrowser/mcp/manifest.json",
+    "source_commit": "2a8cfd2776a46f2b414f711f6990e91608ced73d",
+    "chrome_path": "/home/runner/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-linux64/chrome",
+    "chrome_version": "Google Chrome for Testing 159.0.8154.112",
+    "firecrawl": {
+      "version": "0.1.1",
+      "url": "http://127.0.0.1:56165",
+      "binary": "/home/runner/.cache/openbrowser-interactive-bench/firecrawl-tools/bin/firecrawl-local",
+      "managed_process": true,
+      "cloud": "off",
+      "serve_flags": "--allow-private --browser auto",
+      "chrome_path": "/home/runner/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-linux64/chrome",
+      "wait_ms_by_arm": {
+        "firecrawl-local": {
+          "asset_heavy": 1
+        }
+      }
+    },
+    "lightpanda": {
+      "version": "1.0.11",
+      "binary": "/home/runner/.cache/openbrowser-interactive-bench/lightpanda-1.0.11/lightpanda",
+      "wait_policy": {
+        "static": "wait-until load, wait-ms 100",
+        "js": "wait-script, default wait budget",
+        "resources": "Lightpanda fetch default, no subresources"
+      }
+    },
+    "load_average": [
+      1.2265625,
+      1.5234375,
+      0.80908203125
+    ],
+    "load_average_start": [
+      1.2265625,
+      1.5234375,
+      0.80908203125
+    ],
+    "cleanup_completed": true,
+    "cleanup_errors": [],
+    "load_average_end": [
+      1.18798828125,
+      1.4736328125,
+      0.82275390625
+    ]
+  },
+  "groups": [
+    {
+      "task": "asset_heavy",
+      "arm": "firecrawl-local",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 592.065,
+        "p95_ms": 597.795,
+        "mean_ms": 591.757
+      },
+      "mean_output_bytes": 1226.0,
+      "mean_requests": 24.0,
+      "mean_response_bytes": 2899.0,
+      "engines": [
+        "local-browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "asset_heavy",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 191.721,
+        "p95_ms": 216.562,
+        "mean_ms": 192.158
+      },
+      "mean_output_bytes": 1228.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 1165.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "asset_heavy",
+      "arm": "openbrowser-full",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 37.228,
+        "p95_ms": 39.132,
+        "mean_ms": 37.409
+      },
+      "mean_output_bytes": 242.0,
+      "mean_requests": 24.0,
+      "mean_response_bytes": 2899.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "asset_heavy",
+      "arm": "openbrowser-lightweight",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 26.746,
+        "p95_ms": 44.134,
+        "mean_ms": 30.008
+      },
+      "mean_output_bytes": 242.0,
+      "mean_requests": 3.0,
+      "mean_response_bytes": 1327.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "asset_heavy",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 26.947,
+        "p95_ms": 32.481,
+        "mean_ms": 27.936
+      },
+      "mean_output_bytes": 242.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 1165.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "asset_heavy",
+      "arm": "playwright-cli",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 350.614,
+        "p95_ms": 360.623,
+        "mean_ms": 349.28
+      },
+      "mean_output_bytes": 242.0,
+      "mean_requests": 24.0,
+      "mean_response_bytes": 2899.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "asset_heavy",
+      "arm": "playwright-mcp",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 72.204,
+        "p95_ms": 77.126,
+        "mean_ms": 71.737
+      },
+      "mean_output_bytes": 242.0,
+      "mean_requests": 24.0,
+      "mean_response_bytes": 2899.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "js_list",
+      "arm": "firecrawl-local",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 571.744,
+        "p95_ms": 579.722,
+        "mean_ms": 573.562
+      },
+      "mean_output_bytes": 438.0,
+      "mean_requests": 3.0,
+      "mean_response_bytes": 2523.0,
+      "engines": [
+        "local-browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "js_list",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 182.875,
+        "p95_ms": 197.484,
+        "mean_ms": 182.058
+      },
+      "mean_output_bytes": 410.0,
+      "mean_requests": 2.0,
+      "mean_response_bytes": 2091.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "js_list",
+      "arm": "openbrowser-full",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 20.628,
+        "p95_ms": 22.307,
+        "mean_ms": 20.053
+      },
+      "mean_output_bytes": 330.0,
+      "mean_requests": 2.0,
+      "mean_response_bytes": 2091.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "js_list",
+      "arm": "openbrowser-lightweight",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 22.444,
+        "p95_ms": 24.204,
+        "mean_ms": 22.32
+      },
+      "mean_output_bytes": 330.0,
+      "mean_requests": 2.0,
+      "mean_response_bytes": 2091.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "js_list",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 23.213,
+        "p95_ms": 42.816,
+        "mean_ms": 28.28
+      },
+      "mean_output_bytes": 330.0,
+      "mean_requests": 2.0,
+      "mean_response_bytes": 2091.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "js_list",
+      "arm": "playwright-cli",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 319.47,
+        "p95_ms": 334.473,
+        "mean_ms": 320.998
+      },
+      "mean_output_bytes": 330.0,
+      "mean_requests": 2.0,
+      "mean_response_bytes": 2091.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "js_list",
+      "arm": "playwright-mcp",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 60.037,
+        "p95_ms": 66.865,
+        "mean_ms": 58.261
+      },
+      "mean_output_bytes": 330.0,
+      "mean_requests": 2.0,
+      "mean_response_bytes": 2091.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "pagination",
+      "arm": "firecrawl-local",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 6.797,
+        "p95_ms": 8.36,
+        "mean_ms": 6.955
+      },
+      "mean_output_bytes": 2064.0,
+      "mean_requests": 5.0,
+      "mean_response_bytes": 6923.0,
+      "engines": [
+        "local-fetch"
+      ],
+      "errors": []
+    },
+    {
+      "task": "pagination",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 898.823,
+        "p95_ms": 901.114,
+        "mean_ms": 896.382
+      },
+      "mean_output_bytes": 6927.0,
+      "mean_requests": 5.0,
+      "mean_response_bytes": 6923.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "pagination",
+      "arm": "openbrowser-full",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 4.83,
+        "p95_ms": 6.662,
+        "mean_ms": 5.226
+      },
+      "mean_output_bytes": 1650.0,
+      "mean_requests": 5.0,
+      "mean_response_bytes": 6923.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "pagination",
+      "arm": "openbrowser-lightweight",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 4.953,
+        "p95_ms": 5.522,
+        "mean_ms": 5.012
+      },
+      "mean_output_bytes": 1650.0,
+      "mean_requests": 5.0,
+      "mean_response_bytes": 6923.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "pagination",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 5.08,
+        "p95_ms": 5.977,
+        "mean_ms": 5.28
+      },
+      "mean_output_bytes": 1650.0,
+      "mean_requests": 5.0,
+      "mean_response_bytes": 6923.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "pagination",
+      "arm": "playwright-cli",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 563.336,
+        "p95_ms": 574.752,
+        "mean_ms": 563.896
+      },
+      "mean_output_bytes": 1650.0,
+      "mean_requests": 5.0,
+      "mean_response_bytes": 6923.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "pagination",
+      "arm": "playwright-mcp",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 307.81,
+        "p95_ms": 308.76,
+        "mean_ms": 304.497
+      },
+      "mean_output_bytes": 1650.0,
+      "mean_requests": 5.0,
+      "mean_response_bytes": 6923.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "static_article",
+      "arm": "firecrawl-local",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 2.504,
+        "p95_ms": 2.692,
+        "mean_ms": 2.38
+      },
+      "mean_output_bytes": 1137.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 3631.0,
+      "engines": [
+        "local-fetch"
+      ],
+      "errors": []
+    },
+    {
+      "task": "static_article",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 180.037,
+        "p95_ms": 182.043,
+        "mean_ms": 179.67
+      },
+      "mean_output_bytes": 1213.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 3631.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "static_article",
+      "arm": "openbrowser-full",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 1.341,
+        "p95_ms": 1.942,
+        "mean_ms": 1.483
+      },
+      "mean_output_bytes": 1168.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 3631.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "static_article",
+      "arm": "openbrowser-lightweight",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 1.459,
+        "p95_ms": 1.595,
+        "mean_ms": 1.44
+      },
+      "mean_output_bytes": 1168.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 3631.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "static_article",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 1.346,
+        "p95_ms": 2.03,
+        "mean_ms": 1.534
+      },
+      "mean_output_bytes": 1168.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 3631.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "static_article",
+      "arm": "playwright-cli",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 279.517,
+        "p95_ms": 285.51,
+        "mean_ms": 280.268
+      },
+      "mean_output_bytes": 995.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 3631.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "static_article",
+      "arm": "playwright-mcp",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 30.827,
+        "p95_ms": 34.201,
+        "mean_ms": 26.838
+      },
+      "mean_output_bytes": 995.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 3631.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "table",
+      "arm": "firecrawl-local",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 5.026,
+        "p95_ms": 5.322,
+        "mean_ms": 5.046
+      },
+      "mean_output_bytes": 6736.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 13067.0,
+      "engines": [
+        "local-fetch"
+      ],
+      "errors": []
+    },
+    {
+      "task": "table",
+      "arm": "lightpanda",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 178.635,
+        "p95_ms": 185.267,
+        "mean_ms": 178.807
+      },
+      "mean_output_bytes": 13067.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 13067.0,
+      "engines": [
+        "lightpanda"
+      ],
+      "errors": []
+    },
+    {
+      "task": "table",
+      "arm": "openbrowser-full",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 2.054,
+        "p95_ms": 2.893,
+        "mean_ms": 2.19
+      },
+      "mean_output_bytes": 8430.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 13067.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "table",
+      "arm": "openbrowser-lightweight",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 2.107,
+        "p95_ms": 2.637,
+        "mean_ms": 2.146
+      },
+      "mean_output_bytes": 8430.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 13067.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "table",
+      "arm": "openbrowser-no-render",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 2.11,
+        "p95_ms": 2.59,
+        "mean_ms": 2.231
+      },
+      "mean_output_bytes": 8430.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 13067.0,
+      "engines": [
+        "http"
+      ],
+      "errors": []
+    },
+    {
+      "task": "table",
+      "arm": "playwright-cli",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 314.401,
+        "p95_ms": 323.08,
+        "mean_ms": 315.62
+      },
+      "mean_output_bytes": 8430.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 13067.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    },
+    {
+      "task": "table",
+      "arm": "playwright-mcp",
+      "successes": 5,
+      "runs": 5,
+      "ok": true,
+      "latency": {
+        "count": 5,
+        "p50_ms": 49.857,
+        "p95_ms": 55.854,
+        "mean_ms": 48.586
+      },
+      "mean_output_bytes": 8430.0,
+      "mean_requests": 1.0,
+      "mean_response_bytes": 13067.0,
+      "engines": [
+        "browser"
+      ],
+      "errors": []
+    }
+  ]
+}

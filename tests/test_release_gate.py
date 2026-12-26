@@ -34,6 +34,8 @@ WORKFLOWS = Path(".github/workflows")
 
 EXPECTED_WORKFLOWS = {
     "Benchmark lane": "no_push",
+    "Cohort 0.1.263": "no_push",
+    "Cohort 0.1.263 run": "no_push",
     "container-security": "push_filtered",
     "Deploy Stress Tests to GitHub Pages": "push_filtered",
     "Linux stealth probe": "push_filtered",

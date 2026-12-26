@@ -1,0 +1,122 @@
+[
+  {
+    "task": "wizard",
+    "arm": "openbrowser-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 464.870786,
+    "p95_ms": 545.020687,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 1074.0,
+    "errors": []
+  },
+  {
+    "task": "wizard",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 456.471432,
+    "p95_ms": 469.833333,
+    "median_tool_calls": 3.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 1136.5,
+    "errors": []
+  },
+  {
+    "task": "modal",
+    "arm": "openbrowser-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 584.668762,
+    "p95_ms": 586.276264,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 1087.0,
+    "errors": []
+  },
+  {
+    "task": "modal",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 590.542601,
+    "p95_ms": 591.767261,
+    "median_tool_calls": 3.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 1150.0,
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "openbrowser-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 700.332067,
+    "p95_ms": 711.896651,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 1538.5,
+    "errors": []
+  },
+  {
+    "task": "download",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 693.056961,
+    "p95_ms": 699.185282,
+    "median_tool_calls": 3.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 1601.5,
+    "errors": []
+  },
+  {
+    "task": "tabs",
+    "arm": "openbrowser-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 454.732935,
+    "p95_ms": 457.668734,
+    "median_tool_calls": 1.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 1418.5,
+    "errors": []
+  },
+  {
+    "task": "tabs",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 448.037504,
+    "p95_ms": 450.750642,
+    "median_tool_calls": 3.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 1482.5,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "openbrowser-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 707.95087,
+    "p95_ms": 708.423738,
+    "median_tool_calls": 2.0,
+    "median_process_starts": 2.0,
+    "median_output_bytes": 2180.0,
+    "errors": []
+  },
+  {
+    "task": "auth",
+    "arm": "openbrowser-mcp-fast",
+    "runs": 2,
+    "ok": 2,
+    "p50_ms": 691.389772,
+    "p95_ms": 693.505296,
+    "median_tool_calls": 4.0,
+    "median_process_starts": 1.0,
+    "median_output_bytes": 2308.0,
+    "errors": []
+  }
+]

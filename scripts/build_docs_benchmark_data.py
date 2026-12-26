@@ -20,12 +20,13 @@ SCRAPING_RESULTS = ROOT / "benchmarks" / "scraping" / "results"
 OUTPUT = ROOT / "docs" / "snippets" / "benchmark-data.jsx"
 MIB = 1024 * 1024
 
-COLD_LATENCY = RESULTS / "results-cold-eight-arm-ob209-native-2026-12-17.jsonl"
-WARM_LATENCY = RESULTS / "results-warm-eight-arm-ob209-native-2026-12-17.jsonl"
-WARM_RESOURCES = RESULTS / "results-warm-resources-eight-arm-ob209-native-n5.jsonl"
-SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-eight-arm-ob209-2026-12-17.json"
-SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-eight-arm-ob209-2026-12-17.json"
-PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.209.json"
+COLD_LATENCY = RESULTS / "results-cold-seven-arm-ob263-native-2026-12-26.jsonl"
+WARM_LATENCY = RESULTS / "results-warm-seven-arm-ob263-native-2026-12-26.jsonl"
+COLD_RESOURCES = RESULTS / "results-cold-resources-seven-arm-ob263-native-n5-2026-12-26.jsonl"
+WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-ob263-native-n5-2026-12-26.jsonl"
+SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob263-2026-12-26.json"
+SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob263-2026-12-26.json"
+PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.263.json"
 
 INTERACTIVE_TASKS = (
     ("wizard", "Form flow"),
@@ -61,7 +62,9 @@ def _nearest_rank(values: list[float], fraction: float) -> float | None:
 def _scored_latency(path: Path) -> dict[tuple[str, str], tuple[float | None, float | None]]:
     grouped: dict[tuple[str, str], list[float]] = {}
     for row in _rows(path):
-        if row.get("sample", 0) < 1 or row.get("ok") is not True:
+        if row.get("record_type") in {"run", "end", "warmup"}:
+            continue
+        if row.get("ok") is not True:
             continue
         if row.get("adapter_ok") is not True or row.get("oracle_ok") is not True:
             continue
@@ -69,10 +72,12 @@ def _scored_latency(path: Path) -> dict[tuple[str, str], tuple[float | None, flo
     return {key: (statistics.median(values), _nearest_rank(values, 0.95)) for key, values in grouped.items()}
 
 
-def _scored_resource_median(path: Path, getter, *, min_sample: int = 1) -> dict[tuple[str, str], float | None]:
+def _scored_resource_median(path: Path, getter) -> dict[tuple[str, str], float | None]:
     grouped: dict[tuple[str, str], list[float]] = {}
     for row in _rows(path):
-        if row.get("sample", 0) < min_sample or row.get("ok") is not True or row.get("resource_ok") is False:
+        if row.get("record_type") not in (None, "sample"):
+            continue
+        if row.get("ok") is not True or row.get("resource_ok") is False:
             continue
         value = getter(row)
         if value is None:
@@ -118,17 +123,23 @@ def build_dataset() -> dict:
     cold_p95 = {key: value[1] for key, value in cold_scored.items()}
     warm_latency = {key: value[0] for key, value in warm_scored.items()}
     warm_p95 = {key: value[1] for key, value in warm_scored.items()}
-    warm_memory = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_tree_rss_bytes"), min_sample=0)
-    warm_footprint = _scored_resource_median(
-        WARM_RESOURCES, lambda row: row.get("warm_peak_child_footprint_bytes"), min_sample=0
-    )
-    warm_cpu = _scored_resource_median(
-        WARM_RESOURCES, lambda row: row.get("warm_task_tree_cpu_delta_seconds"), min_sample=0
-    )
 
-    cold_arms = _interactive_arms({arm for _, arm in cold_latency})
-    warm_arms = _interactive_arms({arm for _, arm in warm_latency} | {arm for _, arm in warm_memory})
-    warm_tasks = WARM_TASKS
+    cold_memory = _scored_resource_median(
+        COLD_RESOURCES, lambda row: (row.get("resources") or {}).get("peak_tree_rss_bytes")
+    )
+    cold_cpu = _scored_resource_median(
+        COLD_RESOURCES, lambda row: (row.get("resources") or {}).get("observed_tree_cpu_seconds")
+    )
+    warm_memory = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_tree_rss_bytes"))
+    warm_footprint = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_child_footprint_bytes"))
+    warm_cpu = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_task_tree_cpu_delta_seconds"))
+
+    cold_arms = _interactive_arms(
+        {arm for _, arm in cold_latency} | {arm for _, arm in cold_memory} | {arm for _, arm in cold_cpu}
+    )
+    warm_arms = _interactive_arms(
+        {arm for _, arm in warm_latency} | {arm for _, arm in warm_memory} | {arm for _, arm in warm_cpu}
+    )
 
     scraping = json.loads(SCRAPING_LATENCY.read_text(encoding="utf-8"))
     scraping_latency = {
@@ -156,6 +167,83 @@ def build_dataset() -> dict:
     }
     scraping_arms = _scraping_arms({arm for _, arm in scraping_latency} | {arm for _, arm in scraping_rss})
 
+    cold_metrics = [
+        {
+            "id": "latency",
+            "label": "Task time",
+            "unit": "ms",
+            **_metric(cold_latency, INTERACTIVE_TASKS, cold_arms, kind="ms"),
+        },
+        {
+            "id": "p95",
+            "label": "Task time p95",
+            "unit": "ms",
+            **_metric(cold_p95, INTERACTIVE_TASKS, cold_arms, kind="ms"),
+        },
+        {
+            "id": "memory",
+            "label": "Memory",
+            "unit": "MiB",
+            **_metric(
+                {key: value / MIB for key, value in cold_memory.items() if value is not None},
+                INTERACTIVE_TASKS,
+                cold_arms,
+                kind="mib",
+            ),
+        },
+        {
+            "id": "cpu",
+            "label": "CPU",
+            "unit": "s",
+            **_metric(cold_cpu, INTERACTIVE_TASKS, cold_arms, kind="seconds"),
+        },
+    ]
+    warm_metrics = [
+        {
+            "id": "latency",
+            "label": "Task time",
+            "unit": "ms",
+            **_metric(warm_latency, WARM_TASKS, warm_arms, kind="ms"),
+        },
+        {
+            "id": "p95",
+            "label": "Task time p95",
+            "unit": "ms",
+            **_metric(warm_p95, WARM_TASKS, warm_arms, kind="ms"),
+        },
+        {
+            "id": "memory",
+            "label": "Memory",
+            "unit": "MiB",
+            **_metric(
+                {key: value / MIB for key, value in warm_memory.items() if value is not None},
+                WARM_TASKS,
+                warm_arms,
+                kind="mib",
+            ),
+        },
+        {
+            "id": "cpu",
+            "label": "CPU",
+            "unit": "s",
+            **_metric(warm_cpu, WARM_TASKS, warm_arms, kind="seconds"),
+        },
+    ]
+    if any(value is not None for value in warm_footprint.values()):
+        warm_metrics.append(
+            {
+                "id": "footprint",
+                "label": "Footprint",
+                "unit": "MiB",
+                **_metric(
+                    {key: value / MIB for key, value in warm_footprint.items() if value is not None},
+                    WARM_TASKS,
+                    warm_arms,
+                    kind="mib",
+                ),
+            }
+        )
+
     lanes = [
         {
             "id": "cold",
@@ -163,69 +251,17 @@ def build_dataset() -> dict:
             "subject": "Interfaces",
             "tasks": [{"id": task, "label": label, "badge": "Browser / Fixture"} for task, label in INTERACTIVE_TASKS],
             "arms": cold_arms,
-            "metrics": [
-                {
-                    "id": "latency",
-                    "label": "Task time",
-                    "unit": "ms",
-                    **_metric(cold_latency, INTERACTIVE_TASKS, cold_arms, kind="ms"),
-                },
-                {
-                    "id": "p95",
-                    "label": "Task time p95",
-                    "unit": "ms",
-                    **_metric(cold_p95, INTERACTIVE_TASKS, cold_arms, kind="ms"),
-                },
-            ],
+            "note": "Cold-start memory is process-tree peak RSS sampled during each scored task.",
+            "metrics": cold_metrics,
         },
         {
             "id": "warm",
             "label": "Warm interactive",
             "subject": "Interfaces",
-            "tasks": [{"id": task, "label": label, "badge": "Browser / Fixture"} for task, label in warm_tasks],
+            "tasks": [{"id": task, "label": label, "badge": "Browser / Fixture"} for task, label in WARM_TASKS],
             "arms": warm_arms,
-            "metrics": [
-                {
-                    "id": "latency",
-                    "label": "Task time",
-                    "unit": "ms",
-                    **_metric(warm_latency, warm_tasks, warm_arms, kind="ms"),
-                },
-                {
-                    "id": "p95",
-                    "label": "Task time p95",
-                    "unit": "ms",
-                    **_metric(warm_p95, warm_tasks, warm_arms, kind="ms"),
-                },
-                {
-                    "id": "memory",
-                    "label": "Memory",
-                    "unit": "MiB",
-                    **_metric(
-                        {key: value / MIB for key, value in warm_memory.items() if value is not None},
-                        warm_tasks,
-                        warm_arms,
-                        kind="mib",
-                    ),
-                },
-                {
-                    "id": "footprint",
-                    "label": "Footprint",
-                    "unit": "MiB",
-                    **_metric(
-                        {key: value / MIB for key, value in warm_footprint.items() if value is not None},
-                        warm_tasks,
-                        warm_arms,
-                        kind="mib",
-                    ),
-                },
-                {
-                    "id": "cpu",
-                    "label": "CPU",
-                    "unit": "s",
-                    **_metric(warm_cpu, warm_tasks, warm_arms, kind="seconds"),
-                },
-            ],
+            "note": "Warm-session memory is process-tree peak RSS sampled during each scored task.",
+            "metrics": warm_metrics,
         },
         {
             "id": "scraping",

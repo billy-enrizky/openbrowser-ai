@@ -1,0 +1,94 @@
+{
+  "binary_sha256": "cdfdcd85625182471828886e0e3585d339d9d81da7f05daaa39e753c94517fc0",
+  "distinct_program_templates": 6,
+  "goldens_digest": "dedee112d07f3485e75739baddef153fc75f4780ced32ff5f0c14a0623b9360b",
+  "pins_sha256": "d9cac71509f5a7d95b9d24edd9be1175ec77880892220d3fc51d892d0281e6a6",
+  "program_count": 6,
+  "programs": {
+    "auth-login": {
+      "template_sha256": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+      "variants": {
+        "a": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+        "b": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+        "c": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5"
+      }
+    },
+    "auth-read": {
+      "template_sha256": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7",
+      "variants": {
+        "a": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7",
+        "b": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7",
+        "c": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7"
+      }
+    },
+    "download": {
+      "template_sha256": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+      "variants": {
+        "a": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+        "b": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+        "c": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102"
+      }
+    },
+    "modal": {
+      "template_sha256": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+      "variants": {
+        "a": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+        "b": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+        "c": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55"
+      }
+    },
+    "tabs": {
+      "template_sha256": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+      "variants": {
+        "a": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+        "b": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+        "c": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537"
+      }
+    },
+    "wizard": {
+      "template_sha256": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f",
+      "variants": {
+        "a": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f",
+        "b": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f",
+        "c": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f"
+      }
+    }
+  },
+  "recognizer_version": "native-program-v2",
+  "roles": {
+    "openbrowser-fast:auth": {
+      "login": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e",
+      "read": "0e59f9163260d21d987a459b77924a97ae040857d106a3b15da7e758480a2ccc"
+    },
+    "openbrowser-fast:download": {
+      "execute": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e"
+    },
+    "openbrowser-fast:modal": {
+      "execute": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e"
+    },
+    "openbrowser-fast:tabs": {
+      "execute": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e"
+    },
+    "openbrowser-fast:wizard": {
+      "execute": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e"
+    },
+    "openbrowser-mcp-fast:auth": {
+      "login": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e",
+      "read": "0e59f9163260d21d987a459b77924a97ae040857d106a3b15da7e758480a2ccc"
+    },
+    "openbrowser-mcp-fast:download": {
+      "execute": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e"
+    },
+    "openbrowser-mcp-fast:modal": {
+      "execute": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e"
+    },
+    "openbrowser-mcp-fast:tabs": {
+      "execute": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e"
+    },
+    "openbrowser-mcp-fast:wizard": {
+      "execute": "93a21a113e51012cccf3fd5cdf6c94e812c6817fbba2501d1448efa480237f7e"
+    }
+  },
+  "schema": "openbrowser-native-pins-v1",
+  "spec_sha256": "ab3fb1cb9a8d5a490eb6fc5e552dfcd948a75f4a3ec8ccad9dc87b0ce3f23558"
+}
