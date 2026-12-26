@@ -80,6 +80,11 @@ class _OwnedClientHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/user-agent":
+            agent = self.headers.get("user-agent") or ""
+            body = f"<html><head><title>User-Agent</title></head><body><p>agent={agent}</p></body></html>"
+            self._send(200, body.encode())
+            return
         if self.path == "/redirect":
             self._send(302, b"", extra=[("location", "/article")])
             return
@@ -532,12 +537,52 @@ def test_sync_scrape_gzip_matches_async(owned_client_server, monkeypatch):
     assert sync_result == async_result
 
 
-def test_sync_user_agent_matches_httpx():
-    import httpx
-
+def test_http_user_agent_is_descriptive_and_safe():
     from openbrowser.scrape import http as http_module
 
-    assert f"python-httpx/{httpx.__version__}" == http_module._SYNC_USER_AGENT
+    user_agent = http_module._HTTP_USER_AGENT
+    assert user_agent == "OpenBrowser (+https://openbrowser.me)"
+    assert "\r" not in user_agent and "\n" not in user_agent
+    assert "python-httpx" not in user_agent
+    assert "Mozilla/" not in user_agent
+
+
+@pytest.mark.asyncio
+async def test_http_clients_and_sync_fetch_send_the_same_user_agent(owned_client_server):
+    from openbrowser.scrape import http as http_module
+
+    expected = f"agent={http_module._HTTP_USER_AGENT}"
+    url = f"{owned_client_server}/user-agent"
+
+    one_shot = await http_module.scrape_http(
+        url,
+        format="text",
+        selector=None,
+        extract_links=False,
+        timeout_ms=5000,
+        engine="http",
+    )
+    assert one_shot is not None
+    assert expected in one_shot["content"]
+
+    owner = http_module._HttpClientOwner()
+    try:
+        owned = await http_module.scrape_http(
+            url,
+            format="text",
+            selector=None,
+            extract_links=False,
+            timeout_ms=5000,
+            engine="http",
+            client=owner.get(5.0),
+        )
+    finally:
+        await owner.close()
+    assert owned is not None
+    assert expected in owned["content"]
+
+    sync_result = http_module.run_http_scrape_sync(**_sync_kwargs(url, "text"))
+    assert expected in sync_result["content"]
 
 
 def test_unsupported_sync_fetch_falls_back_to_async(owned_client_server, monkeypatch):
