@@ -12,6 +12,8 @@ import time
 from http.cookiejar import CookieJar
 from typing import Any
 
+_HTTP_USER_AGENT = "OpenBrowser (+https://openbrowser.me)"
+
 
 class _NoCookieJar(CookieJar):
     """A cookie jar that neither sends nor stores cookies."""
@@ -77,6 +79,7 @@ class _HttpClientOwner:
                         follow_redirects=True,
                         timeout=timeout,
                         cookies=_NoCookieJar(),
+                        headers={"User-Agent": _HTTP_USER_AGENT},
                     )
                 )
                 self._client = client
@@ -99,6 +102,7 @@ def _new_http_client(timeout: float, *, follow_redirects: bool = True):
         follow_redirects=follow_redirects,
         timeout=timeout,
         cookies=_NoCookieJar(),
+        headers={"User-Agent": _HTTP_USER_AGENT},
     )
 
 
@@ -272,9 +276,6 @@ async def scrape_http(
     )
 
 
-_SYNC_USER_AGENT = "python-httpx/0.28.1"
-
-
 class _SyncFallback:
     __slots__ = ()
 
@@ -310,7 +311,7 @@ def _sync_fetch(url: str, timeout: float) -> _SyncResponse | _SyncFallback:
     request = Request(
         url,
         headers={
-            "User-Agent": _SYNC_USER_AGENT,
+            "User-Agent": _HTTP_USER_AGENT,
             "Accept": "*/*",
             "Accept-Encoding": "gzip, deflate",
             "Connection": "close",
