@@ -25,13 +25,13 @@ from openbrowser.broker.agent_runs import (
     HarnessStreamParser,
 )
 from openbrowser.broker.harnesses import MAX_RUN_PROMPT_BYTES, HarnessRegistry
+from openbrowser.broker.protocol import MAX_MESSAGE_BYTES, canonical
 from openbrowser.broker.response_contract import (
     RESPONSE_FORMAT_CONTRACT,
     RESPONSE_FORMAT_CONTRACT_MARKER,
     RESPONSE_FORMAT_CONTRACT_SEPARATOR,
     compose_harness_prompt,
 )
-from openbrowser.broker.protocol import MAX_MESSAGE_BYTES, canonical
 from openbrowser.broker.run_rollback import convert_split_runs_to_legacy
 from openbrowser.broker.store import read_versioned, write_versioned
 
