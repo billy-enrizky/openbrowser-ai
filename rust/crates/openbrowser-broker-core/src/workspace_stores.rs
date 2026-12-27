@@ -84,10 +84,14 @@ pub fn validate_artifact_metadata(
         return Err("invalid_artifact_metadata: artifact name is too long".into());
     }
     if name.chars().any(|c| c.is_control()) || name.contains('/') || name.contains('\\') {
-        return Err("invalid_artifact_metadata: artifact name contains an unsafe path character".into());
+        return Err(
+            "invalid_artifact_metadata: artifact name contains an unsafe path character".into(),
+        );
     }
     if mime_type.trim().is_empty() || mime_type.len() > 127 {
-        return Err("invalid_artifact_metadata: mime_type is required and must be at most 127 bytes".into());
+        return Err(
+            "invalid_artifact_metadata: mime_type is required and must be at most 127 bytes".into(),
+        );
     }
     if mime_type.chars().any(|c| c.is_control()) {
         return Err("invalid_artifact_metadata: mime_type contains a control character".into());
@@ -116,12 +120,17 @@ pub fn validate_artifact_metadata(
             return Err(format!("invalid_artifact_metadata: {label} is too long"));
         }
         if value.chars().any(|c| c.is_control()) {
-            return Err(format!("invalid_artifact_metadata: {label} contains a control character"));
+            return Err(format!(
+                "invalid_artifact_metadata: {label} contains a control character"
+            ));
         }
     }
     for value in [name, mime_type, source_kind, source_id] {
         if redactor.redact_text(value) != value {
-            return Err("artifact_secret_exposed: artifact metadata contains unredacted secret material".into());
+            return Err(
+                "artifact_secret_exposed: artifact metadata contains unredacted secret material"
+                    .into(),
+            );
         }
     }
     Ok(())
@@ -159,7 +168,9 @@ pub fn verify_artifact_for_serve(
     }
     if let Ok(text) = std::str::from_utf8(actual_bytes) {
         if redactor.redact_text(text) != text {
-            return Err("artifact_secret_exposed: artifact contains unredacted secret material".into());
+            return Err(
+                "artifact_secret_exposed: artifact contains unredacted secret material".into(),
+            );
         }
     }
     Ok(())
@@ -221,7 +232,11 @@ impl PluginManifest {
         self.validate_fields(redactor, true)
     }
 
-    pub fn validate_fields(&self, redactor: &Redactor, require_pinned_digest: bool) -> Result<(), String> {
+    pub fn validate_fields(
+        &self,
+        redactor: &Redactor,
+        require_pinned_digest: bool,
+    ) -> Result<(), String> {
         if self.remote_code_url.is_some() {
             return Err(
                 "remote_code_in_extension: plugins cannot load remote executable code".into(),
@@ -234,13 +249,18 @@ impl PluginManifest {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         {
-            return Err("invalid_plugin_manifest: plugin_id must be 1 to 64 ASCII id characters".into());
+            return Err(
+                "invalid_plugin_manifest: plugin_id must be 1 to 64 ASCII id characters".into(),
+            );
         }
         if self.name.trim().is_empty()
             || self.name.chars().count() > MAX_PLUGIN_MANIFEST_FIELD_CHARS
             || self.name.chars().any(|c| c.is_control())
         {
-            return Err("invalid_plugin_manifest: name is required and must be at most 200 characters".into());
+            return Err(
+                "invalid_plugin_manifest: name is required and must be at most 200 characters"
+                    .into(),
+            );
         }
         if self.version.trim().is_empty()
             || self.version.len() > 64
@@ -249,13 +269,17 @@ impl PluginManifest {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
         {
-            return Err("invalid_plugin_manifest: version must be 1 to 64 ASCII version characters".into());
+            return Err(
+                "invalid_plugin_manifest: version must be 1 to 64 ASCII version characters".into(),
+            );
         }
         if require_pinned_digest
             && (self.pinned_sha256.len() != 64
                 || !self.pinned_sha256.chars().all(|c| c.is_ascii_hexdigit()))
         {
-            return Err("invalid_plugin_manifest: pinned_sha256 must be a 64-character hex digest".into());
+            return Err(
+                "invalid_plugin_manifest: pinned_sha256 must be a 64-character hex digest".into(),
+            );
         }
         if self.capabilities.len() > ALLOWED_PLUGIN_CAPABILITIES.len() {
             return Err("capability_escalation: too many plugin capabilities".into());
@@ -268,12 +292,17 @@ impl PluginManifest {
                 ));
             }
             if !seen.insert(cap.as_str()) {
-                return Err(format!("invalid_plugin_manifest: duplicate capability '{cap}'"));
+                return Err(format!(
+                    "invalid_plugin_manifest: duplicate capability '{cap}'"
+                ));
             }
         }
         for value in [&self.plugin_id, &self.name, &self.version] {
             if redactor.redact_text(value) != *value {
-                return Err("plugin_manifest_secret_exposed: manifest contains unredacted secret material".into());
+                return Err(
+                    "plugin_manifest_secret_exposed: manifest contains unredacted secret material"
+                        .into(),
+                );
             }
         }
         Ok(())
@@ -285,9 +314,7 @@ impl PluginManifest {
         if actual_manifest_sha256 != self.pinned_sha256 {
             self.state = "failed".into();
             self.worker_capabilities_active = false;
-            return Err(
-                "enable_before_verify: plugin digest does not match pinned_sha256".into(),
-            );
+            return Err("enable_before_verify: plugin digest does not match pinned_sha256".into());
         }
         self.state = "enabled".into();
         self.worker_capabilities_active = true;
@@ -334,10 +361,14 @@ fn valid_board_text(value: &str, field: &str, max_chars: usize) -> Result<(), St
         return Err(format!("invalid_board_layout: {field} is required"));
     }
     if value.chars().count() > max_chars {
-        return Err(format!("invalid_board_layout: {field} exceeds {max_chars} characters"));
+        return Err(format!(
+            "invalid_board_layout: {field} exceeds {max_chars} characters"
+        ));
     }
     if value.chars().any(|ch| ch.is_control()) {
-        return Err(format!("invalid_board_layout: {field} contains control characters"));
+        return Err(format!(
+            "invalid_board_layout: {field} contains control characters"
+        ));
     }
     Ok(())
 }
@@ -345,10 +376,14 @@ fn valid_board_text(value: &str, field: &str, max_chars: usize) -> Result<(), St
 fn validate_optional_board_text(value: &Option<String>, field: &str) -> Result<(), String> {
     if let Some(value) = value {
         if value.chars().count() > MAX_BOARD_FIELD_CHARS {
-            return Err(format!("invalid_board_layout: {field} exceeds {MAX_BOARD_FIELD_CHARS} characters"));
+            return Err(format!(
+                "invalid_board_layout: {field} exceeds {MAX_BOARD_FIELD_CHARS} characters"
+            ));
         }
         if value.chars().any(|ch| ch.is_control()) {
-            return Err(format!("invalid_board_layout: {field} contains control characters"));
+            return Err(format!(
+                "invalid_board_layout: {field} contains control characters"
+            ));
         }
     }
     Ok(())
@@ -358,10 +393,14 @@ fn validate_optional_board_text(value: &Option<String>, field: &str) -> Result<(
 pub fn validate_board_state(state: &BoardState) -> Result<(), String> {
     valid_board_text(&state.workspace_id, "workspace_id", 128)?;
     if !ALLOWED_BOARD_GROUPS.contains(&state.group_by.as_str()) {
-        return Err("invalid_board_layout: group_by must be none, project, worktree, or kind".into());
+        return Err(
+            "invalid_board_layout: group_by must be none, project, worktree, or kind".into(),
+        );
     }
     if state.columns.len() > MAX_BOARD_COLUMNS {
-        return Err(format!("invalid_board_layout: at most {MAX_BOARD_COLUMNS} columns are allowed"));
+        return Err(format!(
+            "invalid_board_layout: at most {MAX_BOARD_COLUMNS} columns are allowed"
+        ));
     }
     let mut referenced = std::collections::BTreeSet::new();
     let mut total = 0usize;
@@ -370,29 +409,41 @@ pub fn validate_board_state(state: &BoardState) -> Result<(), String> {
         for card_id in cards {
             valid_board_text(card_id, "card id", MAX_BOARD_FIELD_CHARS)?;
             if !referenced.insert(card_id.as_str()) {
-                return Err(format!("duplicate_card_on_board: card '{card_id}' appears more than once"));
+                return Err(format!(
+                    "duplicate_card_on_board: card '{card_id}' appears more than once"
+                ));
             }
             total += 1;
             if total > MAX_BOARD_CARDS {
-                return Err(format!("invalid_board_layout: at most {MAX_BOARD_CARDS} cards are allowed"));
+                return Err(format!(
+                    "invalid_board_layout: at most {MAX_BOARD_CARDS} cards are allowed"
+                ));
             }
             let Some(card) = state.cards.get(card_id) else {
-                return Err(format!("invalid_board_layout: card metadata missing for '{card_id}'"));
+                return Err(format!(
+                    "invalid_board_layout: card metadata missing for '{card_id}'"
+                ));
             };
             if card.card_id != *card_id {
-                return Err(format!("invalid_board_layout: card metadata key mismatch for '{card_id}'"));
+                return Err(format!(
+                    "invalid_board_layout: card metadata key mismatch for '{card_id}'"
+                ));
             }
         }
     }
     if state.cards.len() > MAX_BOARD_CARDS {
-        return Err(format!("invalid_board_layout: at most {MAX_BOARD_CARDS} cards are allowed"));
+        return Err(format!(
+            "invalid_board_layout: at most {MAX_BOARD_CARDS} cards are allowed"
+        ));
     }
     if state.cards.len() != referenced.len() {
         return Err("invalid_board_layout: orphan card metadata is not allowed".into());
     }
     for (card_id, card) in &state.cards {
         if !referenced.contains(card_id.as_str()) {
-            return Err(format!("invalid_board_layout: orphan card metadata for '{card_id}'"));
+            return Err(format!(
+                "invalid_board_layout: orphan card metadata for '{card_id}'"
+            ));
         }
         valid_board_text(&card.card_id, "card_id", MAX_BOARD_FIELD_CHARS)?;
         valid_board_text(&card.title, "card title", MAX_BOARD_FIELD_CHARS)?;
@@ -416,16 +467,19 @@ pub fn normalize_board_state(mut state: BoardState) -> Result<BoardState, String
         .flat_map(|cards| cards.iter().cloned())
         .collect();
     for card_id in ids {
-        state.cards.entry(card_id.clone()).or_insert_with(|| BoardCard {
-            card_id: card_id.clone(),
-            title: card_id,
-            kind: "task".into(),
-            project_id: None,
-            worktree_id: None,
-            worktree: None,
-            branch: None,
-            thread_id: None,
-        });
+        state
+            .cards
+            .entry(card_id.clone())
+            .or_insert_with(|| BoardCard {
+                card_id: card_id.clone(),
+                title: card_id,
+                kind: "task".into(),
+                project_id: None,
+                worktree_id: None,
+                worktree: None,
+                branch: None,
+                thread_id: None,
+            });
     }
     validate_board_state(&state)?;
     Ok(state)
@@ -566,7 +620,10 @@ mod tests {
         let mut reordered = manifest.clone();
         reordered.capabilities = vec!["format_diff".into(), "list_links".into()];
         manifest.capabilities = vec!["list_links".into(), "format_diff".into()];
-        assert_eq!(plugin_manifest_digest(&manifest), plugin_manifest_digest(&reordered));
+        assert_eq!(
+            plugin_manifest_digest(&manifest),
+            plugin_manifest_digest(&reordered)
+        );
         let mut remote = manifest.clone();
         remote.remote_code_url = Some("https://evil.example/plugin.js".into());
         assert!(remote.validate(&Redactor::new()).is_err());
@@ -581,14 +638,10 @@ mod tests {
     fn artifact_metadata_rejects_unsafe_paths_and_secret_material() {
         let mut redactor = Redactor::new();
         redactor.add_secret("sk-live-secret-value-1234567890");
-        assert!(validate_artifact_metadata(
-            "report.txt",
-            "text/plain",
-            "run",
-            "run-1",
-            &redactor
-        )
-        .is_ok());
+        assert!(
+            validate_artifact_metadata("report.txt", "text/plain", "run", "run-1", &redactor)
+                .is_ok()
+        );
         assert!(validate_artifact_metadata(
             "../escape.txt",
             "text/plain",
@@ -653,16 +706,26 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(moved.cards["worktree:wt-1"].branch.as_deref(), Some("feat/review"));
+        assert_eq!(
+            moved.cards["worktree:wt-1"].branch.as_deref(),
+            Some("feat/review")
+        );
         assert_eq!(moved.group_by, "worktree");
 
         let mut duplicate = board.clone();
-        duplicate.columns.get_mut("in_progress").unwrap().push("worktree:wt-1".into());
-        assert!(validate_board_state(&duplicate).unwrap_err().starts_with("duplicate_card_on_board"));
+        duplicate
+            .columns
+            .get_mut("in_progress")
+            .unwrap()
+            .push("worktree:wt-1".into());
+        assert!(validate_board_state(&duplicate)
+            .unwrap_err()
+            .starts_with("duplicate_card_on_board"));
 
         let mut bad_group = board.clone();
         bad_group.group_by = "branch".into();
-        assert!(validate_board_state(&bad_group).unwrap_err().starts_with("invalid_board_layout"));
+        assert!(validate_board_state(&bad_group)
+            .unwrap_err()
+            .starts_with("invalid_board_layout"));
     }
-
 }

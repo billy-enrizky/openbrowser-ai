@@ -111,11 +111,15 @@ pub fn validate_target_origin(value: Option<&str>) -> Result<Option<String>, Str
     if raw.is_empty() || raw.len() > 256 {
         return Err("target origin must be null or a bounded HTTP(S) origin".into());
     }
-    if raw.bytes().any(|b| b < 32 || b == 127 || b.is_ascii_whitespace()) {
+    if raw
+        .bytes()
+        .any(|b| b < 32 || b == 127 || b.is_ascii_whitespace())
+    {
         return Err("target origin contains control or whitespace characters".into());
     }
-    let parsed = Url::parse(raw)
-        .map_err(|_| "target origin must contain only scheme, host, and optional port".to_string())?;
+    let parsed = Url::parse(raw).map_err(|_| {
+        "target origin must contain only scheme, host, and optional port".to_string()
+    })?;
     let scheme = parsed.scheme();
     if (scheme != "http" && scheme != "https")
         || parsed.host_str().is_none()
@@ -189,9 +193,9 @@ pub fn validate_tab_action_record(
     connection_origin: &str,
     current_ms: i64,
 ) -> Result<ValidatedTabAction, TabAuditValidationError> {
-    let obj = payload
-        .as_object()
-        .ok_or_else(|| TabAuditValidationError::Invalid("browser.tab.record payload must be an object".into()))?;
+    let obj = payload.as_object().ok_or_else(|| {
+        TabAuditValidationError::Invalid("browser.tab.record payload must be an object".into())
+    })?;
     const EXPECTED_KEYS: &[&str] = &[
         "approval",
         "browser_surface",
@@ -256,7 +260,9 @@ pub fn validate_tab_action_record(
     }
 
     let raw_targets = obj["targets"].as_array().ok_or_else(|| {
-        TabAuditValidationError::Invalid(format!("targets must be a list of at most {MAX_TARGETS} entries"))
+        TabAuditValidationError::Invalid(format!(
+            "targets must be a list of at most {MAX_TARGETS} entries"
+        ))
     })?;
     if raw_targets.len() > MAX_TARGETS {
         return Err(TabAuditValidationError::Invalid(format!(
@@ -299,8 +305,9 @@ pub fn validate_tab_action_record(
         }
         let t_origin = match &t_obj["origin"] {
             Value::Null => None,
-            Value::String(s) => validate_target_origin(Some(s))
-                .map_err(TabAuditValidationError::Invalid)?,
+            Value::String(s) => {
+                validate_target_origin(Some(s)).map_err(TabAuditValidationError::Invalid)?
+            }
             _ => {
                 return Err(TabAuditValidationError::Invalid(
                     "target origin must be null or a bounded HTTP(S) origin".into(),
@@ -490,7 +497,9 @@ mod tests {
     #[test]
     fn sanitizes_secret_query_and_path() {
         assert_eq!(
-            sanitize_url_to_origin(Some("https://user:pass@example.com:8443/secret?token=abc#frag")),
+            sanitize_url_to_origin(Some(
+                "https://user:pass@example.com:8443/secret?token=abc#frag"
+            )),
             Some("https://example.com:8443".into())
         );
         assert_eq!(sanitize_url_to_origin(Some("chrome://settings")), None);

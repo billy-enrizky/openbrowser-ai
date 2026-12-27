@@ -217,11 +217,9 @@ impl OrchestratorRun {
         {
             return Err("worker_worktree_incomplete: worktree attachment is required".into());
         }
-        if self
-            .workers
-            .iter()
-            .any(|w| w.worker_id != worker_id && w.worktree_id.as_deref() == Some(worktree_id.as_str()))
-        {
+        if self.workers.iter().any(|w| {
+            w.worker_id != worker_id && w.worktree_id.as_deref() == Some(worktree_id.as_str())
+        }) {
             return Err("shared_worktree_collision: worktree_id already attached".into());
         }
         let worker = self
@@ -230,7 +228,9 @@ impl OrchestratorRun {
             .find(|w| w.worker_id == worker_id)
             .ok_or_else(|| "unknown worker_id".to_string())?;
         if worker.is_terminal() {
-            return Err("terminal_worker_reverts_working: cannot attach to a terminal worker".into());
+            return Err(
+                "terminal_worker_reverts_working: cannot attach to a terminal worker".into(),
+            );
         }
         worker.worktree_id = Some(worktree_id);
         worker.worktree_path = Some(worktree_path);
@@ -258,7 +258,9 @@ impl OrchestratorRun {
             .iter()
             .any(|w| w.worker_id != worker_id && w.run_id.as_deref() == Some(run_id.as_str()))
         {
-            return Err("duplicate_worker_run: child run is already owned by another worker".into());
+            return Err(
+                "duplicate_worker_run: child run is already owned by another worker".into(),
+            );
         }
         let worker = self
             .workers
@@ -266,12 +268,16 @@ impl OrchestratorRun {
             .find(|w| w.worker_id == worker_id)
             .ok_or_else(|| "unknown worker_id".to_string())?;
         if worker.is_terminal() {
-            return Err("terminal_worker_reverts_working: cannot attach a run to a terminal worker".into());
+            return Err(
+                "terminal_worker_reverts_working: cannot attach a run to a terminal worker".into(),
+            );
         }
         if worker.worktree_id.as_deref().unwrap_or("").is_empty()
             || worker.worktree_path.as_deref().unwrap_or("").is_empty()
         {
-            return Err("worker_working_without_worktree: worktree must be attached before run".into());
+            return Err(
+                "worker_working_without_worktree: worktree must be attached before run".into(),
+            );
         }
         worker.run_id = Some(run_id);
         worker.terminal_id = Some(terminal_id);
@@ -438,11 +444,11 @@ impl OrchestratorRun {
             if worker.is_terminal() {
                 return Err("steer_terminal_worker: cannot steer a terminal worker".into());
             }
-            let run_id = worker
-                .run_id
-                .clone()
-                .ok_or_else(|| "worker_steer_without_run: worker has no active run to steer".to_string())?;
-            let effective = intersect_permission_mode(&worker.permission_mode, requested_permission)?;
+            let run_id = worker.run_id.clone().ok_or_else(|| {
+                "worker_steer_without_run: worker has no active run to steer".to_string()
+            })?;
+            let effective =
+                intersect_permission_mode(&worker.permission_mode, requested_permission)?;
             let record = SteerRecord {
                 steer_id,
                 run_id,
@@ -460,7 +466,8 @@ impl OrchestratorRun {
             worker.updated_at_ms = now_ms;
             record
         };
-        if serde_json::to_vec(&self.workers).unwrap_or_default().len() > MAX_OBSERVED_WORKERS_BYTES {
+        if serde_json::to_vec(&self.workers).unwrap_or_default().len() > MAX_OBSERVED_WORKERS_BYTES
+        {
             if let Some(worker) = self.workers.iter_mut().find(|w| w.worker_id == worker_id) {
                 worker.steers = prior;
             }
@@ -575,7 +582,8 @@ impl OrchestratorRun {
             {
                 return Err("worker_working_without_run".into());
             }
-            let bounded = intersect_permission_mode(&self.parent_permission_mode, &w.permission_mode)?;
+            let bounded =
+                intersect_permission_mode(&self.parent_permission_mode, &w.permission_mode)?;
             if bounded != w.permission_mode {
                 return Err("worker_escalates_permission".into());
             }
@@ -586,8 +594,10 @@ impl OrchestratorRun {
                 if steer.thread_id != w.thread_id {
                     return Err("worker_steer_thread_mismatch".into());
                 }
-                let steer_bounded =
-                    intersect_permission_mode(&w.permission_mode, &steer.effective_permission_mode)?;
+                let steer_bounded = intersect_permission_mode(
+                    &w.permission_mode,
+                    &steer.effective_permission_mode,
+                )?;
                 if steer_bounded != steer.effective_permission_mode {
                     return Err("worker_steer_escalates_permission".into());
                 }
@@ -606,33 +616,98 @@ mod tests {
 
     #[test]
     fn enforces_worker_isolation_permission_and_parent_stop() {
-        let mut orch = OrchestratorRun::new("orch-1".into(), "th-parent".into(), "supervised".into(), 4, 100);
+        let mut orch = OrchestratorRun::new(
+            "orch-1".into(),
+            "th-parent".into(),
+            "supervised".into(),
+            4,
+            100,
+        );
         let w = orch
-            .add_worker("w-1".into(), "th-w1".into(), "wt-w1".into(), "codex".into(), "gpt-5.6-luna".into(), "full-access", "task 1".into(), 101)
+            .add_worker(
+                "w-1".into(),
+                "th-w1".into(),
+                "wt-w1".into(),
+                "codex".into(),
+                "gpt-5.6-luna".into(),
+                "full-access",
+                "task 1".into(),
+                101,
+            )
             .unwrap();
         assert_eq!(w.permission_mode, "supervised");
         assert!(orch
-            .add_worker("w-2".into(), "th-w2".into(), "wt-w1".into(), "codex".into(), "gpt-5.6-luna".into(), "supervised", "task 2".into(), 102)
+            .add_worker(
+                "w-2".into(),
+                "th-w2".into(),
+                "wt-w1".into(),
+                "codex".into(),
+                "gpt-5.6-luna".into(),
+                "supervised",
+                "task 2".into(),
+                102
+            )
             .is_err());
         assert!(orch.complete_parent(103).is_err());
 
         let stopped = orch.stop_parent(104);
         assert_eq!(stopped, vec!["w-1"]);
         assert_eq!(orch.active_worker_count(), 0);
-        assert!(orch.update_worker_status("w-1", "working", false, 105).is_err());
+        assert!(orch
+            .update_worker_status("w-1", "working", false, 105)
+            .is_err());
     }
 
     #[test]
     fn worker_becomes_working_only_after_worktree_and_run_attach() {
-        let mut orch = OrchestratorRun::new("orch-2".into(), "th-parent".into(), "supervised".into(), 4, 100);
+        let mut orch = OrchestratorRun::new(
+            "orch-2".into(),
+            "th-parent".into(),
+            "supervised".into(),
+            4,
+            100,
+        );
         orch.mark_launching(101);
-        orch.add_worker("w-1".into(), "th-w1".into(), "wt-w1".into(), "codex".into(), "gpt-5.6-luna".into(), "supervised", "task 1".into(), 102)
-            .unwrap();
-        let no_worktree = orch.attach_run("w-1".into(), "run-1".into(), "term-1".into(), Some(10), Some(10), 103);
-        assert!(no_worktree.unwrap_err().contains("worker_working_without_worktree"));
-        orch.attach_worktree("w-1".into(), "wt-id-1".into(), "/tmp/wt-w1".into(), "task/wt-w1".into(), "wt-w1".into(), 104)
-            .unwrap();
-        let attached = orch.attach_run("w-1".into(), "run-1".into(), "term-1".into(), Some(10), Some(10), 105)
+        orch.add_worker(
+            "w-1".into(),
+            "th-w1".into(),
+            "wt-w1".into(),
+            "codex".into(),
+            "gpt-5.6-luna".into(),
+            "supervised",
+            "task 1".into(),
+            102,
+        )
+        .unwrap();
+        let no_worktree = orch.attach_run(
+            "w-1".into(),
+            "run-1".into(),
+            "term-1".into(),
+            Some(10),
+            Some(10),
+            103,
+        );
+        assert!(no_worktree
+            .unwrap_err()
+            .contains("worker_working_without_worktree"));
+        orch.attach_worktree(
+            "w-1".into(),
+            "wt-id-1".into(),
+            "/tmp/wt-w1".into(),
+            "task/wt-w1".into(),
+            "wt-w1".into(),
+            104,
+        )
+        .unwrap();
+        let attached = orch
+            .attach_run(
+                "w-1".into(),
+                "run-1".into(),
+                "term-1".into(),
+                Some(10),
+                Some(10),
+                105,
+            )
             .unwrap();
         assert_eq!(attached.status, "working");
         assert_eq!(attached.run_id.as_deref(), Some("run-1"));
@@ -642,14 +717,43 @@ mod tests {
 
     #[test]
     fn run_outcome_updates_worker_and_orchestrator_state() {
-        let mut orch = OrchestratorRun::new("orch-3".into(), "th-parent".into(), "supervised".into(), 4, 100);
+        let mut orch = OrchestratorRun::new(
+            "orch-3".into(),
+            "th-parent".into(),
+            "supervised".into(),
+            4,
+            100,
+        );
         orch.mark_launching(101);
-        orch.add_worker("w-1".into(), "th-w1".into(), "wt-w1".into(), "codex".into(), "gpt-5.6-luna".into(), "supervised", "task 1".into(), 102)
-            .unwrap();
-        orch.attach_worktree("w-1".into(), "wt-id-1".into(), "/tmp/wt-w1".into(), "task/wt-w1".into(), "wt-w1".into(), 103)
-            .unwrap();
-        orch.attach_run("w-1".into(), "run-1".into(), "term-1".into(), Some(10), Some(10), 104)
-            .unwrap();
+        orch.add_worker(
+            "w-1".into(),
+            "th-w1".into(),
+            "wt-w1".into(),
+            "codex".into(),
+            "gpt-5.6-luna".into(),
+            "supervised",
+            "task 1".into(),
+            102,
+        )
+        .unwrap();
+        orch.attach_worktree(
+            "w-1".into(),
+            "wt-id-1".into(),
+            "/tmp/wt-w1".into(),
+            "task/wt-w1".into(),
+            "wt-w1".into(),
+            103,
+        )
+        .unwrap();
+        orch.attach_run(
+            "w-1".into(),
+            "run-1".into(),
+            "term-1".into(),
+            Some(10),
+            Some(10),
+            104,
+        )
+        .unwrap();
         let sync = orch
             .apply_run_outcome("run-1", "completed", None, Some(0), Some(true), 105)
             .unwrap()
@@ -666,28 +770,62 @@ mod tests {
 
     #[test]
     fn restart_reconcile_clears_workers_and_marks_error() {
-        let mut orch = OrchestratorRun::new("orch-4".into(), "th-parent".into(), "supervised".into(), 4, 100);
+        let mut orch = OrchestratorRun::new(
+            "orch-4".into(),
+            "th-parent".into(),
+            "supervised".into(),
+            4,
+            100,
+        );
         orch.mark_launching(101);
-        orch.add_worker("w-1".into(), "th-w1".into(), "wt-w1".into(), "codex".into(), "gpt-5.6-luna".into(), "supervised", "task 1".into(), 102)
-            .unwrap();
+        orch.add_worker(
+            "w-1".into(),
+            "th-w1".into(),
+            "wt-w1".into(),
+            "codex".into(),
+            "gpt-5.6-luna".into(),
+            "supervised",
+            "task 1".into(),
+            102,
+        )
+        .unwrap();
         let count = orch.reconcile_after_restart(103);
         assert_eq!(count, 1);
         assert_eq!(orch.state, "failed");
         assert_eq!(orch.workers[0].status, "failed");
-        assert!(orch.workers[0].error.as_deref().unwrap_or("").contains("restarted"));
+        assert!(orch.workers[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("restarted"));
         assert_eq!(orch.workers[0].finished_at_ms, Some(103));
     }
 
     #[test]
     fn worker_steer_targets_only_working_worker_run_and_clamps_permission() {
-        let mut orch = OrchestratorRun::new("orch-5".into(), "th-parent".into(), "supervised".into(), 4, 100);
+        let mut orch = OrchestratorRun::new(
+            "orch-5".into(),
+            "th-parent".into(),
+            "supervised".into(),
+            4,
+            100,
+        );
         orch.mark_launching(101);
         for (id, thread, slug, now) in [
             ("w-1", "th-w1", "wt-w1", 102),
             ("w-2", "th-w2", "wt-w2", 103),
         ] {
-            orch.add_worker(id.into(), thread.into(), slug.into(), "codex".into(), "gpt-5.6-luna".into(), "supervised", format!("task {id}"), now)
-                .unwrap();
+            orch.add_worker(
+                id.into(),
+                thread.into(),
+                slug.into(),
+                "codex".into(),
+                "gpt-5.6-luna".into(),
+                "supervised",
+                format!("task {id}"),
+                now,
+            )
+            .unwrap();
         }
         assert!(orch
             .steer_worker("w-1", "s-0".into(), "too early".into(), "supervised", 104)
@@ -697,10 +835,24 @@ mod tests {
             ("w-1", "th-w1", "wt-w1", "run-1", 105),
             ("w-2", "th-w2", "wt-w2", "run-2", 106),
         ] {
-            orch.attach_worktree(id.into(), format!("{slug}-id"), format!("/tmp/{slug}"), format!("task/{slug}"), slug.into(), now)
-                .unwrap();
-            orch.attach_run(id.into(), run.into(), format!("term-{id}"), Some(10), Some(10), now)
-                .unwrap();
+            orch.attach_worktree(
+                id.into(),
+                format!("{slug}-id"),
+                format!("/tmp/{slug}"),
+                format!("task/{slug}"),
+                slug.into(),
+                now,
+            )
+            .unwrap();
+            orch.attach_run(
+                id.into(),
+                run.into(),
+                format!("term-{id}"),
+                Some(10),
+                Some(10),
+                now,
+            )
+            .unwrap();
         }
 
         assert!(orch
@@ -708,19 +860,34 @@ mod tests {
             .unwrap_err()
             .contains("steer instruction is required"));
         let steer = orch
-            .steer_worker("w-1", "s-1".into(), "focus on the parser tests".into(), "full-access", 108)
+            .steer_worker(
+                "w-1",
+                "s-1".into(),
+                "focus on the parser tests".into(),
+                "full-access",
+                108,
+            )
             .unwrap();
         assert_eq!(steer.run_id, "run-1");
         assert_eq!(steer.thread_id, "th-w1");
         assert_eq!(steer.effective_permission_mode, "supervised");
         assert_eq!(orch.workers[0].steers.len(), 1);
-        assert_eq!(orch.workers[0].steers[0].instruction, "focus on the parser tests");
+        assert_eq!(
+            orch.workers[0].steers[0].instruction,
+            "focus on the parser tests"
+        );
         assert!(orch.workers[1].steers.is_empty());
         orch.validate_invariants().unwrap();
 
         for index in 0..(MAX_WORKER_STEERS + 3) {
-            orch.steer_worker("w-1", format!("s-cap-{index}"), format!("steer {index}"), "supervised", 109 + index as i64)
-                .unwrap();
+            orch.steer_worker(
+                "w-1",
+                format!("s-cap-{index}"),
+                format!("steer {index}"),
+                "supervised",
+                109 + index as i64,
+            )
+            .unwrap();
         }
         assert_eq!(orch.workers[0].steers.len(), MAX_WORKER_STEERS);
         assert_eq!(orch.workers[0].steers[0].steer_id, "s-cap-3");

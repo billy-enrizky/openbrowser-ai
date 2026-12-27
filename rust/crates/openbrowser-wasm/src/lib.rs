@@ -13,7 +13,7 @@ use openbrowser_broker_core::git_policy::{
     is_protected_branch, is_secret_filename, validate_git_write_action, GitWriteGuardInput,
 };
 use openbrowser_broker_core::protocol::{
-    broker_error_guidance, canonical_json, digest_value, validate_broker_url, valid_extension_id,
+    broker_error_guidance, canonical_json, digest_value, valid_extension_id, validate_broker_url,
     PROTOCOL_VERSION,
 };
 use openbrowser_broker_core::redaction::Redactor;
@@ -74,7 +74,10 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
             validate_broker_url(url, allow_remote).map(Value::String)
         }
         "protocol.valid_extension_id" => {
-            let id = params.get("extension_id").and_then(Value::as_str).unwrap_or("");
+            let id = params
+                .get("extension_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             Ok(Value::Bool(valid_extension_id(id)))
         }
         "protocol.error_guidance" => {
@@ -95,17 +98,24 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
         }
         "capabilities.atomic_switch" => {
             let harnesses: Vec<HarnessCapability> = serde_json::from_value(
-                params.get("harnesses").cloned().unwrap_or_else(|| json!([])),
+                params
+                    .get("harnesses")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
             )
             .map_err(|e| format!("invalid harnesses: {e}"))?;
             let providers: BTreeMap<String, ProviderCapability> = serde_json::from_value(
-                params.get("providers").cloned().unwrap_or_else(|| json!({})),
+                params
+                    .get("providers")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
             )
             .map_err(|e| format!("invalid providers: {e}"))?;
             let previous: Option<Selection> = match params.get("previous") {
-                Some(v) if !v.is_null() => {
-                    Some(serde_json::from_value(v.clone()).map_err(|e| format!("invalid previous: {e}"))?)
-                }
+                Some(v) if !v.is_null() => Some(
+                    serde_json::from_value(v.clone())
+                        .map_err(|e| format!("invalid previous: {e}"))?,
+                ),
                 _ => None,
             };
             let target = params
@@ -132,17 +142,29 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
         }
         "capabilities.resolve" => {
             let harnesses: Vec<HarnessCapability> = serde_json::from_value(
-                params.get("harnesses").cloned().unwrap_or_else(|| json!([])),
+                params
+                    .get("harnesses")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
             )
             .map_err(|e| format!("invalid harnesses: {e}"))?;
             let providers: BTreeMap<String, ProviderCapability> = serde_json::from_value(
-                params.get("providers").cloned().unwrap_or_else(|| json!({})),
+                params
+                    .get("providers")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
             )
             .map_err(|e| format!("invalid providers: {e}"))?;
-            let h = params.get("harness_id").and_then(Value::as_str).unwrap_or("");
+            let h = params
+                .get("harness_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let prof = params.get("profile_id").and_then(Value::as_str);
             let m = params.get("model_id").and_then(Value::as_str).unwrap_or("");
-            let e = params.get("effort_id").and_then(Value::as_str).unwrap_or("");
+            let e = params
+                .get("effort_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let p = params
                 .get("permission_mode")
                 .and_then(Value::as_str)
@@ -152,7 +174,10 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
         }
         "capabilities.intersect_permission" => {
             let parent = params.get("parent").and_then(Value::as_str).unwrap_or("");
-            let requested = params.get("requested").and_then(Value::as_str).unwrap_or("");
+            let requested = params
+                .get("requested")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             intersect_permission_mode(parent, requested).map(Value::String)
         }
         "capabilities.validate_prompt" => {
@@ -166,14 +191,12 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
                 .unwrap_or(Value::Null))
         }
         "tab.validate_scope" => {
-            let grant: TabGrantTuple = serde_json::from_value(
-                params.get("grant").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| format!("invalid grant: {e}"))?;
-            let current: TabGrantTuple = serde_json::from_value(
-                params.get("current").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| format!("invalid current: {e}"))?;
+            let grant: TabGrantTuple =
+                serde_json::from_value(params.get("grant").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("invalid grant: {e}"))?;
+            let current: TabGrantTuple =
+                serde_json::from_value(params.get("current").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("invalid current: {e}"))?;
             validate_tab_scope(&grant, &current).map(|_| Value::Bool(true))
         }
         "tab.validate_audit_record" => {
@@ -202,31 +225,30 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
             )))
         }
         "board.apply_move" => {
-            let state: BoardState = serde_json::from_value(
-                params.get("state").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| format!("invalid board state: {e}"))?;
-            let cmd: BoardMoveCommand = serde_json::from_value(
-                params.get("command").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| format!("invalid board move command: {e}"))?;
+            let state: BoardState =
+                serde_json::from_value(params.get("state").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("invalid board state: {e}"))?;
+            let cmd: BoardMoveCommand =
+                serde_json::from_value(params.get("command").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("invalid board move command: {e}"))?;
             apply_board_move(&state, &cmd)
                 .and_then(|next| serde_json::to_value(next).map_err(|e| e.to_string()))
         }
         "settings.validate_patch" => {
-            let mut prefs: BrokerPreferences = serde_json::from_value(
-                params
-                    .get("current")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::to_value(BrokerPreferences::default()).unwrap()),
-            )
-            .map_err(|e| format!("invalid current preferences: {e}"))?;
+            let mut prefs: BrokerPreferences =
+                serde_json::from_value(params.get("current").cloned().unwrap_or_else(|| {
+                    serde_json::to_value(BrokerPreferences::default()).unwrap()
+                }))
+                .map_err(|e| format!("invalid current preferences: {e}"))?;
             let patch = params.get("patch").cloned().unwrap_or_else(|| json!({}));
             prefs.apply_patch(&patch)?;
             serde_json::to_value(prefs).map_err(|e| e.to_string())
         }
         "mcp.diff_preview" => {
-            let harness_id = params.get("harness_id").and_then(Value::as_str).unwrap_or("");
+            let harness_id = params
+                .get("harness_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let relative_path = params
                 .get("relative_path")
                 .and_then(Value::as_str)
@@ -277,7 +299,10 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
             validate_contained_relative_path(path).map(Value::String)
         }
         "remote.validate_route" => {
-            let route = params.get("route_url").and_then(Value::as_str).unwrap_or("");
+            let route = params
+                .get("route_url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let pin = params.get("tls_pin_sha256").and_then(Value::as_str);
             let opt_in = params
                 .get("remote_opt_in")

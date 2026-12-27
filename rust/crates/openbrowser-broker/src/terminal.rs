@@ -136,7 +136,10 @@ fn process_state(pid: u32) -> Option<char> {
     if !output.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&output.stdout).trim().chars().next()
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .chars()
+        .next()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -153,12 +156,18 @@ fn process_group_has_live_member(pgid: i32) -> Option<bool> {
         if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
             continue;
         }
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
-        let Some(close) = stat.rfind(')') else { continue };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some(close) = stat.rfind(')') else {
+            continue;
+        };
         let mut fields = stat[close + 1..].split_whitespace();
         let state = fields.next().and_then(|value| value.chars().next());
         let _ppid = fields.next();
-        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else { continue };
+        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else {
+            continue;
+        };
         if group != pgid {
             continue;
         }
@@ -183,7 +192,9 @@ fn process_group_has_live_member(pgid: i32) -> Option<bool> {
     let text = String::from_utf8_lossy(&output.stdout);
     for line in text.lines() {
         let mut fields = line.split_whitespace();
-        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else { continue };
+        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else {
+            continue;
+        };
         if group != pgid {
             continue;
         }
@@ -538,7 +549,9 @@ impl TerminalManager {
             });
         }
 
-        let mut child = cmd.spawn().map_err(|e| format!("failed to spawn command: {e}"))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to spawn command: {e}"))?;
         let pid = child.id();
         let pgid = pid.map(|p| p as i32);
 
@@ -656,7 +669,11 @@ impl TerminalManager {
                             "exited".into()
                         };
                     } else {
-                        rec.status = if gone { "exited".into() } else { "orphaned".into() };
+                        rec.status = if gone {
+                            "exited".into()
+                        } else {
+                            "orphaned".into()
+                        };
                     }
                     let cloned = rec.clone();
                     let _ = guard.persist();
@@ -687,7 +704,11 @@ impl TerminalManager {
         let gone = pgid.map(kill_process_group_bounded).unwrap_or(true);
         rec.process_tree_gone = gone;
         rec.finished_at_ms = Some(now_ms());
-        rec.status = if gone { "exited".into() } else { "orphaned".into() };
+        rec.status = if gone {
+            "exited".into()
+        } else {
+            "orphaned".into()
+        };
         let snapshot = rec.clone();
         let _ = self.persist();
         Ok(snapshot)
@@ -730,7 +751,10 @@ mod tests {
                 }
             }
         }
-        assert!(!process_alive(child.id()), "zombie leader must not count as alive");
+        assert!(
+            !process_alive(child.id()),
+            "zombie leader must not count as alive"
+        );
         assert!(
             !process_group_alive(pgid),
             "zombie-only process group must not count as alive"

@@ -97,7 +97,13 @@ impl SecretStore for MacOSKeychainStore {
     fn delete(&self, account: &str) -> Result<bool, String> {
         reject_control(account, "account")?;
         let out = Command::new("security")
-            .args(["delete-generic-password", "-s", &self.service, "-a", account])
+            .args([
+                "delete-generic-password",
+                "-s",
+                &self.service,
+                "-a",
+                account,
+            ])
             .output()
             .map_err(|e| e.to_string())?;
         Ok(out.status.success())
@@ -146,7 +152,8 @@ impl SecretStore for FileSecretStore {
             return Ok(None);
         }
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let val: Value = serde_json::from_str(&text).map_err(|_| "secret file is malformed".to_string())?;
+        let val: Value =
+            serde_json::from_str(&text).map_err(|_| "secret file is malformed".to_string())?;
         Ok(val.get("value").and_then(Value::as_str).map(str::to_string))
     }
 

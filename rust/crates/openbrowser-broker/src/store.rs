@@ -339,7 +339,11 @@ impl EventStore {
         (batch, next_since, has_more)
     }
 
-    pub fn audit_slice(&self, before_seq: u64, limit: usize) -> (Vec<Value>, u64, Option<u64>, bool) {
+    pub fn audit_slice(
+        &self,
+        before_seq: u64,
+        limit: usize,
+    ) -> (Vec<Value>, u64, Option<u64>, bool) {
         let clamped_limit = limit.clamp(1, 1000);
         let end = before_seq.saturating_sub(1).min(self.sequence);
         let start = end.saturating_sub(clamped_limit as u64);
@@ -446,7 +450,11 @@ impl SessionStore {
         Ok(token)
     }
 
-    pub fn verify_and_rotate(&mut self, client_id: &str, presented: &str) -> Result<String, String> {
+    pub fn verify_and_rotate(
+        &mut self,
+        client_id: &str,
+        presented: &str,
+    ) -> Result<String, String> {
         let now = now_ms();
         let rec = self
             .sessions
@@ -539,7 +547,9 @@ mod tests {
         assert_eq!(reopened.sequence, 2);
 
         // Tamper payload -> must fail closed on reopen
-        let tampered = fs::read_to_string(&path).unwrap().replace("\"n\":1", "\"n\":9");
+        let tampered = fs::read_to_string(&path)
+            .unwrap()
+            .replace("\"n\":1", "\"n\":9");
         fs::write(&path, tampered).unwrap();
         assert!(EventStore::open(path, 1024 * 1024).is_err());
     }

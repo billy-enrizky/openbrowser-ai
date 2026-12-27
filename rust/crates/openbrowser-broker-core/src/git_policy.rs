@@ -130,7 +130,9 @@ pub fn validate_git_write_action(input: &GitWriteGuardInput) -> Result<(), Strin
                     return Err(format!("path_traversal: invalid repository path '{p}'"));
                 }
                 if is_secret_filename(p) {
-                    return Err(format!("stage_secret_file: refusing to stage secret file '{p}'"));
+                    return Err(format!(
+                        "stage_secret_file: refusing to stage secret file '{p}'"
+                    ));
                 }
             }
             Ok(())

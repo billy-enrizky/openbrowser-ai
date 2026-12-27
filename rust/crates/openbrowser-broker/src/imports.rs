@@ -306,18 +306,45 @@ fn normalize_session_record(record: &mut Value) {
     } else {
         safe_session_id(&value_string(record, "session_id"), &import_key)
     };
-    let imported_at = record.get("imported_at_ms").and_then(Value::as_i64).unwrap_or(0);
-    let updated_at = record.get("updated_at_ms").and_then(Value::as_i64).unwrap_or(imported_at);
+    let imported_at = record
+        .get("imported_at_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let updated_at = record
+        .get("updated_at_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(imported_at);
     let obj = record.as_object_mut().expect("object");
     obj.insert("source".into(), json!(source));
-    obj.insert("harness_id".into(), json!(if harness_id.is_empty() { source } else { harness_id }));
+    obj.insert(
+        "harness_id".into(),
+        json!(if harness_id.is_empty() {
+            source
+        } else {
+            harness_id
+        }),
+    );
     obj.insert("session_id".into(), json!(session_id));
     obj.entry("group_id").or_insert_with(|| json!(session_id));
     obj.entry("thread_id").or_insert(Value::Null);
-    for key in ["project", "branch", "model", "title", "preview", "first_prompt"] {
+    for key in [
+        "project",
+        "branch",
+        "model",
+        "title",
+        "preview",
+        "first_prompt",
+    ] {
         obj.entry(key).or_insert_with(|| json!(""));
     }
-    for key in ["messages", "parts", "skipped", "size", "source_ts", "mtime_ms"] {
+    for key in [
+        "messages",
+        "parts",
+        "skipped",
+        "size",
+        "source_ts",
+        "mtime_ms",
+    ] {
         obj.entry(key).or_insert_with(|| json!(0));
     }
     for key in ["complete", "truncated", "abandoned"] {
@@ -353,7 +380,8 @@ fn build_session_record(
     }
     let raw_id = session_id_from_records(&records).unwrap_or_default();
     let session_id = safe_session_id(&raw_id, import_key);
-    let cwd = first_meta_string(&records, &["cwd", "working_directory", "project_path"]).unwrap_or_default();
+    let cwd = first_meta_string(&records, &["cwd", "working_directory", "project_path"])
+        .unwrap_or_default();
     let extracted_project = first_meta_string(&records, &["project"]).unwrap_or_default();
     let project = if !extracted_project.is_empty() {
         extract_session_text(&redactor, &extracted_project, 120)
@@ -389,7 +417,11 @@ fn build_session_record(
         extract_session_text(&redactor, source_title, 200)
     };
     let messages = count_message_records(&records).max(usize::from(!first_prompt.is_empty()));
-    let updated_at_ms = if modified_ms > 0 { modified_ms } else { now_ms() };
+    let updated_at_ms = if modified_ms > 0 {
+        modified_ms
+    } else {
+        now_ms()
+    };
     json!({
         "import_key": import_key,
         "source": harness_id,
@@ -485,7 +517,14 @@ impl HarnessImportManager {
             state.state = "absent".into();
         }
         state.auto_import = auto_import;
-        for h in ["codex", "claude-code", "antigravity", "opencode", "cursor", "gemini"] {
+        for h in [
+            "codex",
+            "claude-code",
+            "antigravity",
+            "opencode",
+            "cursor",
+            "gemini",
+        ] {
             state.enabled_harnesses.entry(h.into()).or_insert(true);
         }
         state.sessions.retain(|record| {
@@ -675,7 +714,8 @@ impl HarnessImportManager {
                     .into_owned();
                 let import_key = format!("{harness_id}:{category}:{rel}");
 
-                if category == "session" && self.state.session_tombstones.contains_key(&import_key) {
+                if category == "session" && self.state.session_tombstones.contains_key(&import_key)
+                {
                     deduplicated += 1;
                     continue;
                 }
@@ -792,7 +832,9 @@ impl HarnessImportManager {
         let mut dedup = 0usize;
         let rows = stmt.query_map([], |row| {
             let id: String = row.get(0)?;
-            let title: String = row.get::<_, Option<String>>(1)?.unwrap_or_else(|| id.clone());
+            let title: String = row
+                .get::<_, Option<String>>(1)?
+                .unwrap_or_else(|| id.clone());
             Ok((id, title))
         });
         if let Ok(iter) = rows {
@@ -815,7 +857,9 @@ impl HarnessImportManager {
                     dedup += 1;
                     continue;
                 }
-                let modified_ms = fs::metadata(db_path).map(|meta| mtime_ms(&meta)).unwrap_or(0);
+                let modified_ms = fs::metadata(db_path)
+                    .map(|meta| mtime_ms(&meta))
+                    .unwrap_or(0);
                 self.state.sessions.retain(|s| {
                     s.get("import_key").and_then(Value::as_str) != Some(import_key.as_str())
                 });
@@ -868,7 +912,12 @@ impl HarnessImportManager {
         (newly, dedup)
     }
 
-    fn collect_bounded_files(&self, root: &Path, max_depth: usize, max_files: usize) -> Vec<PathBuf> {
+    fn collect_bounded_files(
+        &self,
+        root: &Path,
+        max_depth: usize,
+        max_files: usize,
+    ) -> Vec<PathBuf> {
         let mut out = Vec::new();
         let mut stack = vec![(root.to_path_buf(), 0usize)];
         let mut visited = BTreeSet::new();
@@ -934,7 +983,11 @@ impl HarnessImportManager {
         Ok(self.settings_summary())
     }
 
-    pub fn set_harness_enabled(&mut self, harness_id: &str, enabled: bool) -> Result<Value, String> {
+    pub fn set_harness_enabled(
+        &mut self,
+        harness_id: &str,
+        enabled: bool,
+    ) -> Result<Value, String> {
         self.state
             .enabled_harnesses
             .insert(harness_id.to_string(), enabled);
@@ -949,8 +1002,12 @@ impl HarnessImportManager {
                 .and_then(Value::as_str)
                 .or_else(|| record.get("harness_id").and_then(Value::as_str))
                 .unwrap_or("");
-            let record_id = record.get("session_id").and_then(Value::as_str).unwrap_or("");
-            (record_source == source && record_id == session_id).then(|| public_session_record(record))
+            let record_id = record
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            (record_source == source && record_id == session_id)
+                .then(|| public_session_record(record))
         })
     }
 
@@ -962,15 +1019,29 @@ impl HarnessImportManager {
                 .and_then(Value::as_str)
                 .or_else(|| record.get("harness_id").and_then(Value::as_str))
                 .unwrap_or("");
-            let record_id = record.get("session_id").and_then(Value::as_str).unwrap_or("");
+            let record_id = record
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             (record_source == source && record_id == session_id)
-                .then(|| record.get("thread_id").and_then(Value::as_str).map(str::to_string))
+                .then(|| {
+                    record
+                        .get("thread_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
                 .flatten()
         })
     }
 
     /// EX40: Bounded, redacted Session Vault projection. Never returns local transcript paths.
-    pub fn list_sessions(&self, query: &str, source: Option<&str>, limit: usize, offset: usize) -> Value {
+    pub fn list_sessions(
+        &self,
+        query: &str,
+        source: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Value {
         let needle = query.trim().to_ascii_lowercase();
         let mut items: Vec<Value> = self
             .state
@@ -1030,7 +1101,11 @@ impl HarnessImportManager {
         serde_json::to_value(&self.state.vault_retention).unwrap_or_else(|_| json!({}))
     }
 
-    pub fn set_vault_retention(&mut self, max_age_days: u32, max_count: u32) -> Result<Value, String> {
+    pub fn set_vault_retention(
+        &mut self,
+        max_age_days: u32,
+        max_count: u32,
+    ) -> Result<Value, String> {
         if max_age_days > 3650 {
             return Err("invalid_retention: max_age_days must be at most 3650".into());
         }
@@ -1046,9 +1121,17 @@ impl HarnessImportManager {
     }
 
     /// EX40: Approved removal from the vault projection only. Source transcript files stay untouched.
-    pub fn delete_session(&mut self, source: &str, session_id: &str, approved: bool) -> Result<Value, String> {
+    pub fn delete_session(
+        &mut self,
+        source: &str,
+        session_id: &str,
+        approved: bool,
+    ) -> Result<Value, String> {
         if !approved {
-            return Err("session_delete_requires_approval: session removal requires explicit approval".into());
+            return Err(
+                "session_delete_requires_approval: session removal requires explicit approval"
+                    .into(),
+            );
         }
         let position = self.state.sessions.iter().position(|record| {
             let record_source = record
@@ -1056,7 +1139,10 @@ impl HarnessImportManager {
                 .and_then(Value::as_str)
                 .or_else(|| record.get("harness_id").and_then(Value::as_str))
                 .unwrap_or("");
-            let record_id = record.get("session_id").and_then(Value::as_str).unwrap_or("");
+            let record_id = record
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             record_source == source && record_id == session_id
         });
         let Some(position) = position else {
@@ -1070,7 +1156,9 @@ impl HarnessImportManager {
             .unwrap_or("")
             .to_string();
         if !import_key.is_empty() {
-            self.state.session_tombstones.insert(import_key.clone(), now_ms());
+            self.state
+                .session_tombstones
+                .insert(import_key.clone(), now_ms());
         }
         self.save()?;
         Ok(json!({
@@ -1094,7 +1182,10 @@ impl HarnessImportManager {
         protected: &BTreeSet<(String, String)>,
     ) -> Result<Value, String> {
         if !approved {
-            return Err("session_prune_requires_approval: retention pruning requires explicit approval".into());
+            return Err(
+                "session_prune_requires_approval: retention pruning requires explicit approval"
+                    .into(),
+            );
         }
         let policy = self.state.vault_retention.clone();
         if policy.max_age_days == 0 && policy.max_count == 0 {

@@ -1,13 +1,13 @@
-use base64::Engine as _;
 use crate::store::{
     ensure_private_dir, new_id, now_ms, read_versioned, write_atomic_0600, write_versioned,
     EventStore,
 };
+use base64::Engine as _;
+use openbrowser_broker_core::capabilities::intersect_permission_mode;
 use openbrowser_broker_core::orchestrator::OrchestratorRun;
 use openbrowser_broker_core::protocol::{canonical_json, sha256_hex};
 use openbrowser_broker_core::queue::{ThreadDraft, ThreadQueueState};
 use openbrowser_broker_core::redaction::Redactor;
-use openbrowser_broker_core::capabilities::intersect_permission_mode;
 use openbrowser_broker_core::remote_policy::{
     normalize_tls_pin_sha256, remote_route_transport, remote_transport_identity,
     validate_remote_permission_mode, validate_remote_route, verify_remote_device_reconnect,
@@ -31,8 +31,8 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::fs as unix_fs;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,23 +140,57 @@ impl ThreadAndQueueStore {
                 .and_then(Value::as_str)
                 .unwrap_or("active")
                 .to_string(),
-            pinned: payload.get("pinned").and_then(Value::as_bool).unwrap_or(false),
-            draft: payload.get("draft").and_then(Value::as_bool).unwrap_or(false),
-            project: payload.get("project").and_then(Value::as_str).map(str::to_string),
-            branch: payload.get("branch").and_then(Value::as_str).map(str::to_string),
-            worktree: payload.get("worktree").and_then(Value::as_str).map(str::to_string),
-            harness_id: payload.get("harness_id").and_then(Value::as_str).map(str::to_string),
-            profile_id: payload.get("profile_id").and_then(Value::as_str).map(str::to_string),
-            model_id: payload.get("model_id").and_then(Value::as_str).map(str::to_string),
-            effort_id: payload.get("effort_id").and_then(Value::as_str).map(str::to_string),
-            permission_mode: payload.get("permission_mode").and_then(Value::as_str).map(str::to_string),
-            pr_url: payload.get("pr_url").and_then(Value::as_str).map(str::to_string),
+            pinned: payload
+                .get("pinned")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            draft: payload
+                .get("draft")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            project: payload
+                .get("project")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            branch: payload
+                .get("branch")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            worktree: payload
+                .get("worktree")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            harness_id: payload
+                .get("harness_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            profile_id: payload
+                .get("profile_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            model_id: payload
+                .get("model_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            effort_id: payload
+                .get("effort_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            permission_mode: payload
+                .get("permission_mode")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            pr_url: payload
+                .get("pr_url")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             messages: Vec::new(),
             created_at_ms: now,
             updated_at_ms: now,
         };
         self.threads.insert(id.clone(), rec.clone());
-        self.queues.insert(id, ThreadQueueState::new(&rec.thread_id));
+        self.queues
+            .insert(id, ThreadQueueState::new(&rec.thread_id));
         self.save()?;
         Ok(rec)
     }
@@ -328,7 +362,11 @@ impl ThreadAndQueueStore {
         items.into_iter().map(|t| self.row_for(t)).collect()
     }
 
-    pub fn save_draft(&mut self, thread_id: &str, draft: ThreadDraft) -> Result<ThreadDraft, String> {
+    pub fn save_draft(
+        &mut self,
+        thread_id: &str,
+        draft: ThreadDraft,
+    ) -> Result<ThreadDraft, String> {
         let has_content = !draft.content.trim().is_empty();
         let thread = self
             .threads
@@ -340,7 +378,11 @@ impl ThreadAndQueueStore {
             .queues
             .entry(thread_id.to_string())
             .or_insert_with(|| ThreadQueueState::new(thread_id));
-        q.draft = if has_content { Some(draft.clone()) } else { None };
+        q.draft = if has_content {
+            Some(draft.clone())
+        } else {
+            None
+        };
         self.save()?;
         Ok(draft)
     }
@@ -505,14 +547,20 @@ impl SettingsAndMcpStore {
             match fs::symlink_metadata(&current) {
                 Ok(meta) => {
                     if meta.file_type().is_symlink() {
-                        return Err("config_path_escape: refusing to edit symlinked MCP config path".into());
+                        return Err(
+                            "config_path_escape: refusing to edit symlinked MCP config path".into(),
+                        );
                     }
                     if index + 1 == components.len() {
                         if !meta.is_file() {
-                            return Err("config_path_escape: MCP target is not a regular file".into());
+                            return Err(
+                                "config_path_escape: MCP target is not a regular file".into()
+                            );
                         }
                     } else if !meta.is_dir() {
-                        return Err("config_path_escape: MCP config parent is not a directory".into());
+                        return Err(
+                            "config_path_escape: MCP config parent is not a directory".into()
+                        );
                     }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -522,7 +570,11 @@ impl SettingsAndMcpStore {
         Ok(current)
     }
 
-    fn read_mcp_json(&self, harness_id: &str, relative_path: &str) -> Result<(PathBuf, Value, bool), String> {
+    fn read_mcp_json(
+        &self,
+        harness_id: &str,
+        relative_path: &str,
+    ) -> Result<(PathBuf, Value, bool), String> {
         let target = self.resolve_mcp_target(harness_id, relative_path)?;
         let meta = match fs::symlink_metadata(&target) {
             Ok(meta) => meta,
@@ -542,8 +594,8 @@ impl SettingsAndMcpStore {
         let value: Value = if text.trim().is_empty() {
             json!({})
         } else if relative_path.ends_with(".toml") {
-            let parsed: toml::Value = toml::from_str(&text)
-                .map_err(|err| format!("mcp_config_parse: {err}"))?;
+            let parsed: toml::Value =
+                toml::from_str(&text).map_err(|err| format!("mcp_config_parse: {err}"))?;
             serde_json::to_value(parsed).map_err(|err| format!("mcp_config_parse: {err}"))?
         } else {
             serde_json::from_str(&text).map_err(|err| format!("mcp_config_parse: {err}"))?
@@ -561,32 +613,29 @@ impl SettingsAndMcpStore {
             let relative_path = descriptor.relative_path.clone();
             let mut target = serde_json::to_value(&descriptor).unwrap_or_else(|_| json!({}));
             match self.read_mcp_json(&harness_id, &relative_path) {
-                Ok((_, document, exists)) => match inspect_mcp_document(
-                    &harness_id,
-                    &relative_path,
-                    &document,
-                    redactor,
-                ) {
-                    Ok((_, summaries)) => {
-                        let count = summaries.len();
-                        target["exists"] = json!(exists);
-                        target["readable"] = json!(exists);
-                        target["safe_to_edit"] = json!(true);
-                        target["server_count"] = json!(count);
-                        target["servers"] = serde_json::to_value(summaries)
-                            .unwrap_or_else(|_| json!([]));
+                Ok((_, document, exists)) => {
+                    match inspect_mcp_document(&harness_id, &relative_path, &document, redactor) {
+                        Ok((_, summaries)) => {
+                            let count = summaries.len();
+                            target["exists"] = json!(exists);
+                            target["readable"] = json!(exists);
+                            target["safe_to_edit"] = json!(true);
+                            target["server_count"] = json!(count);
+                            target["servers"] =
+                                serde_json::to_value(summaries).unwrap_or_else(|_| json!([]));
+                        }
+                        Err(err) => {
+                            let sanitized = self.sanitize_mcp_error(err);
+                            target["exists"] = json!(exists);
+                            target["readable"] = json!(false);
+                            target["safe_to_edit"] = json!(false);
+                            target["server_count"] = json!(0);
+                            target["servers"] = json!([]);
+                            target["error_code"] = json!(mcp_error_code(&sanitized));
+                            target["error_message"] = json!(sanitized);
+                        }
                     }
-                    Err(err) => {
-                        let sanitized = self.sanitize_mcp_error(err);
-                        target["exists"] = json!(exists);
-                        target["readable"] = json!(false);
-                        target["safe_to_edit"] = json!(false);
-                        target["server_count"] = json!(0);
-                        target["servers"] = json!([]);
-                        target["error_code"] = json!(mcp_error_code(&sanitized));
-                        target["error_message"] = json!(sanitized);
-                    }
-                },
+                }
                 Err(err) => {
                     let sanitized = self.sanitize_mcp_error(err);
                     target["exists"] = json!(false);
@@ -679,8 +728,8 @@ impl SettingsAndMcpStore {
 
         if preview.changed {
             let text = if relative_path.ends_with(".toml") {
-                let toml_val: toml::Value =
-                    serde_json::from_value(merged).map_err(|err| format!("mcp_config_write: {err}"))?;
+                let toml_val: toml::Value = serde_json::from_value(merged)
+                    .map_err(|err| format!("mcp_config_write: {err}"))?;
                 toml::to_string_pretty(&toml_val)
                     .map_err(|err| format!("mcp_config_write: {err}"))?
             } else {
@@ -724,15 +773,18 @@ impl SettingsAndMcpStore {
             match fs::symlink_metadata(&current) {
                 Ok(meta) => {
                     if meta.file_type().is_symlink() {
-                        return Err("config_path_escape: refusing symlinked MCP config parent".into());
+                        return Err(
+                            "config_path_escape: refusing symlinked MCP config parent".into()
+                        );
                     }
                     if !meta.is_dir() {
-                        return Err("config_path_escape: MCP config parent is not a directory".into());
+                        return Err(
+                            "config_path_escape: MCP config parent is not a directory".into()
+                        );
                     }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    fs::create_dir(&current)
-                        .map_err(|err| format!("mcp_config_write: {err}"))?;
+                    fs::create_dir(&current).map_err(|err| format!("mcp_config_write: {err}"))?;
                     fs::set_permissions(&current, fs::Permissions::from_mode(0o700))
                         .map_err(|err| format!("mcp_config_write: {err}"))?;
                 }
@@ -828,7 +880,8 @@ impl SkillInstaller {
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_default();
                         let text = String::from_utf8_lossy(&bytes);
-                        let has_frontmatter = text.starts_with("---\n") && text[4..].contains("\n---");
+                        let has_frontmatter =
+                            text.starts_with("---\n") && text[4..].contains("\n---");
                         let has_description = has_frontmatter && text.contains("description:");
                         let file_sha = sha256_hex(&bytes);
                         let rel_path = format!("{name}/SKILL.md");
@@ -859,10 +912,15 @@ impl SkillInstaller {
             .map(|root| {
                 let target = root.join("openbrowser");
                 let meta = fs::symlink_metadata(&target).ok();
-                let is_symlink = meta.as_ref().map(|m| m.file_type().is_symlink()).unwrap_or(false);
+                let is_symlink = meta
+                    .as_ref()
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
                 let exists = meta.is_some();
                 let symlink = if is_symlink {
-                    fs::read_link(&target).ok().map(|p| p.to_string_lossy().into_owned())
+                    fs::read_link(&target)
+                        .ok()
+                        .map(|p| p.to_string_lossy().into_owned())
                 } else {
                     None
                 };
@@ -1036,7 +1094,11 @@ pub struct ParityDomainStore {
 impl ParityDomainStore {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         ensure_private_dir(data_dir)?;
-        let load = |name: &str| read_versioned(&data_dir.join(name)).ok().and_then(|(_, d)| d);
+        let load = |name: &str| {
+            read_versioned(&data_dir.join(name))
+                .ok()
+                .and_then(|(_, d)| d)
+        };
         let mut orchestrators: BTreeMap<String, OrchestratorRun> = load("orchestrators.json")
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
@@ -1117,7 +1179,11 @@ impl ParityDomainStore {
     // --- EX34 Artifacts ---
     pub fn list_artifacts(&self) -> Vec<ArtifactRecord> {
         let mut items: Vec<ArtifactRecord> = self.artifacts.values().cloned().collect();
-        items.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms).then_with(|| a.artifact_id.cmp(&b.artifact_id)));
+        items.sort_by(|a, b| {
+            b.created_at_ms
+                .cmp(&a.created_at_ms)
+                .then_with(|| a.artifact_id.cmp(&b.artifact_id))
+        });
         items
     }
 
@@ -1183,7 +1249,11 @@ impl ParityDomainStore {
         Ok(cloned)
     }
 
-    pub fn inspect_artifact(&self, artifact_id: &str, redactor: &Redactor) -> Result<Value, String> {
+    pub fn inspect_artifact(
+        &self,
+        artifact_id: &str,
+        redactor: &Redactor,
+    ) -> Result<Value, String> {
         let rec = self
             .artifacts
             .get(artifact_id)
@@ -1273,7 +1343,11 @@ impl ParityDomainStore {
         Ok(receipt)
     }
 
-    pub fn list_plugin_receipts(&self, plugin_id: Option<&str>, limit: usize) -> Vec<PluginReceipt> {
+    pub fn list_plugin_receipts(
+        &self,
+        plugin_id: Option<&str>,
+        limit: usize,
+    ) -> Vec<PluginReceipt> {
         let max = limit.clamp(1, 100);
         self.plugin_receipts
             .iter()
@@ -1299,7 +1373,8 @@ impl ParityDomainStore {
         }
         manifest.state = "verifying".into();
         manifest.worker_capabilities_active = false;
-        self.plugins.insert(manifest.plugin_id.clone(), manifest.clone());
+        self.plugins
+            .insert(manifest.plugin_id.clone(), manifest.clone());
         self.save_file("plugins.json", &self.plugins)?;
         let receipt = self.append_plugin_receipt("installed", &manifest, &manifest_sha256)?;
         Ok((manifest, receipt))
@@ -1321,19 +1396,24 @@ impl ParityDomainStore {
         let verify_result = if !supplied.is_empty() && supplied != actual_manifest_sha256 {
             candidate.state = "failed".into();
             candidate.worker_capabilities_active = false;
-            Err("enable_before_verify: provided digest does not match the current manifest".to_string())
+            Err(
+                "enable_before_verify: provided digest does not match the current manifest"
+                    .to_string(),
+            )
         } else {
-            candidate.validate(redactor).and_then(|_| {
-                candidate.verify_and_enable(&actual_manifest_sha256)
-            })
+            candidate
+                .validate(redactor)
+                .and_then(|_| candidate.verify_and_enable(&actual_manifest_sha256))
         };
         if let Err(error) = verify_result {
-            self.plugins.insert(plugin_id.to_string(), candidate.clone());
+            self.plugins
+                .insert(plugin_id.to_string(), candidate.clone());
             self.save_file("plugins.json", &self.plugins)?;
             let _ = self.append_plugin_receipt("failed", &candidate, &actual_manifest_sha256);
             return Err(error);
         }
-        self.plugins.insert(plugin_id.to_string(), candidate.clone());
+        self.plugins
+            .insert(plugin_id.to_string(), candidate.clone());
         self.save_file("plugins.json", &self.plugins)?;
         let receipt = self.append_plugin_receipt("enabled", &candidate, &actual_manifest_sha256)?;
         Ok((candidate, receipt))
@@ -1386,7 +1466,12 @@ impl ParityDomainStore {
         })
     }
 
-    pub fn set_board_layout(&mut self, workspace_id: &str, cmd: Option<BoardMoveCommand>, direct: Option<BoardState>) -> Result<BoardState, String> {
+    pub fn set_board_layout(
+        &mut self,
+        workspace_id: &str,
+        cmd: Option<BoardMoveCommand>,
+        direct: Option<BoardState>,
+    ) -> Result<BoardState, String> {
         let next = if let Some(move_cmd) = cmd {
             let cur = self.get_board(workspace_id);
             apply_board_move(&cur, &move_cmd)?
@@ -1428,12 +1513,19 @@ impl ParityDomainStore {
         remote_opt_in: bool,
     ) -> Result<(RemoteHostRecord, RemoteRouteRecord), String> {
         let clean_name = name.trim();
-        if clean_name.is_empty() || clean_name.chars().count() > 120 || clean_name.chars().any(char::is_control) {
-            return Err("invalid_remote_name: host name is required and must be at most 120 characters".into());
+        if clean_name.is_empty()
+            || clean_name.chars().count() > 120
+            || clean_name.chars().any(char::is_control)
+        {
+            return Err(
+                "invalid_remote_name: host name is required and must be at most 120 characters"
+                    .into(),
+            );
         }
         let ceiling = validate_remote_permission_mode(permission_ceiling)?;
         let clean_pin = normalize_tls_pin_sha256(tls_pin_sha256)?;
-        let clean_route = validate_remote_route(route_url, clean_pin.as_deref(), remote_opt_in, false)?;
+        let clean_route =
+            validate_remote_route(route_url, clean_pin.as_deref(), remote_opt_in, false)?;
         let transport = remote_route_transport(&clean_route)?.to_string();
         let now = now_ms();
         let host_id = new_id();
@@ -1538,7 +1630,8 @@ impl ParityDomainStore {
             last_seen_ms: now,
             verified_at_ms: now,
         };
-        self.paired_devices.insert(dev.device_id.clone(), dev.clone());
+        self.paired_devices
+            .insert(dev.device_id.clone(), dev.clone());
         let route_snapshot = self
             .remote_routes
             .get(&host_snapshot.route_id)
@@ -1585,7 +1678,8 @@ impl ParityDomainStore {
             .get(device_id)
             .cloned()
             .ok_or_else(|| "unknown device_id".to_string())?;
-        let effective = verify_remote_device_reconnect(&host, &device, requested_mode, &host.route_id)?;
+        let effective =
+            verify_remote_device_reconnect(&host, &device, requested_mode, &host.route_id)?;
         Ok((host, device, effective))
     }
 
@@ -1597,7 +1691,15 @@ impl ParityDomainStore {
         server_host_id: &str,
         remote_permission_ceiling: &str,
         requested_mode: &str,
-    ) -> Result<(RemoteHostRecord, PairedDeviceRecord, RemoteRouteRecord, String), String> {
+    ) -> Result<
+        (
+            RemoteHostRecord,
+            PairedDeviceRecord,
+            RemoteRouteRecord,
+            String,
+        ),
+        String,
+    > {
         let remote_ceiling = validate_remote_permission_mode(remote_permission_ceiling)?;
         let now = now_ms();
         let (host_snapshot, device_snapshot, route_snapshot, effective) = {
@@ -1617,13 +1719,19 @@ impl ParityDomainStore {
                 return Err("revoked_device_reconnects: device has been revoked".into());
             }
             if device.host_id != host.host_id {
-                return Err("device_cross_host_connect: device is bound to a different host".into());
+                return Err(
+                    "device_cross_host_connect: device is bound to a different host".into(),
+                );
             }
             if device.route_id != route_id || device.route_id != host.route_id {
-                return Err("route_substitution: device is bound to a different route generation".into());
+                return Err(
+                    "route_substitution: device is bound to a different route generation".into(),
+                );
             }
-            let host_ceiling = intersect_permission_mode(&host.permission_ceiling, &remote_ceiling)?;
-            let link_ceiling = intersect_permission_mode(&host_ceiling, &device.permission_ceiling)?;
+            let host_ceiling =
+                intersect_permission_mode(&host.permission_ceiling, &remote_ceiling)?;
+            let link_ceiling =
+                intersect_permission_mode(&host_ceiling, &device.permission_ceiling)?;
             let effective = intersect_permission_mode(&link_ceiling, requested_mode)?;
             host.mark_verified(server_host_id, now);
             host.permission_ceiling = link_ceiling;
@@ -1645,7 +1753,11 @@ impl ParityDomainStore {
             route.state = "active".into();
             route.updated_at_ms = now;
         }
-        let route_snapshot = self.remote_routes.get(route_id).cloned().unwrap_or(route_snapshot);
+        let route_snapshot = self
+            .remote_routes
+            .get(route_id)
+            .cloned()
+            .unwrap_or(route_snapshot);
         self.save_file("hosts.json", &self.remote_hosts)?;
         self.save_file("devices.json", &self.paired_devices)?;
         self.save_file("routes.json", &self.remote_routes)?;
@@ -1658,7 +1770,10 @@ impl ParityDomainStore {
             if host.state == "revoked" {
                 return Ok(());
             }
-            host.state = if matches!(host.state.as_str(), "connected" | "degraded" | "reconnecting") {
+            host.state = if matches!(
+                host.state.as_str(),
+                "connected" | "degraded" | "reconnecting"
+            ) {
                 "degraded".into()
             } else {
                 "failed".into()
@@ -1721,7 +1836,8 @@ impl ParityDomainStore {
         remote_opt_in: bool,
     ) -> Result<(RemoteHostRecord, RemoteRouteRecord), String> {
         let clean_pin = normalize_tls_pin_sha256(tls_pin_sha256)?;
-        let clean_route = validate_remote_route(route_url, clean_pin.as_deref(), remote_opt_in, false)?;
+        let clean_route =
+            validate_remote_route(route_url, clean_pin.as_deref(), remote_opt_in, false)?;
         let transport = remote_route_transport(&clean_route)?.to_string();
         let now = now_ms();
         let route_id = new_id();
@@ -1765,7 +1881,10 @@ impl ParityDomainStore {
         Ok((host_snapshot, route_snapshot))
     }
 
-    pub fn remote_revoke_host_or_device(&mut self, id: &str) -> Result<RemoteRevocationResult, String> {
+    pub fn remote_revoke_host_or_device(
+        &mut self,
+        id: &str,
+    ) -> Result<RemoteRevocationResult, String> {
         let now = now_ms();
         let mut host_ids = Vec::new();
         let mut device_ids = Vec::new();
@@ -2053,7 +2172,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let mut store = ParityDomainStore::open(&dir).unwrap();
         let mut columns = BTreeMap::new();
-        columns.insert("backlog".to_string(), vec!["Triage runtime checks".to_string()]);
+        columns.insert(
+            "backlog".to_string(),
+            vec!["Triage runtime checks".to_string()],
+        );
         columns.insert("in_progress".to_string(), Vec::new());
         columns.insert("review".to_string(), Vec::new());
         columns.insert("done".to_string(), Vec::new());
@@ -2065,7 +2187,9 @@ mod tests {
             group_by: "none".into(),
             version: 2,
         };
-        let err = store.set_board_layout("default", None, Some(mismatched)).unwrap_err();
+        let err = store
+            .set_board_layout("default", None, Some(mismatched))
+            .unwrap_err();
         assert!(err.starts_with("cross_board_move_leaks"), "{err}");
         assert!(store.get_board("default").columns["backlog"].is_empty());
 
@@ -2076,7 +2200,9 @@ mod tests {
             group_by: "none".into(),
             version: 2,
         };
-        let saved = store.set_board_layout("default", None, Some(direct)).unwrap();
+        let saved = store
+            .set_board_layout("default", None, Some(direct))
+            .unwrap();
         assert_eq!(saved.columns["backlog"], vec!["Triage runtime checks"]);
         let stale = store
             .set_board_layout("default", None, Some(saved.clone()))
@@ -2100,7 +2226,10 @@ mod tests {
             .unwrap();
 
         let reopened = ParityDomainStore::open(&dir).unwrap();
-        assert_eq!(reopened.get_board("default").columns["review"], vec!["Triage runtime checks"]);
+        assert_eq!(
+            reopened.get_board("default").columns["review"],
+            vec!["Triage runtime checks"]
+        );
         assert!(reopened.get_board("default").columns["backlog"].is_empty());
 
         let cross_move = store.set_board_layout(
@@ -2115,7 +2244,9 @@ mod tests {
             }),
             None,
         );
-        assert!(cross_move.unwrap_err().starts_with("cross_board_move_leaks"));
+        assert!(cross_move
+            .unwrap_err()
+            .starts_with("cross_board_move_leaks"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

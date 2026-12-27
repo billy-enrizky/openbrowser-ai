@@ -93,7 +93,11 @@ impl ThreadQueueState {
             permission_mode,
             order_seq: self.next_order_seq,
             created_at_ms: now_ms,
-            status: if self.paused { "paused".into() } else { "queued".into() },
+            status: if self.paused {
+                "paused".into()
+            } else {
+                "queued".into()
+            },
         };
         self.next_order_seq += 1;
         self.queue.push_back(item.clone());
@@ -108,7 +112,9 @@ impl ThreadQueueState {
             return Err("queue_starts_second_active_run: thread already has an active run".into());
         }
         if self.paused {
-            return Err("thread queue is paused after stop; resume explicitly before starting".into());
+            return Err(
+                "thread queue is paused after stop; resume explicitly before starting".into(),
+            );
         }
         let mut next = self
             .queue
@@ -213,10 +219,7 @@ impl ThreadQueueState {
     /// without an active run (for example after a failed drain spawn). Automatic
     /// draining owns the `draining` state and must not be raced.
     pub fn resume_pending(&mut self) -> bool {
-        if self.active_run_id.is_some()
-            || self.queue.is_empty()
-            || self.state == "draining"
-        {
+        if self.active_run_id.is_some() || self.queue.is_empty() || self.state == "draining" {
             return false;
         }
         self.paused = false;
@@ -231,12 +234,18 @@ impl ThreadQueueState {
 
     /// Atomically pops the expected front queue item for an automatic drain or an
     /// explicit resume, then marks it the active run.
-    pub fn start_drained(&mut self, queue_id: &str, run_id: String) -> Result<QueuedMessage, String> {
+    pub fn start_drained(
+        &mut self,
+        queue_id: &str,
+        run_id: String,
+    ) -> Result<QueuedMessage, String> {
         if self.active_run_id.is_some() {
             return Err("queue_starts_second_active_run: thread already has an active run".into());
         }
         if self.paused {
-            return Err("thread queue is paused after stop; resume explicitly before starting".into());
+            return Err(
+                "thread queue is paused after stop; resume explicitly before starting".into(),
+            );
         }
         let front = self
             .queue
@@ -337,24 +346,31 @@ mod tests {
 
         q.stop_active();
         assert!(q.paused);
-        assert!(q.steer_active("st-2".into(), "late".into(), "supervised", 103).is_err());
+        assert!(q
+            .steer_active("st-2".into(), "late".into(), "supervised", 103)
+            .is_err());
         assert!(q.start_next("run-3".into()).is_err());
     }
 
     #[test]
     fn drains_next_after_completion_and_never_drains_after_stop() {
         let mut q = ThreadQueueState::new("th-2");
-        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
-        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2).unwrap();
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1)
+            .unwrap();
+        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2)
+            .unwrap();
         q.start_next("run-1".into()).unwrap();
-        let next = q.complete_active().expect("front queued item returned for drain");
+        let next = q
+            .complete_active()
+            .expect("front queued item returned for drain");
         assert_eq!(next.queue_id, "q2");
         assert_eq!(q.state, "draining");
         let started = q.start_drained("q2", "run-2".into()).unwrap();
         assert_eq!(started.queue_id, "q2");
         assert_eq!(q.active_run_id.as_deref(), Some("run-2"));
         assert_eq!(q.state, "running");
-        q.enqueue("q3".into(), "third".into(), "supervised".into(), 3).unwrap();
+        q.enqueue("q3".into(), "third".into(), "supervised".into(), 3)
+            .unwrap();
         // A stop clears the active run and pauses the queue. A late terminal exit must not drain.
         q.stop_active();
         assert_eq!(q.complete_active(), None);
@@ -368,9 +384,11 @@ mod tests {
     #[test]
     fn explicit_resume_returns_paused_items_to_queued() {
         let mut q = ThreadQueueState::new("th-3");
-        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1)
+            .unwrap();
         q.start_next("run-1".into()).unwrap();
-        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2).unwrap();
+        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2)
+            .unwrap();
         q.stop_active();
         assert!(q.paused);
         assert!(q.resume_after_stop());
@@ -385,9 +403,11 @@ mod tests {
     #[test]
     fn stale_stop_does_not_pause_new_run_and_cancel_clears_pause() {
         let mut q = ThreadQueueState::new("th-4");
-        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1)
+            .unwrap();
         q.start_next("run-new".into()).unwrap();
-        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2).unwrap();
+        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2)
+            .unwrap();
         assert!(!q.stop_active_run("run-old"));
         assert_eq!(q.active_run_id.as_deref(), Some("run-new"));
         assert!(!q.paused);
@@ -400,7 +420,8 @@ mod tests {
     #[test]
     fn restart_pauses_buffered_work_until_explicit_resume() {
         let mut q = ThreadQueueState::new("th-5");
-        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1)
+            .unwrap();
         assert_eq!(q.state, "queued");
         assert!(q.reconcile_after_restart().is_none());
         assert!(q.paused);
@@ -414,8 +435,10 @@ mod tests {
     #[test]
     fn failed_drain_restores_prompt_and_pauses_queue() {
         let mut q = ThreadQueueState::new("th-6");
-        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1).unwrap();
-        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2).unwrap();
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1)
+            .unwrap();
+        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2)
+            .unwrap();
         q.start_next("run-1".into()).unwrap();
         let next = q.complete_active().unwrap();
         assert_eq!(q.state, "draining");
