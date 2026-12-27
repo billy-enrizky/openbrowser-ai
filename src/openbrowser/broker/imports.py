@@ -51,7 +51,6 @@ MAX_METADATA_READ_BYTES = 4 * 1024 * 1024
 MAX_CURSOR_META_ENTRIES = 5000
 MAX_CURSOR_META_CACHE_ENTRIES = 5000
 MAX_CURSOR_META_WORKSPACES = 2000
-ARCHIVE_FINGERPRINT_MIN_BYTES = 8 * 1024 * 1024
 FINGERPRINT_BLOCK_BYTES = 256 * 1024
 FINGERPRINT_CACHE_SCHEMA = 1
 FINGERPRINT_CACHE_MAX_ENTRIES = 32
@@ -413,16 +412,6 @@ def _sha256_file(path: Path, limit: int = MAX_CONFIG_BYTES) -> str | None:
     return digest.hexdigest()
 
 
-def _is_plain_file(path: Path) -> bool:
-    """Accept a regular file, rejecting a symlink at the file itself."""
-    try:
-        if path.is_symlink() or not path.is_file():
-            return False
-        return path.resolve() == path.parent.resolve() / path.name
-    except OSError:
-        return False
-
-
 def _looks_sensitive_name(name: str) -> bool:
     return bool(SENSITIVE_NAME.search(name))
 
@@ -483,18 +472,6 @@ def _mtime(path: Path) -> float:
 def _read_bounded(path: Path, limit: int) -> bytes:
     with path.open("rb") as handle:
         return handle.read(limit)
-
-
-def _safe_child(path: Path, root: Path) -> bool:
-    """Return True when path resolves inside root and is a regular file."""
-    try:
-        if not path.is_file():
-            return False
-        resolved = path.resolve()
-        root_resolved = root.resolve()
-    except OSError:
-        return False
-    return resolved == root_resolved or root_resolved in resolved.parents
 
 
 def _safe_dir(path: Path, root: Path) -> bool:

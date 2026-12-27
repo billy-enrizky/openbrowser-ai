@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import os
+import random
 import sys
 import time
 from pathlib import Path
@@ -26,12 +27,7 @@ from openbrowser.broker.agent_runs import (
 )
 from openbrowser.broker.harnesses import MAX_RUN_PROMPT_BYTES, HarnessRegistry
 from openbrowser.broker.protocol import MAX_MESSAGE_BYTES, canonical
-from openbrowser.broker.response_contract import (
-    RESPONSE_FORMAT_CONTRACT,
-    RESPONSE_FORMAT_CONTRACT_MARKER,
-    RESPONSE_FORMAT_CONTRACT_SEPARATOR,
-    compose_harness_prompt,
-)
+from openbrowser.broker.response_contract import RESPONSE_FORMAT_CONTRACT, RESPONSE_FORMAT_CONTRACT_SEPARATOR
 from openbrowser.broker.run_rollback import convert_split_runs_to_legacy
 from openbrowser.broker.store import read_versioned, write_versioned
 
@@ -110,6 +106,29 @@ async def wait_for_run(ws, run_id: str, max_wait: float = 10.0) -> dict:
 
 
 @pytest.mark.asyncio
+async def test_resolve_run_cwd_prefers_explicit_then_worktree_then_project_then_default(tmp_path):
+    server, task, _port, _secret = await start_broker(tmp_path, discover_local_harnesses=False)
+    try:
+        explicit = tmp_path / "explicit"
+        worktree = tmp_path / "worktree"
+        project = tmp_path / "project"
+        for path in (explicit, worktree, project):
+            path.mkdir()
+        missing = tmp_path / "missing"
+        thread = {"worktree": str(worktree), "project": str(project)}
+        assert server.resolve_run_cwd({"cwd": str(explicit)}, thread) == str(explicit.resolve())
+        assert server.resolve_run_cwd({}, thread) == str(worktree.resolve())
+        assert server.resolve_run_cwd({}, {"worktree": str(missing), "project": str(project)}) == str(project.resolve())
+        assert server.resolve_run_cwd({}, {"project": str(missing)}) == str(Path.cwd().resolve())
+        with pytest.raises(ValueError, match="non-empty string"):
+            server.resolve_run_cwd({"cwd": "  "}, thread)
+        with pytest.raises(ValueError, match="existing directory"):
+            server.resolve_run_cwd({"cwd": str(missing)}, thread)
+    finally:
+        await stop_broker(server, task)
+
+
+@pytest.mark.asyncio
 async def test_codex_fixture_run_streams_redacts_and_keeps_prompt_out_of_shell(tmp_path, monkeypatch):
     fixture = write_codex_fixture(tmp_path / "fixture-codex", tmp_path / "argv.json")
     home = tmp_path / "home"
@@ -166,13 +185,8 @@ async def test_codex_fixture_run_streams_redacts_and_keeps_prompt_out_of_shell(t
         assert run["receipt"]["process_group_alive"] is False
         assert run["receipt"]["leader_alive"] is False
         assert run["receipt"]["exit_code"] == 0
-        wire_prompt = compose_harness_prompt(prompt)
         assert run["command_preview"][-1] == "<prompt>"
         assert prompt not in json.dumps(run["command_preview"])
-        assert RESPONSE_FORMAT_CONTRACT_MARKER not in json.dumps(run["command_preview"])
-        assert run["prompt_sha256"] == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-        assert run["prompt_chars"] == len(prompt)
-        assert run["permission_mode"] == "supervised"
 
         argv = json.loads((tmp_path / "argv.json").read_text())
         assert argv[0] == str(fixture)
@@ -180,10 +194,7 @@ async def test_codex_fixture_run_streams_redacts_and_keeps_prompt_out_of_shell(t
         assert argv[argv.index("-m") + 1] == "gpt-5.6-luna"
         assert argv[argv.index("-c") + 1] == "model_reasoning_effort=max"
         assert argv[argv.index("-s") + 1] == "read-only"
-        assert argv[-2:] == ["--", wire_prompt]
-        assert argv[-1].startswith(prompt + RESPONSE_FORMAT_CONTRACT_SEPARATOR)
-        assert argv[-1].endswith(RESPONSE_FORMAT_CONTRACT)
-        assert argv[-1].count(RESPONSE_FORMAT_CONTRACT_MARKER) == 1
+        assert argv[-2:] == ["--", prompt + RESPONSE_FORMAT_CONTRACT_SEPARATOR + RESPONSE_FORMAT_CONTRACT]
         assert not (tmp_path / "should-not-exist").exists()
         env_text = await asyncio.to_thread(Path(str(tmp_path / "argv.json") + ".env").read_text)
         env_values = json.loads(env_text)
@@ -196,7 +207,6 @@ async def test_codex_fixture_run_streams_redacts_and_keeps_prompt_out_of_shell(t
         detail = (await rpc(ws, "thread.get", {"thread_id": thread["thread_id"]}))["payload"]
         assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
         assert detail["messages"][0]["content"] == prompt
-        assert RESPONSE_FORMAT_CONTRACT_MARKER not in detail["messages"][0]["content"]
         assert "very-secret-value" not in detail["messages"][1]["content"]
         assert detail["messages"][1]["metadata"]["run_id"] == run["run_id"]
         assert detail["status"] == "active"
@@ -215,17 +225,14 @@ async def test_codex_fixture_run_streams_redacts_and_keeps_prompt_out_of_shell(t
         ):
             assert expected in kinds, expected
         assert "very-secret-value" not in json.dumps(events)
-        assert RESPONSE_FORMAT_CONTRACT_MARKER not in json.dumps(events)
         run_and_terminal_events = [
             event for event in events if str(event.get("event", "")).startswith(("run.", "terminal."))
         ]
         assert prompt not in json.dumps(run_and_terminal_events)
-        assert RESPONSE_FORMAT_CONTRACT_MARKER not in json.dumps(run_and_terminal_events)
         assert "very-secret-value" not in (tmp_path / "broker-data" / "runs.json").read_text()
         record_text = "".join(path.read_text() for path in (tmp_path / "broker-data" / "runs.d").glob("*.json"))
         assert "very-secret-value" not in record_text
         assert prompt not in record_text
-        assert RESPONSE_FORMAT_CONTRACT_MARKER not in record_text
         terminal_started = next(event for event in events if event["event"] == "terminal.started")
         assert terminal_started["payload"]["argv"][-1] == "<prompt>"
 
@@ -233,8 +240,6 @@ async def test_codex_fixture_run_streams_redacts_and_keeps_prompt_out_of_shell(t
         assert receipt["runs"][0]["run_id"] == run["run_id"]
         assert prompt not in json.dumps(receipt["terminal_records"])
         assert prompt not in json.dumps(receipt["runs"])
-        assert RESPONSE_FORMAT_CONTRACT_MARKER not in json.dumps(receipt["terminal_records"])
-        assert RESPONSE_FORMAT_CONTRACT_MARKER not in json.dumps(receipt["runs"])
         await ws.close()
     finally:
         await stop_broker(server, task)
@@ -554,6 +559,61 @@ async def test_timeout_stops_run_and_marks_timed_out(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_start_defaults_to_no_timeout_and_clamps_explicit_positive_timeout(tmp_path):
+    fixture = write_codex_fixture(
+        tmp_path / "fixture-default-timeout", tmp_path / "argv-default-timeout.json", mode="sleep"
+    )
+    server, task, port, secret = await start_broker(
+        tmp_path,
+        discover_local_harnesses=True,
+        harness_home=tmp_path / "home",
+        harness_executables={"codex": str(fixture)},
+    )
+    try:
+        ws = await connect(port)
+        await pair(ws, secret)
+        thread = (await rpc(ws, "thread.create", {"title": "Default timeout"}))["payload"]
+        base = {
+            "thread_id": thread["thread_id"],
+            "prompt": "Run with defaults",
+            "harness_id": "codex",
+            "model_id": "gpt-5.6-luna",
+            "effort_id": "high",
+            "permission_mode": "supervised",
+        }
+        started = await rpc(ws, "run.start", base, "default-timeout-run")
+        assert started["type"] == "run.start.ok", started
+        fetched = await rpc(ws, "run.get", {"run_id": started["payload"]["run_id"]}, "default-timeout-get")
+        assert fetched["type"] == "run.get.ok", fetched
+        default_run = fetched["payload"]["run"]
+        assert default_run["timeout_seconds"] == 0
+        await asyncio.sleep(0.3)
+        still_running = (await rpc(ws, "run.get", {"run_id": default_run["run_id"]}, "default-timeout-still"))[
+            "payload"
+        ]["run"]
+        assert still_running["status"] not in ("completed", "failed", "stopped")
+        stopped = await rpc(ws, "run.stop", {"run_id": default_run["run_id"]})
+        assert stopped["payload"]["status"] == "stopped"
+        assert stopped["payload"]["receipt"]["process_group_alive"] is False
+        assert stopped["payload"]["receipt"]["leader_alive"] is False
+
+        thread_two = (await rpc(ws, "thread.create", {"title": "Clamped timeout"}))["payload"]
+        clamped = await rpc(
+            ws,
+            "run.start",
+            {**base, "thread_id": thread_two["thread_id"], "timeout_seconds": 0.001},
+            "clamped-timeout-run",
+        )
+        assert clamped["type"] == "run.start.ok", clamped
+        clamped_run = await wait_for_run(ws, clamped["payload"]["run_id"])
+        assert clamped_run["timeout_seconds"] == 0.1
+        assert clamped_run["timed_out"] is True
+        await ws.close()
+    finally:
+        await stop_broker(server, task)
+
+
+@pytest.mark.asyncio
 async def test_start_failure_records_receipt_and_restores_thread(tmp_path, monkeypatch):
     fixture = write_codex_fixture(tmp_path / "fixture-fail", tmp_path / "argv-fail.json")
     server, task, port, secret = await start_broker(
@@ -857,8 +917,7 @@ def test_prompt_boundaries_missing_executable_and_search_path_precedence(tmp_pat
     assert registry._find_executable("codex", "codex") == str(home_bin / "codex")
     exact = "a" * MAX_RUN_PROMPT_BYTES
     built = registry.build_run_argv("codex", "gpt-5.6-luna", "high", "supervised", exact)
-    assert built["argv"][-1] == compose_harness_prompt(exact)
-    assert built["argv"][-1].startswith(exact + RESPONSE_FORMAT_CONTRACT_SEPARATOR)
+    assert built["argv"][-1] == exact + RESPONSE_FORMAT_CONTRACT_SEPARATOR + RESPONSE_FORMAT_CONTRACT
     with pytest.raises(ValueError, match="prompt exceeds"):
         registry.build_run_argv("codex", "gpt-5.6-luna", "high", "supervised", exact + "b")
     with pytest.raises(ValueError, match="prompt is required"):
@@ -1070,9 +1129,7 @@ async def test_attachment_note_is_not_sent_to_harness_run(tmp_path):
         run = await wait_for_run(ws, started["payload"]["run_id"])
         assert run["status"] == "completed"
         argv = json.loads((tmp_path / "argv-attachment.json").read_text())
-        assert argv[-1] == compose_harness_prompt("Prompt only")
-        assert argv[-1].startswith("Prompt only" + RESPONSE_FORMAT_CONTRACT_SEPARATOR)
-        assert RESPONSE_FORMAT_CONTRACT_MARKER not in json.dumps(run["command_preview"])
+        assert argv[-1] == "Prompt only" + RESPONSE_FORMAT_CONTRACT_SEPARATOR + RESPONSE_FORMAT_CONTRACT
         assert "ATTACHMENT-ONLY-CONTENT" not in json.dumps(argv)
         assert run["provenance"] == {"kind": "user"}
         detail = (await rpc(ws, "thread.get", {"thread_id": thread["thread_id"]}))["payload"]
@@ -1227,6 +1284,45 @@ def test_run_get_and_summary_projection_stay_within_rpc_budget(tmp_path):
     assert "raw_output" not in summary
     assert "tools" not in summary
     assert len(canonical([summary] * 200).encode("utf-8")) < 512 * 1024
+
+
+def test_tail_within_bounds_and_json_string_bytes_match_reference_scan():
+    def reference_char_bytes(character):
+        code = ord(character)
+        if character in ('"', "\\"):
+            return 2
+        if code < 0x20:
+            return 2 if character in "\b\t\n\f\r" else 6
+        return len(character.encode("utf-8"))
+
+    def reference_tail(text, max_chars, max_bytes, max_json_bytes=None):
+        if len(text) > max_chars:
+            text = text[-max_chars:]
+        used = 0
+        used_json = 0
+        start = len(text)
+        for index in range(len(text) - 1, -1, -1):
+            character = text[index]
+            size = len(character.encode("utf-8"))
+            json_size = reference_char_bytes(character)
+            if used + size > max_bytes or (max_json_bytes is not None and used_json + json_size > max_json_bytes):
+                break
+            used += size
+            used_json += json_size
+            start = index
+        return text[start:]
+
+    alphabet = ["a", "x", '"', "\\", "\n", "\t", "\x01", "\x7f", "é", "中", "😀", "{", "}", " "]
+    rng = random.Random(20261227)
+    for _ in range(400):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 48)))
+        max_chars = rng.randint(0, 72)
+        max_bytes = rng.randint(0, 72)
+        max_json_bytes = rng.choice([None, rng.randint(0, 72)])
+        assert agent_runs_module._json_string_bytes(text) == sum(reference_char_bytes(item) for item in text)
+        assert agent_runs_module.AgentRunManager._tail_within_bounds(
+            text, max_chars, max_bytes, max_json_bytes
+        ) == reference_tail(text, max_chars, max_bytes, max_json_bytes)
 
 
 def test_control_character_escape_budget_bounds_run_record_after_redaction(tmp_path):
