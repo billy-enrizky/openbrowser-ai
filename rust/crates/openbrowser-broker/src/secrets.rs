@@ -1,8 +1,10 @@
 use crate::store::{ensure_private_dir, write_atomic_0600};
 use serde_json::{json, Value};
 use std::fs;
+#[cfg(target_os = "macos")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 
 pub trait SecretStore: Send + Sync {
@@ -21,16 +23,19 @@ fn reject_control(value: &str, field: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn quote_security(value: &str) -> String {
     let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
 }
 
+#[cfg(target_os = "macos")]
 /// macOS login keychain via `security -i` stdin channel (keeps secrets out of argv).
 pub struct MacOSKeychainStore {
     service: String,
 }
 
+#[cfg(target_os = "macos")]
 impl MacOSKeychainStore {
     pub fn new(service: &str) -> Self {
         Self {
@@ -39,6 +44,7 @@ impl MacOSKeychainStore {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl SecretStore for MacOSKeychainStore {
     fn set(&self, account: &str, value: &str) -> Result<(), String> {
         reject_control(&self.service, "service")?;
