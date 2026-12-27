@@ -1,6 +1,7 @@
+mod support;
+
 use async_tungstenite::tokio::connect_async;
 use base64::Engine as _;
-use futures_util::StreamExt;
 use openbrowser_broker_core::response_contract::{
     RESPONSE_FORMAT_CONTRACT, RESPONSE_FORMAT_CONTRACT_MARKER, RESPONSE_FORMAT_CONTRACT_SEPARATOR,
 };
@@ -11,20 +12,15 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Read;
-use std::net::TcpListener;
 use std::os::unix::fs as unix_fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
+use support::*;
 use tempfile::TempDir;
 use tungstenite::client::IntoClientRequest;
-use tungstenite::Message;
 
-const EXT_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const EXT_ORIGIN: &str = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 fn cert_spki_pin(cert_path: &Path) -> String {
     let certs = CertificateDer::pem_file_iter(cert_path)
         .expect("read test certificate PEM")
@@ -70,191 +66,6 @@ fn assert_contract_delivered(prompt_log: &str, raw_prompts: &[&str]) {
     }
 }
 
-/// Hands out ports that no other test and no outgoing connection can take.
-///
-/// Binding port 0 and releasing it let a parallel test receive the same port, and the
-/// broker then failed with "Address already in use". The range sits below the automatic
-/// port ranges of Linux, macOS and Windows.
-fn free_port() -> u16 {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    const FIRST: u16 = 20_000;
-    const COUNT: u16 = 12_000;
-    // Test processes started together have neighboring ids, so space their ranges apart.
-    let start = (std::process::id().wrapping_mul(257) % u32::from(COUNT)) as u16;
-    for _ in 0..COUNT {
-        let step = NEXT.fetch_add(1, Ordering::Relaxed);
-        let port = FIRST + (start + step % COUNT) % COUNT;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
-    panic!("no free test port");
-}
-
-struct SpawnedBroker {
-    child: Child,
-    port: u16,
-    secret: String,
-    host_id: String,
-    home: PathBuf,
-    secret_file: PathBuf,
-    ready_file: PathBuf,
-    tls_cert: Option<PathBuf>,
-    tls_key: Option<PathBuf>,
-    tls_pin: Option<String>,
-    _dir: TempDir,
-}
-
-impl SpawnedBroker {
-    fn data_dir(&self) -> PathBuf {
-        self._dir.path().join("data")
-    }
-
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = fs::remove_file(&self.ready_file);
-    }
-
-    async fn start(&mut self) {
-        self.child = spawn_broker_child(
-            &self.home,
-            &self.data_dir(),
-            self.port,
-            &self.secret_file,
-            &self.ready_file,
-            None,
-            self.tls_cert.as_deref(),
-            self.tls_key.as_deref(),
-            &[],
-        );
-        let (host_id, _) = wait_for_ready(&mut self.child, &self.ready_file).await;
-        self.host_id = host_id;
-    }
-}
-
-impl Drop for SpawnedBroker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_broker_child(
-    home: &Path,
-    data_dir: &Path,
-    port: u16,
-    secret_file: &Path,
-    ready: &Path,
-    path_prefix: Option<&Path>,
-    tls_cert: Option<&Path>,
-    tls_key: Option<&Path>,
-    extra_env: &[(&str, &str)],
-) -> Child {
-    let bin = env!("CARGO_BIN_EXE_openbrowser-broker");
-    let mut command = Command::new(bin);
-    command
-        .args([
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
-            "--data-dir",
-            &data_dir.to_string_lossy(),
-            "--extension-id",
-            EXT_ID,
-            "--pairing-secret-file",
-            &secret_file.to_string_lossy(),
-            "--harness-home",
-            &home.to_string_lossy(),
-            "--no-auto-import",
-            "--ready-file",
-            &ready.to_string_lossy(),
-        ])
-        .env("OPENBROWSER_BROKER_SECRET_BACKEND", "file")
-        .env_remove("OPENBROWSER_CLI_BIN")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    if let (Some(cert), Some(key)) = (tls_cert, tls_key) {
-        command
-            .arg("--tls-cert")
-            .arg(cert)
-            .arg("--tls-key")
-            .arg(key);
-    }
-    if let Some(prefix) = path_prefix {
-        let existing = std::env::var("PATH").unwrap_or_default();
-        command.env("PATH", format!("{}:{existing}", prefix.display()));
-    }
-    for (key, value) in extra_env {
-        command.env(key, value);
-    }
-    command.spawn().expect("spawn openbrowser-broker")
-}
-
-async fn wait_for_ready(child: &mut Child, ready: &Path) -> (String, Value) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while !ready.exists() {
-        let exited = child.try_wait().expect("poll broker");
-        let late = std::time::Instant::now() >= deadline;
-        if exited.is_some() || late {
-            let _ = child.kill();
-            let mut log = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                let _ = stderr.read_to_string(&mut log);
-            }
-            panic!("broker did not write its ready file (exit {exited:?}): {log}");
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let ready_body = fs::read_to_string(ready).expect("read ready file");
-    let ready_json: Value = serde_json::from_str(&ready_body).expect("parse ready file");
-    let host_id = ready_json["host_id"]
-        .as_str()
-        .expect("ready file host_id")
-        .to_string();
-    (host_id, ready_json)
-}
-
-async fn start_broker(home: &Path) -> SpawnedBroker {
-    start_broker_with_path(home, None).await
-}
-
-async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> SpawnedBroker {
-    let dir = TempDir::new().unwrap();
-    let port = free_port();
-    let ready = dir.path().join("ready.json");
-    let secret_file = dir.path().join("pairing-secret");
-    let secret = "test-pairing-secret-0123456789abcdef".to_string();
-    fs::write(&secret_file, format!("{secret}\n")).unwrap();
-    let mut child = spawn_broker_child(
-        home,
-        &dir.path().join("data"),
-        port,
-        &secret_file,
-        &ready,
-        path_prefix,
-        None,
-        None,
-        &[],
-    );
-    let (host_id, _) = wait_for_ready(&mut child, &ready).await;
-    SpawnedBroker {
-        child,
-        port,
-        secret,
-        host_id,
-        home: home.to_path_buf(),
-        secret_file,
-        ready_file: ready,
-        tls_cert: None,
-        tls_key: None,
-        tls_pin: None,
-        _dir: dir,
-    }
-}
-
 async fn start_tls_broker(home: &Path) -> SpawnedBroker {
     let dir = TempDir::new().unwrap();
     let port = free_port();
@@ -290,70 +101,6 @@ async fn start_tls_broker(home: &Path) -> SpawnedBroker {
         tls_key: Some(key_path),
         tls_pin: Some(tls_pin),
         _dir: dir,
-    }
-}
-
-fn read_versioned_data(path: &Path) -> Value {
-    let body = fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let envelope: Value = serde_json::from_str(&body).expect("versioned json");
-    envelope["data"].clone()
-}
-
-async fn rpc(
-    ws: &mut async_tungstenite::WebSocketStream<async_tungstenite::tokio::ConnectStream>,
-    msg_type: &str,
-    payload: Value,
-) -> Value {
-    let id = uuid::Uuid::new_v4().to_string();
-    let frame = json!({"v": 1, "type": msg_type, "id": id, "payload": payload});
-    ws.send(Message::Text(frame.to_string().into()))
-        .await
-        .unwrap();
-    loop {
-        let next = tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .expect("rpc timeout")
-            .expect("stream closed")
-            .expect("ws frame");
-        if let Message::Text(t) = next {
-            let v: Value = serde_json::from_str(&t).unwrap();
-            if v.get("type").and_then(Value::as_str) == Some("event") {
-                continue;
-            }
-            if v.get("id").and_then(Value::as_str) == Some(id.as_str()) {
-                return v;
-            }
-        }
-    }
-}
-
-async fn rpc_with_events(
-    ws: &mut async_tungstenite::WebSocketStream<async_tungstenite::tokio::ConnectStream>,
-    msg_type: &str,
-    payload: Value,
-) -> (Value, Vec<Value>) {
-    let id = uuid::Uuid::new_v4().to_string();
-    let frame = json!({"v": 1, "type": msg_type, "id": id, "payload": payload});
-    ws.send(Message::Text(frame.to_string().into()))
-        .await
-        .unwrap();
-    let mut events = Vec::new();
-    loop {
-        let next = tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .expect("rpc timeout")
-            .expect("stream closed")
-            .expect("ws frame");
-        if let Message::Text(t) = next {
-            let v: Value = serde_json::from_str(&t).unwrap();
-            if v.get("type").and_then(Value::as_str) == Some("event") {
-                events.push(v);
-                continue;
-            }
-            if v.get("id").and_then(Value::as_str) == Some(id.as_str()) {
-                return (v, events);
-            }
-        }
     }
 }
 
