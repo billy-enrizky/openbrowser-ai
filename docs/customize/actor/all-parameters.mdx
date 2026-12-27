@@ -66,7 +66,7 @@ Browser tab/iframe for page-level operations.
 - `must_get_element_by_prompt(prompt: str, llm) -> Element` - AI (raises if not found)
 
 ### 2.3. JavaScript & Controls
-- `evaluate(page_function: str, *args) -> str` - Execute JS (arrow function format)
+- `evaluate(page_function: str, *args) -> str` - Execute an arrow function or IIFE; `*args` are for arrow functions only
 - `press(key: str)` - Send keyboard input ("Enter", "Control+A")
 - `set_viewport_size(width: int, height: int)` - Set viewport
 - `screenshot(format='jpeg', quality=None) -> str` - Take screenshot

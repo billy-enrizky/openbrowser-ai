@@ -90,6 +90,12 @@ title = await page.evaluate('() => document.title')
 # JavaScript with arguments
 result = await page.evaluate('(x, y) => x + y', 10, 20)
 
+# Async arrow function
+text = await page.evaluate('async () => (await fetch(location.href)).text()')
+
+# Immediate invocation when no Python-side arguments are needed
+iife_title = await page.evaluate('(() => document.title)()')
+
 # Complex operations
 stats = await page.evaluate('''() => ({
     url: location.href,

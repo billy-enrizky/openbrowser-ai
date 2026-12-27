@@ -67,4 +67,4 @@ async def main():
 - **Built on CDP**: Actor uses CDP. The API resembles Playwright to ease migration and is a subset.
 - **Immediate Returns**: `get_elements_by_css_selector()` doesn't wait for visibility
 - **Manual Timing**: You handle navigation timing and waiting
-- **JavaScript Format**: `evaluate()` requires arrow function format: `() => {}`
+- **JavaScript Format**: `evaluate()` accepts an arrow function (`() => {}`, including `async`) or an IIFE (`(() => {})()`). Pass positional arguments only to arrow functions.
