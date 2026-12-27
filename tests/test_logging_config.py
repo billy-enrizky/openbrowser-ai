@@ -200,6 +200,80 @@ class TestOpenBrowserFormatter:
         result = fmt.format(record)
         assert "simple" in result
 
+    @pytest.mark.parametrize(
+        ("logger_name", "display_name"),
+        [
+            ("openbrowser.CodeAgent.service", "Agent"),
+            ("openbrowser.browser.BrowserSession", "BrowserSession"),
+            ("openbrowser.tools.service", "tools"),
+            ("openbrowser.dom.service", "dom"),
+            ("openbrowser.custom.module", "module"),
+            ("openbrowser.singlepart", "singlepart"),
+        ],
+    )
+    def test_info_mode_format_keeps_record_name(self, logger_name, display_name):
+        fmt = OpenBrowserFormatter("%(name)s - %(message)s", logging.INFO)
+        record = logging.LogRecord(
+            name=logger_name,
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg="test",
+            args=(),
+            exc_info=None,
+        )
+        assert fmt.format(record) == f"{display_name} - test"
+        assert record.name == logger_name
+
+    def test_debug_mode_format_keeps_record_name(self):
+        fmt = OpenBrowserFormatter("%(name)s - %(message)s", logging.DEBUG)
+        record = logging.LogRecord(
+            name="openbrowser.custom.module",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg="test",
+            args=(),
+            exc_info=None,
+        )
+        assert fmt.format(record) == "openbrowser.custom.module - test"
+        assert record.name == "openbrowser.custom.module"
+
+    def test_later_handler_sees_original_record_name(self):
+        stream = io.StringIO()
+        seen: list[str] = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                seen.append(record.name)
+
+        class FormattingHandler(logging.StreamHandler):
+            def emit(self, record):
+                self.stream.write(self.format(record) + "\n")
+
+        logger = logging.getLogger("openbrowser.test_order_guard")
+        saved_handlers = list(logger.handlers)
+        saved_level = logger.level
+        saved_propagate = logger.propagate
+        formatting = FormattingHandler(stream)
+        formatting.setFormatter(OpenBrowserFormatter("%(name)s - %(message)s", logging.INFO))
+        capture = Capture()
+        logger.handlers = [formatting, capture]
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        previous_disable = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        try:
+            logger.info("cleanup failed")
+        finally:
+            logging.disable(previous_disable)
+            logger.handlers = saved_handlers
+            logger.setLevel(saved_level)
+            logger.propagate = saved_propagate
+
+        assert stream.getvalue().strip() == "test_order_guard - cleanup failed"
+        assert seen == ["openbrowser.test_order_guard"]
+
 
 # ---------------------------------------------------------------------------
 # setup_logging

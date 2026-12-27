@@ -540,8 +540,8 @@ class TestLoggingConfig:
         record = logging.LogRecord(
             "openbrowser.agent.Agent", logging.INFO, "", 0, "test", (), None
         )
-        fmt.format(record)
-        assert record.name == "Agent"
+        assert fmt.format(record) == "Agent - test"
+        assert record.name == "openbrowser.agent.Agent"
 
     def test_openbrowser_formatter_info_browser(self):
         """Test OpenBrowserFormatter cleans BrowserSession names."""
@@ -551,8 +551,8 @@ class TestLoggingConfig:
         record = logging.LogRecord(
             "openbrowser.browser.BrowserSession", logging.INFO, "", 0, "test", (), None
         )
-        fmt.format(record)
-        assert record.name == "BrowserSession"
+        assert fmt.format(record) == "BrowserSession - test"
+        assert record.name == "openbrowser.browser.BrowserSession"
 
     def test_openbrowser_formatter_info_tools(self):
         """Test OpenBrowserFormatter cleans tools names."""
@@ -562,8 +562,8 @@ class TestLoggingConfig:
         record = logging.LogRecord(
             "openbrowser.tools.service", logging.INFO, "", 0, "test", (), None
         )
-        fmt.format(record)
-        assert record.name == "tools"
+        assert fmt.format(record) == "tools - test"
+        assert record.name == "openbrowser.tools.service"
 
     def test_openbrowser_formatter_info_dom(self):
         """Test OpenBrowserFormatter cleans dom names."""
@@ -573,8 +573,8 @@ class TestLoggingConfig:
         record = logging.LogRecord(
             "openbrowser.dom.service", logging.INFO, "", 0, "test", (), None
         )
-        fmt.format(record)
-        assert record.name == "dom"
+        assert fmt.format(record) == "dom - test"
+        assert record.name == "openbrowser.dom.service"
 
     def test_openbrowser_formatter_info_other(self):
         """Test OpenBrowserFormatter with other module names."""
@@ -584,8 +584,8 @@ class TestLoggingConfig:
         record = logging.LogRecord(
             "openbrowser.config.settings", logging.INFO, "", 0, "test", (), None
         )
-        fmt.format(record)
-        assert record.name == "settings"
+        assert fmt.format(record) == "settings - test"
+        assert record.name == "openbrowser.config.settings"
 
     def test_fifo_handler_init(self):
         """Lines 302-311: FIFOHandler initialization."""
