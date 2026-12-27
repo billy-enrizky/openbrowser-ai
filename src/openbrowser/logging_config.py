@@ -7,6 +7,7 @@ Performance optimizations:
 - Optimized logger name cleanup with cached patterns
 """
 
+import copy
 import logging
 import os
 import sys
@@ -109,36 +110,44 @@ def addLoggingLevel(levelName, levelNum, methodName=None):
 
 class OpenBrowserFormatter(logging.Formatter):
 	"""Optimized formatter with cached log level check."""
-	
+
 	__slots__ = ('log_level', '_is_debug_mode')
-	
+
 	def __init__(self, fmt, log_level):
 		super().__init__(fmt)
 		self.log_level = log_level
 		self._is_debug_mode = log_level <= logging.DEBUG
 
+	@staticmethod
+	def _clean_name(name):
+		# Extract clean component names from logger names
+		if not isinstance(name, str) or not name.startswith('openbrowser.'):
+			return name
+		if 'Agent' in name:
+			return 'Agent'
+		if 'BrowserSession' in name:
+			return 'BrowserSession'
+		if 'tools' in name:
+			return 'tools'
+		if 'dom' in name:
+			return 'dom'
+		# For other openbrowser modules, use the last part
+		parts = name.split('.')
+		if len(parts) >= 2:
+			return parts[-1]
+		return name
+
 	def format(self, record):
 		# Fast path: in DEBUG mode, keep everything
 		if self._is_debug_mode:
 			return super().format(record)
-		
-		# Only clean up names in INFO mode
-		name = record.name
-		if isinstance(name, str) and name.startswith('openbrowser.'):
-			# Extract clean component names from logger names
-			if 'Agent' in name:
-				record.name = 'Agent'
-			elif 'BrowserSession' in name:
-				record.name = 'BrowserSession'
-			elif 'tools' in name:
-				record.name = 'tools'
-			elif 'dom' in name:
-				record.name = 'dom'
-			else:
-				# For other openbrowser modules, use the last part
-				parts = name.split('.')
-				if len(parts) >= 2:
-					record.name = parts[-1]
+
+		# Only clean up names in INFO mode. Format a shallow copy so other
+		# handlers and callers keep the original record name.
+		clean = self._clean_name(record.name)
+		if clean != record.name:
+			record = copy.copy(record)
+			record.name = clean
 		return super().format(record)
 
 
