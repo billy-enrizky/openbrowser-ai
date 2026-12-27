@@ -171,7 +171,7 @@ impl BrokerState {
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(1024 * 1024 * 1024);
 
-        let events = EventStore::open(config.data_dir.join("events.jsonl"), max_journal_bytes)?;
+        let mut events = EventStore::open(config.data_dir.join("events.jsonl"), max_journal_bytes)?;
         let outbox = OutboxStore::rebuild(&events);
         let tab_audits = TabActionAuditLedger::rebuild(&events);
         let sessions = SessionStore::open(config.data_dir.join("sessions.json"))?;
@@ -231,6 +231,7 @@ impl BrokerState {
 
         let mut terminals = TerminalManager::open(config.data_dir.join("terminals.json"))?;
         let _ = terminals.reconcile()?;
+        cancel_unresolved_approvals(&mut events, &terminals)?;
 
         let mut threads = ThreadAndQueueStore::open(&config.data_dir)?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -514,6 +515,56 @@ impl BrokerState {
         entry.push(now);
         entry.len() >= 10
     }
+}
+
+/// Cancels requests that were waiting when the broker stopped.
+///
+/// Approvals live in memory, so nobody can answer them after a restart. Without this event
+/// the extension keeps showing a prompt that no longer does anything.
+fn cancel_unresolved_approvals(
+    events: &mut EventStore,
+    terminals: &TerminalManager,
+) -> Result<usize, String> {
+    let kinds = BTreeSet::from([
+        "approval.requested",
+        "approval.cancelled",
+        "approval.decided",
+        "terminal.started",
+    ]);
+    let mut waiting: Vec<(String, Value)> = Vec::new();
+    let mut finished: BTreeSet<String> = terminals
+        .records
+        .values()
+        .filter_map(|record| record.request_id.clone())
+        .collect();
+    for event in events.iter_events(Some(&kinds)) {
+        let payload = &event["payload"];
+        let Some(request_id) = payload["request_id"].as_str() else {
+            continue;
+        };
+        match event["event"].as_str() {
+            Some("approval.requested") => {
+                waiting.push((request_id.to_string(), payload["command_hash"].clone()));
+            }
+            Some("approval.decided") if payload["status"] != "declined" => {}
+            _ => {
+                finished.insert(request_id.to_string());
+            }
+        }
+    }
+    waiting.retain(|(request_id, _)| !finished.contains(request_id));
+    for (request_id, command_hash) in &waiting {
+        events.append(
+            "approval.cancelled",
+            json!({
+                "request_id": request_id,
+                "command_hash": command_hash,
+                "reason": "broker_restarted",
+                "cancelled_at_ms": now_ms(),
+            }),
+        )?;
+    }
+    Ok(waiting.len())
 }
 
 fn current_rss_bytes() -> u64 {

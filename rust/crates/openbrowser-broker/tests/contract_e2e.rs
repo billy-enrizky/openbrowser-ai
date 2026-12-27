@@ -322,3 +322,91 @@ async fn damaged_connector_file_does_not_stop_the_broker() {
         "{\"data\": ["
     );
 }
+
+async fn request_command(ws: &mut Ws, cwd: &Path) -> Value {
+    let reply = rpc(
+        ws,
+        "terminal.request",
+        json!({
+            "argv": [env!("CARGO_BIN_EXE_openbrowser-broker"), "--help"],
+            "cwd": cwd,
+            "permission_mode": "supervised",
+            "provenance": {"kind": "user"},
+        }),
+    )
+    .await;
+    assert_eq!(reply["type"], "terminal.request.ok", "{reply}");
+    reply["payload"]["request"].clone()
+}
+
+async fn decide(ws: &mut Ws, request: &Value, decision: &str) {
+    let reply = rpc(
+        ws,
+        "approval.decide",
+        json!({
+            "request_id": request["request_id"],
+            "command_hash": request["command_hash"],
+            "decision": decision,
+        }),
+    )
+    .await;
+    assert_eq!(reply["type"], "approval.decide.ok", "{reply}");
+}
+
+async fn cancellations(ws: &mut Ws) -> Vec<Value> {
+    let reply = rpc(ws, "events.since", json!({"since": 0})).await;
+    assert_eq!(reply["payload"]["has_more"], false);
+    reply["payload"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["event"] == "approval.cancelled")
+        .map(|event| event["payload"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn unanswered_approval_is_cancelled_once() {
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let waiting = request_command(&mut ws, home.path()).await;
+    let approved = request_command(&mut ws, home.path()).await;
+    decide(&mut ws, &approved, "approved").await;
+    assert!(cancellations(&mut ws).await.is_empty());
+
+    for _ in 0..2 {
+        broker.restart().await;
+        let mut ws = pair(&broker).await;
+        let cancelled = cancellations(&mut ws).await;
+        assert_eq!(cancelled.len(), 2, "{cancelled:?}");
+        for (event, request) in cancelled.iter().zip([&waiting, &approved]) {
+            assert_eq!(event["request_id"], request["request_id"]);
+            assert_eq!(event["command_hash"], request["command_hash"]);
+            assert_eq!(event["reason"], "broker_restarted");
+            assert!(event["cancelled_at_ms"].is_i64());
+        }
+    }
+}
+
+#[tokio::test]
+async fn declined_and_started_approvals_are_left_alone() {
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let declined = request_command(&mut ws, home.path()).await;
+    decide(&mut ws, &declined, "declined").await;
+    let started = request_command(&mut ws, home.path()).await;
+    decide(&mut ws, &started, "approved").await;
+    let reply = rpc(
+        &mut ws,
+        "terminal.start",
+        json!({"request_id": started["request_id"], "command_hash": started["command_hash"]}),
+    )
+    .await;
+    assert_eq!(reply["type"], "terminal.start.ok", "{reply}");
+
+    broker.restart().await;
+    let mut ws = pair(&broker).await;
+    assert_eq!(cancellations(&mut ws).await, Vec::<Value>::new());
+}
