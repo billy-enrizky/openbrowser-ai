@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -48,6 +49,11 @@ pub const SAFE_RUN_ENV_KEYS: &[&str] = &[
     "COMSPEC",
     "PATHEXT",
 ];
+
+/// How long output may stay open after the program itself has ended.
+const OUTPUT_GRACE: Duration = Duration::from_millis(500);
+/// How long to wait for output once everything the program started has been ended.
+const OUTPUT_LIMIT: Duration = Duration::from_secs(5);
 
 pub const MIN_POSITIVE_TIMEOUT_SECONDS: f64 = 0.1;
 pub const MAX_TIMEOUT_SECONDS: f64 = 3600.0;
@@ -398,8 +404,8 @@ impl TerminalManager {
         let stderr = child.stderr.take();
         let tid = terminal_id.clone();
         let mgr_bg = manager.clone();
-        let timeout_dur = (req.timeout_seconds > 0.0)
-            .then(|| std::time::Duration::from_secs_f64(req.timeout_seconds));
+        let timeout_dur =
+            (req.timeout_seconds > 0.0).then(|| Duration::from_secs_f64(req.timeout_seconds));
 
         tokio::spawn(async move {
             let output_acc = Arc::new(Mutex::new(String::new()));
@@ -455,10 +461,19 @@ impl TerminalManager {
                     Err(_) => (None, false, true),
                 },
             };
-            for t in tasks {
-                let _ = t.await;
-            }
+            // A helper the program left behind can hold its output open. Read what is already
+            // there, end the helper, then read to the end.
+            let aborts: Vec<_> = tasks.iter().map(|task| task.abort_handle()).collect();
+            let mut readers = std::pin::pin!(async {
+                for task in tasks {
+                    let _ = task.await;
+                }
+            });
+            let drained = tokio::time::timeout(OUTPUT_GRACE, &mut readers).await;
             let gone = tree.stop();
+            if drained.is_err() && tokio::time::timeout(OUTPUT_LIMIT, readers).await.is_err() {
+                aborts.iter().for_each(|task| task.abort());
+            }
             let collected = output_acc.lock().await.clone();
 
             let final_rec = {

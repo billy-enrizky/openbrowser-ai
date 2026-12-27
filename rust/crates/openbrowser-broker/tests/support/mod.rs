@@ -343,3 +343,64 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> String {
         }
     }
 }
+
+/// The compiled `stand_in_agent` example. Cargo does not build examples when a single test
+/// file is selected, so build it here once.
+pub fn stand_in_agent() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let output = Command::new(env!("CARGO"))
+                .args(["build", "--locked", "--example", "stand_in_agent"])
+                .args(["--message-format", "json"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .output()
+                .expect("run cargo");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|message| message["target"]["name"] == "stand_in_agent")
+                .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+                .expect("cargo reports the example path")
+        })
+        .clone()
+}
+
+pub fn process_running(pid: u32) -> bool {
+    if cfg!(windows) {
+        let output = Command::new("tasklist")
+            .args(["/NH", "/FI", &format!("PID eq {pid}")])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .any(|word| word == pid.to_string())
+    } else {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+}
+
+/// Polls until `check` returns a value, and fails after `seconds`.
+pub async fn wait_until<T, F>(seconds: u64, what: &str, mut check: F) -> T
+where
+    F: AsyncFnMut() -> Option<T>,
+{
+    let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Some(value) = check().await {
+            return value;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

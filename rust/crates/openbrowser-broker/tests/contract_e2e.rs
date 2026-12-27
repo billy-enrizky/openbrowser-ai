@@ -410,3 +410,107 @@ async fn declined_and_started_approvals_are_left_alone() {
     let mut ws = pair(&broker).await;
     assert_eq!(cancellations(&mut ws).await, Vec::<Value>::new());
 }
+
+async fn start_agent(ws: &mut Ws, home: &Path, extra: &[&str]) -> (String, Vec<u32>) {
+    let pid_file = home.join("pids.txt");
+    let mut argv = vec![
+        stand_in_agent().to_string_lossy().into_owned(),
+        "--pid-file".into(),
+        pid_file.to_string_lossy().into_owned(),
+    ];
+    argv.extend(extra.iter().map(|arg| arg.to_string()));
+    let reply = rpc(
+        ws,
+        "terminal.request",
+        json!({"argv": argv, "cwd": home, "permission_mode": "full-access", "timeout_seconds": 0}),
+    )
+    .await;
+    let request = &reply["payload"]["request"];
+    let started = rpc(
+        ws,
+        "terminal.start",
+        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]}),
+    )
+    .await;
+    assert_eq!(started["type"], "terminal.start.ok", "{started}");
+    let pids = wait_until(20, "agent and child start", async || {
+        let text = fs::read_to_string(&pid_file).unwrap_or_default();
+        let pids: Vec<u32> = text.lines().filter_map(|line| line.parse().ok()).collect();
+        (pids.len() == 2).then_some(pids)
+    })
+    .await;
+    let id = started["payload"]["terminal"]["terminal_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (id, pids)
+}
+
+async fn assert_all_gone(pids: &[u32]) {
+    wait_until(5, "agent processes end", async || {
+        (!pids.iter().any(|pid| process_running(*pid))).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stopping_an_agent_ends_its_child() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let (id, pids) = start_agent(&mut ws, home.path(), &[]).await;
+    assert!(pids.iter().all(|pid| process_running(*pid)));
+
+    let stopped = rpc(&mut ws, "terminal.stop", json!({"terminal_id": id})).await;
+    let record = &stopped["payload"]["terminal"];
+    assert_eq!(record["process_tree_gone"], true, "{stopped}");
+    assert_eq!(record["status"], "exited");
+    assert_all_gone(&pids).await;
+}
+
+#[tokio::test]
+async fn finished_agent_leaves_no_child() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let (id, pids) = start_agent(&mut ws, home.path(), &["--exit-now"]).await;
+    let record = wait_until(15, "agent record finishes", async || {
+        let listed = rpc(&mut ws, "terminal.list", json!({})).await;
+        listed["payload"]["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["terminal_id"] == id.as_str() && item["status"] != "running")
+            .cloned()
+    })
+    .await;
+    assert_eq!(record["status"], "exited", "{record}");
+    assert_eq!(record["exit_code"], 0);
+    assert_eq!(record["process_tree_gone"], true);
+    assert!(record["output"]
+        .as_str()
+        .unwrap()
+        .contains("stand-in reply"));
+    assert_all_gone(&pids).await;
+}
+
+#[tokio::test]
+async fn second_broker_on_same_folder_is_refused() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_openbrowser-broker"))
+        .args(["--port", &free_port().to_string(), "--extension-id", EXT_ID])
+        .arg("--data-dir")
+        .arg(broker.data_dir())
+        .arg("--harness-home")
+        .arg(home.path())
+        .env("OPENBROWSER_BROKER_SECRET_BACKEND", "file")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("another broker is already using"),
+        "{message}"
+    );
+}
