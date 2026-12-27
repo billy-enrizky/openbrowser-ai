@@ -18,8 +18,13 @@ use tempfile::TempDir;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::Message;
 
+use openbrowser_broker_core::response_contract::RESPONSE_FORMAT_CONTRACT;
+
 const EXT_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const EXT_ORIGIN: &str = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
 fn cert_spki_pin(cert_path: &Path) -> String {
     let certs = CertificateDer::pem_file_iter(cert_path)
         .expect("read test certificate PEM")
@@ -1852,13 +1857,22 @@ async fn rust_broker_queue_drains_stops_resumes_and_persists_drafts() {
     let codex = bin_dir.join("codex");
     let gate_dir_s = gate_dir.to_string_lossy().replace('\'', "'\"'\"'");
     let prompt_log_s = prompt_log.to_string_lossy().replace('\'', "'\"'\"'");
+    let contract_shell = shell_single_quote(RESPONSE_FORMAT_CONTRACT);
     let script = format!(
         r#"#!/bin/sh
 prompt=""
 for arg in "$@"; do prompt="$arg"; done
 printf '%s\n' "$prompt" >> '{prompt_log_s}'
-gate=""
+contract={contract_shell}
+suffix="
+
+$contract"
 case "$prompt" in
+  *"$suffix") raw_prompt="${{prompt%"$suffix"}}" ;;
+  *) raw_prompt="$prompt" ;;
+esac
+gate=""
+case "$raw_prompt" in
   GATE1*) gate="{gate_dir_s}/g1" ;;
   GATE2*) gate="{gate_dir_s}/g2" ;;
   GATE3*) gate="{gate_dir_s}/g3" ;;
@@ -1880,12 +1894,12 @@ if [ "$gate" = "{gate_dir_s}/g3" ]; then
   done
 fi
 printf '{{"type":"thread.started","thread_id":"fake-session"}}\n'
-if [ "$prompt" = "LARGE reply" ]; then
+if [ "$raw_prompt" = "LARGE reply" ]; then
   printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"'
   yes x | head -c 280000 | tr -d '\n'
   printf '"}}}}\n'
 else
-  printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$prompt"
+  printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$raw_prompt"
 fi
 printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}}}}\n'
 "#
@@ -2239,6 +2253,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     assert!(prompt_text.contains("GATE1 first"));
     assert!(prompt_text.contains("GATE2 second"));
     assert!(prompt_text.contains("GATE4 resume me"));
+    assert!(prompt_text.contains(RESPONSE_FORMAT_CONTRACT));
 }
 
 
@@ -2251,11 +2266,20 @@ async fn rust_broker_side_chat_streams_reply_without_touching_thread_state() {
     fs::create_dir_all(&gate_dir).unwrap();
     let codex = bin_dir.join("codex");
     let gate_dir_s = gate_dir.to_string_lossy().replace('\'', "'\"'\"'");
+    let contract_shell = shell_single_quote(RESPONSE_FORMAT_CONTRACT);
     let script = format!(
         r#"#!/bin/sh
 prompt=""
 for arg in "$@"; do prompt="$arg"; done
+contract={contract_shell}
+suffix="
+
+$contract"
 case "$prompt" in
+  *"$suffix") raw_prompt="${{prompt%"$suffix"}}" ;;
+  *) raw_prompt="$prompt" ;;
+esac
+case "$raw_prompt" in
   MAIN_GATE*)
     : > "{gate_dir_s}/main.ready"
     i=0
@@ -2274,7 +2298,7 @@ case "$prompt" in
     ;;
 esac
 printf '{{"type":"thread.started","thread_id":"fake-session"}}\n'
-printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$prompt"
+printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$raw_prompt"
 printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}}}}\n'
 "#
     );
@@ -3633,13 +3657,22 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
 fn worker_script(gate_dir: &Path, prompt_log: &Path) -> String {
     let gate_dir_s = gate_dir.to_string_lossy().replace('\'', "'\"'\"'");
     let prompt_log_s = prompt_log.to_string_lossy().replace('\'', "'\"'\"'");
+    let contract_shell = shell_single_quote(RESPONSE_FORMAT_CONTRACT);
     format!(
         r#"#!/bin/sh
 prompt=""
 for arg in "$@"; do prompt="$arg"; done
 printf '%s\n' "$prompt" >> '{prompt_log_s}'
-gate=""
+contract={contract_shell}
+suffix="
+
+$contract"
 case "$prompt" in
+  *"$suffix") raw_prompt="${{prompt%"$suffix"}}" ;;
+  *) raw_prompt="$prompt" ;;
+esac
+gate=""
+case "$raw_prompt" in
   ORCH1*) gate="{gate_dir_s}/o1" ;;
   ORCH2*) gate="{gate_dir_s}/o2" ;;
   ORCH3*) gate="{gate_dir_s}/o3" ;;
@@ -3655,7 +3688,7 @@ if [ -n "$gate" ]; then
   done
 fi
 printf '{{"type":"thread.started","thread_id":"fake-session"}}\n'
-printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$prompt"
+printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$raw_prompt"
 printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}}}}\n'
 "#
     )
