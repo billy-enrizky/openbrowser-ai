@@ -35,7 +35,11 @@ fn print_manifest_origin_pinned_and_rejects_bad_id() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let manifest: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(manifest["name"], "com.openbrowser.broker");
     assert_eq!(manifest["type"], "stdio");
@@ -64,13 +68,19 @@ fn stdio_4byte_le_framing_handles_ping_capabilities_and_errors() {
     let mut stdout = child.stdout.take().unwrap();
 
     stdin
-        .write_all(&frame_encode(&json!({"v": 1, "id": "m1", "type": "native.ping"})))
+        .write_all(&frame_encode(
+            &json!({"v": 1, "id": "m1", "type": "native.ping"}),
+        ))
         .unwrap();
     stdin
-        .write_all(&frame_encode(&json!({"v": 1, "id": "m2", "type": "native.capabilities"})))
+        .write_all(&frame_encode(
+            &json!({"v": 1, "id": "m2", "type": "native.capabilities"}),
+        ))
         .unwrap();
     stdin
-        .write_all(&frame_encode(&json!({"v": 2, "id": "m3", "type": "native.ping"})))
+        .write_all(&frame_encode(
+            &json!({"v": 2, "id": "m3", "type": "native.ping"}),
+        ))
         .unwrap();
     stdin.flush().unwrap();
     drop(stdin);
@@ -115,7 +125,9 @@ fn stdio_env_info_loads_zshrc_and_redacts_secrets() {
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
     stdin
-        .write_all(&frame_encode(&json!({"v": 1, "id": "e1", "type": "native.env_info"})))
+        .write_all(&frame_encode(
+            &json!({"v": 1, "id": "e1", "type": "native.env_info"}),
+        ))
         .unwrap();
     stdin.flush().unwrap();
     drop(stdin);
@@ -124,7 +136,10 @@ fn stdio_env_info_loads_zshrc_and_redacts_secrets() {
     assert_eq!(resp["type"], "native.env_info.ok");
     let raw_str = resp.to_string();
     assert!(!raw_str.contains(secret));
-    assert_eq!(resp["payload"]["provider_keys_detected"]["openai"]["detected"], true);
+    assert_eq!(
+        resp["payload"]["provider_keys_detected"]["openai"]["detected"],
+        true
+    );
     let vars = resp["payload"]["variables"].as_array().unwrap();
     assert!(vars
         .iter()

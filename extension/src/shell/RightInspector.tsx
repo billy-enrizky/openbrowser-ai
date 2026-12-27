@@ -1,11 +1,31 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { Menu } from "@base-ui/react/menu";
 import { toast } from "sonner";
-import { ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, FileText, Folder, Link2, ListTree, LoaderCircle, Plus, RefreshCw, Search, Sparkles, Users, Wrench, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Ellipsis, FileText, Focus, Folder, GitBranch, GitCompareArrows, GitPullRequest, Globe, Link2, ListTree, LoaderCircle, type LucideIcon, MessageSquareText, MonitorSmartphone, Navigation, PanelTop, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCw, ScrollText, Search, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Volume2, VolumeX, Wrench, X } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton } from "../components/ui";
+import { RichText } from "../components/RichText";
+import { isRichText } from "../lib/rich-text";
 import { ExternalLink } from "../components/ExternalLink";
-import { listDebuggerGrants, listTabsAndWindows, type BrowserTab } from "../lib/chrome";
-import { flushPendingTabAudits } from "../lib/tab-audit";
-import { closeAuditedTab, createAuditedTab, groupAuditedTabs, openAuditedAddress } from "../lib/tab-actions";
+import { currentWorkspaceTabId, focusUserTab, isWorkspaceTabUrl, listDebuggerGrants, readUserTab, type BrowserTab } from "../lib/chrome";
+import { flushPendingTabAudits, tabAuditOrigin } from "../lib/tab-audit";
+import { releaseUserBrowserRequestToken, userBrowserRequestParams } from "../lib/tab-activity";
+import {
+  closeAuditedTab,
+  closeOtherAuditedTabs,
+  createAuditedTab,
+  discardAuditedTab,
+  duplicateAuditedTab,
+  groupAuditedTabs,
+  moveAuditedTab,
+  muteAuditedTab,
+  navigateAuditedTab,
+  openAuditedAddress,
+  pinAuditedTab,
+  reloadAuditedTab,
+  renameAuditedTab,
+} from "../lib/tab-actions";
+import { listDecoratedTabs } from "../lib/tab-aliases";
+import { tabMentionLabel } from "../lib/tab-mentions";
 import { resolveBrowserAddress } from "../lib/browser-address";
 import { BrokerError, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
 import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type LocalReceipt, type RunSnapshot, type StopReceipt, type TerminalRequest } from "../state/store";
@@ -18,12 +38,30 @@ export type InspectorTab = "Browser" | "Terminal" | "Files" | "Diff" | "Pull Req
 
 export const INSPECTOR_TABS: InspectorTab[] = ["Browser", "Terminal", "Files", "Diff", "Pull Request", "Subagents", "Approvals", "Logs", "Devices and Hosts", "Side Chat"];
 
+export const INSPECTOR_TAB_ICONS: Record<InspectorTab, LucideIcon> = {
+  Browser: Globe,
+  Terminal: SquareTerminal,
+  Files: FileText,
+  Diff: GitCompareArrows,
+  "Pull Request": GitPullRequest,
+  Subagents: Users,
+  Approvals: ShieldCheck,
+  Logs: ScrollText,
+  "Devices and Hosts": MonitorSmartphone,
+  "Side Chat": MessageSquareText,
+};
+
+function inspectorTabId(tab: InspectorTab): string {
+  return `inspector-tab-${tab.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+}
+
 export function RightInspector({
   broker,
   tab,
   onTabChange,
   onClose,
   project,
+  worktreeId,
   thread,
   focusRequestId,
   width,
@@ -37,6 +75,7 @@ export function RightInspector({
   onTabChange: (tab: InspectorTab) => void;
   onClose: () => void;
   project: Project | null;
+  worktreeId?: string;
   thread: Thread | null;
   focusRequestId?: string | null;
   width: number;
@@ -46,6 +85,21 @@ export function RightInspector({
   hidden?: boolean;
 }) {
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; latest: number } | null>(null);
+  const tabRefs = useRef<Partial<Record<InspectorTab, HTMLButtonElement | null>>>({});
+  const moveTab = (event: KeyboardEvent<HTMLDivElement>) => {
+    const current = INSPECTOR_TABS.indexOf(tab);
+    if (current < 0) return;
+    let next = current;
+    if (event.key === "ArrowRight") next = (current + 1) % INSPECTOR_TABS.length;
+    else if (event.key === "ArrowLeft") next = (current - 1 + INSPECTOR_TABS.length) % INSPECTOR_TABS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = INSPECTOR_TABS.length - 1;
+    else return;
+    event.preventDefault();
+    const nextTab = INSPECTOR_TABS[next];
+    onTabChange(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
   const resizeKey = (event: KeyboardEvent<HTMLDivElement>) => {
     let next: number | null = null;
     const step = event.shiftKey ? 64 : 16;
@@ -101,21 +155,42 @@ export function RightInspector({
         onPointerCancel={endResize}
       />
       <div className="inspector-tabbar">
-        <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs">
-          {INSPECTOR_TABS.map((item) => (
-            <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => onTabChange(item)}>
-              {item}
-            </button>
-          ))}
+        <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs" onKeyDown={moveTab}>
+          {INSPECTOR_TABS.map((item) => {
+            const Icon = INSPECTOR_TAB_ICONS[item];
+            const active = tab === item;
+            return (
+              <button
+                key={item}
+                ref={(node) => {
+                  tabRefs.current[item] = node;
+                }}
+                type="button"
+                id={inspectorTabId(item)}
+                role="tab"
+                aria-selected={active}
+                aria-label={item}
+                aria-controls="inspector-panel"
+                title={item}
+                data-inspector-tab={item}
+                className={active ? "active" : ""}
+                tabIndex={active ? 0 : -1}
+                onClick={() => onTabChange(item)}
+              >
+                <Icon size={14} strokeWidth={1.9} aria-hidden="true" />
+                <span className="inspector-tab-label">{item}</span>
+              </button>
+            );
+          })}
         </div>
         <button className="inspector-close" aria-label="Close inspector" onClick={onClose}><X size={15} /></button>
       </div>
-      <div className="inspector-body" role="tabpanel">
+      <div className="inspector-body" id="inspector-panel" role="tabpanel" aria-labelledby={inspectorTabId(tab)}>
         {tab === "Browser" ? <BrowserPanel broker={broker} /> : null}
         {tab === "Terminal" ? <TerminalPanel broker={broker} thread={thread} /> : null}
-        {tab === "Files" ? <FilesPanel broker={broker} project={project} /> : null}
-        {tab === "Diff" ? <DiffPanel broker={broker} project={project} onProjectChanged={onProjectChanged} /> : null}
-        {tab === "Pull Request" ? <PullRequestPanel broker={broker} project={project} /> : null}
+        {tab === "Files" ? <FilesPanel broker={broker} project={project} worktreeId={worktreeId} /> : null}
+        {tab === "Diff" ? <DiffPanel broker={broker} project={project} initialWorktreeId={worktreeId} onProjectChanged={onProjectChanged} /> : null}
+        {tab === "Pull Request" ? <PullRequestPanel broker={broker} project={project} initialWorktreeId={worktreeId} /> : null}
         {tab === "Subagents" ? <SubagentsPanel broker={broker} thread={thread} onOpenThread={onOpenThread} /> : null}
         {tab === "Approvals" ? <ApprovalsPanel broker={broker} focusRequestId={focusRequestId ?? null} /> : null}
         {tab === "Logs" ? <LogsPanel broker={broker} /> : null}
@@ -140,15 +215,23 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
   const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [limit, setLimit] = useState(8);
+  const [busyTabId, setBusyTabId] = useState<number | null>(null);
+  const [renamingId, setRenamingId] = useState<number | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [navigatingId, setNavigatingId] = useState<number | null>(null);
+  const [navigateValue, setNavigateValue] = useState("");
+  const [workspaceTabId, setWorkspaceTabId] = useState<number | null>(null);
+
   const refresh = async () => {
     setLoading(true);
     try {
-      const [result, attachedIds] = await Promise.all([
-        listTabsAndWindows(useWorkspaceStore.getState().scope),
+      const [result, attachedIds, currentId] = await Promise.all([
+        listDecoratedTabs(useWorkspaceStore.getState().scope),
         listDebuggerGrants(),
+        currentWorkspaceTabId(),
       ]);
       useWorkspaceStore.getState().setTabs(result.tabs, result.windows);
+      setWorkspaceTabId(currentId);
       if (attachedIds.length > 0) useWorkspaceStore.getState().setDebuggerTabId(attachedIds[0]);
       else useWorkspaceStore.getState().setDebuggerTabId(null);
     } catch {
@@ -157,51 +240,179 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       setLoading(false);
     }
   };
+
   useEffect(() => {
-    if (broker.status === "connected") {
-      void flushPendingTabAudits(broker).catch(() => undefined);
-      void refresh();
-    } else setLoading(false);
+    if (broker.status === "connected") void flushPendingTabAudits(broker).catch(() => undefined);
+    void refresh();
   }, [broker.status]);
+
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.tabs) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void refresh(), 160);
+    };
+    const registrations: Array<[chrome.events.Event<(...args: any[]) => void> | undefined, (...args: any[]) => void]> = [
+      [chrome.tabs.onCreated, schedule],
+      [chrome.tabs.onRemoved, schedule],
+      [chrome.tabs.onMoved, schedule],
+      [chrome.tabs.onActivated, schedule],
+      [chrome.tabs.onUpdated, schedule],
+      [chrome.tabs.onAttached, schedule],
+      [chrome.tabs.onDetached, schedule],
+      [chrome.windows?.onFocusChanged, schedule],
+      [chrome.windows?.onCreated, schedule],
+      [chrome.windows?.onRemoved, schedule],
+    ];
+    for (const [event, listener] of registrations) {
+      if (event && typeof event.addListener === "function") event.addListener(listener);
+    }
+    return () => {
+      window.clearTimeout(timer);
+      for (const [event, listener] of registrations) {
+        if (event && typeof event.removeListener === "function") event.removeListener(listener);
+      }
+    };
+  }, [broker.status]);
+
+  const makeTabExecutor = (tab: BrowserTab, action: () => Promise<void>, failure: string) => async () => {
+    setError("");
+    setBusyTabId(tab.tab_id);
+    try {
+      await action();
+      await refresh();
+    } catch (err) {
+      setError(userErrorMessage(err, failure));
+    } finally {
+      setBusyTabId(null);
+    }
+  };
+
   const createTabAction = async () => {
     setError("");
     try {
-      await createAuditedTab(broker);
+      const created = await createAuditedTab(broker);
+      useWorkspaceStore.getState().appendBrowserAction({
+        action: "create",
+        tab_id: created.id ?? null,
+        window_id: created.windowId ?? null,
+        tab_title: created.title || "New tab",
+        alias: null,
+        origin: tabAuditOrigin(created.url ?? null),
+        in_scope: false,
+        requested_by: "user",
+        sent_to_model: false,
+        at: new Date().toISOString(),
+      });
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, "Could not create tab"));
     }
   };
+
   const openAddress = async () => {
     const target = resolveBrowserAddress(address, store.preferences.search_engine);
     if (!target) return;
     setError("");
     try {
-      await openAuditedAddress(broker, target.intent, target.url);
+      const created = await openAuditedAddress(broker, target.intent, target.url);
+      useWorkspaceStore.getState().appendBrowserAction({
+        action: "create",
+        tab_id: created.id ?? null,
+        window_id: created.windowId ?? null,
+        tab_title: created.title || "New tab",
+        alias: null,
+        origin: tabAuditOrigin(created.url ?? target.url),
+        in_scope: false,
+        requested_by: "user",
+        sent_to_model: false,
+        at: new Date().toISOString(),
+      });
       setAddress("");
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, "Could not open address"));
     }
   };
+
   const groupTabAction = async () => {
     setError("");
     try {
-      await groupAuditedTabs(broker, useWorkspaceStore.getState().tabs);
+      const grouped = await groupAuditedTabs(broker, useWorkspaceStore.getState().tabs);
+      useWorkspaceStore.getState().appendBrowserAction({
+        action: "group",
+        tab_id: null,
+        window_id: null,
+        tab_title: `${grouped.length} scoped ${grouped.length === 1 ? "group" : "groups"}`,
+        alias: null,
+        origin: null,
+        in_scope: true,
+        requested_by: "user",
+        sent_to_model: false,
+        at: new Date().toISOString(),
+      });
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, "Could not group tabs"));
     }
   };
+
   const closeTabAction = async (tab: BrowserTab) => {
     setError("");
+    setBusyTabId(tab.tab_id);
     try {
       const result = await closeAuditedTab(broker, tab, `Close tab ${tab.tab_id}?`);
-      if (result.closed) await refresh();
+      if (result.closed) {
+        useWorkspaceStore.getState().appendBrowserAction({
+          action: "close",
+          tab_id: tab.tab_id,
+          window_id: tab.window_id,
+          tab_title: tab.alias || tab.title,
+          alias: tab.alias ?? null,
+          origin: tab.scope_grant?.origin ?? tabAuditOrigin(tab.url),
+          in_scope: tab.in_scope,
+          requested_by: "user",
+          sent_to_model: false,
+          at: new Date().toISOString(),
+        });
+        await refresh();
+      }
     } catch (err) {
       setError(userErrorMessage(err, "Could not close tab"));
+    } finally {
+      setBusyTabId(null);
     }
   };
+
+  const closeOtherTabsAction = async () => {
+    setError("");
+    try {
+      const protectedIds = [
+        ...(workspaceTabId === null ? [] : [workspaceTabId]),
+        ...useWorkspaceStore.getState().tabs.filter((tab) => isWorkspaceTabUrl(tab.url)).map((tab) => tab.tab_id),
+      ];
+      const result = await closeOtherAuditedTabs(broker, useWorkspaceStore.getState().tabs, protectedIds);
+      if (result.closed > 0) {
+        useWorkspaceStore.getState().appendBrowserAction({
+          action: "close",
+          tab_id: null,
+          window_id: null,
+          tab_title: `${result.closed} other ${result.closed === 1 ? "tab" : "tabs"}`,
+          alias: null,
+          origin: null,
+          requested_by: "user",
+          sent_to_model: false,
+          at: new Date().toISOString(),
+        });
+        toast.success(`Closed ${result.closed} ${result.closed === 1 ? "tab" : "tabs"}. The workspace tab stayed open.`);
+        await refresh();
+      }
+    } catch (err) {
+      setError(userErrorMessage(err, "Could not close other tabs"));
+    }
+  };
+
   const retryAudit = async () => {
     setError("");
     try {
@@ -211,6 +422,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       setError(userErrorMessage(err, "Could not flush tab audits"));
     }
   };
+
   const toggleScope = async (tab: BrowserTab) => {
     setError("");
     try {
@@ -220,34 +432,161 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       setError(userErrorMessage(err, "Could not update tab scope"));
     }
   };
-  const viaBroker = async (method: "focus" | "read" | "screenshot", tab: BrowserTab) => {
+
+  const focusTabAction = async (tab: BrowserTab) => {
     setError("");
-    if (method === "screenshot") useWorkspaceStore.getState().setDebuggerTabId(tab.tab_id);
     try {
-      const result = await broker.request(`browser.tab.${method}`, { tab_id: tab.tab_id, window_id: tab.window_id });
-      if (method === "read") setReadResult({ title: result.title, url: result.url });
-      if (method === "screenshot") {
-        setScreenshot(`data:${result.mime};base64,${result.base64}`);
-        setPreviewVisible(autoShowPreview);
-        setScreenshotHash(typeof result.sha256 === "string" ? result.sha256 : null);
-      }
-      if (method === "focus") await refresh();
+      await focusUserTab(tab);
       useWorkspaceStore.getState().appendBrowserAction({
-        action: method,
+        action: "focus",
         tab_id: tab.tab_id,
         window_id: tab.window_id,
-        ...(method === "read" ? { title: result.title, url: result.url, sent_to_model: false } : {}),
-        ...(method === "screenshot" ? { sha256: typeof result.sha256 === "string" ? result.sha256 : null, sent_to_model: false } : {}),
+        tab_title: tab.alias || tab.title,
+        alias: tab.alias ?? null,
+        origin: tab.scope_grant?.origin ?? tabAuditOrigin(tab.url),
+        in_scope: tab.in_scope,
+        requested_by: "user",
+        sent_to_model: false,
+        at: new Date().toISOString(),
+      });
+      await refresh();
+    } catch (err) {
+      setError(userErrorMessage(err, "Could not focus tab"));
+    }
+  };
+
+  const readTabMetadataAction = async (tab: BrowserTab) => {
+    setError("");
+    try {
+      const result = await readUserTab(tab);
+      setReadResult({ title: result.title, url: result.url });
+      useWorkspaceStore.getState().appendBrowserAction({
+        action: "read",
+        tab_id: result.tab_id,
+        window_id: result.window_id,
+        tab_title: result.title || tab.alias || tab.title,
+        alias: tab.alias ?? null,
+        origin: tabAuditOrigin(result.url) ?? tab.scope_grant?.origin ?? tabAuditOrigin(tab.url),
+        in_scope: tab.in_scope,
+        requested_by: "user",
+        sent_to_model: false,
         at: new Date().toISOString(),
       });
     } catch (err) {
-      setError(userErrorMessage(err, "Browser request failed"));
-    } finally {
-      if (method === "screenshot") useWorkspaceStore.getState().setDebuggerTabId(null);
+      setError(userErrorMessage(err, "Could not read tab metadata"));
     }
   };
+
+  const captureTabAction = async (tab: BrowserTab) => {
+    setError("");
+    setBusyTabId(tab.tab_id);
+    useWorkspaceStore.getState().setDebuggerTabId(tab.tab_id);
+    const request = userBrowserRequestParams({ tab_id: tab.tab_id, window_id: tab.window_id });
+    try {
+      const result = await broker.request("browser.tab.screenshot", request);
+      setScreenshot(`data:${result.mime};base64,${result.base64}`);
+      setPreviewVisible(autoShowPreview);
+      setScreenshotHash(typeof result.sha256 === "string" ? result.sha256 : null);
+      useWorkspaceStore.getState().appendBrowserAction({
+        action: "screenshot",
+        tab_id: tab.tab_id,
+        window_id: tab.window_id,
+        tab_title: tab.alias || tab.title,
+        alias: tab.alias ?? null,
+        origin: tab.scope_grant?.origin ?? tabAuditOrigin(tab.url),
+        in_scope: tab.in_scope,
+        requested_by: "user",
+        sha256: typeof result.sha256 === "string" ? result.sha256 : null,
+        sent_to_model: false,
+        at: new Date().toISOString(),
+      });
+    } catch (err) {
+      setError(userErrorMessage(err, "Browser capture failed"));
+    } finally {
+      releaseUserBrowserRequestToken(request);
+      useWorkspaceStore.getState().setDebuggerTabId(null);
+      setBusyTabId(null);
+    }
+  };
+
+  const renameTabAction = async (tab: BrowserTab) => {
+    setError("");
+    setBusyTabId(tab.tab_id);
+    try {
+      const trimmed = renameValue.trim();
+      await renameAuditedTab(broker, tab, renameValue);
+      useWorkspaceStore.getState().appendBrowserAction({
+        action: "rename",
+        tab_id: tab.tab_id,
+        window_id: tab.window_id,
+        tab_title: tab.title,
+        alias: trimmed || null,
+        origin: tab.scope_grant?.origin ?? tabAuditOrigin(tab.url),
+        in_scope: tab.in_scope,
+        requested_by: "user",
+        sent_to_model: false,
+        at: new Date().toISOString(),
+      });
+      setRenamingId(null);
+      setRenameValue("");
+      await refresh();
+      toast.success(trimmed ? "Workspace label saved" : "Workspace label cleared");
+    } catch (err) {
+      setError(userErrorMessage(err, "Could not rename tab"));
+    } finally {
+      setBusyTabId(null);
+    }
+  };
+
+  const navigateTabAction = async (tab: BrowserTab) => {
+    const target = resolveBrowserAddress(navigateValue, store.preferences.search_engine);
+    if (!target) return;
+    setError("");
+    setBusyTabId(tab.tab_id);
+    try {
+      const updated = await navigateAuditedTab(broker, tab, target.url);
+      useWorkspaceStore.getState().appendBrowserAction({
+        action: "navigate",
+        tab_id: updated.id ?? tab.tab_id,
+        window_id: updated.windowId ?? tab.window_id,
+        tab_title: updated.title || tab.alias || tab.title,
+        alias: tab.alias ?? null,
+        origin: tabAuditOrigin(updated.url ?? target.url),
+        in_scope: tab.in_scope,
+        requested_by: "user",
+        sent_to_model: false,
+        at: new Date().toISOString(),
+      });
+      setNavigatingId(null);
+      setNavigateValue("");
+      await refresh();
+    } catch (err) {
+      setError(userErrorMessage(err, "Could not navigate tab"));
+    } finally {
+      setBusyTabId(null);
+    }
+  };
+
+  const windowOrder = useMemo(() => {
+    const ids: number[] = [];
+    const seen = new Set<number>();
+    for (const window of store.windows) {
+      if (!seen.has(window.window_id)) {
+        seen.add(window.window_id);
+        ids.push(window.window_id);
+      }
+    }
+    for (const tab of store.tabs) {
+      if (!seen.has(tab.window_id)) {
+        seen.add(tab.window_id);
+        ids.push(tab.window_id);
+      }
+    }
+    return ids;
+  }, [store.tabs, store.windows]);
+
   return (
-    <div className="inspector-stack">
+    <div className="inspector-stack browser-panel">
       <form
         className="browser-address"
         data-testid="browser-address-form"
@@ -270,7 +609,10 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       <div className="inspector-actions">
         <Button data-testid="inspector-create-tab" size="sm" variant="secondary" onClick={() => void createTabAction()}>New tab</Button>
         <Button data-testid="inspector-group-tabs" size="sm" variant="secondary" onClick={() => void groupTabAction()}>Group scope</Button>
-        <Button size="sm" variant="secondary" onClick={refresh}><RefreshCw size={14} /> Refresh</Button>
+        <Button size="sm" variant="secondary" onClick={() => void refresh()}><RefreshCw size={14} /> Refresh</Button>
+        <Button data-testid="inspector-close-other-tabs" size="sm" variant="ghost" onClick={() => void closeOtherTabsAction()}>
+          <Trash2 size={14} /> Close other tabs
+        </Button>
         {store.pendingTabAuditCount > 0 ? (
           <Button data-testid="inspector-retry-tab-audit" size="sm" variant="ghost" onClick={() => void retryAudit()}>
             Retry audit ({store.pendingTabAuditCount})
@@ -279,26 +621,248 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
         {store.debuggerTabId !== null ? <Badge tone="warning">Debugger attached to tab {store.debuggerTabId}</Badge> : null}
       </div>
       {error ? <p className="error-text" role="alert">{error}</p> : null}
-      <p className="muted" data-testid="browser-profile-label">Chrome profile: {profileLabel}. Tab actions run only in this browser profile.</p>
-      {!browserAccess ? <p className="muted" data-testid="browser-access-disabled">Agent browser access is disabled in Settings. Tab metadata stays visible.</p> : null}
+      <p className="muted" data-testid="browser-profile-label">Chrome profile: {profileLabel}. Every tab and window in this profile is listed. Page content and screenshots still require an explicit scope grant.</p>
+      {!browserAccess ? <p className="muted" data-testid="browser-access-disabled">Agent browser access is disabled in Settings. Direct tab management and metadata stay available.</p> : null}
+      {store.tabs.length > 0 ? (
+        <p className="muted browser-summary" data-testid="browser-tab-summary">
+          {store.tabs.length} {store.tabs.length === 1 ? "tab" : "tabs"} across {windowOrder.length} {windowOrder.length === 1 ? "window" : "windows"} / {store.tabs.filter((tab) => tab.in_scope).length} in scope
+        </p>
+      ) : null}
       {loading && store.tabs.length === 0 ? <Skeleton rows={4} label="Loading browser tabs" /> : null}
       {!loading && store.tabs.length === 0 ? <EmptyState title="No tabs" /> : null}
-      {store.tabs.slice(0, limit).map((tab) => (
-        <div key={tab.tab_id} className="inspector-row" data-testid={`inspector-tab-${tab.tab_id}`}>
-          <div><p>{tab.title}</p><p className="muted">{tab.url}</p></div>
-          <div className="button-row">
-            <Button data-testid={`inspector-scope-${tab.tab_id}`} size="sm" variant="secondary" onClick={() => void toggleScope(tab)}>{tab.in_scope ? "Exclude" : "Include"}</Button>
-            <Button size="sm" variant="ghost" disabled={!tab.in_scope || !browserAccess} onClick={() => viaBroker("focus", tab)}>Focus</Button>
-            <Button data-testid={`inspector-read-${tab.tab_id}`} size="sm" variant="ghost" disabled={!tab.in_scope || !browserAccess} onClick={() => viaBroker("read", tab)}>Read</Button>
-            <Button data-testid={`inspector-capture-${tab.tab_id}`} size="sm" variant="ghost" disabled={!tab.in_scope || !browserAccess} onClick={() => viaBroker("screenshot", tab)}>Capture</Button>
-            <Button data-testid={`inspector-close-${tab.tab_id}`} size="sm" variant="ghost" disabled={!tab.in_scope || tab.url.startsWith("chrome-extension://")} onClick={() => void closeTabAction(tab)}>Close</Button>
-          </div>
-        </div>
-      ))}
+      {windowOrder.map((windowId) => {
+        const windowTabs = store.tabs.filter((tab) => tab.window_id === windowId);
+        if (windowTabs.length === 0) return null;
+        const windowInfo = store.windows.find((item) => item.window_id === windowId);
+        return (
+          <section className="browser-window-group" key={windowId} aria-label={`Window ${windowId}`} data-testid={`browser-window-${windowId}`}>
+            <div className="browser-window-heading">
+              <strong>Window {windowId}</strong>
+              {windowInfo?.focused ? <span className="browser-tab-badge browser-tab-badge-focus">Focused</span> : null}
+              {windowInfo?.type && windowInfo.type !== "normal" ? <span className="browser-tab-badge">{windowInfo.type}</span> : null}
+              <span>{windowTabs.length} {windowTabs.length === 1 ? "tab" : "tabs"}</span>
+            </div>
+            {windowTabs.map((tab) => {
+              const workspaceTab = isWorkspaceTabUrl(tab.url) || tab.tab_id === workspaceTabId;
+              const label = tabMentionLabel(tab);
+              const busy = busyTabId === tab.tab_id;
+              const canMoveLeft = tab.index > 0;
+              return (
+                <article key={tab.tab_id} className="inspector-row browser-tab-card" data-testid={`inspector-tab-${tab.tab_id}`} data-workspace-tab={workspaceTab ? "true" : "false"}>
+                  <div className="browser-tab-main">
+                    <div className="browser-tab-copy">
+                      <div className="browser-tab-title-row">
+                        <p className="browser-tab-title">{label}</p>
+                        {workspaceTab ? <span className="browser-tab-badge browser-tab-badge-workspace">Workspace</span> : null}
+                        {tab.active ? <span className="browser-tab-badge browser-tab-badge-focus">Active</span> : null}
+                        {tab.in_scope ? <span className="browser-tab-badge browser-tab-badge-scope">In scope</span> : null}
+                        {tab.pinned ? <span className="browser-tab-badge">Pinned</span> : null}
+                        {tab.muted ? <span className="browser-tab-badge">Muted</span> : null}
+                        {tab.discarded ? <span className="browser-tab-badge">Discarded</span> : null}
+                        {tab.group_id >= 0 ? <span className="browser-tab-badge">Group {tab.group_id}</span> : null}
+                      </div>
+                      {tab.alias ? <p className="muted browser-tab-native-title">Chrome title: {tab.title}</p> : null}
+                      <p className="muted browser-tab-url">{tab.url || "No URL"}</p>
+                      <p className="browser-tab-meta">Tab {tab.tab_id} / index {tab.index} / {tab.status || "unknown"}</p>
+                    </div>
+                    <div className="browser-tab-actions">
+                      <Button
+                        data-testid={`inspector-scope-${tab.tab_id}`}
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => void toggleScope(tab)}
+                      >
+                        {tab.in_scope ? "Exclude" : "Include"}
+                      </Button>
+                      <Button
+                        data-testid={`inspector-focus-${tab.tab_id}`}
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void focusTabAction(tab)}
+                      >
+                        <Focus size={13} /> Focus
+                      </Button>
+                      <Button
+                        data-testid={`inspector-read-${tab.tab_id}`}
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void readTabMetadataAction(tab)}
+                      >
+                        Read
+                      </Button>
+                      <Button
+                        data-testid={`inspector-capture-${tab.tab_id}`}
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy || !tab.in_scope || !browserAccess}
+                        title={!tab.in_scope ? "Include this tab in scope before capturing it" : undefined}
+                        onClick={() => void captureTabAction(tab)}
+                      >
+                        Capture
+                      </Button>
+                      <Menu.Root>
+                        <Menu.Trigger
+                          type="button"
+                          className="button button-ghost button-sm browser-tab-menu-trigger"
+                          aria-label={`More actions for ${label}`}
+                          title="More tab actions"
+                          data-testid={`inspector-menu-${tab.tab_id}`}
+                          disabled={busy}
+                        >
+                          <Ellipsis size={14} />
+                        </Menu.Trigger>
+                        <Menu.Portal>
+                          <Menu.Positioner sideOffset={6} align="end" className="worktree-menu-positioner">
+                            <Menu.Popup className="worktree-menu" data-testid={`inspector-menu-popup-${tab.tab_id}`} aria-label="More tab actions">
+                              <Menu.Item
+                                className="worktree-menu__item"
+                                data-testid={`inspector-rename-${tab.tab_id}`}
+                                onClick={() => {
+                                  setRenamingId(tab.tab_id);
+                                  setRenameValue(tab.alias ?? "");
+                                  setNavigatingId(null);
+                                }}
+                              >
+                                <Pencil size={14} /> Rename workspace label
+                              </Menu.Item>
+                              <Menu.Item
+                                className="worktree-menu__item"
+                                data-testid={`inspector-navigate-${tab.tab_id}`}
+                                disabled={workspaceTab}
+                                onClick={() => {
+                                  setNavigatingId(tab.tab_id);
+                                  setNavigateValue("");
+                                  setRenamingId(null);
+                                }}
+                              >
+                                <Navigation size={14} /> Navigate this tab
+                              </Menu.Item>
+                              <Menu.Separator className="worktree-menu__separator" />
+                              <Menu.Item
+                                className="worktree-menu__item"
+                                data-testid={`inspector-pin-${tab.tab_id}`}
+                                onClick={() => void makeTabExecutor(tab, () => pinAuditedTab(broker, tab, !tab.pinned), "Could not update pin")()}
+                              >
+                                {tab.pinned ? <PinOff size={14} /> : <Pin size={14} />} {tab.pinned ? "Unpin tab" : "Pin tab"}
+                              </Menu.Item>
+                              <Menu.Item
+                                className="worktree-menu__item"
+                                data-testid={`inspector-mute-${tab.tab_id}`}
+                                onClick={() => void makeTabExecutor(tab, () => muteAuditedTab(broker, tab, !tab.muted), "Could not update mute")()}
+                              >
+                                {tab.muted ? <Volume2 size={14} /> : <VolumeX size={14} />} {tab.muted ? "Unmute tab" : "Mute tab"}
+                              </Menu.Item>
+                              <Menu.Item
+                                className="worktree-menu__item"
+                                data-testid={`inspector-reload-${tab.tab_id}`}
+                                onClick={() => void makeTabExecutor(tab, () => reloadAuditedTab(broker, tab), "Could not reload tab")()}
+                              >
+                                <RotateCw size={14} /> Reload tab
+                              </Menu.Item>
+                              <Menu.Item
+                                className="worktree-menu__item"
+                                data-testid={`inspector-duplicate-${tab.tab_id}`}
+                                onClick={() => void makeTabExecutor(tab, async () => { await duplicateAuditedTab(broker, tab); }, "Could not duplicate tab")()}
+                              >
+                                <Copy size={14} /> Duplicate tab
+                              </Menu.Item>
+                              <Menu.Item
+                                className="worktree-menu__item"
+                                data-testid={`inspector-move-left-${tab.tab_id}`}
+                                disabled={!canMoveLeft}
+                                onClick={() => void makeTabExecutor(tab, () => moveAuditedTab(broker, tab, Math.max(0, tab.index - 1)), "Could not move tab")()}
+                              >
+                                <ArrowLeft size={14} /> Move tab left
+                              </Menu.Item>
+                              <Menu.Item
+                                className="worktree-menu__item"
+                                data-testid={`inspector-move-right-${tab.tab_id}`}
+                                onClick={() => void makeTabExecutor(tab, () => moveAuditedTab(broker, tab, tab.index + 1), "Could not move tab")()}
+                              >
+                                <ArrowRight size={14} /> Move tab right
+                              </Menu.Item>
+                              <Menu.Separator className="worktree-menu__separator" />
+                              <Menu.Item
+                                className="worktree-menu__item"
+                                data-testid={`inspector-discard-${tab.tab_id}`}
+                                disabled={tab.active || tab.discarded || workspaceTab}
+                                onClick={() => void makeTabExecutor(tab, () => discardAuditedTab(broker, tab), "Could not discard tab")()}
+                              >
+                                <PanelTop size={14} /> Discard tab
+                              </Menu.Item>
+                            </Menu.Popup>
+                          </Menu.Positioner>
+                        </Menu.Portal>
+                      </Menu.Root>
+                      <Button
+                        data-testid={`inspector-close-${tab.tab_id}`}
+                        size="sm"
+                        variant="ghost"
+                        className="browser-tab-close"
+                        disabled={busy || workspaceTab}
+                        title={workspaceTab ? "The OpenBrowser workspace tab stays open" : undefined}
+                        onClick={() => void closeTabAction(tab)}
+                      >
+                        Close
+                      </Button>
+                    </div>
+                  </div>
+                  {renamingId === tab.tab_id ? (
+                    <form
+                      className="browser-inline-form"
+                      data-testid={`inspector-rename-form-${tab.tab_id}`}
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void renameTabAction(tab);
+                      }}
+                    >
+                      <Input
+                        data-testid={`inspector-rename-input-${tab.tab_id}`}
+                        aria-label={`Rename workspace label for ${label}`}
+                        placeholder="Workspace label (leave empty to clear)"
+                        maxLength={80}
+                        value={renameValue}
+                        onChange={(event) => setRenameValue(event.target.value)}
+                        autoFocus
+                      />
+                      <Button data-testid={`inspector-rename-save-${tab.tab_id}`} size="sm" variant="primary" type="submit" loading={busy}>Save</Button>
+                      <Button data-testid={`inspector-rename-cancel-${tab.tab_id}`} size="sm" variant="ghost" type="button" onClick={() => { setRenamingId(null); setRenameValue(""); }}>Cancel</Button>
+                      <p className="browser-inline-note">Saved only in this workspace. Chrome does not allow extensions to change the native tab-strip title.</p>
+                    </form>
+                  ) : null}
+                  {navigatingId === tab.tab_id ? (
+                    <form
+                      className="browser-inline-form"
+                      data-testid={`inspector-navigate-form-${tab.tab_id}`}
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void navigateTabAction(tab);
+                      }}
+                    >
+                      <Input
+                        data-testid={`inspector-navigate-input-${tab.tab_id}`}
+                        aria-label={`Navigate tab ${tab.tab_id}`}
+                        placeholder="Search or enter an HTTP or HTTPS address"
+                        value={navigateValue}
+                        onChange={(event) => setNavigateValue(event.target.value)}
+                        autoFocus
+                      />
+                      <Button data-testid={`inspector-navigate-submit-${tab.tab_id}`} size="sm" variant="primary" type="submit" disabled={!navigateValue.trim()} loading={busy}>Go</Button>
+                      <Button data-testid={`inspector-navigate-cancel-${tab.tab_id}`} size="sm" variant="ghost" type="button" onClick={() => { setNavigatingId(null); setNavigateValue(""); }}>Cancel</Button>
+                    </form>
+                  ) : null}
+                </article>
+              );
+            })}
+          </section>
+        );
+      })}
       {readResult ? <div className="read-result" data-testid="inspector-read-result"><p>{readResult.title}</p><p className="tab-url">{readResult.url}</p></div> : null}
       {screenshot && previewVisible ? <img className="inspector-screenshot" src={screenshot} data-sha256={screenshotHash ?? ""} alt="Authorized tab capture" /> : null}
       {screenshot && !previewVisible ? <Button data-testid="browser-show-preview" size="sm" variant="secondary" onClick={() => setPreviewVisible(true)}>Show preview</Button> : null}
-      {limit < store.tabs.length ? <ShowMore onClick={() => setLimit((value) => value + 8)} /> : null}
       <p className="data-flow">Page text stays in this browser and is not sent to a model or local harness run. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.</p>
     </div>
   );
@@ -905,7 +1469,7 @@ function isExternalEditConflict(error: unknown, message: string): boolean {
   return /overwrite_external_edit|external[ _-]?edit|changed externally|changed on disk/i.test(`${message} ${code}`);
 }
 
-export function FilesPanel({ broker, project }: { broker: BrokerClient; project: Project | null }) {
+export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClient; project: Project | null; worktreeId?: string }) {
   const [path, setPath] = useState("");
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [file, setFile] = useState<any>(null);
@@ -956,6 +1520,7 @@ export function FilesPanel({ broker, project }: { broker: BrokerClient; project:
       const updated = await broker.request("project.write", {
         project_id: project.id || project.path,
         root: project.path,
+        ...(worktreeId ? { worktree_id: worktreeId } : {}),
         path: file.path,
         content: editContent,
         base_sha256: file.sha256,
@@ -996,6 +1561,7 @@ export function FilesPanel({ broker, project }: { broker: BrokerClient; project:
       const latest = await broker.request("project.read", {
         project_id: project.id || project.path,
         root: project.path,
+        ...(worktreeId ? { worktree_id: worktreeId } : {}),
         path: file.path,
       });
       setFile(latest);
@@ -1021,6 +1587,7 @@ export function FilesPanel({ broker, project }: { broker: BrokerClient; project:
       const result = await broker.request("project.files", {
         project_id: project.id || project.path,
         root: project.path,
+        ...(worktreeId ? { worktree_id: worktreeId } : {}),
         path: nextPath,
       });
       setEntries(result.entries ?? []);
@@ -1035,7 +1602,7 @@ export function FilesPanel({ broker, project }: { broker: BrokerClient; project:
 
   useEffect(() => {
     if (broker.status === "connected" && project) void load("");
-  }, [broker.status, project?.path]);
+  }, [broker.status, project?.path, worktreeId]);
 
   useEffect(() => {
     if (!filterOpen) setFilter("");
@@ -1052,6 +1619,7 @@ export function FilesPanel({ broker, project }: { broker: BrokerClient; project:
 
   if (!project) return <EmptyState title="No project selected" />;
 
+  const worktree = worktreeId ? (project.worktrees ?? []).find((item) => item.id === worktreeId) ?? null : null;
   const segments = path ? path.split("/") : [];
   const crumbs = segments.map((name, index) => ({ name, path: segments.slice(0, index + 1).join("/") }));
   const needle = filter.trim().toLowerCase();
@@ -1066,9 +1634,14 @@ export function FilesPanel({ broker, project }: { broker: BrokerClient; project:
     <div className="explorer" data-testid="file-explorer">
       <div className="explorer-toolbar">
         <nav className="explorer-breadcrumb" aria-label="Current folder">
-          <button type="button" className="explorer-crumb" title={project.path} onClick={() => void load("")}>
+          <button type="button" className="explorer-crumb" title={worktree?.path ?? project.path} onClick={() => void load("")}>
             {project.name}
           </button>
+          {worktree ? (
+            <span className="explorer-worktree-pill" data-testid="files-worktree-context" title={`${worktree.slug} / ${worktree.branch}`}>
+              <GitBranch size={11} aria-hidden="true" /> {worktree.slug}
+            </span>
+          ) : null}
           {crumbs.map((crumb) => (
             <Fragment key={crumb.path}>
               <ChevronRight size={12} className="explorer-crumb-sep" aria-hidden="true" />
@@ -1279,7 +1852,7 @@ export function FilesPanel({ broker, project }: { broker: BrokerClient; project:
                       resetEditorState();
                       setLoadError("");
                       try {
-                        const nextFile = await broker.request("project.read", { project_id: project.id || project.path, root: project.path, path: entry.path });
+                        const nextFile = await broker.request("project.read", { project_id: project.id || project.path, root: project.path, ...(worktreeId ? { worktree_id: worktreeId } : {}), path: entry.path });
                         setFile(nextFile);
                         setEditContent(String(nextFile?.content ?? ""));
                       } catch (error) {
@@ -1355,7 +1928,7 @@ export function buildSplitDiffRows(diffText: string): SplitDiffRow[] {
   return rows;
 }
 
-export function DiffPanel({ broker, project, onProjectChanged }: { broker: BrokerClient; project: Project | null; onProjectChanged?: () => void }) {
+export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged }: { broker: BrokerClient; project: Project | null; initialWorktreeId?: string; onProjectChanged?: () => void }) {
   const store = useWorkspaceStore();
   const diffDefaults = store.preferences.diff_defaults as { layout?: unknown; word_wrap?: unknown } | undefined;
   const layout = diffDefaults?.layout === "split" ? "split" : "unified";
@@ -1372,9 +1945,13 @@ export function DiffPanel({ broker, project, onProjectChanged }: { broker: Broke
   useEffect(() => {
     const next = project?.worktrees ?? [];
     setWorktrees(next);
-    setWorktreeId((current) => (current && next.some((worktree) => worktree.id === current) ? current : (next[0]?.id ?? "")));
+    setWorktreeId((current) => {
+      if (initialWorktreeId && next.some((worktree) => worktree.id === initialWorktreeId)) return initialWorktreeId;
+      if (current && next.some((worktree) => worktree.id === current)) return current;
+      return next[0]?.id ?? "";
+    });
     setPrUrl("");
-  }, [project?.id, project?.path]);
+  }, [project?.id, project?.path, initialWorktreeId]);
 
   const selectedWorktree = worktrees.find((worktree) => worktree.id === worktreeId) ?? null;
 
@@ -1532,7 +2109,7 @@ function rollupChecks(pullRequest: any): Array<{ name: string; status: string; c
   }));
 }
 
-export function PullRequestPanel({ broker, project }: { broker: BrokerClient; project: Project | null }) {
+export function PullRequestPanel({ broker, project, initialWorktreeId }: { broker: BrokerClient; project: Project | null; initialWorktreeId?: string }) {
   const [result, setResult] = useState<any>(null);
   const [links, setLinks] = useState<any[]>([]);
   const [issues, setIssues] = useState<any[]>([]);
@@ -1547,11 +2124,12 @@ export function PullRequestPanel({ broker, project }: { broker: BrokerClient; pr
   useEffect(() => {
     const next = project?.worktrees ?? [];
     setWorktreeId((current) => {
+      if (initialWorktreeId && next.some((worktree) => worktree.id === initialWorktreeId)) return initialWorktreeId;
       if (current && next.some((worktree) => worktree.id === current)) return current;
       const withPr = next.find((worktree) => worktree.pr_url);
       return withPr?.id ?? next[0]?.id ?? "";
     });
-  }, [project?.id, project?.path]);
+  }, [project?.id, project?.path, initialWorktreeId]);
 
   const load = async () => {
     if (!project) return;
@@ -2497,17 +3075,25 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
       ) : null}
       {messages.length > 0 ? (
         <div className="message-list" data-testid="side-chat-list">
-          {messages.slice(0, limit).map((message) => (
-            <article key={message.message_id} className={message.role === "assistant" ? "message message-assistant" : "message"} data-role={message.role}>
-              <p>{message.content}</p>
-            </article>
-          ))}
+          {messages.slice(0, limit).map((message) => {
+            const rich = isRichText(message.content);
+            const className = `message${message.role === "assistant" ? " message-assistant" : ""}${rich ? " message-rich" : ""}`;
+            return (
+              <article key={message.message_id} className={className} data-role={message.role} data-rich={rich ? "true" : "false"}>
+                {rich ? <RichText text={message.content} broker={broker} variant="panel" /> : <p>{message.content}</p>}
+              </article>
+            );
+          })}
         </div>
       ) : null}
       {sideRun ? (
         <div className="message-list" data-testid="side-chat-streaming">
-          <article className="message message-assistant" data-role="assistant">
-            <p>{sideRun.text || "Waiting for the reply"}</p>
+          <article
+            className={`message message-assistant${isRichText(sideRun.text) ? " message-rich" : ""}`}
+            data-role="assistant"
+            data-rich={isRichText(sideRun.text) ? "true" : "false"}
+          >
+            {sideRun.text && isRichText(sideRun.text) ? <RichText text={sideRun.text} broker={broker} variant="panel" /> : <p>{sideRun.text || "Waiting for the reply"}</p>}
           </article>
         </div>
       ) : null}

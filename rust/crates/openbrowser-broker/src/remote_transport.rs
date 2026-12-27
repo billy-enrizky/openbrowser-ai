@@ -53,10 +53,13 @@ impl fmt::Display for RemoteRequestFailure {
     }
 }
 
+type PendingRequests =
+    Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, RemoteRequestFailure>>>>>;
+
 #[derive(Clone)]
 pub struct RemoteRequestHandle {
     tx: mpsc::UnboundedSender<Message>,
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, RemoteRequestFailure>>>>>,
+    pending: PendingRequests,
 }
 
 impl RemoteRequestHandle {
@@ -141,11 +144,7 @@ fn remote_endpoint_url(route_url: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
-async fn read_frame<R>(
-    read: &mut R,
-    timeout: Duration,
-    label: &str,
-) -> Result<Value, String>
+async fn read_frame<R>(read: &mut R, timeout: Duration, label: &str) -> Result<Value, String>
 where
     R: futures_util::Stream<Item = Result<Message, tungstenite::Error>> + Unpin,
 {
@@ -181,7 +180,14 @@ pub async fn open_remote_client(
     tls_pin_sha256: Option<&str>,
     client_host_id: &str,
     auth: RemoteAuth<'_>,
-) -> Result<(RemoteClient, RemoteAuthOutcome, mpsc::UnboundedReceiver<Value>), String> {
+) -> Result<
+    (
+        RemoteClient,
+        RemoteAuthOutcome,
+        mpsc::UnboundedReceiver<Value>,
+    ),
+    String,
+> {
     let endpoint = remote_endpoint_url(route_url)?;
     let normalized_pin = normalize_tls_pin_sha256(tls_pin_sha256)?;
     let is_wss = endpoint.starts_with("wss://");
@@ -254,9 +260,13 @@ pub async fn open_remote_client(
         .await
         .map_err(|_| "failed to send remote hello".to_string())?;
 
-    let challenge_frame = read_frame(&mut read, Duration::from_secs(15), "remote challenge").await?;
+    let challenge_frame =
+        read_frame(&mut read, Duration::from_secs(15), "remote challenge").await?;
     if challenge_frame.get("type").and_then(Value::as_str) != Some("remote.challenge") {
-        return Err(remote_error_message(&challenge_frame, "remote refused the handshake"));
+        return Err(remote_error_message(
+            &challenge_frame,
+            "remote refused the handshake",
+        ));
     }
     let challenge_payload = challenge_frame
         .get("payload")
@@ -320,7 +330,10 @@ pub async fn open_remote_client(
 
     let ready_frame = read_frame(&mut read, Duration::from_secs(15), "remote ready").await?;
     if ready_frame.get("type").and_then(Value::as_str) != Some("remote.ready") {
-        return Err(remote_error_message(&ready_frame, "remote authentication denied"));
+        return Err(remote_error_message(
+            &ready_frame,
+            "remote authentication denied",
+        ));
     }
     let ready = ready_frame
         .get("payload")
@@ -329,7 +342,8 @@ pub async fn open_remote_client(
     if ready.get("server_host_id").and_then(Value::as_str) != Some(server_host_id.as_str()) {
         return Err("remote host identity changed during authentication".into());
     }
-    if ready.get("permission_ceiling").and_then(Value::as_str) != Some(permission_ceiling.as_str()) {
+    if ready.get("permission_ceiling").and_then(Value::as_str) != Some(permission_ceiling.as_str())
+    {
         return Err("remote permission ceiling changed during authentication".into());
     }
     let server_mac = ready
@@ -365,8 +379,7 @@ pub async fn open_remote_client(
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-    let pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, RemoteRequestFailure>>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
     let writer_pending = pending.clone();
     tokio::spawn(async move {
         loop {
@@ -408,11 +421,15 @@ pub async fn open_remote_client(
                             };
                             let waiter = reader_pending.lock().await.remove(id);
                             if let Some(waiter) = waiter {
-                                let payload = frame.get("payload").cloned().unwrap_or_else(|| json!({}));
-                                let result = if payload.get("ok").and_then(Value::as_bool) == Some(true) {
+                                let payload =
+                                    frame.get("payload").cloned().unwrap_or_else(|| json!({}));
+                                let result = if payload.get("ok").and_then(Value::as_bool)
+                                    == Some(true)
+                                {
                                     Ok(payload.get("payload").cloned().unwrap_or(Value::Null))
                                 } else {
-                                    let err = payload.get("error").cloned().unwrap_or_else(|| json!({}));
+                                    let err =
+                                        payload.get("error").cloned().unwrap_or_else(|| json!({}));
                                     Err(RemoteRequestFailure::Remote {
                                         code: err
                                             .get("code")
@@ -436,7 +453,10 @@ pub async fn open_remote_client(
                         }
                         Some("remote.ping") => {
                             let _ = reader_tx.send(Message::Text(
-                                canonical_json(&json!({"v": PROTOCOL_VERSION, "type": "remote.pong"})).into(),
+                                canonical_json(
+                                    &json!({"v": PROTOCOL_VERSION, "type": "remote.pong"}),
+                                )
+                                .into(),
                             ));
                         }
                         Some("remote.close") => break,

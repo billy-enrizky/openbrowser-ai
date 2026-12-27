@@ -48,6 +48,22 @@ pub const SAFE_RUN_ENV_KEYS: &[&str] = &[
     "PATHEXT",
 ];
 
+pub const MIN_POSITIVE_TIMEOUT_SECONDS: f64 = 0.1;
+pub const MAX_TIMEOUT_SECONDS: f64 = 3600.0;
+
+pub fn normalize_timeout_seconds(raw: f64) -> Result<f64, String> {
+    if !raw.is_finite() {
+        return Err("timeout_seconds must be a finite number".into());
+    }
+    if raw < 0.0 {
+        return Err("timeout_seconds must be zero or a positive finite number".into());
+    }
+    if raw == 0.0 {
+        return Ok(0.0);
+    }
+    Ok(raw.clamp(MIN_POSITIVE_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalRequest {
     pub request_id: String,
@@ -78,10 +94,26 @@ pub struct TerminalRecord {
     pub pgid: Option<i32>,
     pub status: String, // starting | running | stopping | exited | failed | orphaned
     pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub timed_out: bool,
     pub output: String,
     pub started_at_ms: i64,
     pub finished_at_ms: Option<i64>,
     pub process_tree_gone: bool,
+}
+
+fn exit_status_code(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status
+            .code()
+            .or_else(|| status.signal().map(|signal| -signal))
+    }
+    #[cfg(not(unix))]
+    {
+        status.code()
+    }
 }
 
 fn process_state_is_dead(state: char) -> bool {
@@ -104,7 +136,10 @@ fn process_state(pid: u32) -> Option<char> {
     if !output.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&output.stdout).trim().chars().next()
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .chars()
+        .next()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -121,12 +156,18 @@ fn process_group_has_live_member(pgid: i32) -> Option<bool> {
         if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
             continue;
         }
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
-        let Some(close) = stat.rfind(')') else { continue };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some(close) = stat.rfind(')') else {
+            continue;
+        };
         let mut fields = stat[close + 1..].split_whitespace();
         let state = fields.next().and_then(|value| value.chars().next());
         let _ppid = fields.next();
-        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else { continue };
+        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else {
+            continue;
+        };
         if group != pgid {
             continue;
         }
@@ -151,7 +192,9 @@ fn process_group_has_live_member(pgid: i32) -> Option<bool> {
     let text = String::from_utf8_lossy(&output.stdout);
     for line in text.lines() {
         let mut fields = line.split_whitespace();
-        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else { continue };
+        let Some(group) = fields.next().and_then(|value| value.parse::<i32>().ok()) else {
+            continue;
+        };
         if group != pgid {
             continue;
         }
@@ -284,6 +327,7 @@ impl TerminalManager {
 
     /// EX09 / EX10: Creates a canonical hash-bound approval request.
     /// Page-derived commands require explicit approval in EVERY permission mode, including full-access.
+    #[allow(clippy::too_many_arguments)]
     pub fn request_command(
         &mut self,
         argv: Vec<String>,
@@ -310,6 +354,7 @@ impl TerminalManager {
             .and_then(Value::as_str)
             .unwrap_or("user");
         let requires_approval = prov_kind == "page" || permission_mode != "full-access";
+        let timeout_seconds = normalize_timeout_seconds(timeout_seconds)?;
         let canonical_target = json!({
             "argv": argv,
             "cwd": cwd,
@@ -328,7 +373,7 @@ impl TerminalManager {
             env_keys: clean_env,
             permission_mode,
             provenance,
-            timeout_seconds: timeout_seconds.clamp(0.1, 3600.0),
+            timeout_seconds,
             thread_id,
             command_hash,
             requires_approval,
@@ -425,6 +470,7 @@ impl TerminalManager {
 
     /// Spawns a real OS process-group leader (`setsid`), streams redacted output via callback,
     /// and updates the durable terminal record.
+    #[allow(clippy::too_many_arguments)]
     pub async fn spawn_terminal(
         manager: Arc<Mutex<Self>>,
         terminal_id: String,
@@ -505,7 +551,9 @@ impl TerminalManager {
             });
         }
 
-        let mut child = cmd.spawn().map_err(|e| format!("failed to spawn command: {e}"))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to spawn command: {e}"))?;
         let pid = child.id();
         let pgid = pid.map(|p| p as i32);
 
@@ -521,6 +569,7 @@ impl TerminalManager {
             pgid,
             status: "running".into(),
             exit_code: None,
+            timed_out: false,
             output: String::new(),
             started_at_ms: now_ms(),
             finished_at_ms: None,
@@ -539,7 +588,8 @@ impl TerminalManager {
         let stderr = child.stderr.take();
         let tid = terminal_id.clone();
         let mgr_bg = manager.clone();
-        let timeout_dur = std::time::Duration::from_secs_f64(req.timeout_seconds);
+        let timeout_dur = (req.timeout_seconds > 0.0)
+            .then(|| std::time::Duration::from_secs_f64(req.timeout_seconds));
 
         tokio::spawn(async move {
             let output_acc = Arc::new(Mutex::new(String::new()));
@@ -580,17 +630,22 @@ impl TerminalManager {
                 }
             }
 
-            let wait_res = tokio::time::timeout(timeout_dur, child.wait()).await;
-            let (exit_code, timed_out) = match wait_res {
-                Ok(Ok(status)) => (status.code(), false),
-                Ok(Err(_)) => (Some(-1), false),
-                Err(_) => {
-                    if let Some(g) = pgid {
-                        let _ = kill_process_group_bounded(g);
+            let (exit_code, timed_out, wait_failed) = match timeout_dur {
+                Some(duration) => match tokio::time::timeout(duration, child.wait()).await {
+                    Ok(Ok(status)) => (exit_status_code(status), false, false),
+                    Ok(Err(_)) => (None, false, true),
+                    Err(_) => {
+                        if let Some(g) = pgid {
+                            let _ = kill_process_group_bounded(g);
+                        }
+                        let status = child.wait().await.ok();
+                        (status.and_then(exit_status_code), true, false)
                     }
-                    let _ = child.wait().await;
-                    (Some(-1), true)
-                }
+                },
+                None => match child.wait().await {
+                    Ok(status) => (exit_status_code(status), false, false),
+                    Err(_) => (None, false, true),
+                },
             };
             for t in tasks {
                 let _ = t.await;
@@ -604,18 +659,23 @@ impl TerminalManager {
                 if let Some(rec) = guard.records.get_mut(&tid) {
                     rec.output = collected;
                     rec.exit_code = exit_code;
+                    rec.timed_out = rec.timed_out || timed_out;
                     rec.process_tree_gone = gone;
                     rec.finished_at_ms = Some(now_ms());
                     if rec.status != "stopping" {
                         rec.status = if !gone {
                             "orphaned".into()
-                        } else if timed_out {
+                        } else if wait_failed {
                             "failed".into()
                         } else {
                             "exited".into()
                         };
                     } else {
-                        rec.status = if gone { "exited".into() } else { "orphaned".into() };
+                        rec.status = if gone {
+                            "exited".into()
+                        } else {
+                            "orphaned".into()
+                        };
                     }
                     let cloned = rec.clone();
                     let _ = guard.persist();
@@ -646,7 +706,11 @@ impl TerminalManager {
         let gone = pgid.map(kill_process_group_bounded).unwrap_or(true);
         rec.process_tree_gone = gone;
         rec.finished_at_ms = Some(now_ms());
-        rec.status = if gone { "exited".into() } else { "orphaned".into() };
+        rec.status = if gone {
+            "exited".into()
+        } else {
+            "orphaned".into()
+        };
         let snapshot = rec.clone();
         let _ = self.persist();
         Ok(snapshot)
@@ -689,7 +753,10 @@ mod tests {
                 }
             }
         }
-        assert!(!process_alive(child.id()), "zombie leader must not count as alive");
+        assert!(
+            !process_alive(child.id()),
+            "zombie leader must not count as alive"
+        );
         assert!(
             !process_group_alive(pgid),
             "zombie-only process group must not count as alive"
@@ -706,5 +773,16 @@ mod tests {
         assert!(kill_process_group_bounded(pgid));
         let _ = child.wait();
         assert!(!process_group_alive(pgid));
+    }
+
+    #[test]
+    fn timeout_normalization_treats_zero_as_unbounded_and_clamps_positive() {
+        assert_eq!(normalize_timeout_seconds(0.0), Ok(0.0));
+        assert_eq!(normalize_timeout_seconds(0.01), Ok(0.1));
+        assert_eq!(normalize_timeout_seconds(90.0), Ok(90.0));
+        assert_eq!(normalize_timeout_seconds(9999.0), Ok(3600.0));
+        assert!(normalize_timeout_seconds(-1.0).is_err());
+        assert!(normalize_timeout_seconds(f64::NAN).is_err());
+        assert!(normalize_timeout_seconds(f64::INFINITY).is_err());
     }
 }

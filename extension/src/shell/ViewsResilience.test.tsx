@@ -542,6 +542,48 @@ describe("Workspace views schema resilience", () => {
     expect(container.textContent).toContain("No connectors");
   });
 
+  it("says the key was not saved when GitHub cannot check it, and keeps the typed key", async () => {
+    const broker = makeBroker(async (method) => {
+      if (method === "connector.list") return { connectors: [] };
+      if (method === "connector.configure") {
+        return { connector_id: "github", configured: false, verified: false, retryable: true, error: "GitHub returned 500" };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(<ConnectorsView broker={broker} />);
+    });
+    await settle();
+    const field = container.querySelector("#connector-secret") as HTMLInputElement;
+    await act(async () => setNativeValue(field, "typed-key"));
+    const save = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Save connector"));
+    await act(async () => save?.click());
+    await settle();
+    expect(container.querySelector("[data-testid=connectors-error]")?.textContent).toContain("Your key was not saved. GitHub returned 500.");
+    expect(field.value).toBe("typed-key");
+  });
+
+  it("reports a webhook that answered with an error status", async () => {
+    const broker = makeBroker(async (method) => {
+      if (method === "connector.list") return { connectors: [{ id: "webhooks", name: "Webhooks", auth: "webhook", configured: true, verified: false, config: {} }] };
+      if (method === "connector.test_webhook") return { delivered: false, status: 302 };
+      return {};
+    });
+    await act(async () => {
+      root.render(<ConnectorsView broker={broker} />);
+    });
+    await settle();
+    const select = container.querySelector("#connector-id") as HTMLSelectElement;
+    await act(async () => {
+      select.value = "webhooks";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const send = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Send test"));
+    await act(async () => send?.click());
+    await settle();
+    expect(container.querySelector("[data-testid=connectors-error]")?.textContent).toContain("The webhook answered with status 302.");
+  });
+
   it("shows the ConnectorsView disconnected state and an inline error after Refresh", async () => {
     const broker = makeBroker(async (method) => {
       if (method === "connector.list") throw new Error("Broker is not connected.");

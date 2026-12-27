@@ -143,14 +143,29 @@ function tokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
-export function usageTotal(usage: Record<string, unknown> | undefined): number | undefined {
-  if (!usage) return undefined;
-  const total = tokenCount(usage.total_tokens);
-  if (total !== undefined) return total;
+export interface UsageBreakdown {
+  input?: number;
+  output?: number;
+  total?: number;
+  reported_total?: number;
+}
+
+export function usageBreakdown(usage: Record<string, unknown> | undefined): UsageBreakdown {
+  if (!usage) return {};
   const input = tokenCount(usage.input_tokens ?? usage.input);
   const output = tokenCount(usage.output_tokens ?? usage.output);
-  if (input === undefined || output === undefined) return undefined;
-  return input + output;
+  const reportedTotal = tokenCount(usage.total_tokens);
+  const total = reportedTotal ?? (input !== undefined && output !== undefined ? input + output : undefined);
+  return {
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(total !== undefined ? { total } : {}),
+    ...(reportedTotal !== undefined ? { reported_total: reportedTotal } : {}),
+  };
+}
+
+export function usageTotal(usage: Record<string, unknown> | undefined): number | undefined {
+  return usageBreakdown(usage).total;
 }
 
 export function profilesForHarness(harness: HarnessCapability | undefined): ProfileCapability[] {

@@ -489,6 +489,54 @@ describe("Parity modals and workbench surfaces", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("traps Tab inside ProjectSourceSheet and returns focus to the opener on close", async () => {
+    const onClose = vi.fn();
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "project.add_source.preview") {
+        return { source_kind: params?.source_kind, target: params?.target, resolved_path: "/tmp/repo", valid: true };
+      }
+      return {};
+    });
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.textContent = "Add project source";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    await act(async () => {
+      root.render(<ProjectSourceSheet open onClose={onClose} broker={broker} />);
+    });
+    const sheet = container.querySelector<HTMLElement>("[data-testid=project-source-sheet]");
+    expect(sheet).not.toBeNull();
+    expect(sheet?.contains(document.activeElement)).toBe(true);
+
+    const focusables = [
+      ...(sheet?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      ) ?? []),
+    ];
+    expect(focusables.length).toBeGreaterThan(1);
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    last.focus();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    });
+    expect(document.activeElement).toBe(first);
+    first.focus();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true }));
+    });
+    expect(document.activeElement).toBe(last);
+
+    await act(async () => {
+      root.render(<ProjectSourceSheet open={false} onClose={onClose} broker={broker} />);
+    });
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
   it("keeps Boards and Session Vault out of the workbench after moving them to rail destinations", async () => {
     const broker = makeMockBroker(async () => ({}));
     await act(async () => {
@@ -1192,6 +1240,55 @@ describe("Parity modals and workbench surfaces", () => {
     expect(container.querySelector("[data-testid=diff-empty-view]")).toBeNull();
   });
 
+  it("starts DiffPanel and PullRequestPanel on the exact worktree chosen from a worktree card", async () => {
+    const project: Project = {
+      id: "proj-select",
+      path: "/tmp/openbrowser-select",
+      name: "openbrowser",
+      branch: "main",
+      head: "abcdef0123456789",
+      dirty: false,
+      changed_files: 0,
+      is_default: true,
+      worktrees: [
+        { id: "wt-1", slug: "task-one", path: "/tmp/openbrowser-select/.worktrees/task-one", branch: "agent/task-one", owned: true, pushed: false, pr_url: null, created_at_ms: 1 },
+        { id: "wt-2", slug: "task-two", path: "/tmp/openbrowser-select/.worktrees/task-two", branch: "agent/task-two", owned: true, pushed: true, pr_url: "https://example.test/pr/2", created_at_ms: 2 },
+      ],
+    };
+    const diffPayloads: Array<Record<string, unknown>> = [];
+    const prPayloads: Array<Record<string, unknown>> = [];
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "project.diff") {
+        diffPayloads.push(params ?? {});
+        return { diff: "diff --git a/a b/a" };
+      }
+      if (method === "project.pull_request") {
+        prPayloads.push(params ?? {});
+        return { available: false, reason: "no pull request" };
+      }
+      if (method === "git.pr.checks") return { checks: [], state: "ok", stale: false, error: null };
+      if (method === "links.list") return { items: [], state: "ok", stale: false, error: null };
+      if (method === "issues.list") return { items: [], state: "ok", stale: false, error: null };
+      if (method === "workflow_runs.list") return { runs: [], state: "ok", stale: false, error: null };
+      return {};
+    });
+    await act(async () => {
+      root.render(<DiffPanel broker={broker} project={project} initialWorktreeId="wt-2" />);
+    });
+    await settle();
+    expect((container.querySelector("[data-testid=diff-worktree-select]") as HTMLSelectElement).value).toBe("wt-2");
+    expect(diffPayloads.some((payload) => payload.worktree_id === "wt-2")).toBe(true);
+    expect(diffPayloads.every((payload) => payload.worktree_id !== "wt-1")).toBe(true);
+
+    await act(async () => {
+      root.render(<PullRequestPanel broker={broker} project={project} initialWorktreeId="wt-1" />);
+    });
+    await settle();
+    expect((container.querySelector("[data-testid=pr-worktree-select]") as HTMLSelectElement).value).toBe("wt-1");
+    expect(prPayloads.some((payload) => payload.worktree_id === "wt-1")).toBe(true);
+    expect(prPayloads.every((payload) => payload.worktree_id !== "wt-2")).toBe(true);
+  });
+
   it("ignores a stale main-checkout pull request response after worktree selection (T3-GAP-07)", async () => {
     const project: Project = {
       id: "proj-pr-race",
@@ -1549,6 +1646,58 @@ describe("Parity modals and workbench surfaces", () => {
     await settle(520);
     expect(broker.request).toHaveBeenCalledWith("thread.draft.discard", { thread_id: "t-1" });
     expect(container.querySelector("[data-testid=thread-draft-status]")).toBeNull();
+  });
+
+  it("saves a draft typed before the initial thread load resolves (T3-SB-04 race)", async () => {
+    useWorkspaceStore.setState({
+      status: "connected",
+      capabilities: testCapabilities,
+      selection: testSelection,
+      host: testCapabilities.host,
+    });
+    let releaseLoad: () => void = () => undefined;
+    const loadGate = new Promise<void>((resolve) => {
+      releaseLoad = resolve;
+    });
+    let serverDraft = "";
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "thread.get") {
+        await loadGate;
+        return { messages: [], queue: null };
+      }
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      if (method === "thread.draft.save") {
+        serverDraft = String(params?.content ?? "");
+        return { draft: { thread_id: "t-1", content: serverDraft } };
+      }
+      if (method === "thread.draft.discard") {
+        serverDraft = "";
+        return { discarded: true };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+      );
+    });
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      setNativeValue(textarea, "Typed before load");
+    });
+    await act(async () => {
+      releaseLoad();
+      await loadGate;
+    });
+    await settle(620);
+    expect(broker.request).toHaveBeenCalledWith(
+      "thread.draft.save",
+      expect.objectContaining({ thread_id: "t-1", content: "Typed before load" }),
+    );
+    expect(container.querySelector("[data-testid=thread-draft-status]")?.textContent).toBe("Draft saved");
   });
 
   it("routes the active-run follow-up control and Enter through the stored Chat preference (T3-SB-05, T3-SET-04)", async () => {

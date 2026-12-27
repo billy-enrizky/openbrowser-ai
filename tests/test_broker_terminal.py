@@ -196,6 +196,43 @@ def test_terminal_request_rejects_nonfinite_timeout(tmp_path, timeout):
         manager.request(payload)
 
 
+def test_terminal_timeout_normalization_keeps_zero_unbounded_and_clamps_positive(tmp_path):
+    manager = _terminal_manager(tmp_path)
+    payload = _request_payload(["/bin/sh", "-c", "true"], tmp_path)
+    payload["timeout_seconds"] = 0
+    assert manager.request(payload).timeout_seconds == 0.0
+    payload["timeout_seconds"] = 0.01
+    assert manager.request(payload).timeout_seconds == 0.1
+    payload["timeout_seconds"] = 99999
+    assert manager.request(payload).timeout_seconds == 3600.0
+    payload["timeout_seconds"] = -1
+    with pytest.raises(ValueError, match="zero or a positive"):
+        manager.request(payload)
+
+
+@pytest.mark.asyncio
+async def test_zero_timeout_terminal_has_no_timeout_task_and_stops_cleanly(tmp_path):
+    from openbrowser.broker.terminal import process_group_alive
+
+    manager = _terminal_manager(tmp_path)
+    payload = _request_payload(["/bin/sh", "-c", "sleep 30"], tmp_path)
+    payload["timeout_seconds"] = 0
+    request = manager.request(payload)
+    request.decision = "approved"
+    terminal = await manager.start(request.request_id)
+    try:
+        assert terminal.timeout_task is None
+        await asyncio.sleep(0.2)
+        assert terminal.status == "running"
+        result = await manager.stop(terminal.terminal_id)
+        assert result["status"] == "exited"
+        assert result["process_group_alive"] is False
+        assert result["leader_alive"] is False
+        assert process_group_alive(terminal.pgid) is False
+    finally:
+        await manager.shutdown()
+
+
 def test_terminal_state_prunes_completed_objects_records_and_stop_results(tmp_path):
     from types import SimpleNamespace
 

@@ -130,7 +130,9 @@ pub fn validate_git_write_action(input: &GitWriteGuardInput) -> Result<(), Strin
                     return Err(format!("path_traversal: invalid repository path '{p}'"));
                 }
                 if is_secret_filename(p) {
-                    return Err(format!("stage_secret_file: refusing to stage secret file '{p}'"));
+                    return Err(format!(
+                        "stage_secret_file: refusing to stage secret file '{p}'"
+                    ));
                 }
             }
             Ok(())
@@ -229,7 +231,7 @@ pub fn validate_connector_fetch_url(
     let host = parsed
         .host_str()
         .ok_or_else(|| "missing host".to_string())?;
-    if !allowed_hosts.iter().any(|allowed| *allowed == host) {
+    if !allowed_hosts.contains(&host) {
         return Err(format!("host '{host}' is not in the connector allowlist"));
     }
     Ok(parsed.to_string())

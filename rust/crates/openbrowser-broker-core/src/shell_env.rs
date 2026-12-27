@@ -122,7 +122,9 @@ fn zsh_path_array_re() -> &'static Regex {
 
 fn fish_set_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\s*set\s+(?:-[a-zA-Z]+\s+)*([A-Za-z_][A-Za-z0-9_]*)\s+(.+?)\s*$").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*set\s+(?:-[a-zA-Z]+\s+)*([A-Za-z_][A-Za-z0-9_]*)\s+(.+?)\s*$").unwrap()
+    })
 }
 
 fn fish_add_path_re() -> &'static Regex {
@@ -132,7 +134,9 @@ fn fish_add_path_re() -> &'static Regex {
 
 fn ps_env_assign_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^\s*\$env:([A-Za-z_][A-Za-z0-9_]*)\s*(\+?=)\s*(.+?)\s*$").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^\s*\$env:([A-Za-z_][A-Za-z0-9_]*)\s*(\+?=)\s*(.+?)\s*$").unwrap()
+    })
 }
 
 fn ps_set_env_re() -> &'static Regex {
@@ -145,7 +149,10 @@ fn ps_set_env_re() -> &'static Regex {
 
 fn var_expansion_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+            .unwrap()
+    })
 }
 
 fn win_var_re() -> &'static Regex {
@@ -225,13 +232,22 @@ fn strip_inline_comment(raw: &str) -> String {
             continue;
         }
         if ch == '#' && !in_single && !in_double && (idx == 0 || chars[idx - 1].is_whitespace()) {
-            return chars[..idx].iter().collect::<String>().trim_end().to_string();
+            return chars[..idx]
+                .iter()
+                .collect::<String>()
+                .trim_end()
+                .to_string();
         }
     }
     raw.trim().to_string()
 }
 
-fn lookup_var(name: &str, env: &BTreeMap<String, String>, home: &Path, windows: bool) -> Option<String> {
+fn lookup_var(
+    name: &str,
+    env: &BTreeMap<String, String>,
+    home: &Path,
+    windows: bool,
+) -> Option<String> {
     if name == "HOME" {
         return Some(
             env.get("HOME")
@@ -300,8 +316,16 @@ fn expand_vars(text: &str, env: &BTreeMap<String, String>, home: &Path, windows:
     expanded
 }
 
-fn unquote_value(raw: &str, env: &BTreeMap<String, String>, home: &Path, windows: bool) -> Option<String> {
-    let cleaned = strip_inline_comment(raw).trim_end_matches(';').trim().to_string();
+fn unquote_value(
+    raw: &str,
+    env: &BTreeMap<String, String>,
+    home: &Path,
+    windows: bool,
+) -> Option<String> {
+    let cleaned = strip_inline_comment(raw)
+        .trim_end_matches(';')
+        .trim()
+        .to_string();
     if cleaned.is_empty() {
         return Some(String::new());
     }
@@ -515,7 +539,10 @@ impl ShellEnvSnapshot {
         }
         let mut summary = self.sanitized_summary();
         if let Some(obj) = summary.as_object_mut() {
-            obj.insert("provider_keys_detected".into(), self.provider_keys_summary());
+            obj.insert(
+                "provider_keys_detected".into(),
+                self.provider_keys_summary(),
+            );
             obj.insert("variables".into(), Value::Array(vars));
         }
         summary
@@ -563,7 +590,10 @@ impl ShellEnvLoader {
         } else {
             working.insert("HOME".into(), self.home.to_string_lossy().to_string());
             if windows {
-                working.insert("USERPROFILE".into(), self.home.to_string_lossy().to_string());
+                working.insert(
+                    "USERPROFILE".into(),
+                    self.home.to_string_lossy().to_string(),
+                );
             }
         }
         let mut user_vars = BTreeMap::new();
@@ -639,12 +669,19 @@ impl ShellEnvLoader {
                 self.append_standard_unix_bins(&mut working);
             }
             _ => {
-                self.load_windows_registry(&mut working, &mut user_vars, &mut sources, &mut sources_loaded);
+                self.load_windows_registry(
+                    &mut working,
+                    &mut user_vars,
+                    &mut sources,
+                    &mut sources_loaded,
+                );
                 for ps in [
                     self.home.join("Documents/PowerShell/profile.ps1"),
-                    self.home.join("Documents/PowerShell/Microsoft.PowerShell_profile.ps1"),
+                    self.home
+                        .join("Documents/PowerShell/Microsoft.PowerShell_profile.ps1"),
                     self.home.join("Documents/WindowsPowerShell/profile.ps1"),
-                    self.home.join("Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1"),
+                    self.home
+                        .join("Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1"),
                 ] {
                     self.load_powershell_file(
                         &ps,
@@ -717,7 +754,9 @@ impl ShellEnvLoader {
                         let merged = dedupe_path(&format!("{v}:{existing}"), ':');
                         working.insert("PATH".into(), merged.clone());
                         user_vars.insert("PATH".into(), merged);
-                        sources.entry("PATH".into()).or_insert_with(|| probe_source.clone());
+                        sources
+                            .entry("PATH".into())
+                            .or_insert_with(|| probe_source.clone());
                     } else if self.base_env.get(&k) != Some(&v) {
                         working.insert(k.clone(), v.clone());
                         user_vars.insert(k.clone(), v);
@@ -932,7 +971,10 @@ impl ShellEnvLoader {
         let mut entries = BTreeMap::new();
         for line in stdout.lines() {
             let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("HKEY_") || trimmed.starts_with("End of search") {
+            if trimmed.is_empty()
+                || trimmed.starts_with("HKEY_")
+                || trimmed.starts_with("End of search")
+            {
                 continue;
             }
             for reg_type in ["REG_EXPAND_SZ", "REG_SZ"] {
@@ -966,7 +1008,8 @@ impl ShellEnvLoader {
                 .output()
             {
                 if output.status.success() {
-                    let parsed = Self::parse_reg_query_output(&String::from_utf8_lossy(&output.stdout));
+                    let parsed =
+                        Self::parse_reg_query_output(&String::from_utf8_lossy(&output.stdout));
                     if !parsed.is_empty() {
                         out.insert(label.to_string(), parsed);
                     }
@@ -1263,8 +1306,14 @@ mod tests {
         let payload = snap.sanitized_payload(50);
         let serialized = payload.to_string();
         assert!(!serialized.contains("sk-test-1234567890abcdef"));
-        assert_eq!(payload["provider_keys_detected"]["openai"]["detected"], true);
-        assert_eq!(payload["provider_keys_detected"]["openai"]["source"], "~/.zshrc");
+        assert_eq!(
+            payload["provider_keys_detected"]["openai"]["detected"],
+            true
+        );
+        assert_eq!(
+            payload["provider_keys_detected"]["openai"]["source"],
+            "~/.zshrc"
+        );
     }
 
     #[test]
@@ -1356,7 +1405,10 @@ mod tests {
         let parsed = ShellEnvLoader::parse_reg_query_output(
             "HKEY_CURRENT_USER\\Environment\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\bin;C:\\Tools\n    OPENAI_API_KEY    REG_SZ    sk-win-reg-1234567890\n",
         );
-        assert_eq!(parsed.get("Path").map(String::as_str), Some("%USERPROFILE%\\bin;C:\\Tools"));
+        assert_eq!(
+            parsed.get("Path").map(String::as_str),
+            Some("%USERPROFILE%\\bin;C:\\Tools")
+        );
         assert_eq!(
             parsed.get("OPENAI_API_KEY").map(String::as_str),
             Some("sk-win-reg-1234567890")

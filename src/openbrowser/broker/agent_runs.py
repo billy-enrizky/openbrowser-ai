@@ -16,7 +16,6 @@ from .protocol import canonical, new_id, now_ms
 from .store import ensure_private_dir, read_versioned, write_versioned
 from .terminal import Terminal, TerminalManager, process_alive, process_group_alive
 
-RUN_STATE_SCHEMA_VERSION = 1
 MAX_RUN_ASSISTANT_CHARS = 131072
 MAX_RUN_ASSISTANT_BYTES = 262144
 MAX_RUN_RAW_CHARS = 65536
@@ -78,8 +77,21 @@ def _json_char_bytes(character: str) -> int:
     return len(character.encode("utf-8"))
 
 
+_C0_CONTROL_RE = re.compile(r"[\x00-\x1f]")
+
+
 def _json_string_bytes(value: str) -> int:
-    return sum(_json_char_bytes(character) for character in value)
+    """Serialized JSON size of a string with ensure_ascii=False, excluding quotes."""
+    total = len(value.encode("utf-8"))
+    if '"' in value:
+        total += value.count('"')
+    if "\\" in value:
+        total += value.count("\\")
+    if _C0_CONTROL_RE.search(value) is not None:
+        short = value.count("\b") + value.count("\t") + value.count("\n") + value.count("\f") + value.count("\r")
+        control = len(_C0_CONTROL_RE.findall(value))
+        total += short + 5 * (control - short)
+    return total
 
 
 def _bounded_json_text(value: Any, max_chars: int, max_json_bytes: int) -> str:
@@ -1230,7 +1242,7 @@ class AgentRunManager:
             "permission_mode": payload.get("permission_mode"),
             "provider_id": payload.get("provider_id"),
             "cwd": payload.get("cwd"),
-            "timeout_seconds": payload.get("timeout_seconds", 900),
+            "timeout_seconds": payload.get("timeout_seconds", 0.0),
             "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
             "prompt_chars": len(prompt),
             "provenance": copy.deepcopy(payload.get("provenance") or {"kind": "user"}),
@@ -1376,18 +1388,24 @@ class AgentRunManager:
                 remaining_chars = max(0, MAX_RUN_ASSISTANT_CHARS - len(current_text))
                 remaining_bytes = max(0, MAX_RUN_ASSISTANT_BYTES - len(current_text.encode("utf-8")))
                 remaining_json = max(0, MAX_RUN_ASSISTANT_JSON_BYTES - _json_string_bytes(current_text))
-                accepted_parts: list[str] = []
-                used_bytes = 0
-                used_json = 0
-                for character in text[:remaining_chars]:
-                    size = len(character.encode("utf-8"))
-                    json_size = _json_char_bytes(character)
-                    if used_bytes + size > remaining_bytes or used_json + json_size > remaining_json:
-                        break
-                    accepted_parts.append(character)
-                    used_bytes += size
-                    used_json += json_size
-                accepted = "".join(accepted_parts)
+                candidate = text[:remaining_chars]
+                candidate_bytes = len(candidate.encode("utf-8"))
+                candidate_json = _json_string_bytes(candidate)
+                if candidate_bytes <= remaining_bytes and candidate_json <= remaining_json:
+                    accepted = candidate
+                else:
+                    accepted_parts: list[str] = []
+                    used_bytes = 0
+                    used_json = 0
+                    for character in candidate:
+                        size = len(character.encode("utf-8"))
+                        json_size = _json_char_bytes(character)
+                        if used_bytes + size > remaining_bytes or used_json + json_size > remaining_json:
+                            break
+                        accepted_parts.append(character)
+                        used_bytes += size
+                        used_json += json_size
+                    accepted = "".join(accepted_parts)
                 if len(accepted) < len(text):
                     run["output_truncated"] = True
                 if accepted:
@@ -1733,19 +1751,31 @@ class AgentRunManager:
     def _tail_within_bounds(text: str, max_chars: int, max_bytes: int, max_json_bytes: int | None = None) -> str:
         if len(text) > max_chars:
             text = text[-max_chars:]
-        used = 0
-        used_json = 0
-        start = len(text)
-        for index in range(len(text) - 1, -1, -1):
-            character = text[index]
-            size = len(character.encode("utf-8"))
-            json_size = _json_char_bytes(character)
-            if used + size > max_bytes or (max_json_bytes is not None and used_json + json_size > max_json_bytes):
-                break
-            used += size
-            used_json += json_size
-            start = index
-        return text[start:]
+        limit = max_bytes if max_json_bytes is None else min(max_bytes, max_json_bytes)
+        if limit <= 0:
+            return ""
+        if len(text) > limit:
+            text = text[-limit:]
+        if not text:
+            return text
+        utf8_bytes = len(text.encode("utf-8"))
+        json_bytes = _json_string_bytes(text)
+        if utf8_bytes <= max_bytes and (max_json_bytes is None or json_bytes <= max_json_bytes):
+            return text
+        excess_bytes = utf8_bytes - max_bytes
+        excess_json = 0 if max_json_bytes is None else json_bytes - max_json_bytes
+        low = max((excess_bytes + 3) // 4, (excess_json + 5) // 6)
+        high = min(len(text), max(excess_bytes, excess_json))
+        while low < high:
+            mid = (low + high) // 2
+            candidate = text[mid:]
+            candidate_utf8 = len(candidate.encode("utf-8"))
+            candidate_json = _json_string_bytes(candidate)
+            if candidate_utf8 <= max_bytes and (max_json_bytes is None or candidate_json <= max_json_bytes):
+                high = mid
+            else:
+                low = mid + 1
+        return text[low:]
 
     @staticmethod
     def _normalise_usage(usage: dict[str, Any], cost_usd: Any = None) -> dict[str, Any]:

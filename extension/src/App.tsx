@@ -13,7 +13,7 @@ import { toast, Toaster } from "sonner";
 import { CommandPalette, type CommandAction } from "./components/CommandPalette";
 import { StarPrompt } from "./components/StarPrompt";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton, StatusPill } from "./components/ui";
-import { captureTab, focusTab, listDebuggerGrants, listTabsAndWindows, permissionSummary, readTab, type BrowserTab } from "./lib/chrome";
+import { captureTab, focusTab, focusUserTab, isWorkspaceTabUrl, listDebuggerGrants, listTabsAndWindows, permissionSummary, readTab, readUserTab, type BrowserTab } from "./lib/chrome";
 import { activeProfileForHarness, BrokerClient, defaultSelectionForHarness, modelsForProfile, openSidePanelForWindow, profilesForHarness, selectionForProfile, userErrorMessage, type BrokerEvent, type Capabilities, type ModelCapability, type Selection } from "./lib/protocol";
 import { useWorkspaceStore, type LocalReceipt, type StopReceipt, type TerminalRequest } from "./state/store";
 import { eventLabel, terminalOutputText } from "./lib/workspace-types";
@@ -124,7 +124,6 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
   const [skillBusy, setSkillBusy] = useState(false);
   const [windowId, setWindowId] = useState<number | undefined>(undefined);
   const [internalRestoring, setInternalRestoring] = useState(manageConnection);
-  const [tabLimit, setTabLimit] = useState(8);
   const [logLimit, setLogLimit] = useState(50);
 
   const selectedHarness = useMemo(
@@ -587,7 +586,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
 
   const focus = async (tab: BrowserTab) => {
     try {
-      await focusTab(tab);
+      await focusUserTab(tab);
       setBrowserActions((actions) => [...actions, { action: "focus", tab_id: tab.tab_id, window_id: tab.window_id, at: new Date().toISOString() }]);
       appendLog(`Focused tab ${tab.tab_id}`);
       await refreshTabs();
@@ -600,7 +599,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
 
   const read = async (tab: BrowserTab) => {
     try {
-      const result = await readTab(tab);
+      const result = await readUserTab(tab);
       setReadResult({ title: result.title, url: result.url });
       setBrowserActions((actions) => [...actions, { action: "read", ...result, sent_to_model: false, at: new Date().toISOString() }]);
       appendLog(`Read tab ${tab.tab_id}: ${result.title}`);
@@ -1058,7 +1057,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
               ) : (
                 <>
                 <div className="tab-list" role="list">
-                  {store.tabs.slice(0, tabLimit).map((tab) => (
+                  {store.tabs.map((tab) => (
                     <div className="tab-row" role="listitem" key={tab.tab_id} data-testid={`tab-row-${tab.tab_id}`}>
                       <div className="tab-main">
                         <p className="tab-title">{tab.title}</p>
@@ -1073,15 +1072,14 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
                         <Button data-testid={`scope-${tab.tab_id}`} variant="secondary" size="sm" onClick={() => void toggleScope(tab)}>
                           {tab.in_scope ? "Exclude" : "Include"}
                         </Button>
-                        <Button data-testid={`focus-${tab.tab_id}`} variant="ghost" size="sm" onClick={() => focus(tab)} disabled={!tab.in_scope}>Focus</Button>
-                        <Button data-testid={`read-${tab.tab_id}`} variant="ghost" size="sm" onClick={() => read(tab)} disabled={!tab.in_scope}>Read</Button>
+                        <Button data-testid={`focus-${tab.tab_id}`} variant="ghost" size="sm" onClick={() => focus(tab)}>Focus</Button>
+                        <Button data-testid={`read-${tab.tab_id}`} variant="ghost" size="sm" onClick={() => read(tab)}>Read</Button>
                         <Button data-testid={`capture-${tab.tab_id}`} variant="ghost" size="sm" onClick={() => capture(tab)} disabled={!tab.in_scope}>Capture</Button>
-                        <Button data-testid={`close-${tab.tab_id}`} variant="ghost" size="sm" onClick={() => closeBrowserTab(tab)} disabled={!tab.in_scope || tab.url.startsWith("chrome-extension://")}>Close</Button>
+                        <Button data-testid={`close-${tab.tab_id}`} variant="ghost" size="sm" onClick={() => closeBrowserTab(tab)} disabled={isWorkspaceTabUrl(tab.url)}>Close</Button>
                       </div>
                     </div>
                   ))}
                 </div>
-                {tabLimit < store.tabs.length ? <ShowMore onClick={() => setTabLimit((value) => value + 8)} /> : null}
                 </>
               )}
               {readResult ? (

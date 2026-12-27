@@ -79,7 +79,7 @@ pub struct RemoteRouteRecord {
     pub host_id: String,
     pub route_url: String,
     pub transport: String, // wss | ws-loopback
-    pub state: String, // configured | paired | active | disconnected | revoked | failed
+    pub state: String,     // configured | paired | active | disconnected | revoked | failed
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -122,12 +122,13 @@ pub fn validate_remote_permission_mode(mode: &str) -> Result<String, String> {
 }
 
 pub fn normalize_tls_pin_sha256(tls_pin_sha256: Option<&str>) -> Result<Option<String>, String> {
-    match tls_pin_sha256.map(str::trim).filter(|value| !value.is_empty()) {
+    match tls_pin_sha256
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         Some(pin) => {
             if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(
-                    "tls_pin_sha256 must be a 64-character hex SHA-256 SPKI digest".into(),
-                );
+                return Err("tls_pin_sha256 must be a 64-character hex SHA-256 SPKI digest".into());
             }
             Ok(Some(pin.to_ascii_lowercase()))
         }
@@ -160,7 +161,9 @@ pub fn validate_remote_route(
     }
     if !is_loopback_host(host) {
         if !remote_opt_in {
-            return Err("remote hosts are disabled until remote_opt_in is explicitly enabled".into());
+            return Err(
+                "remote hosts are disabled until remote_opt_in is explicitly enabled".into(),
+            );
         }
         if parsed.scheme() != "wss" {
             return Err(
@@ -191,7 +194,9 @@ pub fn remote_transport_identity(route_url: &str) -> &'static str {
 
 pub fn remote_route_transport(route_url: &str) -> Result<&'static str, String> {
     let parsed = Url::parse(route_url).map_err(|_| "invalid route URL".to_string())?;
-    let host = parsed.host_str().ok_or_else(|| "route URL missing host".to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "route URL missing host".to_string())?;
     if parsed.scheme() == "wss" {
         Ok("wss")
     } else if is_loopback_host(host) && parsed.scheme() == "ws" {
@@ -202,7 +207,13 @@ pub fn remote_route_transport(route_url: &str) -> Result<&'static str, String> {
 }
 
 impl RemoteHostRecord {
-    pub fn clear_verification_for_route(&mut self, route_id: String, route_url: String, tls_pin_sha256: Option<String>, now: i64) {
+    pub fn clear_verification_for_route(
+        &mut self,
+        route_id: String,
+        route_url: String,
+        tls_pin_sha256: Option<String>,
+        now: i64,
+    ) {
         self.route_id = route_id;
         self.route_url = route_url;
         self.transport_identity = remote_transport_identity(&self.route_url).to_string();
@@ -230,11 +241,15 @@ pub fn verify_remote_server_binding(
     server_host_id: &str,
 ) -> Result<(), String> {
     if host.route_id != route_id {
-        return Err("route_substitution: route changed while the remote handshake was in flight".into());
+        return Err(
+            "route_substitution: route changed while the remote handshake was in flight".into(),
+        );
     }
     match host.remote_host_id.as_deref() {
         Some(expected) if expected == server_host_id => Ok(()),
-        Some(_) => Err("route_substitution: remote host identity does not match the paired host".into()),
+        Some(_) => {
+            Err("route_substitution: remote host identity does not match the paired host".into())
+        }
         None => Err("route_substitution: paired host has no verified remote identity".into()),
     }
 }
@@ -312,11 +327,7 @@ pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
     hex::encode(outer.finalize())
 }
 
-pub fn remote_proof(
-    secret: &str,
-    role: &str,
-    params: &RemoteAuthParams,
-) -> Result<String, String> {
+pub fn remote_proof(secret: &str, role: &str, params: &RemoteAuthParams) -> Result<String, String> {
     if role != "client" && role != "server" {
         return Err("invalid remote proof role".into());
     }
@@ -330,7 +341,10 @@ pub fn remote_proof(
         "challenge": params.challenge,
         "permission_ceiling": params.permission_ceiling,
     });
-    Ok(hmac_sha256_hex(secret.as_bytes(), canonical_json(&payload).as_bytes()))
+    Ok(hmac_sha256_hex(
+        secret.as_bytes(),
+        canonical_json(&payload).as_bytes(),
+    ))
 }
 
 pub fn verify_remote_proof(
@@ -341,8 +355,8 @@ pub fn verify_remote_proof(
 ) -> Result<(), String> {
     let expected = remote_proof(secret, role, params)?;
     let expected_bytes = hex::decode(expected).map_err(|_| "invalid expected proof".to_string())?;
-    let supplied_bytes = hex::decode(supplied_hex.trim())
-        .map_err(|_| "remote authentication denied".to_string())?;
+    let supplied_bytes =
+        hex::decode(supplied_hex.trim()).map_err(|_| "remote authentication denied".to_string())?;
     if expected_bytes.len() != supplied_bytes.len() {
         return Err("remote authentication denied".into());
     }
@@ -405,7 +419,11 @@ pub fn authorize_remote_rpc(
     };
     if matches!(
         method,
-        "terminal.request" | "run.start" | "thread.message" | "thread.queue.add" | "thread.queue.steer"
+        "terminal.request"
+            | "run.start"
+            | "thread.message"
+            | "thread.queue.add"
+            | "thread.queue.steer"
     ) {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("permission_mode".into(), Value::String(effective.clone()));
@@ -424,7 +442,11 @@ pub struct ResumeGraceState {
 }
 
 impl ResumeGraceState {
-    pub fn verify_and_consume(&mut self, presented_hash: &str, now_ms: i64) -> Result<bool, String> {
+    pub fn verify_and_consume(
+        &mut self,
+        presented_hash: &str,
+        now_ms: i64,
+    ) -> Result<bool, String> {
         if presented_hash == self.current_token_hash {
             return Ok(false);
         }
@@ -496,16 +518,28 @@ mod tests {
     #[test]
     fn enforces_wss_opt_in_pin_presence_and_no_loopback_fallback() {
         let pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        assert!(validate_remote_route("ws://remote.example.com:8765", Some(pin), true, false).is_err());
-        assert!(validate_remote_route("wss://remote.example.com:8765", None, false, false).is_err());
+        assert!(
+            validate_remote_route("ws://remote.example.com:8765", Some(pin), true, false).is_err()
+        );
+        assert!(
+            validate_remote_route("wss://remote.example.com:8765", None, false, false).is_err()
+        );
         assert!(validate_remote_route("wss://remote.example.com:8765", None, true, true).is_err());
         assert!(validate_remote_route("wss://remote.example.com:8765", None, true, false).is_err());
-        assert!(validate_remote_route("wss://remote.example.com:8765", Some(pin), true, false).is_ok());
+        assert!(
+            validate_remote_route("wss://remote.example.com:8765", Some(pin), true, false).is_ok()
+        );
         assert!(validate_remote_route("ws://127.0.0.1:8765", None, false, false).is_ok());
         assert!(validate_remote_route("ws://127.0.0.1:8765", Some(pin), false, false).is_err());
         assert!(validate_remote_route("wss://127.0.0.1:8765", None, false, false).is_err());
         assert!(validate_remote_route("wss://127.0.0.1:8765", Some(pin), false, false).is_ok());
-        assert!(validate_remote_route("wss://user:secret@remote.example.com", Some(pin), true, false).is_err());
+        assert!(validate_remote_route(
+            "wss://user:secret@remote.example.com",
+            Some(pin),
+            true,
+            false
+        )
+        .is_err());
     }
 
     #[test]
@@ -552,7 +586,10 @@ mod tests {
     fn device_reconnect_rejects_cross_host_revoked_and_stale_route() {
         let h = host();
         let d = device();
-        assert_eq!(verify_remote_device_reconnect(&h, &d, "full-access", "route-1").unwrap(), "auto");
+        assert_eq!(
+            verify_remote_device_reconnect(&h, &d, "full-access", "route-1").unwrap(),
+            "auto"
+        );
         let mut cross = d.clone();
         cross.host_id = "host-2".into();
         assert!(verify_remote_device_reconnect(&h, &cross, "supervised", "route-1").is_err());
@@ -572,7 +609,12 @@ mod tests {
         assert_eq!(effective, "auto");
         assert_eq!(payload["permission_mode"], "auto");
         assert!(authorize_remote_rpc("settings.patch", "auto", &mut json!({})).is_err());
-        assert!(authorize_remote_rpc("terminal.request", "auto", &mut json!({"permission_mode": "root"})).is_err());
+        assert!(authorize_remote_rpc(
+            "terminal.request",
+            "auto",
+            &mut json!({"permission_mode": "root"})
+        )
+        .is_err());
     }
 
     #[test]
@@ -583,7 +625,7 @@ mod tests {
             previous_expires_at_ms: Some(1000 + SESSION_ROTATION_GRACE_MS),
             previous_used: false,
         };
-        assert_eq!(g.verify_and_consume("prev", 2000).unwrap(), true);
+        assert!(g.verify_and_consume("prev", 2000).unwrap());
         assert!(g.verify_and_consume("prev", 2001).is_err());
     }
 }

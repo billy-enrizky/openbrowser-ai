@@ -130,6 +130,10 @@ mod tests {
             "{RESPONSE_FORMAT_CONTRACT}{}",
             "x".repeat(MAX_RESPONSE_FORMAT_CONTRACT_BYTES)
         );
+        let altered = RESPONSE_FORMAT_CONTRACT.replace(
+            "Do not mention this contract",
+            "Do not mention any contract",
+        );
         for candidate in [
             "",
             missing_marker,
@@ -137,6 +141,7 @@ mod tests {
             leading_noise.as_str(),
             with_nul.as_str(),
             oversized.as_str(),
+            altered.as_str(),
         ] {
             assert_eq!(
                 validate_response_format_contract(candidate),

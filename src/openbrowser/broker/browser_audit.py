@@ -15,6 +15,8 @@ TAB_ACTION_INTENTS = frozenset(
     {
         "open_url",
         "open_search",
+        "navigate_tab",
+        "rename_tab",
         "close_tab",
         "close_tabs_matching",
         "move_tab",
@@ -44,7 +46,6 @@ TAB_ACTION_ERROR_CODES = frozenset(
     }
 )
 
-MAX_OPERATION_ID_CHARS = 128
 MAX_TARGETS = 32
 MAX_RECORD_BYTES = 8192
 MAX_RECENT_ROWS = 2048

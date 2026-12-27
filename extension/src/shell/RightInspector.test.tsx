@@ -32,6 +32,86 @@ async function settle(ms = 15) {
   });
 }
 
+describe("RightInspector icon tab bar", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    useWorkspaceStore.setState({ log: [] });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("renders icon-only tabs with a visible active label and keyboard navigation", async () => {
+    const onTabChange = vi.fn();
+    const broker = makeBroker(async () => ({ events: [] }));
+    act(() => {
+      root.render(
+        <RightInspector
+          broker={broker}
+          tab="Logs"
+          onTabChange={onTabChange}
+          onClose={() => {}}
+          project={null}
+          thread={null}
+          width={420}
+          onWidthChange={() => {}}
+          onOpenThread={() => {}}
+        />,
+      );
+    });
+    await settle();
+
+    const tablist = container.querySelector<HTMLDivElement>('[role="tablist"]');
+    const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs.map((item) => item.getAttribute("aria-label"))).toEqual([
+      "Browser",
+      "Terminal",
+      "Files",
+      "Diff",
+      "Pull Request",
+      "Subagents",
+      "Approvals",
+      "Logs",
+      "Devices and Hosts",
+      "Side Chat",
+    ]);
+    for (const item of tabs) {
+      const label = item.getAttribute("aria-label") ?? "";
+      expect(item.querySelector("svg")).not.toBeNull();
+      expect(item.querySelector(".inspector-tab-label")?.textContent).toBe(label);
+      expect(item.getAttribute("title")).toBe(label);
+      expect(item.getAttribute("aria-controls")).toBe("inspector-panel");
+      expect(item.tabIndex).toBe(label === "Logs" ? 0 : -1);
+    }
+    const active = tabs.find((item) => item.getAttribute("aria-label") === "Logs");
+    expect(active?.getAttribute("aria-selected")).toBe("true");
+    expect(active?.className).toContain("active");
+    expect(container.querySelector("#inspector-panel")?.getAttribute("aria-labelledby")).toBe("inspector-tab-logs");
+
+    await act(async () => {
+      tabs.find((item) => item.getAttribute("aria-label") === "Diff")?.click();
+    });
+    expect(onTabChange).toHaveBeenCalledWith("Diff");
+
+    await act(async () => {
+      tablist?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(onTabChange).toHaveBeenCalledWith("Devices and Hosts");
+    expect(document.activeElement).toBe(tabs.find((item) => item.getAttribute("aria-label") === "Devices and Hosts"));
+  });
+});
+
 describe("RightInspector logs panel states", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -972,7 +1052,7 @@ describe("RightInspector browser address bar", () => {
 
   beforeEach(() => {
     (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    useWorkspaceStore.setState({ preferences: { search_engine: "Bing" }, tabs: [], windows: [], scope: new Map() });
+    useWorkspaceStore.setState({ preferences: { search_engine: "Bing" }, tabs: [], windows: [], scope: new Map(), browserActions: [] });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -983,7 +1063,7 @@ describe("RightInspector browser address bar", () => {
       root.unmount();
     });
     container.remove();
-    useWorkspaceStore.setState({ preferences: {}, tabs: [], windows: [], scope: new Map() });
+    useWorkspaceStore.setState({ preferences: {}, tabs: [], windows: [], scope: new Map(), browserActions: [] });
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -1089,5 +1169,316 @@ describe("RightInspector browser address bar", () => {
     expect(tabs.create).toHaveBeenCalledWith({ url: "https://example.com/docs", active: false });
     const record = calls.find((call) => call.method === "browser.tab.record");
     expect(record?.params?.intent).toBe("open_url");
+    const created = useWorkspaceStore.getState().browserActions.find((item) => item.action === "create");
+    expect(created?.requested_by).toBe("user");
+    expect(created?.in_scope).toBe(false);
+    expect(created?.origin).toBe("https://example.com");
+    expect(JSON.stringify(created)).not.toContain("/docs");
   });
 });
+
+describe("RightInspector all-tab browser controls", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  function fullChromeTab(overrides: Record<string, unknown> = {}): chrome.tabs.Tab {
+    return {
+      id: 10,
+      windowId: 2,
+      title: "Tab ten",
+      url: "https://example.com/ten?token=secret",
+      active: false,
+      index: 0,
+      pinned: false,
+      highlighted: false,
+      incognito: false,
+      selected: false,
+      discarded: false,
+      autoDiscardable: true,
+      groupId: -1,
+      status: "complete",
+      ...overrides,
+    } as chrome.tabs.Tab;
+  }
+
+  function installChrome() {
+    const values: Record<string, unknown> = {};
+    const local = {
+      get: vi.fn(async (key: string) => ({ [key]: values[key] })),
+      set: vi.fn(async (update: Record<string, unknown>) => {
+        Object.assign(values, update);
+      }),
+      remove: vi.fn(async (key: string) => {
+        delete values[key];
+      }),
+    };
+    const tabs = Array.from({ length: 12 }, (_, index) =>
+      fullChromeTab({
+        id: 10 + index,
+        windowId: index < 8 ? 2 : 3,
+        index: index < 8 ? index : index - 8,
+        title: `Tab ${10 + index}`,
+        url: `https://example.com/tab-${10 + index}?token=secret`,
+      }),
+    );
+    tabs[0] = fullChromeTab({ id: 10, windowId: 2, index: 0, title: "Workspace", url: "chrome-extension://testextension/workspace.html" });
+    const live = new Map(tabs.map((tab) => [tab.id!, tab]));
+    const tabsApi = {
+      query: vi.fn(async () => tabs),
+      get: vi.fn(async (id: number) => live.get(id)),
+      getCurrent: vi.fn(async () => live.get(10)),
+      update: vi.fn(async (id: number, props: Record<string, unknown>) => ({ ...live.get(id), ...props })),
+      remove: vi.fn(async (ids: number[]) => {
+        for (const id of ids) live.delete(id);
+        for (let index = tabs.length - 1; index >= 0; index -= 1) {
+          if (!live.has(tabs[index].id!)) tabs.splice(index, 1);
+        }
+        return undefined;
+      }),
+      create: vi.fn(async (props: { url?: string }) => fullChromeTab({ id: 99, url: props.url ?? "" })),
+      move: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      discard: vi.fn(async () => undefined),
+      duplicate: vi.fn(async (id: number) => fullChromeTab({ id: id + 100 })),
+      group: vi.fn(async () => 5),
+    };
+    const windowsApi = {
+      getAll: vi.fn(async () => [
+        { id: 2, focused: true, type: "normal" },
+        { id: 3, focused: false, type: "normal" },
+      ]),
+      update: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal("chrome", {
+      storage: { local },
+      tabs: tabsApi,
+      windows: windowsApi,
+      runtime: {
+        getURL: (path: string) => `chrome-extension://testextension/${path}`,
+        sendMessage: vi.fn(async () => ({ ok: true, grants: [] })),
+      },
+      permissions: { contains: vi.fn(async () => true), request: vi.fn(async () => true), getAll: vi.fn(async () => ({ permissions: ["debugger"], origins: [] })) },
+      debugger: { getTargets: vi.fn(async () => []), attach: vi.fn(), detach: vi.fn(), sendCommand: vi.fn(), onEvent: { addListener: vi.fn() }, onDetach: { addListener: vi.fn() } },
+    });
+    return { values, tabsApi, windowsApi, tabs };
+  }
+
+  beforeEach(() => {
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    useWorkspaceStore.setState({ tabs: [], windows: [], scope: new Map(), preferences: {}, browserActions: [] });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function render(broker: BrokerClient) {
+    act(() => {
+      root.render(
+        <RightInspector
+          broker={broker}
+          tab="Browser"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          project={null}
+          thread={null}
+          width={420}
+          onWidthChange={() => {}}
+          onOpenThread={() => {}}
+        />,
+      );
+    });
+  }
+
+  it("lists every tab across windows without the old eight-row cap and protects the workspace tab", async () => {
+    const { values } = installChrome();
+    const broker = makeBroker(async (method, params) => ({ ok: true, duplicate: false, method, params }));
+    render(broker);
+    await settle(40);
+
+    expect(container.querySelectorAll("[data-testid^=inspector-tab-]").length).toBe(12);
+    expect(container.querySelector("[data-testid=browser-tab-summary]")?.textContent).toContain("12 tabs across 2 windows");
+    const workspaceRow = container.querySelector("[data-testid=inspector-tab-10]");
+    expect(workspaceRow?.getAttribute("data-workspace-tab")).toBe("true");
+    const closeButton = workspaceRow?.querySelector<HTMLButtonElement>("[data-testid=inspector-close-10]");
+    expect(closeButton?.disabled).toBe(true);
+    expect(values).toBeTruthy();
+  });
+
+  it("keeps the tab summary mounted while a refresh is in flight", async () => {
+    const { tabsApi, tabs } = installChrome();
+    const broker = makeBroker(async (method, params) => ({ ok: true, duplicate: false, method, params }));
+    render(broker);
+    await settle(40);
+    expect(container.querySelector("[data-testid=browser-tab-summary]")).not.toBeNull();
+
+    let releaseQuery: ((value: chrome.tabs.Tab[]) => void) | undefined;
+    tabsApi.query.mockImplementation(
+      () =>
+        new Promise<chrome.tabs.Tab[]>((resolve) => {
+          releaseQuery = resolve;
+        }),
+    );
+    const refreshButton = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Refresh"),
+    );
+    expect(refreshButton).toBeTruthy();
+    await act(async () => {
+      refreshButton?.click();
+    });
+    await settle(20);
+    expect(container.querySelector("[data-testid=browser-tab-summary]")).not.toBeNull();
+    expect(container.querySelectorAll("[data-testid^=inspector-tab-]").length).toBe(12);
+    await act(async () => {
+      releaseQuery?.(tabs);
+    });
+    await settle(20);
+  });
+
+  it("focuses and reads metadata for a tab outside the agent scope without sending page text", async () => {
+    const { tabsApi, windowsApi } = installChrome();
+    const broker = makeBroker(async (method, params) => ({ ok: true, duplicate: false, method, params }));
+    render(broker);
+    await settle(40);
+
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-focus-11]") as HTMLButtonElement).click();
+    });
+    await settle(30);
+    expect(windowsApi.update).toHaveBeenCalledWith(2, { focused: true });
+    expect(tabsApi.update).toHaveBeenCalledWith(11, { active: true });
+
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-read-11]") as HTMLButtonElement).click();
+    });
+    await settle(30);
+    expect(container.querySelector("[data-testid=inspector-read-result]")?.textContent).toContain("https://example.com/tab-11?token=secret");
+    expect((broker.request as ReturnType<typeof vi.fn>).mock.calls.some(([method]) => method === "browser.tab.read")).toBe(false);
+  });
+
+  it("records explicit user attribution for direct tab actions without full URLs", async () => {
+    installChrome();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const broker = makeBroker(async (method, params) => ({ ok: true, duplicate: false, method, params }));
+    render(broker);
+    await settle(40);
+
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-focus-11]") as HTMLButtonElement).click();
+    });
+    await settle(30);
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-read-11]") as HTMLButtonElement).click();
+    });
+    await settle(30);
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-close-11]") as HTMLButtonElement).click();
+    });
+    await settle(40);
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-create-tab]") as HTMLButtonElement).click();
+    });
+    await settle(40);
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-scope-12]") as HTMLButtonElement).click();
+    });
+    await settle(40);
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-group-tabs]") as HTMLButtonElement).click();
+    });
+    await settle(40);
+
+    const actions = useWorkspaceStore.getState().browserActions;
+    const actionsFor = (action: string) => actions.filter((item) => item.action === action);
+    expect(actionsFor("focus").some((item) => item.tab_id === 11 && item.requested_by === "user")).toBe(true);
+    expect(actionsFor("read").some((item) => item.tab_id === 11 && item.requested_by === "user")).toBe(true);
+    expect(actionsFor("close").some((item) => item.tab_id === 11 && item.requested_by === "user")).toBe(true);
+    expect(actionsFor("create").some((item) => item.requested_by === "user" && item.tab_id === 99)).toBe(true);
+    expect(actionsFor("group").some((item) => item.requested_by === "user" && item.in_scope === true)).toBe(true);
+    expect(JSON.stringify(actions)).not.toContain("?token=secret");
+    expect(actions.every((item) => item.requested_by === "user")).toBe(true);
+  });
+
+  it("records explicit user attribution for rename and navigate from the tab menu", async () => {
+    installChrome();
+    const broker = makeBroker(async (method, params) => ({ ok: true, duplicate: false, method, params }));
+    render(broker);
+    await settle(40);
+
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-menu-11]") as HTMLButtonElement).click();
+    });
+    await settle(30);
+    expect(document.querySelector("[data-testid=inspector-menu-popup-11]")).not.toBeNull();
+    await act(async () => {
+      (document.querySelector("[data-testid=inspector-rename-11]") as HTMLElement).click();
+    });
+    await settle(30);
+    const renameInput = container.querySelector<HTMLInputElement>("[data-testid=inspector-rename-input-11]");
+    expect(renameInput).not.toBeNull();
+    await act(async () => {
+      setNativeValue(renameInput!, "Runbook");
+    });
+    await act(async () => {
+      container.querySelector<HTMLFormElement>("[data-testid=inspector-rename-form-11]")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle(40);
+
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-menu-11]") as HTMLButtonElement).click();
+    });
+    await settle(30);
+    await act(async () => {
+      (document.querySelector("[data-testid=inspector-navigate-11]") as HTMLElement).click();
+    });
+    await settle(30);
+    const navigateInput = container.querySelector<HTMLInputElement>("[data-testid=inspector-navigate-input-11]");
+    expect(navigateInput).not.toBeNull();
+    await act(async () => {
+      setNativeValue(navigateInput!, "https://docs.example.com/runbook");
+    });
+    await act(async () => {
+      container.querySelector<HTMLFormElement>("[data-testid=inspector-navigate-form-11]")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle(40);
+
+    const actions = useWorkspaceStore.getState().browserActions;
+    expect(actions.some((item) => item.action === "rename" && item.requested_by === "user" && item.tab_id === 11 && item.alias === "Runbook")).toBe(true);
+    expect(actions.some((item) => item.action === "navigate" && item.requested_by === "user" && item.tab_id === 11 && item.origin === "https://docs.example.com")).toBe(true);
+    expect(JSON.stringify(actions)).not.toContain("/runbook");
+  });
+
+  it("closes every other tab through audited batches while the workspace tab stays open", async () => {
+    const { tabsApi } = installChrome();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const broker = makeBroker(async (method, params) => ({ ok: true, duplicate: false, method, params }));
+    render(broker);
+    await settle(40);
+
+    await act(async () => {
+      (container.querySelector("[data-testid=inspector-close-other-tabs]") as HTMLButtonElement).click();
+    });
+    await settle(60);
+
+    expect(tabsApi.remove).toHaveBeenCalled();
+    const removed = tabsApi.remove.mock.calls.flatMap(([ids]) => ids as number[]);
+    expect(removed).not.toContain(10);
+    expect(removed).toHaveLength(11);
+    const records = (broker.request as ReturnType<typeof vi.fn>).mock.calls.filter(([method]) => method === "browser.tab.record");
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.every(([, payload]) => payload.intent === "close_tabs_matching")).toBe(true);
+    expect(workspaceStillPresent(container)).toBe(true);
+  });
+});
+
+function workspaceStillPresent(container: HTMLElement): boolean {
+  return container.querySelector("[data-testid=inspector-tab-10]") !== null;
+}

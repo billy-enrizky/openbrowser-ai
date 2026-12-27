@@ -1,6 +1,10 @@
+mod support;
+
 use async_tungstenite::tokio::connect_async;
 use base64::Engine as _;
-use futures_util::StreamExt;
+use openbrowser_broker_core::response_contract::{
+    RESPONSE_FORMAT_CONTRACT, RESPONSE_FORMAT_CONTRACT_MARKER, RESPONSE_FORMAT_CONTRACT_SEPARATOR,
+};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
 use rustls::server::ParsedCertificate;
@@ -8,29 +12,24 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
-use std::net::TcpListener;
 use std::os::unix::fs as unix_fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+use support::*;
 use tempfile::TempDir;
 use tungstenite::client::IntoClientRequest;
-use tungstenite::Message;
 
-use openbrowser_broker_core::response_contract::RESPONSE_FORMAT_CONTRACT;
-
-const EXT_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const EXT_ORIGIN: &str = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
 fn cert_spki_pin(cert_path: &Path) -> String {
     let certs = CertificateDer::pem_file_iter(cert_path)
         .expect("read test certificate PEM")
         .collect::<Result<Vec<_>, _>>()
         .expect("parse test certificate PEM");
-    assert!(!certs.is_empty(), "test certificate PEM contained no certificates");
+    assert!(
+        !certs.is_empty(),
+        "test certificate PEM contained no certificates"
+    );
     let owned = CertificateDer::from(certs[0].as_ref().to_vec());
     let parsed = ParsedCertificate::try_from(&owned).expect("parse test X.509 certificate");
     hex::encode(Sha256::digest(parsed.subject_public_key_info().as_ref()))
@@ -56,167 +55,18 @@ fn generate_ephemeral_tls_material(dir: &Path) -> (PathBuf, PathBuf, String) {
     (cert_path, key_path, pin)
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-struct SpawnedBroker {
-    child: Child,
-    port: u16,
-    secret: String,
-    host_id: String,
-    home: PathBuf,
-    secret_file: PathBuf,
-    ready_file: PathBuf,
-    tls_cert: Option<PathBuf>,
-    tls_key: Option<PathBuf>,
-    tls_pin: Option<String>,
-    _dir: TempDir,
-}
-
-impl SpawnedBroker {
-    fn data_dir(&self) -> PathBuf {
-        self._dir.path().join("data")
-    }
-
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = fs::remove_file(&self.ready_file);
-    }
-
-    async fn start(&mut self) {
-        self.child = spawn_broker_child(
-            &self.home,
-            &self.data_dir(),
-            self.port,
-            &self.secret_file,
-            &self.ready_file,
-            None,
-            self.tls_cert.as_deref(),
-            self.tls_key.as_deref(),
-            &[],
+fn assert_contract_delivered(prompt_log: &str, raw_prompts: &[&str]) {
+    for raw in raw_prompts {
+        let expected =
+            format!("{raw}{RESPONSE_FORMAT_CONTRACT_SEPARATOR}{RESPONSE_FORMAT_CONTRACT}\n");
+        assert!(
+            prompt_log.contains(&expected),
+            "delivered prompt for {raw:?} must be the raw prompt plus the broker-owned contract"
         );
-        let (host_id, _) = wait_for_ready(&self.ready_file).await;
-        self.host_id = host_id;
     }
 }
 
-impl Drop for SpawnedBroker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn spawn_broker_child(
-    home: &Path,
-    data_dir: &Path,
-    port: u16,
-    secret_file: &Path,
-    ready: &Path,
-    path_prefix: Option<&Path>,
-    tls_cert: Option<&Path>,
-    tls_key: Option<&Path>,
-    extra_env: &[(&str, &str)],
-) -> Child {
-    let bin = env!("CARGO_BIN_EXE_openbrowser-broker");
-    let mut command = Command::new(bin);
-    command
-        .args([
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
-            "--data-dir",
-            &data_dir.to_string_lossy(),
-            "--extension-id",
-            EXT_ID,
-            "--pairing-secret-file",
-            &secret_file.to_string_lossy(),
-            "--harness-home",
-            &home.to_string_lossy(),
-            "--no-auto-import",
-            "--ready-file",
-            &ready.to_string_lossy(),
-        ])
-        .env("OPENBROWSER_BROKER_SECRET_BACKEND", "file")
-        .env_remove("OPENBROWSER_CLI_BIN")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    if let (Some(cert), Some(key)) = (tls_cert, tls_key) {
-        command.arg("--tls-cert").arg(cert).arg("--tls-key").arg(key);
-    }
-    if let Some(prefix) = path_prefix {
-        let existing = std::env::var("PATH").unwrap_or_default();
-        command.env("PATH", format!("{}:{existing}", prefix.display()));
-    }
-    for (key, value) in extra_env {
-        command.env(key, value);
-    }
-    command.spawn().expect("spawn openbrowser-broker")
-}
-
-async fn wait_for_ready(ready: &Path) -> (String, Value) {
-    for _ in 0..100 {
-        if ready.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(ready.exists(), "broker did not write ready file");
-    let ready_body = fs::read_to_string(ready).expect("read ready file");
-    let ready_json: Value = serde_json::from_str(&ready_body).expect("parse ready file");
-    let host_id = ready_json["host_id"]
-        .as_str()
-        .expect("ready file host_id")
-        .to_string();
-    (host_id, ready_json)
-}
-
-async fn start_broker(home: &PathBuf) -> SpawnedBroker {
-    start_broker_with_path(home, None).await
-}
-
-async fn start_broker_with_path(home: &PathBuf, path_prefix: Option<&Path>) -> SpawnedBroker {
-    let dir = TempDir::new().unwrap();
-    let port = free_port();
-    let ready = dir.path().join("ready.json");
-    let secret_file = dir.path().join("pairing-secret");
-    let secret = "test-pairing-secret-0123456789abcdef".to_string();
-    fs::write(&secret_file, format!("{secret}\n")).unwrap();
-    let child = spawn_broker_child(
-        home,
-        &dir.path().join("data"),
-        port,
-        &secret_file,
-        &ready,
-        path_prefix,
-        None,
-        None,
-        &[],
-    );
-    let (host_id, _) = wait_for_ready(&ready).await;
-    SpawnedBroker {
-        child,
-        port,
-        secret,
-        host_id,
-        home: home.clone(),
-        secret_file,
-        ready_file: ready,
-        tls_cert: None,
-        tls_key: None,
-        tls_pin: None,
-        _dir: dir,
-    }
-}
-
-async fn start_tls_broker(home: &PathBuf) -> SpawnedBroker {
+async fn start_tls_broker(home: &Path) -> SpawnedBroker {
     let dir = TempDir::new().unwrap();
     let port = free_port();
     let (cert_path, key_path, tls_pin) = generate_ephemeral_tls_material(dir.path());
@@ -224,7 +74,7 @@ async fn start_tls_broker(home: &PathBuf) -> SpawnedBroker {
     let secret_file = dir.path().join("pairing-secret");
     let secret = "test-pairing-secret-0123456789abcdef".to_string();
     fs::write(&secret_file, format!("{secret}\n")).unwrap();
-    let child = spawn_broker_child(
+    let mut child = spawn_broker_child(
         home,
         &dir.path().join("data"),
         port,
@@ -235,7 +85,7 @@ async fn start_tls_broker(home: &PathBuf) -> SpawnedBroker {
         Some(&key_path),
         &[],
     );
-    let (host_id, ready_json) = wait_for_ready(&ready).await;
+    let (host_id, ready_json) = wait_for_ready(&mut child, &ready).await;
     assert_eq!(ready_json["url"], format!("wss://127.0.0.1:{port}"));
     assert_eq!(ready_json["tls_enabled"], true);
     assert_eq!(ready_json["tls_pin_sha256"], tls_pin.as_str());
@@ -244,77 +94,13 @@ async fn start_tls_broker(home: &PathBuf) -> SpawnedBroker {
         port,
         secret,
         host_id,
-        home: home.clone(),
+        home: home.to_path_buf(),
         secret_file,
         ready_file: ready,
         tls_cert: Some(cert_path),
         tls_key: Some(key_path),
         tls_pin: Some(tls_pin),
         _dir: dir,
-    }
-}
-
-fn read_versioned_data(path: &Path) -> Value {
-    let body = fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let envelope: Value = serde_json::from_str(&body).expect("versioned json");
-    envelope["data"].clone()
-}
-
-async fn rpc(
-    ws: &mut async_tungstenite::WebSocketStream<async_tungstenite::tokio::ConnectStream>,
-    msg_type: &str,
-    payload: Value,
-) -> Value {
-    let id = uuid::Uuid::new_v4().to_string();
-    let frame = json!({"v": 1, "type": msg_type, "id": id, "payload": payload});
-    ws.send(Message::Text(frame.to_string().into()))
-        .await
-        .unwrap();
-    loop {
-        let next = tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .expect("rpc timeout")
-            .expect("stream closed")
-            .expect("ws frame");
-        if let Message::Text(t) = next {
-            let v: Value = serde_json::from_str(&t).unwrap();
-            if v.get("type").and_then(Value::as_str) == Some("event") {
-                continue;
-            }
-            if v.get("id").and_then(Value::as_str) == Some(id.as_str()) {
-                return v;
-            }
-        }
-    }
-}
-
-async fn rpc_with_events(
-    ws: &mut async_tungstenite::WebSocketStream<async_tungstenite::tokio::ConnectStream>,
-    msg_type: &str,
-    payload: Value,
-) -> (Value, Vec<Value>) {
-    let id = uuid::Uuid::new_v4().to_string();
-    let frame = json!({"v": 1, "type": msg_type, "id": id, "payload": payload});
-    ws.send(Message::Text(frame.to_string().into()))
-        .await
-        .unwrap();
-    let mut events = Vec::new();
-    loop {
-        let next = tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .expect("rpc timeout")
-            .expect("stream closed")
-            .expect("ws frame");
-        if let Message::Text(t) = next {
-            let v: Value = serde_json::from_str(&t).unwrap();
-            if v.get("type").and_then(Value::as_str) == Some("event") {
-                events.push(v);
-                continue;
-            }
-            if v.get("id").and_then(Value::as_str) == Some(id.as_str()) {
-                return (v, events);
-            }
-        }
     }
 }
 
@@ -330,7 +116,11 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     )
     .unwrap();
     // Seed a credential file that MUST be skipped
-    fs::write(fake_home.path().join(".codex/auth.json"), "{\"token\":\"secret\"}").unwrap();
+    fs::write(
+        fake_home.path().join(".codex/auth.json"),
+        "{\"token\":\"secret\"}",
+    )
+    .unwrap();
     // Seed an outside file + symlink escape that MUST be refused
     let outside = TempDir::new().unwrap();
     let outside_file = outside.path().join("escape.jsonl");
@@ -368,7 +158,7 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     )
     .unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
 
     // 1. Evil Origin MUST be rejected with 403
@@ -390,7 +180,10 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     let pair = rpc(&mut ws, "pair", json!({"secret": broker.secret})).await;
     assert_eq!(pair["type"], "pair.ok");
     let client_id = pair["payload"]["client_id"].as_str().unwrap().to_string();
-    let resume_token = pair["payload"]["resume_token"].as_str().unwrap().to_string();
+    let resume_token = pair["payload"]["resume_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(pair["payload"]["protocol"], 1);
 
     // 3. Capabilities & atomic harness switch (EX05/EX06/EX27)
@@ -407,7 +200,12 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     assert_eq!(sel1["type"], "selection.set.ok");
     assert_eq!(sel1["payload"]["selection"]["model_id"], "gpt-5-mini");
 
-    let sel2 = rpc(&mut ws, "selection.set", json!({"harness_id": "local-terminal"})).await;
+    let sel2 = rpc(
+        &mut ws,
+        "selection.set",
+        json!({"harness_id": "local-terminal"}),
+    )
+    .await;
     assert_eq!(sel2["type"], "selection.set.ok");
     assert_eq!(sel2["payload"]["selection"]["model_id"], "none");
     assert_eq!(sel2["payload"]["selection"]["effort_id"], "fixed");
@@ -420,8 +218,14 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     )
     .await;
     assert_eq!(treq["type"], "terminal.request.ok");
-    let req_id = treq["payload"]["request"]["request_id"].as_str().unwrap().to_string();
-    let cmd_hash = treq["payload"]["request"]["command_hash"].as_str().unwrap().to_string();
+    let req_id = treq["payload"]["request"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cmd_hash = treq["payload"]["request"]["command_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Unapproved start must fail
     let unapproved = rpc(&mut ws, "terminal.start", json!({"request_id": req_id})).await;
@@ -443,9 +247,17 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     )
     .await;
     assert_eq!(started["type"], "terminal.start.ok");
-    let terminal_id = started["payload"]["terminal"]["terminal_id"].as_str().unwrap().to_string();
+    let terminal_id = started["payload"]["terminal"]["terminal_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let stopped = rpc(&mut ws, "terminal.stop", json!({"terminal_id": terminal_id})).await;
+    let stopped = rpc(
+        &mut ws,
+        "terminal.stop",
+        json!({"terminal_id": terminal_id}),
+    )
+    .await;
     assert_eq!(stopped["type"], "terminal.stop.ok");
     assert_eq!(stopped["payload"]["terminal"]["process_tree_gone"], true);
 
@@ -497,7 +309,10 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     .await;
     assert_eq!(diff["type"], "mcp.diff.ok");
     assert!(!diff.to_string().contains("sk-existingsecret1234567890"));
-    assert_eq!(diff["payload"]["preserved_unknown_keys"][0], "keepMyUnknownKey");
+    assert_eq!(
+        diff["payload"]["preserved_unknown_keys"][0],
+        "keepMyUnknownKey"
+    );
 
     let base_sha = diff["payload"]["base_sha256"].as_str().unwrap().to_string();
     let next_sha = diff["payload"]["next_sha256"].as_str().unwrap().to_string();
@@ -535,14 +350,35 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
         serde_json::from_str(&fs::read_to_string(fake_home.path().join(".claude.json")).unwrap())
             .unwrap();
     assert_eq!(on_disk["keepMyUnknownKey"], 42);
-    assert_eq!(on_disk["mcpServers"]["openbrowser"]["command"], "openbrowser-ai");
+    assert_eq!(
+        on_disk["mcpServers"]["openbrowser"]["command"],
+        "openbrowser-ai"
+    );
 
     // 7. EX29 Thread draft, queue, and steer
-    let th = rpc(&mut ws, "thread.create", json!({"title": "Parity thread", "draft": true})).await;
-    let tid = th["payload"]["thread"]["thread_id"].as_str().unwrap().to_string();
-    let q = rpc(&mut ws, "thread.queue.add", json!({"thread_id": tid, "prompt": "step 1"})).await;
+    let th = rpc(
+        &mut ws,
+        "thread.create",
+        json!({"title": "Parity thread", "draft": true}),
+    )
+    .await;
+    let tid = th["payload"]["thread"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let q = rpc(
+        &mut ws,
+        "thread.queue.add",
+        json!({"thread_id": tid, "prompt": "step 1"}),
+    )
+    .await;
     assert_eq!(q["type"], "thread.queue.add.ok");
-    let d = rpc(&mut ws, "thread.draft.save", json!({"thread_id": tid, "content": "wip draft"})).await;
+    let d = rpc(
+        &mut ws,
+        "thread.draft.save",
+        json!({"thread_id": tid, "content": "wip draft"}),
+    )
+    .await;
     assert_eq!(d["type"], "thread.draft.save.ok");
 
     // 8. EX32 Orchestrator planning, listing, and get (real worker launches are covered
@@ -554,11 +390,22 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     )
     .await;
     assert_eq!(orch["type"], "orchestrator.plan.ok", "{orch}");
-    let oid = orch["payload"]["orchestrator"]["orchestrator_id"].as_str().unwrap().to_string();
+    let oid = orch["payload"]["orchestrator"]["orchestrator_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(orch["payload"]["orchestrator"]["state"], "planning");
-    let olisted = rpc(&mut ws, "orchestrator.list", json!({"parent_thread_id": tid})).await;
+    let olisted = rpc(
+        &mut ws,
+        "orchestrator.list",
+        json!({"parent_thread_id": tid}),
+    )
+    .await;
     assert_eq!(olisted["type"], "orchestrator.list.ok", "{olisted}");
-    assert_eq!(olisted["payload"]["orchestrators"][0]["orchestrator_id"], oid);
+    assert_eq!(
+        olisted["payload"]["orchestrators"][0]["orchestrator_id"],
+        oid
+    );
     let oget = rpc(&mut ws, "orchestrator.get", json!({"orchestrator_id": oid})).await;
     assert_eq!(oget["payload"]["orchestrator"]["orchestrator_id"], oid);
     let wlisted = rpc(&mut ws, "worker.list", json!({"parent_thread_id": tid})).await;
@@ -579,8 +426,16 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     )
     .await;
     assert_eq!(art["type"], "artifacts.ingest.ok");
-    let artifact_id = art["payload"]["artifact"]["artifact_id"].as_str().unwrap().to_string();
-    let chunk = rpc(&mut ws, "artifacts.read", json!({"artifact_id": artifact_id, "offset": 0, "max_bytes": 65536})).await;
+    let artifact_id = art["payload"]["artifact"]["artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let chunk = rpc(
+        &mut ws,
+        "artifacts.read",
+        json!({"artifact_id": artifact_id, "offset": 0, "max_bytes": 65536}),
+    )
+    .await;
     assert_eq!(chunk["type"], "artifacts.read.ok");
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(chunk["payload"]["data_base64"].as_str().unwrap())
@@ -620,7 +475,10 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     });
     let digest = rpc(&mut ws, "plugins.manifest_digest", manifest_fields.clone()).await;
     assert_eq!(digest["type"], "plugins.manifest_digest.ok");
-    let pinned = digest["payload"]["manifest_sha256"].as_str().unwrap().to_string();
+    let pinned = digest["payload"]["manifest_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(pinned.len(), 64);
     assert_eq!(
         rpc(
@@ -657,13 +515,21 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     assert_eq!(plug["payload"]["receipt"]["issuer"], "openbrowser-broker");
     assert_eq!(plug["payload"]["receipt"]["action"], "installed");
     assert_eq!(
-        rpc(&mut ws, "plugins.enable", json!({"plugin_id": "p1", "verified_sha256": "wrong"}))
-            .await["type"],
+        rpc(
+            &mut ws,
+            "plugins.enable",
+            json!({"plugin_id": "p1", "verified_sha256": "wrong"})
+        )
+        .await["type"],
         "plugins.enable.error"
     );
     assert_eq!(
-        rpc(&mut ws, "plugins.enable", json!({"plugin_id": "p1", "verified_sha256": pinned}))
-            .await["type"],
+        rpc(
+            &mut ws,
+            "plugins.enable",
+            json!({"plugin_id": "p1", "verified_sha256": pinned})
+        )
+        .await["type"],
         "plugins.enable.ok"
     );
     let disabled = rpc(&mut ws, "plugins.disable", json!({"plugin_id": "p1"})).await;
@@ -691,7 +557,10 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     )
     .await;
     assert_eq!(rh["type"], "remote.pair.start.ok");
-    let rh_id = rh["payload"]["host"]["host_id"].as_str().unwrap().to_string();
+    let rh_id = rh["payload"]["host"]["host_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let no_consent = rpc(
         &mut ws,
         "remote.pair.complete",
@@ -700,12 +569,22 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     .await;
     assert_eq!(no_consent["type"], "remote.pair.complete.error");
     assert!(no_consent.to_string().contains("explicit_consent_required"));
-    let fallback_err = rpc(&mut ws, "remote.host.connect", json!({"host_id": rh_id, "device_id": "missing", "fallback_to_loopback": true})).await;
+    let fallback_err = rpc(
+        &mut ws,
+        "remote.host.connect",
+        json!({"host_id": rh_id, "device_id": "missing", "fallback_to_loopback": true}),
+    )
+    .await;
     assert_eq!(fallback_err["type"], "remote.host.connect.error");
     let revoked = rpc(&mut ws, "remote.host.revoke", json!({"host_id": rh_id})).await;
     assert_eq!(revoked["type"], "remote.host.revoke.ok");
     assert_eq!(revoked["payload"]["revoked"], true);
-    let reconnect_revoked = rpc(&mut ws, "remote.host.connect", json!({"host_id": rh_id, "device_id": "missing"})).await;
+    let reconnect_revoked = rpc(
+        &mut ws,
+        "remote.host.connect",
+        json!({"host_id": rh_id, "device_id": "missing"}),
+    )
+    .await;
     assert_eq!(reconnect_revoked["type"], "remote.host.connect.error");
 
     // 10b. T3-GAP-03: editor discovery uses resolved shell PATH, not the broker process PATH.
@@ -715,6 +594,18 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
         "editor test project\n",
     )
     .unwrap();
+    git_ok(project_dir.path(), &["init", "-q"]);
+    git_ok(
+        project_dir.path(),
+        &["config", "user.email", "test@example.com"],
+    );
+    git_ok(project_dir.path(), &["config", "user.name", "Test User"]);
+    git_ok(
+        project_dir.path(),
+        &["symbolic-ref", "HEAD", "refs/heads/main"],
+    );
+    git_ok(project_dir.path(), &["add", "README.md"]);
+    git_ok(project_dir.path(), &["commit", "-q", "-m", "init"]);
     let preview = rpc(
         &mut ws,
         "project.add_source.preview",
@@ -738,6 +629,26 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     let project_id = added["payload"]["project"]["id"]
         .as_str()
         .unwrap()
+        .to_string();
+    let editor_wt = rpc(
+        &mut ws,
+        "worktree.create",
+        json!({"project_id": project_id, "name": "editor-wt", "branch": "agent/editor-wt", "base": "HEAD"}),
+    )
+    .await;
+    assert_eq!(editor_wt["type"], "worktree.create.ok", "{editor_wt}");
+    let editor_wt_id = editor_wt["payload"]["worktree"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let editor_wt_path = editor_wt["payload"]["worktree"]["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let expected_editor_worktree = PathBuf::from(&editor_wt_path)
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
         .to_string();
     let env_info = rpc(
         &mut ws,
@@ -783,6 +694,45 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(opened_editor_content, expected_editor_target);
+    let _ = fs::remove_file(&editor_marker);
+    let unknown_editor_wt = rpc(
+        &mut ws,
+        "project.open_editor",
+        json!({
+            "project_id": project_id,
+            "worktree_id": "missing-worktree",
+            "editor": "code"
+        }),
+    )
+    .await;
+    assert_eq!(unknown_editor_wt["type"], "project.open_editor.error");
+    assert!(unknown_editor_wt.to_string().contains("unknown worktree"));
+    let opened_wt_editor = rpc(
+        &mut ws,
+        "project.open_editor",
+        json!({
+            "project_id": project_id,
+            "worktree_id": editor_wt_id,
+            "editor": "code"
+        }),
+    )
+    .await;
+    assert_eq!(
+        opened_wt_editor["type"], "project.open_editor.ok",
+        "{opened_wt_editor}"
+    );
+    assert_eq!(opened_wt_editor["payload"]["worktree_id"], editor_wt_id);
+    let mut opened_wt_target = String::new();
+    for _ in 0..100 {
+        if let Ok(content) = fs::read_to_string(&editor_marker) {
+            if !content.is_empty() {
+                opened_wt_target = content;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(opened_wt_target, expected_editor_worktree);
 
     // 11. EX23 Local harness import: redacts secret, skips auth.json & symlink escape, rolls back
     let imp = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
@@ -790,7 +740,9 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     assert_eq!(imp["payload"]["newly_imported"], 1);
     assert!(!imp.to_string().contains("sk-1234567890abcdef123456"));
     let skipped = imp["payload"]["skipped"].as_array().unwrap();
-    assert!(skipped.iter().any(|s| s["reason"] == "credential_file_excluded"));
+    assert!(skipped
+        .iter()
+        .any(|s| s["reason"] == "credential_file_excluded"));
     assert!(skipped.iter().any(|s| s["reason"] == "symlink_refused"));
     let purged = rpc(&mut ws, "imports.purge", json!({"harness_id": "codex"})).await;
     assert_eq!(purged["payload"]["purged"], 1);
@@ -812,13 +764,12 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     assert!(resumed["payload"]["events"].as_array().unwrap().len() >= 5);
 }
 
-
 #[tokio::test]
 async fn remote_host_two_broker_lifecycle() {
     let home_a = TempDir::new().unwrap();
     let home_b = TempDir::new().unwrap();
-    let broker_a = start_broker(&home_a.path().to_path_buf()).await;
-    let mut broker_b = start_broker(&home_b.path().to_path_buf()).await;
+    let broker_a = start_broker(home_a.path()).await;
+    let mut broker_b = start_broker(home_b.path()).await;
     let route_b = format!("ws://127.0.0.1:{}", broker_b.port);
 
     let url_a = format!("ws://127.0.0.1:{}", broker_a.port);
@@ -867,8 +818,14 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(started["type"], "remote.pair.start.ok");
-    let host1_id = started["payload"]["host"]["host_id"].as_str().unwrap().to_string();
-    let route1_id = started["payload"]["route"]["route_id"].as_str().unwrap().to_string();
+    let host1_id = started["payload"]["host"]["host_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let route1_id = started["payload"]["route"]["route_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let no_consent = rpc(
         &mut ws,
@@ -911,11 +868,20 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(paired["type"], "remote.pair.complete.ok");
-    let device1_id = paired["payload"]["device"]["device_id"].as_str().unwrap().to_string();
+    let device1_id = paired["payload"]["device"]["device_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(paired["payload"]["host"]["state"], "paired");
-    assert_eq!(paired["payload"]["host"]["permission_ceiling"], "supervised");
+    assert_eq!(
+        paired["payload"]["host"]["permission_ceiling"],
+        "supervised"
+    );
     assert_eq!(paired["payload"]["host"]["identity_verified"], true);
-    assert_eq!(paired["payload"]["host"]["remote_host_id"], broker_b.host_id);
+    assert_eq!(
+        paired["payload"]["host"]["remote_host_id"],
+        broker_b.host_id
+    );
     assert_eq!(paired["payload"]["route"]["route_id"], route1_id);
 
     let connected = rpc(
@@ -925,7 +891,10 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(connected["type"], "remote.host.connect.ok");
-    assert_eq!(connected["payload"]["effective_permission_mode"], "supervised");
+    assert_eq!(
+        connected["payload"]["effective_permission_mode"],
+        "supervised"
+    );
     assert_eq!(connected["payload"]["remote_host_id"], broker_b.host_id);
 
     let caps = rpc(
@@ -935,7 +904,10 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(caps["type"], "remote.rpc.ok");
-    assert_eq!(caps["payload"]["result"]["host"]["engine"], "openbrowser-broker-rust");
+    assert_eq!(
+        caps["payload"]["result"]["host"]["engine"],
+        "openbrowser-broker-rust"
+    );
     assert_eq!(caps["payload"]["result"]["host"]["id"], broker_b.host_id);
 
     let denied = rpc(
@@ -964,7 +936,10 @@ async fn remote_host_two_broker_lifecycle() {
     .await;
     assert_eq!(treq["type"], "remote.rpc.ok");
     assert_eq!(treq["payload"]["effective_permission_mode"], "supervised");
-    assert_eq!(treq["payload"]["result"]["request"]["permission_mode"], "supervised");
+    assert_eq!(
+        treq["payload"]["result"]["request"]["permission_mode"],
+        "supervised"
+    );
     let request_id = treq["payload"]["result"]["request"]["request_id"]
         .as_str()
         .unwrap()
@@ -991,7 +966,8 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(decided["type"], "remote.rpc.ok");
-    let started_term = rpc(
+    // A fast command can print before terminal.start is answered, so keep those events too.
+    let (started_term, mut remote_events) = rpc_with_events(
         &mut ws,
         "remote.rpc",
         json!({
@@ -1007,7 +983,6 @@ async fn remote_host_two_broker_lifecycle() {
         .unwrap()
         .to_string();
 
-    let mut remote_events = Vec::new();
     let mut terminal_exited = false;
     let mut terminal_output = String::new();
     let mut last_record = Value::Null;
@@ -1037,11 +1012,27 @@ async fn remote_host_two_broker_lifecycle() {
     }
     assert!(terminal_exited, "remote terminal did not exit with expected output: {terminal_output:?} record={last_record}");
     assert!(terminal_output.contains("remote-broker-ok"));
-    assert!(
-        remote_events.iter().any(|event| {
+    let has_output_event = |events: &[Value]| {
+        events.iter().any(|event| {
             event["event"] == "remote.event"
                 && event["payload"]["event"]["event"] == "terminal.output"
-        }),
+        })
+    };
+    for _ in 0..100 {
+        if has_output_event(&remote_events) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (_, events) = rpc_with_events(
+            &mut ws,
+            "remote.rpc",
+            json!({"host_id": host1_id, "method": "terminal.list", "payload": {}}),
+        )
+        .await;
+        remote_events.extend(events);
+    }
+    assert!(
+        has_output_event(&remote_events),
         "expected remote.event terminal.output frames, got {remote_events:?}"
     );
 
@@ -1108,10 +1099,18 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(stopped["type"], "remote.rpc.ok");
-    assert_eq!(stopped["payload"]["result"]["terminal"]["process_tree_gone"], true);
+    assert_eq!(
+        stopped["payload"]["result"]["terminal"]["process_tree_gone"],
+        true
+    );
 
     // Disconnect, refuse routed work while disconnected, then reconnect.
-    let disconnected = rpc(&mut ws, "remote.host.disconnect", json!({"host_id": host1_id})).await;
+    let disconnected = rpc(
+        &mut ws,
+        "remote.host.disconnect",
+        json!({"host_id": host1_id}),
+    )
+    .await;
     assert_eq!(disconnected["type"], "remote.host.disconnect.ok");
     assert_eq!(disconnected["payload"]["host"]["state"], "disconnected");
     let while_disconnected = rpc(
@@ -1160,7 +1159,12 @@ async fn remote_host_two_broker_lifecycle() {
     // Disconnect host 1 so the cross-host binding check, not the connected-state
     // guard, is the reason the cross-host attempt is refused.
     assert_eq!(
-        rpc(&mut ws, "remote.host.disconnect", json!({"host_id": host1_id})).await["type"],
+        rpc(
+            &mut ws,
+            "remote.host.disconnect",
+            json!({"host_id": host1_id})
+        )
+        .await["type"],
         "remote.host.disconnect.ok"
     );
 
@@ -1172,7 +1176,10 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(started2["type"], "remote.pair.start.ok");
-    let host2_id = started2["payload"]["host"]["host_id"].as_str().unwrap().to_string();
+    let host2_id = started2["payload"]["host"]["host_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let paired2 = rpc(
         &mut ws,
         "remote.pair.complete",
@@ -1180,7 +1187,10 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(paired2["type"], "remote.pair.complete.ok");
-    let device2_id = paired2["payload"]["device"]["device_id"].as_str().unwrap().to_string();
+    let device2_id = paired2["payload"]["device"]["device_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let cross_host = rpc(
         &mut ws,
         "remote.host.connect",
@@ -1191,7 +1201,12 @@ async fn remote_host_two_broker_lifecycle() {
     assert!(cross_host.to_string().contains("device_cross_host_connect"));
 
     // Device revocation refuses reconnect and revokes the peer record on broker B.
-    let device_revoked = rpc(&mut ws, "remote.host.revoke", json!({"device_id": device2_id})).await;
+    let device_revoked = rpc(
+        &mut ws,
+        "remote.host.revoke",
+        json!({"device_id": device2_id}),
+    )
+    .await;
     assert_eq!(device_revoked["type"], "remote.host.revoke.ok");
     assert_eq!(device_revoked["payload"]["revoked"], true);
     assert_eq!(
@@ -1208,7 +1223,9 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(revoked_reconnect["type"], "remote.host.connect.error");
-    assert!(revoked_reconnect.to_string().contains("revoked_device_reconnects"));
+    assert!(revoked_reconnect
+        .to_string()
+        .contains("revoked_device_reconnects"));
     let peers_b = read_versioned_data(&broker_b.data_dir().join("remote_peers.json"));
     assert_eq!(peers_b[&device2_id]["revoked"], true);
 
@@ -1295,7 +1312,9 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(revoked_host_reconnect["type"], "remote.host.connect.error");
-    assert!(revoked_host_reconnect.to_string().contains("revoked_host_reconnects"));
+    assert!(revoked_host_reconnect
+        .to_string()
+        .contains("revoked_host_reconnects"));
     let peers_b_after = read_versioned_data(&broker_b.data_dir().join("remote_peers.json"));
     assert_eq!(peers_b_after[&device1_id]["revoked"], true);
 
@@ -1307,7 +1326,10 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(started3["type"], "remote.pair.start.ok");
-    let host3_id = started3["payload"]["host"]["host_id"].as_str().unwrap().to_string();
+    let host3_id = started3["payload"]["host"]["host_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let paired3 = rpc(
         &mut ws,
         "remote.pair.complete",
@@ -1315,9 +1337,17 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(paired3["type"], "remote.pair.complete.ok");
-    let device3_id = paired3["payload"]["device"]["device_id"].as_str().unwrap().to_string();
+    let device3_id = paired3["payload"]["device"]["device_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     broker_b.stop();
-    let offline_revoke = rpc(&mut ws, "remote.host.revoke", json!({"device_id": device3_id})).await;
+    let offline_revoke = rpc(
+        &mut ws,
+        "remote.host.revoke",
+        json!({"device_id": device3_id}),
+    )
+    .await;
     assert_eq!(offline_revoke["type"], "remote.host.revoke.ok");
     assert_eq!(offline_revoke["payload"]["revoked"], true);
     assert!(
@@ -1330,7 +1360,12 @@ async fn remote_host_two_broker_lifecycle() {
         offline_revoke["payload"]
     );
     broker_b.start().await;
-    let retry_revoke = rpc(&mut ws, "remote.host.revoke", json!({"device_id": device3_id})).await;
+    let retry_revoke = rpc(
+        &mut ws,
+        "remote.host.revoke",
+        json!({"device_id": device3_id}),
+    )
+    .await;
     assert_eq!(retry_revoke["type"], "remote.host.revoke.ok");
     assert_eq!(
         retry_revoke["payload"]["pending_peer_revocations"]
@@ -1345,7 +1380,12 @@ async fn remote_host_two_broker_lifecycle() {
     assert_eq!(peers_b_after_retry[&device3_id]["revoked"], true);
 
     // Invalid state transitions are refused.
-    let unknown_disconnect = rpc(&mut ws, "remote.host.disconnect", json!({"host_id": "missing-host"})).await;
+    let unknown_disconnect = rpc(
+        &mut ws,
+        "remote.host.disconnect",
+        json!({"host_id": "missing-host"}),
+    )
+    .await;
     assert_eq!(unknown_disconnect["type"], "remote.host.disconnect.error");
     let pair_revoked = rpc(
         &mut ws,
@@ -1439,7 +1479,7 @@ exit 1
     gh_perms.set_mode(0o755);
     fs::set_permissions(&gh, gh_perms).unwrap();
 
-    let broker = start_broker_with_path(&fake_home.path().to_path_buf(), Some(bin.path())).await;
+    let broker = start_broker_with_path(fake_home.path(), Some(bin.path())).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -1461,7 +1501,10 @@ exit 1
     )
     .await;
     assert_eq!(added["type"], "project.add_source.commit.ok");
-    let project_id = added["payload"]["project"]["id"].as_str().unwrap().to_string();
+    let project_id = added["payload"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let project_path = added["payload"]["project"]["path"]
         .as_str()
         .unwrap()
@@ -1542,8 +1585,157 @@ exit 1
     assert!(wt_path.is_dir());
     assert_eq!(wt["owned"], true);
     assert_eq!(wt["branch"], "agent/git-wt");
-    assert_eq!(git_ok(repo.path(), &["check-ignore", ".worktrees/"]), ".worktrees/");
+    assert_eq!(
+        git_ok(repo.path(), &["check-ignore", ".worktrees/"]),
+        ".worktrees/"
+    );
     assert_eq!(git_ok(repo.path(), &["status", "--porcelain"]), "");
+
+    // Live worktree card status is computed on read without mutating stored records.
+    let listed_wt = rpc(&mut ws, "project.list", json!({})).await;
+    assert_eq!(listed_wt["type"], "project.list.ok");
+    let wtrow_initial = listed_wt["payload"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == project_id.as_str())
+        .unwrap()["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == wt_id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(wtrow_initial["available"], true, "{wtrow_initial}");
+    assert_eq!(wtrow_initial["branch"], "agent/git-wt");
+    assert_eq!(wtrow_initial["detached"], false);
+    assert_eq!(
+        wtrow_initial["head"],
+        git_ok(&wt_path, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(wtrow_initial["dirty"], false);
+    assert_eq!(wtrow_initial["changed_files"], 0);
+    assert_eq!(wtrow_initial["has_upstream"], false);
+    assert_eq!(wtrow_initial["ahead"], 0);
+    assert_eq!(wtrow_initial["behind"], 0);
+    assert!(wtrow_initial["status_error"].is_null(), "{wtrow_initial}");
+
+    // Worktree-scoped files, read, and write stay inside the selected worktree.
+    let wt_canonical = wt_path
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let wt_files = rpc(
+        &mut ws,
+        "project.files",
+        json!({"project_id": project_id, "worktree_id": wt_id}),
+    )
+    .await;
+    assert_eq!(wt_files["type"], "project.files.ok", "{wt_files}");
+    assert_eq!(wt_files["payload"]["worktree_id"], wt_id);
+    assert_eq!(wt_files["payload"]["root"], wt_canonical);
+    assert!(wt_files["payload"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["name"] == "README.md"));
+    fs::write(wt_path.join("README.md"), "worktree read content\n").unwrap();
+    let wt_read = rpc(
+        &mut ws,
+        "project.read",
+        json!({"project_id": project_id, "worktree_id": wt_id, "path": "README.md"}),
+    )
+    .await;
+    assert_eq!(wt_read["type"], "project.read.ok", "{wt_read}");
+    assert_eq!(wt_read["payload"]["worktree_id"], wt_id);
+    assert_eq!(wt_read["payload"]["content"], "worktree read content\n");
+    let wt_read_sha = wt_read["payload"]["sha256"].as_str().unwrap().to_string();
+    let main_read = rpc(
+        &mut ws,
+        "project.read",
+        json!({"project_id": project_id, "path": "README.md"}),
+    )
+    .await;
+    assert_eq!(main_read["payload"]["content"], "worktree e2e\n");
+    let wt_write = rpc(
+        &mut ws,
+        "project.write",
+        json!({
+            "project_id": project_id,
+            "worktree_id": wt_id,
+            "path": "README.md",
+            "content": "worktree saved content\n",
+            "base_sha256": wt_read_sha,
+            "approved": true,
+        }),
+    )
+    .await;
+    assert_eq!(wt_write["type"], "project.write.ok", "{wt_write}");
+    assert_eq!(wt_write["payload"]["worktree_id"], wt_id);
+    assert_eq!(
+        fs::read_to_string(wt_path.join("README.md")).unwrap(),
+        "worktree saved content\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("README.md")).unwrap(),
+        "worktree e2e\n"
+    );
+    git_ok(&wt_path, &["checkout", "--", "README.md"]);
+    assert_eq!(
+        fs::read_to_string(wt_path.join("README.md")).unwrap(),
+        "worktree e2e\n"
+    );
+
+    // Unknown worktree ids are refused for files, read, write, and environment.
+    for (method, payload) in [
+        (
+            "project.files",
+            json!({"project_id": project_id, "worktree_id": "missing-worktree"}),
+        ),
+        (
+            "project.read",
+            json!({"project_id": project_id, "worktree_id": "missing-worktree", "path": "README.md"}),
+        ),
+        (
+            "project.write",
+            json!({
+                "project_id": project_id,
+                "worktree_id": "missing-worktree",
+                "path": "README.md",
+                "content": "x",
+                "base_sha256": wt_read_sha,
+                "approved": true,
+            }),
+        ),
+        (
+            "project.environment",
+            json!({"project_id": project_id, "worktree_id": "missing-worktree"}),
+        ),
+    ] {
+        let resp = rpc(&mut ws, method, payload).await;
+        assert!(
+            resp["type"].as_str().unwrap_or("").ends_with(".error"),
+            "{method}: {resp}"
+        );
+        assert!(
+            resp.to_string().contains("unknown worktree"),
+            "{method}: {resp}"
+        );
+    }
+
+    // Worktree-scoped environment resolves the exact worktree path, branch, and slug.
+    let wt_env = rpc(
+        &mut ws,
+        "project.environment",
+        json!({"project_id": project_id, "worktree_id": wt_id}),
+    )
+    .await;
+    assert_eq!(wt_env["type"], "project.environment.ok", "{wt_env}");
+    assert_eq!(wt_env["payload"]["worktree_id"], wt_id);
+    assert_eq!(wt_env["payload"]["worktree_slug"], "git-wt");
+    assert_eq!(wt_env["payload"]["path"], wt_canonical);
+    assert_eq!(wt_env["payload"]["branch"], "agent/git-wt");
 
     // Secret files are refused explicitly and excluded from "." staging.
     fs::write(wt_path.join(".env"), "TOKEN=super-secret\n").unwrap();
@@ -1617,8 +1809,68 @@ exit 1
     )
     .await;
     assert_eq!(pushed["type"], "git.push.ok");
-    assert!(git_ok(repo.path(), &["ls-remote", "--heads", "origin", "agent/git-wt"])
-        .contains("refs/heads/agent/git-wt"));
+    assert!(git_ok(
+        repo.path(),
+        &["ls-remote", "--heads", "origin", "agent/git-wt"]
+    )
+    .contains("refs/heads/agent/git-wt"));
+
+    // Live status after push: upstream is tracked and counts start at zero.
+    let listed_after_push = rpc(&mut ws, "project.list", json!({})).await;
+    let wt_after_push = listed_after_push["payload"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == project_id.as_str())
+        .unwrap()["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == wt_id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(wt_after_push["has_upstream"], true, "{wt_after_push}");
+    assert_eq!(wt_after_push["ahead"], 0);
+    assert_eq!(wt_after_push["behind"], 0);
+
+    // A local commit after push reports ahead=1; a stale local branch reports behind=1.
+    fs::write(wt_path.join("ahead.txt"), "ahead\n").unwrap();
+    git_ok(&wt_path, &["add", "ahead.txt"]);
+    git_ok(&wt_path, &["commit", "-q", "-m", "ahead commit"]);
+    let listed_ahead = rpc(&mut ws, "project.list", json!({})).await;
+    let wt_ahead = listed_ahead["payload"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == project_id.as_str())
+        .unwrap()["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == wt_id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(wt_ahead["ahead"], 1, "{wt_ahead}");
+    assert_eq!(wt_ahead["behind"], 0);
+    git_ok(&wt_path, &["reset", "--hard", "HEAD~1"]);
+    git_ok(&wt_path, &["reset", "--hard", "HEAD~1"]);
+    let listed_behind = rpc(&mut ws, "project.list", json!({})).await;
+    let wt_behind = listed_behind["payload"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == project_id.as_str())
+        .unwrap()["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == wt_id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(wt_behind["ahead"], 0, "{wt_behind}");
+    assert_eq!(wt_behind["behind"], 1);
+    git_ok(&wt_path, &["merge", "--ff-only", "@{upstream}"]);
+    assert_eq!(git_ok(&wt_path, &["rev-parse", "HEAD"]), commit_sha);
 
     let pr = rpc(
         &mut ws,
@@ -1633,7 +1885,10 @@ exit 1
     )
     .await;
     assert_eq!(pr["type"], "git.pr.create.ok");
-    assert_eq!(pr["payload"]["url"], "https://github.com/example/repo/pull/7");
+    assert_eq!(
+        pr["payload"]["url"],
+        "https://github.com/example/repo/pull/7"
+    );
     assert_eq!(pr["payload"]["pushed_verified"], true);
 
     // Project list reflects pushed state and persisted PR URL.
@@ -1721,15 +1976,24 @@ exit 1
     )
     .await;
     assert_eq!(busy["type"], "worktree.create.ok");
-    let busy_path = busy["payload"]["worktree"]["path"].as_str().unwrap().to_string();
+    let busy_path = busy["payload"]["worktree"]["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let treq = rpc(
         &mut ws,
         "terminal.request",
         json!({"argv": ["/bin/sleep", "30"], "cwd": busy_path, "permission_mode": "supervised"}),
     )
     .await;
-    let req_id = treq["payload"]["request"]["request_id"].as_str().unwrap().to_string();
-    let cmd_hash = treq["payload"]["request"]["command_hash"].as_str().unwrap().to_string();
+    let req_id = treq["payload"]["request"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cmd_hash = treq["payload"]["request"]["command_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
     rpc(
         &mut ws,
         "approval.decide",
@@ -1743,7 +2007,10 @@ exit 1
     )
     .await;
     assert_eq!(started["type"], "terminal.start.ok");
-    let terminal_id = started["payload"]["terminal"]["terminal_id"].as_str().unwrap().to_string();
+    let terminal_id = started["payload"]["terminal"]["terminal_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     tokio::time::sleep(Duration::from_millis(200)).await;
     let blocked = rpc(
         &mut ws,
@@ -1756,7 +2023,12 @@ exit 1
         .as_str()
         .unwrap_or("")
         .contains("active terminal"));
-    let stopped = rpc(&mut ws, "terminal.stop", json!({"terminal_id": terminal_id})).await;
+    let stopped = rpc(
+        &mut ws,
+        "terminal.stop",
+        json!({"terminal_id": terminal_id}),
+    )
+    .await;
     assert_eq!(stopped["payload"]["terminal"]["process_tree_gone"], true);
     let cleaned_busy = rpc(
         &mut ws,
@@ -1791,7 +2063,10 @@ exit 1
         .any(|value| value == "secrets/.env.local"));
     assert!(!wt_path.exists());
     assert_eq!(
-        git_ok(repo.path(), &["rev-parse", "--verify", "refs/heads/agent/git-wt"]),
+        git_ok(
+            repo.path(),
+            &["rev-parse", "--verify", "refs/heads/agent/git-wt"]
+        ),
         commit_sha
     );
 
@@ -1812,7 +2087,6 @@ exit 1
     .await;
     assert_eq!(outside["type"], "worktree.cleanup.error");
 }
-
 
 async fn wait_for_path(path: &Path, timeout_ms: u64) {
     for _ in 0..(timeout_ms / 25) {
@@ -1857,22 +2131,14 @@ async fn rust_broker_queue_drains_stops_resumes_and_persists_drafts() {
     let codex = bin_dir.join("codex");
     let gate_dir_s = gate_dir.to_string_lossy().replace('\'', "'\"'\"'");
     let prompt_log_s = prompt_log.to_string_lossy().replace('\'', "'\"'\"'");
-    let contract_shell = shell_single_quote(RESPONSE_FORMAT_CONTRACT);
     let script = format!(
         r#"#!/bin/sh
 prompt=""
 for arg in "$@"; do prompt="$arg"; done
 printf '%s\n' "$prompt" >> '{prompt_log_s}'
-contract={contract_shell}
-suffix="
-
-$contract"
-case "$prompt" in
-  *"$suffix") raw_prompt="${{prompt%"$suffix"}}" ;;
-  *) raw_prompt="$prompt" ;;
-esac
+raw=$(printf '%s\n' "$prompt" | head -n 1)
 gate=""
-case "$raw_prompt" in
+case "$raw" in
   GATE1*) gate="{gate_dir_s}/g1" ;;
   GATE2*) gate="{gate_dir_s}/g2" ;;
   GATE3*) gate="{gate_dir_s}/g3" ;;
@@ -1894,12 +2160,12 @@ if [ "$gate" = "{gate_dir_s}/g3" ]; then
   done
 fi
 printf '{{"type":"thread.started","thread_id":"fake-session"}}\n'
-if [ "$raw_prompt" = "LARGE reply" ]; then
+if [ "$raw" = "LARGE reply" ]; then
   printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"'
   yes x | head -c 280000 | tr -d '\n'
   printf '"}}}}\n'
 else
-  printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$raw_prompt"
+  printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$raw"
 fi
 printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}}}}\n'
 "#
@@ -1909,7 +2175,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -1926,7 +2192,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
         .find(|item| item["id"] == "codex")
         .expect("fake codex discovered");
     let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
-    let effort_id = codex_cap["models"][0]["efforts"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let created = rpc(
         &mut ws,
@@ -1941,7 +2210,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     )
     .await;
     assert_eq!(created["type"], "thread.create.ok");
-    let tid = created["payload"]["thread_id"].as_str().unwrap().to_string();
+    let tid = created["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(created["payload"]["thread"]["thread_id"], tid);
 
     // 0. Nested thread.update patches persist selection fields and reject invalid descriptors.
@@ -1960,8 +2232,14 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     )
     .await;
     assert_eq!(patched["type"], "thread.update.ok", "{patched}");
-    assert_eq!(patched["payload"]["thread"]["title"], "Queue runtime thread renamed");
-    assert_eq!(patched["payload"]["thread"]["permission_mode"], "auto-accept-edits");
+    assert_eq!(
+        patched["payload"]["thread"]["title"],
+        "Queue runtime thread renamed"
+    );
+    assert_eq!(
+        patched["payload"]["thread"]["permission_mode"],
+        "auto-accept-edits"
+    );
     assert_eq!(patched["payload"]["thread"]["model_id"], model_id);
     let invalid = rpc(
         &mut ws,
@@ -2061,8 +2339,14 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     assert_eq!(usage["input_tokens"], 12);
     assert_eq!(usage["output_tokens"], 8);
     assert_eq!(usage["total_tokens"], 20);
-    assert_eq!(usage["billing_api_status"], "unavailable_no_provider_billing_api");
-    assert_eq!(usage["credit_balance_status"], "unavailable_no_provider_billing_api");
+    assert_eq!(
+        usage["billing_api_status"],
+        "unavailable_no_provider_billing_api"
+    );
+    assert_eq!(
+        usage["credit_balance_status"],
+        "unavailable_no_provider_billing_api"
+    );
     wait_for_path(&gate_dir.join("g2.ready"), 8_000).await;
     let queue_after_drain = rpc(&mut ws, "thread.queue.list", json!({"thread_id": tid})).await;
     assert_eq!(queue_after_drain["payload"]["queue"]["state"], "running");
@@ -2160,7 +2444,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     assert_eq!(stopped["payload"]["receipt"]["process_tree_gone"], true);
     assert_eq!(stopped["payload"]["receipt"]["process_group_alive"], false);
     tokio::time::sleep(Duration::from_millis(350)).await;
-    assert!(!gate_dir.join("g4.ready").exists(), "stop must not auto-drain");
+    assert!(
+        !gate_dir.join("g4.ready").exists(),
+        "stop must not auto-drain"
+    );
     let paused_queue = rpc(&mut ws, "thread.queue.list", json!({"thread_id": tid})).await;
     assert_eq!(paused_queue["payload"]["queue"]["paused"], true);
     assert_eq!(
@@ -2183,18 +2470,24 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
         }),
     )
     .await;
-    assert_eq!(refused_direct["type"], "run.start.error", "{refused_direct}");
-    assert!(refused_direct["error"]
-        .as_str()
-        .unwrap()
-        .contains("paused"));
-    assert!(!gate_dir.join("g4.ready").exists(), "refused start must not spawn");
+    assert_eq!(
+        refused_direct["type"], "run.start.error",
+        "{refused_direct}"
+    );
+    assert!(refused_direct["error"].as_str().unwrap().contains("paused"));
+    assert!(
+        !gate_dir.join("g4.ready").exists(),
+        "refused start must not spawn"
+    );
 
     let resumed = rpc(&mut ws, "thread.queue.resume", json!({"thread_id": tid})).await;
     assert_eq!(resumed["type"], "thread.queue.resume.ok", "{resumed}");
     assert_eq!(resumed["payload"]["resumed"], true);
     wait_for_path(&gate_dir.join("g4.ready"), 8_000).await;
-    let run4 = resumed["payload"]["run"]["run_id"].as_str().unwrap().to_string();
+    let run4 = resumed["payload"]["run"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     fs::write(gate_dir.join("g4.release"), "go").unwrap();
     let done4 = wait_for_run_status(&mut ws, &run4, &["completed"], 8_000).await;
     assert_eq!(done4["assistant_text"], "reply for GATE4 resume me");
@@ -2214,13 +2507,20 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     )
     .await;
     assert_eq!(trunc_started["type"], "run.start.ok", "{trunc_started}");
-    let trunc_run = trunc_started["payload"]["run_id"].as_str().unwrap().to_string();
+    let trunc_run = trunc_started["payload"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let done_trunc = wait_for_run_status(&mut ws, &trunc_run, &["completed"], 20_000).await;
     assert_eq!(done_trunc["status"], "completed");
     assert_eq!(done_trunc["output_truncated"], true);
     assert_eq!(done_trunc["assistant_chars"], 131072);
     assert_eq!(
-        done_trunc["assistant_text"].as_str().unwrap().chars().count(),
+        done_trunc["assistant_text"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
         131072
     );
 
@@ -2253,9 +2553,22 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     assert!(prompt_text.contains("GATE1 first"));
     assert!(prompt_text.contains("GATE2 second"));
     assert!(prompt_text.contains("GATE4 resume me"));
-    assert!(prompt_text.contains(RESPONSE_FORMAT_CONTRACT));
+    assert_contract_delivered(
+        &prompt_text,
+        &[
+            "GATE1 first",
+            "GATE2 second",
+            "GATE3 stop me",
+            "GATE4 resume me",
+            "LARGE reply",
+        ],
+    );
+    assert_eq!(
+        prompt_text.matches(RESPONSE_FORMAT_CONTRACT_MARKER).count(),
+        5,
+        "each spawned queue run must receive exactly one response-format contract"
+    );
 }
-
 
 #[tokio::test]
 async fn rust_broker_side_chat_streams_reply_without_touching_thread_state() {
@@ -2264,22 +2577,17 @@ async fn rust_broker_side_chat_streams_reply_without_touching_thread_state() {
     fs::create_dir_all(&bin_dir).unwrap();
     let gate_dir = fake_home.path().join("gates");
     fs::create_dir_all(&gate_dir).unwrap();
+    let prompt_log = fake_home.path().join("prompts.log");
+    let prompt_log_s = prompt_log.to_string_lossy().replace('\'', "'\"'\"'");
     let codex = bin_dir.join("codex");
     let gate_dir_s = gate_dir.to_string_lossy().replace('\'', "'\"'\"'");
-    let contract_shell = shell_single_quote(RESPONSE_FORMAT_CONTRACT);
     let script = format!(
         r#"#!/bin/sh
 prompt=""
 for arg in "$@"; do prompt="$arg"; done
-contract={contract_shell}
-suffix="
-
-$contract"
-case "$prompt" in
-  *"$suffix") raw_prompt="${{prompt%"$suffix"}}" ;;
-  *) raw_prompt="$prompt" ;;
-esac
-case "$raw_prompt" in
+printf '%s\n' "$prompt" >> '{prompt_log_s}'
+raw=$(printf '%s\n' "$prompt" | head -n 1)
+case "$raw" in
   MAIN_GATE*)
     : > "{gate_dir_s}/main.ready"
     i=0
@@ -2298,7 +2606,7 @@ case "$raw_prompt" in
     ;;
 esac
 printf '{{"type":"thread.started","thread_id":"fake-session"}}\n'
-printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$raw_prompt"
+printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$raw"
 printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}}}}\n'
 "#
     );
@@ -2307,7 +2615,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let mut ws = connect_paired(broker.port, &broker.secret).await;
     let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
     let codex_cap = caps["payload"]["harnesses"]
@@ -2317,7 +2625,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
         .find(|item| item["id"] == "codex")
         .expect("fake codex discovered");
     let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
-    let effort_id = codex_cap["models"][0]["efforts"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let created = rpc(
         &mut ws,
         "thread.create",
@@ -2331,7 +2642,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     )
     .await;
     assert_eq!(created["type"], "thread.create.ok");
-    let tid = created["payload"]["thread_id"].as_str().unwrap().to_string();
+    let tid = created["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // 1. A side chat run completes while the thread is idle and leaves the thread status at active.
     let side = rpc(
@@ -2393,7 +2707,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     )
     .await;
     assert_eq!(gated_side["type"], "thread.side.start.ok", "{gated_side}");
-    let gated_side_run = gated_side["payload"]["run_id"].as_str().unwrap().to_string();
+    let gated_side_run = gated_side["payload"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     wait_for_path(&gate_dir.join("side.ready"), 8_000).await;
 
     let refused = rpc(
@@ -2437,6 +2754,280 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     assert_eq!(chat_messages.len(), 2, "{chat_messages:?}");
     assert_eq!(chat_messages[0]["content"], "MAIN_GATE first");
     assert_eq!(chat_messages[1]["content"], "reply for MAIN_GATE first");
+    let prompt_text = fs::read_to_string(&prompt_log).unwrap();
+    assert_contract_delivered(
+        &prompt_text,
+        &["side question", "SIDE_GATE one", "MAIN_GATE first"],
+    );
+    assert_eq!(
+        prompt_text.matches(RESPONSE_FORMAT_CONTRACT_MARKER).count(),
+        3,
+        "side and main runs must each receive exactly one response-format contract"
+    );
+}
+
+#[tokio::test]
+async fn rust_broker_runs_default_to_no_timeout_and_report_timeouts_cleanly() {
+    let fake_home = TempDir::new().unwrap();
+    let bin_dir = fake_home.path().join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let gate_dir = fake_home.path().join("timeout-gates");
+    fs::create_dir_all(&gate_dir).unwrap();
+    let ready_path = gate_dir.join("ready");
+    let ready_s = ready_path.to_string_lossy().replace('\'', "'\"'\"'");
+    let codex = bin_dir.join("codex");
+    let script = format!(
+        r#"#!/bin/sh
+: > '{ready_s}'
+sleep 30
+"#
+    );
+    fs::write(&codex, script).unwrap();
+    let mut perms = fs::metadata(&codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&codex, perms).unwrap();
+
+    let broker = start_broker(fake_home.path()).await;
+    let url = format!("ws://127.0.0.1:{}", broker.port);
+    let mut req = url.as_str().into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Origin", EXT_ORIGIN.parse().unwrap());
+    let (mut ws, _) = connect_async(req).await.expect("connect");
+    let pair = rpc(&mut ws, "pair", json!({"secret": broker.secret})).await;
+    assert_eq!(pair["type"], "pair.ok");
+    let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
+    let codex_cap = caps["payload"]["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "codex")
+        .expect("fake codex discovered");
+    let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let created = rpc(
+        &mut ws,
+        "thread.create",
+        json!({
+            "title": "Default timeout thread",
+            "harness_id": "codex",
+            "model_id": model_id,
+            "effort_id": effort_id,
+            "permission_mode": "supervised"
+        }),
+    )
+    .await;
+    let tid = created["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let base = json!({
+        "thread_id": tid,
+        "prompt": "sleep without timeout",
+        "harness_id": "codex",
+        "model_id": model_id,
+        "effort_id": effort_id,
+        "permission_mode": "supervised"
+    });
+
+    let default_started = rpc(&mut ws, "run.start", base.clone()).await;
+    assert_eq!(default_started["type"], "run.start.ok", "{default_started}");
+    let default_run_id = default_started["payload"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    wait_for_path(&ready_path, 8_000).await;
+    let default_run = rpc(&mut ws, "run.get", json!({"run_id": default_run_id})).await;
+    assert_eq!(default_run["payload"]["run"]["timeout_seconds"], 0.0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let still_running = rpc(&mut ws, "run.get", json!({"run_id": default_run_id})).await;
+    assert!(
+        !matches!(
+            still_running["payload"]["run"]["status"].as_str(),
+            Some("completed" | "failed" | "stopped")
+        ),
+        "{still_running}"
+    );
+    let stopped = rpc(&mut ws, "run.stop", json!({"run_id": default_run_id})).await;
+    assert_eq!(stopped["payload"]["status"], "stopped", "{stopped}");
+    assert_eq!(stopped["payload"]["receipt"]["process_group_alive"], false);
+    assert_eq!(stopped["payload"]["receipt"]["leader_alive"], false);
+
+    fs::remove_file(&ready_path).unwrap();
+    let timeout_thread = rpc(
+        &mut ws,
+        "thread.create",
+        json!({
+            "title": "Clamped timeout thread",
+            "harness_id": "codex",
+            "model_id": model_id,
+            "effort_id": effort_id,
+            "permission_mode": "supervised"
+        }),
+    )
+    .await;
+    let timeout_tid = timeout_thread["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut timed_payload = base.clone();
+    timed_payload["thread_id"] = json!(timeout_tid);
+    timed_payload["prompt"] = json!("sleep with timeout");
+    timed_payload["timeout_seconds"] = json!(0.001);
+    let timed_started = rpc(&mut ws, "run.start", timed_payload).await;
+    assert_eq!(timed_started["type"], "run.start.ok", "{timed_started}");
+    let timed_run_id = timed_started["payload"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let timed_run = wait_for_run_status(&mut ws, &timed_run_id, &["stopped"], 8_000).await;
+    assert_eq!(timed_run["timeout_seconds"], 0.1);
+    assert_eq!(timed_run["timed_out"], true);
+    assert_eq!(timed_run["receipt"]["timed_out"], true);
+    assert!(timed_run["error"].is_null(), "{timed_run}");
+    assert!(!timed_run.to_string().contains("Some(-1)"));
+    assert_eq!(timed_run["receipt"]["process_group_alive"], false);
+    assert_eq!(timed_run["receipt"]["leader_alive"], false);
+}
+
+#[tokio::test]
+async fn rust_broker_run_provenance_is_validated_and_recorded() {
+    let fake_home = TempDir::new().unwrap();
+    let bin_dir = fake_home.path().join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let codex = bin_dir.join("codex");
+    let script = r#"#!/bin/sh
+printf '{"type":"thread.started","thread_id":"fake-session"}\n'
+printf '{"type":"item.completed","item":{"id":"msg","type":"agent_message","text":"provenance reply"}}\n'
+printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n'
+"#;
+    fs::write(&codex, script).unwrap();
+    let mut perms = fs::metadata(&codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&codex, perms).unwrap();
+
+    let broker = start_broker(fake_home.path()).await;
+    let url = format!("ws://127.0.0.1:{}", broker.port);
+    let mut req = url.as_str().into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Origin", EXT_ORIGIN.parse().unwrap());
+    let (mut ws, _) = connect_async(req).await.expect("connect");
+    let pair = rpc(&mut ws, "pair", json!({"secret": broker.secret})).await;
+    assert_eq!(pair["type"], "pair.ok");
+    let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
+    let codex_cap = caps["payload"]["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "codex")
+        .expect("fake codex discovered");
+    let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let created = rpc(
+        &mut ws,
+        "thread.create",
+        json!({
+            "title": "Run provenance thread",
+            "harness_id": "codex",
+            "model_id": model_id,
+            "effort_id": effort_id,
+            "permission_mode": "supervised"
+        }),
+    )
+    .await;
+    assert_eq!(created["type"], "thread.create.ok", "{created}");
+    let tid = created["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let base = json!({
+        "thread_id": tid,
+        "prompt": "provenance run",
+        "harness_id": "codex",
+        "model_id": model_id,
+        "effort_id": effort_id,
+        "permission_mode": "supervised"
+    });
+
+    let provenance = json!({
+        "kind": "user",
+        "surface": "thread-composer",
+        "mentioned_tab_count": 1,
+        "mentioned_tabs": "tab:2@https://docs.example.com#not-scoped"
+    });
+    let mut started_payload = base.clone();
+    started_payload["provenance"] = provenance.clone();
+    let started = rpc(&mut ws, "run.start", started_payload).await;
+    assert_eq!(started["type"], "run.start.ok", "{started}");
+    let run_id = started["payload"]["run_id"].as_str().unwrap().to_string();
+    let done = wait_for_run_status(&mut ws, &run_id, &["completed"], 8_000).await;
+    assert_eq!(done["provenance"], provenance, "{done}");
+    let listed = rpc(&mut ws, "run.list", json!({"thread_id": tid})).await;
+    assert_eq!(
+        listed["payload"]["runs"][0]["provenance"], provenance,
+        "{listed}"
+    );
+
+    let mut too_many_keys = serde_json::Map::new();
+    too_many_keys.insert("kind".into(), json!("user"));
+    for index in 0..16 {
+        too_many_keys.insert(format!("key{index}"), json!("value"));
+    }
+    let mut too_many_bytes = serde_json::Map::new();
+    too_many_bytes.insert("kind".into(), json!("user"));
+    for index in 0..12 {
+        too_many_bytes.insert(format!("key{index}"), json!("x".repeat(400)));
+    }
+    let invalid = vec![
+        (json!({"kind": "page", "tab_id": 7}), "permission_denied"),
+        (
+            json!({"kind": "attachment", "name": "secret.txt"}),
+            "permission_denied",
+        ),
+        (json!("user"), "invalid_request"),
+        (json!({"kind": "unknown"}), "invalid_request"),
+        (
+            json!({"kind": "user", "nested": {"x": "y"}}),
+            "invalid_request",
+        ),
+        (
+            json!({"kind": "user", "bad key": "value"}),
+            "invalid_request",
+        ),
+        (
+            json!({"kind": "user", "surface": "x".repeat(600)}),
+            "invalid_request",
+        ),
+        (Value::Object(too_many_keys), "invalid_request"),
+        (Value::Object(too_many_bytes), "invalid_request"),
+    ];
+    for (index, (invalid_provenance, expected_code)) in invalid.into_iter().enumerate() {
+        let mut payload = base.clone();
+        payload["prompt"] = json!(format!("invalid provenance {index}"));
+        payload["provenance"] = invalid_provenance;
+        let response = rpc(&mut ws, "run.start", payload).await;
+        assert_eq!(response["type"], "run.start.error", "{response}");
+        assert_eq!(response["code"], expected_code, "{response}");
+    }
+    let after_invalid = rpc(&mut ws, "run.list", json!({"thread_id": tid})).await;
+    assert_eq!(
+        after_invalid["payload"]["runs"].as_array().unwrap().len(),
+        1
+    );
+
+    let default_started = rpc(&mut ws, "run.start", base).await;
+    assert_eq!(default_started["type"], "run.start.ok", "{default_started}");
+    let default_run_id = default_started["payload"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let default_done = wait_for_run_status(&mut ws, &default_run_id, &["completed"], 8_000).await;
+    assert_eq!(default_done["provenance"], json!({"kind": "user"}));
 }
 
 #[tokio::test]
@@ -2478,13 +3069,16 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         .unwrap()
         .success());
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
         .insert("Origin", EXT_ORIGIN.parse().unwrap());
     let (mut ws, _) = connect_async(req).await.expect("connect valid origin");
-    assert_eq!(rpc(&mut ws, "pair", json!({"secret": broker.secret})).await["type"], "pair.ok");
+    assert_eq!(
+        rpc(&mut ws, "pair", json!({"secret": broker.secret})).await["type"],
+        "pair.ok"
+    );
 
     let added_a = rpc(
         &mut ws,
@@ -2498,7 +3092,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(added_a["type"], "project.add_source.commit.ok", "{added_a}");
-    let project_a = added_a["payload"]["project"]["id"].as_str().unwrap().to_string();
+    let project_a = added_a["payload"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let added_b = rpc(
         &mut ws,
         "project.add_source.commit",
@@ -2511,7 +3108,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(added_b["type"], "project.add_source.commit.ok", "{added_b}");
-    let project_b = added_b["payload"]["project"]["id"].as_str().unwrap().to_string();
+    let project_b = added_b["payload"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Notes: project scoping, explicit delete confirmation, and workspace binding.
     let saved_note = rpc(
@@ -2521,12 +3121,18 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(saved_note["type"], "notes.save.ok", "{saved_note}");
-    let note_id = saved_note["payload"]["note"]["note_id"].as_str().unwrap().to_string();
+    let note_id = saved_note["payload"]["note"]["note_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(saved_note["payload"]["note"]["project_id"], project_a);
     let filtered_a = rpc(&mut ws, "notes.list", json!({"project_id": project_a})).await;
     assert_eq!(filtered_a["payload"]["notes"].as_array().unwrap().len(), 1);
     let filtered_b = rpc(&mut ws, "notes.list", json!({"project_id": project_b})).await;
-    assert!(filtered_b["payload"]["notes"].as_array().unwrap().is_empty());
+    assert!(filtered_b["payload"]["notes"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     let cross_update = rpc(
         &mut ws,
         "notes.save",
@@ -2534,7 +3140,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(cross_update["type"], "notes.save.error", "{cross_update}");
-    assert!(cross_update["error"].as_str().unwrap().contains("workspace_mismatch"));
+    assert!(cross_update["error"]
+        .as_str()
+        .unwrap()
+        .contains("workspace_mismatch"));
     let delete_unapproved = rpc(
         &mut ws,
         "notes.delete",
@@ -2542,7 +3151,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(delete_unapproved["type"], "notes.delete.error");
-    assert!(delete_unapproved["error"].as_str().unwrap().contains("save_without_approval"));
+    assert!(delete_unapproved["error"]
+        .as_str()
+        .unwrap()
+        .contains("save_without_approval"));
     let delete_cross = rpc(
         &mut ws,
         "notes.delete",
@@ -2550,7 +3162,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(delete_cross["type"], "notes.delete.error");
-    assert!(delete_cross["error"].as_str().unwrap().contains("workspace_mismatch"));
+    assert!(delete_cross["error"]
+        .as_str()
+        .unwrap()
+        .contains("workspace_mismatch"));
     let deleted_note = rpc(
         &mut ws,
         "notes.delete",
@@ -2568,8 +3183,16 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(disabled_create["type"], "snapshots.create.error");
-    assert!(disabled_create["error"].as_str().unwrap().contains("snapshots_disabled"));
-    let enabled = rpc(&mut ws, "settings.patch", json!({"snapshots_enabled": true})).await;
+    assert!(disabled_create["error"]
+        .as_str()
+        .unwrap()
+        .contains("snapshots_disabled"));
+    let enabled = rpc(
+        &mut ws,
+        "settings.patch",
+        json!({"snapshots_enabled": true}),
+    )
+    .await;
     assert_eq!(enabled["type"], "settings.patch.ok", "{enabled}");
     assert_eq!(enabled["payload"]["preferences"]["snapshots_enabled"], true);
     let created = rpc(
@@ -2585,7 +3208,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         .to_string();
     assert_eq!(created["payload"]["snapshot"]["file_count"], 1);
     assert_eq!(created["payload"]["retention_limit"], 20);
-    assert!(created["payload"]["pruned_snapshot_ids"].as_array().unwrap().is_empty());
+    assert!(created["payload"]["pruned_snapshot_ids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     let listed = rpc(&mut ws, "snapshots.list", json!({"project_id": project_a})).await;
     assert_eq!(listed["payload"]["snapshots"].as_array().unwrap().len(), 1);
     assert_eq!(listed["payload"]["retention_limit"], 20);
@@ -2605,7 +3231,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(restore_cross["type"], "snapshots.restore.error");
-    assert!(restore_cross["error"].as_str().unwrap().contains("workspace_mismatch"));
+    assert!(restore_cross["error"]
+        .as_str()
+        .unwrap()
+        .contains("workspace_mismatch"));
     let restored = rpc(
         &mut ws,
         "snapshots.restore",
@@ -2638,10 +3267,16 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         json!({"snapshot_id": snapshot_id, "project_id": project_a, "approved": true}),
     )
     .await;
-    assert_eq!(deleted_snapshot["type"], "snapshots.delete.ok", "{deleted_snapshot}");
+    assert_eq!(
+        deleted_snapshot["type"], "snapshots.delete.ok",
+        "{deleted_snapshot}"
+    );
     assert_eq!(deleted_snapshot["payload"]["deleted"], true);
     let after_delete = rpc(&mut ws, "snapshots.list", json!({"project_id": project_a})).await;
-    assert!(after_delete["payload"]["snapshots"].as_array().unwrap().is_empty());
+    assert!(after_delete["payload"]["snapshots"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     // Editor save: approval, base hash conflict, containment, secret refusal.
     let read = rpc(
@@ -2665,7 +3300,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(write_unapproved["type"], "project.write.error");
-    assert!(write_unapproved["error"].as_str().unwrap().contains("save_without_approval"));
+    assert!(write_unapproved["error"]
+        .as_str()
+        .unwrap()
+        .contains("save_without_approval"));
     let write_conflict = rpc(
         &mut ws,
         "project.write",
@@ -2679,7 +3317,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(write_conflict["type"], "project.write.error");
-    assert!(write_conflict["error"].as_str().unwrap().contains("overwrite_external_edit"));
+    assert!(write_conflict["error"]
+        .as_str()
+        .unwrap()
+        .contains("overwrite_external_edit"));
     let write_traversal = rpc(
         &mut ws,
         "project.write",
@@ -2693,7 +3334,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
     )
     .await;
     assert_eq!(write_traversal["type"], "project.write.error");
-    assert!(write_traversal["error"].as_str().unwrap().contains("path_traversal_save"));
+    assert!(write_traversal["error"]
+        .as_str()
+        .unwrap()
+        .contains("path_traversal_save"));
     let write_secret = rpc(
         &mut ws,
         "project.write",
@@ -2741,7 +3385,10 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         "snapshot.deleted",
         "editor.file_saved",
     ] {
-        assert!(names.contains(&expected), "missing event {expected}: {names:?}");
+        assert!(
+            names.contains(&expected),
+            "missing event {expected}: {names:?}"
+        );
     }
 }
 
@@ -2801,17 +3448,24 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     fs::write(&session_three_path, &session_three_body).unwrap();
     // Deterministic ordering: session-one oldest, session-two very old, session-three newest.
     let touch = |path: &Path, stamp: &str| {
-        let status = Command::new("touch").args(["-t", stamp, &path.to_string_lossy()]).status();
-        assert!(status.map(|s| s.success()).unwrap_or(false), "touch failed for {}", path.display());
+        let status = Command::new("touch")
+            .args(["-t", stamp, &path.to_string_lossy()])
+            .status();
+        assert!(
+            status.map(|s| s.success()).unwrap_or(false),
+            "touch failed for {}",
+            path.display()
+        );
     };
     touch(&session_one_path, "202612250900");
     touch(&session_two_path, "202001010000");
     touch(&session_three_path, "202612251100");
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
-    req.headers_mut().insert("Origin", EXT_ORIGIN.parse().unwrap());
+    req.headers_mut()
+        .insert("Origin", EXT_ORIGIN.parse().unwrap());
     let (mut ws, _) = connect_async(req).await.expect("connect");
     let pair = rpc(&mut ws, "pair", json!({"secret": broker.secret})).await;
     assert_eq!(pair["type"], "pair.ok");
@@ -2840,25 +3494,58 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         "group_by": "project",
         "version": version + 1
     });
-    let saved = rpc(&mut ws, "boards.layout.set", json!({"workspace_id": "default", "board": direct})).await;
+    let saved = rpc(
+        &mut ws,
+        "boards.layout.set",
+        json!({"workspace_id": "default", "board": direct}),
+    )
+    .await;
     assert_eq!(saved["type"], "boards.layout.set.ok", "{saved}");
     assert_eq!(saved["payload"]["board"]["group_by"], "project");
-    assert_eq!(saved["payload"]["board"]["cards"]["Worktree card"]["project_id"], "project-1");
-    assert_eq!(saved["payload"]["board"]["cards"]["Worktree card"]["kind"], "worktree");
+    assert_eq!(
+        saved["payload"]["board"]["cards"]["Worktree card"]["project_id"],
+        "project-1"
+    );
+    assert_eq!(
+        saved["payload"]["board"]["cards"]["Worktree card"]["kind"],
+        "worktree"
+    );
     let saved_version = saved["payload"]["board"]["version"].as_u64().unwrap();
 
     // Replaying the same version is a stale-version conflict.
-    let stale = rpc(&mut ws, "boards.layout.set", json!({"workspace_id": "default", "board": direct})).await;
+    let stale = rpc(
+        &mut ws,
+        "boards.layout.set",
+        json!({"workspace_id": "default", "board": direct}),
+    )
+    .await;
     assert_eq!(stale["type"], "boards.layout.set.error", "{stale}");
-    assert!(stale["error"].as_str().unwrap().contains("board_version_conflict"), "{stale}");
+    assert!(
+        stale["error"]
+            .as_str()
+            .unwrap()
+            .contains("board_version_conflict"),
+        "{stale}"
+    );
 
     // Duplicate cards are refused even at the correct next version.
     let mut duplicate = direct.clone();
     duplicate["columns"]["backlog"] = json!(["Worktree card", "Worktree card"]);
     duplicate["version"] = json!(saved_version + 1);
-    let dup = rpc(&mut ws, "boards.layout.set", json!({"workspace_id": "default", "board": duplicate})).await;
+    let dup = rpc(
+        &mut ws,
+        "boards.layout.set",
+        json!({"workspace_id": "default", "board": duplicate}),
+    )
+    .await;
     assert_eq!(dup["type"], "boards.layout.set.error", "{dup}");
-    assert!(dup["error"].as_str().unwrap().contains("duplicate_card_on_board"), "{dup}");
+    assert!(
+        dup["error"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate_card_on_board"),
+        "{dup}"
+    );
 
     // Cross-workspace card move is refused when the move targets another workspace.
     let cross = rpc(
@@ -2878,7 +3565,13 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     )
     .await;
     assert_eq!(cross["type"], "boards.layout.set.error", "{cross}");
-    assert!(cross["error"].as_str().unwrap().contains("cross_board_move_leaks"), "{cross}");
+    assert!(
+        cross["error"]
+            .as_str()
+            .unwrap()
+            .contains("cross_board_move_leaks"),
+        "{cross}"
+    );
 
     // A keyboard move preserves the persisted metadata.
     let moved = rpc(
@@ -2898,9 +3591,18 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     )
     .await;
     assert_eq!(moved["type"], "boards.layout.set.ok", "{moved}");
-    assert_eq!(moved["payload"]["board"]["columns"]["done"], json!(["Worktree card"]));
-    assert_eq!(moved["payload"]["board"]["cards"]["Worktree card"]["branch"], "feat/x");
-    assert_eq!(moved["payload"]["board"]["cards"]["Worktree card"]["worktree"], "wt-1");
+    assert_eq!(
+        moved["payload"]["board"]["columns"]["done"],
+        json!(["Worktree card"])
+    );
+    assert_eq!(
+        moved["payload"]["board"]["cards"]["Worktree card"]["branch"],
+        "feat/x"
+    );
+    assert_eq!(
+        moved["payload"]["board"]["cards"]["Worktree card"]["worktree"],
+        "wt-1"
+    );
     assert_eq!(moved["payload"]["board"]["group_by"], "project");
 
     // --- EX40 Session Vault ---
@@ -2920,17 +3622,32 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     assert_eq!(listed["project"], "secret-project");
     assert_eq!(listed["branch"], "feat/import");
     assert_eq!(listed["model"], "gpt-5");
-    assert!(listed.get("source_path").is_none(), "source_path must be omitted");
+    assert!(
+        listed.get("source_path").is_none(),
+        "source_path must be omitted"
+    );
     let list_text = list.to_string();
-    assert!(!list_text.contains("source_path"), "list response leaks source_path");
-    assert!(!list_text.contains("/Users/private"), "list response leaks private transcript paths");
-    assert!(!list_text.contains("sk-1234567890abcdef123456"), "list response leaks a secret");
+    assert!(
+        !list_text.contains("source_path"),
+        "list response leaks source_path"
+    );
+    assert!(
+        !list_text.contains("/Users/private"),
+        "list response leaks private transcript paths"
+    );
+    assert!(
+        !list_text.contains("sk-1234567890abcdef123456"),
+        "list response leaks a secret"
+    );
     // Newest first deterministic ordering.
     let ordered_ids: Vec<&str> = sessions
         .iter()
         .map(|session| session["session_id"].as_str().unwrap())
         .collect();
-    assert_eq!(ordered_ids, vec!["vault-third", "vault-session", "vault-second"]);
+    assert_eq!(
+        ordered_ids,
+        vec!["vault-third", "vault-session", "vault-second"]
+    );
 
     let detail = rpc(
         &mut ws,
@@ -2950,8 +3667,17 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         json!({"kind": "session", "source": "codex", "session_id": "vault-session", "approved": false}),
     )
     .await;
-    assert_eq!(unapproved["type"], "agent_sessions.delete.error", "{unapproved}");
-    assert!(unapproved["error"].as_str().unwrap().contains("session_delete_requires_approval"), "{unapproved}");
+    assert_eq!(
+        unapproved["type"], "agent_sessions.delete.error",
+        "{unapproved}"
+    );
+    assert!(
+        unapproved["error"]
+            .as_str()
+            .unwrap()
+            .contains("session_delete_requires_approval"),
+        "{unapproved}"
+    );
 
     // Threads are archived instead of deleted.
     let thread_delete = rpc(
@@ -2960,8 +3686,14 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         json!({"kind": "thread", "thread_id": "any-thread", "approved": true}),
     )
     .await;
-    assert_eq!(thread_delete["type"], "agent_sessions.delete.error", "{thread_delete}");
-    assert_eq!(thread_delete["code"], "thread_delete_refused", "{thread_delete}");
+    assert_eq!(
+        thread_delete["type"], "agent_sessions.delete.error",
+        "{thread_delete}"
+    );
+    assert_eq!(
+        thread_delete["code"], "thread_delete_refused",
+        "{thread_delete}"
+    );
 
     // Start a gated run whose harness session id matches the imported vault-session.
     let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
@@ -2972,7 +3704,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         .find(|item| item["id"] == "codex")
         .expect("fake codex discovered");
     let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
-    let effort_id = codex_cap["models"][0]["efforts"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let created = rpc(
         &mut ws,
         "thread.create",
@@ -2986,7 +3721,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     )
     .await;
     assert_eq!(created["type"], "thread.create.ok", "{created}");
-    let tid = created["payload"]["thread_id"].as_str().unwrap().to_string();
+    let tid = created["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let started = rpc(
         &mut ws,
         "run.start",
@@ -3012,7 +3750,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(session_linked, "active run must carry the harness session id before vault refusal");
+    assert!(
+        session_linked,
+        "active run must carry the harness session id before vault refusal"
+    );
 
     // Active-run refusal for the linked session, the run record, and a settled run record later.
     let active_session = rpc(
@@ -3021,8 +3762,14 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         json!({"kind": "session", "source": "codex", "session_id": "vault-session", "approved": true}),
     )
     .await;
-    assert_eq!(active_session["type"], "agent_sessions.delete.error", "{active_session}");
-    assert_eq!(active_session["code"], "session_has_active_run", "{active_session}");
+    assert_eq!(
+        active_session["type"], "agent_sessions.delete.error",
+        "{active_session}"
+    );
+    assert_eq!(
+        active_session["code"], "session_has_active_run",
+        "{active_session}"
+    );
 
     let active_run = rpc(
         &mut ws,
@@ -3030,7 +3777,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         json!({"kind": "run", "run_id": run_id, "approved": true}),
     )
     .await;
-    assert_eq!(active_run["type"], "agent_sessions.delete.error", "{active_run}");
+    assert_eq!(
+        active_run["type"], "agent_sessions.delete.error",
+        "{active_run}"
+    );
     assert_eq!(active_run["code"], "run_active", "{active_run}");
 
     // Retention pruning skips a session linked to an active run and reports it.
@@ -3040,13 +3790,27 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         json!({"max_age_days": 0, "max_count": 1}),
     )
     .await;
-    assert_eq!(active_retention["type"], "agent_sessions.retention.set.ok", "{active_retention}");
+    assert_eq!(
+        active_retention["type"], "agent_sessions.retention.set.ok",
+        "{active_retention}"
+    );
     let active_prune = rpc(&mut ws, "agent_sessions.prune", json!({"approved": true})).await;
-    assert_eq!(active_prune["type"], "agent_sessions.prune.ok", "{active_prune}");
-    assert_eq!(active_prune["payload"]["removed_count"], 1, "{active_prune}");
-    assert_eq!(active_prune["payload"]["skipped_active_count"], 1, "{active_prune}");
+    assert_eq!(
+        active_prune["type"], "agent_sessions.prune.ok",
+        "{active_prune}"
+    );
+    assert_eq!(
+        active_prune["payload"]["removed_count"], 1,
+        "{active_prune}"
+    );
+    assert_eq!(
+        active_prune["payload"]["skipped_active_count"], 1,
+        "{active_prune}"
+    );
     assert_eq!(active_prune["payload"]["remaining"], 2, "{active_prune}");
-    let skipped_active = active_prune["payload"]["skipped_active"].as_array().unwrap();
+    let skipped_active = active_prune["payload"]["skipped_active"]
+        .as_array()
+        .unwrap();
     assert_eq!(skipped_active.len(), 1);
     assert_eq!(skipped_active[0]["session_id"], "vault-session");
     assert!(!active_prune.to_string().contains("source_path"));
@@ -3059,15 +3823,24 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         .map(|session| session["session_id"].as_str().unwrap())
         .collect();
     assert_eq!(ids_after_active_prune, vec!["vault-third", "vault-session"]);
-    assert_eq!(fs::read_to_string(&session_one_path).unwrap(), session_one_body);
-    assert_eq!(fs::read_to_string(&session_two_path).unwrap(), session_two_body);
+    assert_eq!(
+        fs::read_to_string(&session_one_path).unwrap(),
+        session_one_body
+    );
+    assert_eq!(
+        fs::read_to_string(&session_two_path).unwrap(),
+        session_two_body
+    );
     let reset_retention = rpc(
         &mut ws,
         "agent_sessions.retention.set",
         json!({"max_age_days": 0, "max_count": 0}),
     )
     .await;
-    assert_eq!(reset_retention["type"], "agent_sessions.retention.set.ok", "{reset_retention}");
+    assert_eq!(
+        reset_retention["type"], "agent_sessions.retention.set.ok",
+        "{reset_retention}"
+    );
 
     // Release the run and confirm it completes.
     fs::write(gate_dir.join("release"), "go").unwrap();
@@ -3084,7 +3857,10 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     assert_eq!(removed["type"], "agent_sessions.delete.ok", "{removed}");
     assert_eq!(removed["payload"]["tombstoned"], true);
     assert_eq!(removed["payload"]["source_files_changed"], false);
-    assert_eq!(fs::read_to_string(&session_one_path).unwrap(), session_one_body);
+    assert_eq!(
+        fs::read_to_string(&session_one_path).unwrap(),
+        session_one_body
+    );
     assert!(!removed.to_string().contains("source_path"));
 
     // Reimport must not resurrect the tombstoned session.
@@ -3099,9 +3875,18 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         .map(|session| session["session_id"].as_str().unwrap())
         .collect();
     assert_eq!(ids_after, vec!["vault-third"]);
-    assert_eq!(fs::read_to_string(&session_one_path).unwrap(), session_one_body);
-    assert_eq!(fs::read_to_string(&session_two_path).unwrap(), session_two_body);
-    assert_eq!(fs::read_to_string(&session_three_path).unwrap(), session_three_body);
+    assert_eq!(
+        fs::read_to_string(&session_one_path).unwrap(),
+        session_one_body
+    );
+    assert_eq!(
+        fs::read_to_string(&session_two_path).unwrap(),
+        session_two_body
+    );
+    assert_eq!(
+        fs::read_to_string(&session_three_path).unwrap(),
+        session_three_body
+    );
 
     // Completed run records can be removed with approval.
     let run_removed = rpc(
@@ -3110,9 +3895,15 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         json!({"kind": "run", "run_id": run_id, "approved": true}),
     )
     .await;
-    assert_eq!(run_removed["type"], "agent_sessions.delete.ok", "{run_removed}");
+    assert_eq!(
+        run_removed["type"], "agent_sessions.delete.ok",
+        "{run_removed}"
+    );
     let runs_after = rpc(&mut ws, "run.list", json!({})).await;
-    assert!(runs_after["payload"]["runs"].as_array().unwrap().is_empty(), "{runs_after}");
+    assert!(
+        runs_after["payload"]["runs"].as_array().unwrap().is_empty(),
+        "{runs_after}"
+    );
 
     // Deterministic count retention keeps the newest session and removes the older one.
     let session_count_path = sessions_dir.join("rollout-count-old.jsonl");
@@ -3132,13 +3923,28 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         json!({"max_age_days": 0, "max_count": 1}),
     )
     .await;
-    assert_eq!(set_count["type"], "agent_sessions.retention.set.ok", "{set_count}");
+    assert_eq!(
+        set_count["type"], "agent_sessions.retention.set.ok",
+        "{set_count}"
+    );
     assert_eq!(set_count["payload"]["retention"]["max_count"], 1);
     let prune_unapproved = rpc(&mut ws, "agent_sessions.prune", json!({"approved": false})).await;
-    assert_eq!(prune_unapproved["type"], "agent_sessions.prune.error", "{prune_unapproved}");
-    assert!(prune_unapproved["error"].as_str().unwrap().contains("session_prune_requires_approval"), "{prune_unapproved}");
+    assert_eq!(
+        prune_unapproved["type"], "agent_sessions.prune.error",
+        "{prune_unapproved}"
+    );
+    assert!(
+        prune_unapproved["error"]
+            .as_str()
+            .unwrap()
+            .contains("session_prune_requires_approval"),
+        "{prune_unapproved}"
+    );
     let pruned_count = rpc(&mut ws, "agent_sessions.prune", json!({"approved": true})).await;
-    assert_eq!(pruned_count["type"], "agent_sessions.prune.ok", "{pruned_count}");
+    assert_eq!(
+        pruned_count["type"], "agent_sessions.prune.ok",
+        "{pruned_count}"
+    );
     assert_eq!(pruned_count["payload"]["removed_count"], 1);
     assert_eq!(pruned_count["payload"]["remaining"], 1);
     assert_eq!(pruned_count["payload"]["source_files_changed"], false);
@@ -3150,8 +3956,14 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         .map(|session| session["session_id"].as_str().unwrap())
         .collect();
     assert_eq!(remaining_ids, vec!["vault-third"]);
-    assert_eq!(fs::read_to_string(&session_count_path).unwrap(), session_count_body);
-    assert_eq!(fs::read_to_string(&session_three_path).unwrap(), session_three_body);
+    assert_eq!(
+        fs::read_to_string(&session_count_path).unwrap(),
+        session_count_body
+    );
+    assert_eq!(
+        fs::read_to_string(&session_three_path).unwrap(),
+        session_three_body
+    );
 
     // Age retention removes only sessions older than the limit and reports exact counts.
     let session_four_path = sessions_dir.join("rollout-four.jsonl");
@@ -3174,9 +3986,15 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         json!({"max_age_days": 30, "max_count": 0}),
     )
     .await;
-    assert_eq!(set_age["type"], "agent_sessions.retention.set.ok", "{set_age}");
+    assert_eq!(
+        set_age["type"], "agent_sessions.retention.set.ok",
+        "{set_age}"
+    );
     let pruned_age = rpc(&mut ws, "agent_sessions.prune", json!({"approved": true})).await;
-    assert_eq!(pruned_age["type"], "agent_sessions.prune.ok", "{pruned_age}");
+    assert_eq!(
+        pruned_age["type"], "agent_sessions.prune.ok",
+        "{pruned_age}"
+    );
     assert_eq!(pruned_age["payload"]["removed_count"], 1);
     assert_eq!(pruned_age["payload"]["remaining"], 1);
     let remaining_final = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
@@ -3188,8 +4006,12 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         .collect();
     assert_eq!(remaining_final_ids, vec!["vault-third"]);
     // Source transcript files remain byte-for-byte unchanged.
-    assert_eq!(fs::read_to_string(&session_three_path).unwrap().contains("vault-third"), true);
-    assert_eq!(fs::read_to_string(&session_four_path).unwrap().contains("vault-fourth"), true);
+    assert!(fs::read_to_string(&session_three_path)
+        .unwrap()
+        .contains("vault-third"));
+    assert!(fs::read_to_string(&session_four_path)
+        .unwrap()
+        .contains("vault-fourth"));
 }
 
 #[tokio::test]
@@ -3272,7 +4094,7 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     fs::set_permissions(home, fs::Permissions::from_mode(0o755)).unwrap();
     let home_mode_before = fs::metadata(home).unwrap().permissions().mode() & 0o777;
 
-    let broker = start_broker(&home.to_path_buf()).await;
+    let broker = start_broker(home).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -3318,10 +4140,7 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
         antigravity_target["servers"][0]["url"],
         "https://example.com/mcp"
     );
-    assert_eq!(
-        antigravity_target["servers"][0]["url_field"],
-        "serverUrl"
-    );
+    assert_eq!(antigravity_target["servers"][0]["url_field"], "serverUrl");
     let opencode_target = target_by_key("opencode:.config/opencode/opencode.json");
     assert_eq!(opencode_target["servers_key"], "mcp");
     assert_eq!(opencode_target["command_style"], "argv_array");
@@ -3331,7 +4150,10 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     let cursor_target = target_by_key("cursor:.cursor/mcp.json");
     assert_eq!(cursor_target["safe_to_edit"], false);
     assert_eq!(cursor_target["error_code"], "config_path_escape");
-    assert_eq!(target_by_key("claude-code:.claude/settings.json")["exists"], false);
+    assert_eq!(
+        target_by_key("claude-code:.claude/settings.json")["exists"],
+        false
+    );
 
     let inspect_text = inspect.to_string();
     for forbidden in [
@@ -3343,14 +4165,21 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
         "sk-antigravity-canary",
         "api_key=",
     ] {
-        assert!(!inspect_text.contains(forbidden), "leaked {forbidden}: {inspect_text}");
+        assert!(
+            !inspect_text.contains(forbidden),
+            "leaked {forbidden}: {inspect_text}"
+        );
     }
     let settings = rpc(&mut ws, "settings.get", json!({})).await;
     let allowlist = settings["payload"]["preferences"]["mcp_target_allowlist"]
         .as_array()
         .unwrap();
-    assert!(allowlist.iter().any(|value| value == "antigravity:.gemini/config/mcp_config.json"));
-    assert!(!allowlist.iter().any(|value| value == "antigravity:.gemini/antigravity/mcp_config.json"));
+    assert!(allowlist
+        .iter()
+        .any(|value| value == "antigravity:.gemini/config/mcp_config.json"));
+    assert!(!allowlist
+        .iter()
+        .any(|value| value == "antigravity:.gemini/antigravity/mcp_config.json"));
 
     // Add a server with a secret, verify preview redaction, explicit consent, and unknown-key preservation.
     let add_payload = json!({
@@ -3367,7 +4196,10 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     let claude_before = fs::read(&claude_path).unwrap();
     let add_diff = rpc(&mut ws, "mcp.diff", add_payload.clone()).await;
     assert_eq!(add_diff["type"], "mcp.diff.ok", "{add_diff}");
-    assert_eq!(add_diff["payload"]["added_servers"], json!(["runtime-added"]));
+    assert_eq!(
+        add_diff["payload"]["added_servers"],
+        json!(["runtime-added"])
+    );
     assert_eq!(
         add_diff["payload"]["preserved_unknown_keys"],
         json!(["preservedUserOption", "privateUserID"])
@@ -3378,11 +4210,20 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     );
     let add_diff_text = add_diff.to_string();
     for forbidden in [claude_secret, added_secret, "private-user-value"] {
-        assert!(!add_diff_text.contains(forbidden), "leaked {forbidden}: {add_diff_text}");
+        assert!(
+            !add_diff_text.contains(forbidden),
+            "leaked {forbidden}: {add_diff_text}"
+        );
     }
     assert_eq!(fs::read(&claude_path).unwrap(), claude_before);
-    let add_base = add_diff["payload"]["base_sha256"].as_str().unwrap().to_string();
-    let add_next = add_diff["payload"]["next_sha256"].as_str().unwrap().to_string();
+    let add_base = add_diff["payload"]["base_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let add_next = add_diff["payload"]["next_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let unconfirmed = rpc(
         &mut ws,
         "mcp.apply",
@@ -3397,7 +4238,10 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     )
     .await;
     assert_eq!(unconfirmed["type"], "mcp.apply.error");
-    assert!(unconfirmed["error"].as_str().unwrap().contains("apply_without_consent"));
+    assert!(unconfirmed["error"]
+        .as_str()
+        .unwrap()
+        .contains("apply_without_consent"));
     let applied = rpc(
         &mut ws,
         "mcp.apply",
@@ -3417,10 +4261,22 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     let on_disk: Value = serde_json::from_str(&fs::read_to_string(&claude_path).unwrap()).unwrap();
     assert_eq!(on_disk["preservedUserOption"], true);
     assert_eq!(on_disk["privateUserID"], "private-user-value");
-    assert_eq!(on_disk["mcpServers"]["existing"]["env"]["API_KEY"], claude_secret);
-    assert_eq!(on_disk["mcpServers"]["runtime-added"]["env"]["TOKEN"], added_secret);
-    assert_eq!(fs::metadata(&claude_path).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(fs::metadata(home).unwrap().permissions().mode() & 0o777, home_mode_before);
+    assert_eq!(
+        on_disk["mcpServers"]["existing"]["env"]["API_KEY"],
+        claude_secret
+    );
+    assert_eq!(
+        on_disk["mcpServers"]["runtime-added"]["env"]["TOKEN"],
+        added_secret
+    );
+    assert_eq!(
+        fs::metadata(&claude_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(home).unwrap().permissions().mode() & 0o777,
+        home_mode_before
+    );
 
     // Patch command/args only. Hidden env values and other server fields survive.
     let patch_payload = json!({
@@ -3430,7 +4286,10 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     });
     let patch_diff = rpc(&mut ws, "mcp.diff", patch_payload.clone()).await;
     assert_eq!(patch_diff["type"], "mcp.diff.ok", "{patch_diff}");
-    assert_eq!(patch_diff["payload"]["updated_servers"], json!(["existing"]));
+    assert_eq!(
+        patch_diff["payload"]["updated_servers"],
+        json!(["existing"])
+    );
     assert_eq!(
         patch_diff["payload"]["redacted_after"]["servers"]["existing"]["env"]["API_KEY"],
         "[REDACTED]"
@@ -3452,7 +4311,10 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     assert_eq!(patch_apply["type"], "mcp.apply.ok", "{patch_apply}");
     let on_disk: Value = serde_json::from_str(&fs::read_to_string(&claude_path).unwrap()).unwrap();
     assert_eq!(on_disk["mcpServers"]["existing"]["command"], "node-v2");
-    assert_eq!(on_disk["mcpServers"]["existing"]["env"]["API_KEY"], claude_secret);
+    assert_eq!(
+        on_disk["mcpServers"]["existing"]["env"]["API_KEY"],
+        claude_secret
+    );
 
     // Concurrent external edit becomes a conflict and is never overwritten.
     let conflict_payload = json!({
@@ -3483,11 +4345,17 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     )
     .await;
     assert_eq!(conflict_apply["type"], "mcp.apply.error");
-    assert!(conflict_apply["error"].as_str().unwrap().contains("conflict"));
+    assert!(conflict_apply["error"]
+        .as_str()
+        .unwrap()
+        .contains("conflict"));
     let after_conflict: Value =
         serde_json::from_str(&fs::read_to_string(&claude_path).unwrap()).unwrap();
     assert_eq!(after_conflict["externalEdit"], true);
-    assert_eq!(after_conflict["mcpServers"]["existing"]["command"], "node-v2");
+    assert_eq!(
+        after_conflict["mcpServers"]["existing"]["command"],
+        "node-v2"
+    );
 
     // Remove the added server only after a fresh diff and explicit consent.
     let remove_payload = json!({
@@ -3497,7 +4365,10 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     });
     let remove_diff = rpc(&mut ws, "mcp.diff", remove_payload.clone()).await;
     assert_eq!(remove_diff["type"], "mcp.diff.ok", "{remove_diff}");
-    assert_eq!(remove_diff["payload"]["removed_servers"], json!(["runtime-added"]));
+    assert_eq!(
+        remove_diff["payload"]["removed_servers"],
+        json!(["runtime-added"])
+    );
     let remove_apply = rpc(
         &mut ws,
         "mcp.apply",
@@ -3517,7 +4388,10 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     assert!(after_remove["mcpServers"].get("runtime-added").is_none());
     assert_eq!(after_remove["preservedUserOption"], true);
     assert_eq!(after_remove["externalEdit"], true);
-    assert_eq!(after_remove["mcpServers"]["existing"]["env"]["API_KEY"], claude_secret);
+    assert_eq!(
+        after_remove["mcpServers"]["existing"]["env"]["API_KEY"],
+        claude_secret
+    );
 
     // Create a missing config file, creating only the missing parent directory.
     let create_payload = json!({
@@ -3544,7 +4418,11 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     let settings_path = home.join(".claude/settings.json");
     assert!(settings_path.is_file());
     assert_eq!(
-        fs::metadata(home.join(".claude")).unwrap().permissions().mode() & 0o777,
+        fs::metadata(home.join(".claude"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
         0o700
     );
     assert_eq!(
@@ -3623,7 +4501,10 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     )
     .await;
     assert_eq!(symlink_diff["type"], "mcp.diff.error");
-    assert!(symlink_diff["error"].as_str().unwrap().contains("config_path_escape"));
+    assert!(symlink_diff["error"]
+        .as_str()
+        .unwrap()
+        .contains("config_path_escape"));
     assert_eq!(fs::read(&outside_mcp).unwrap(), outside_before);
     let traversal = rpc(
         &mut ws,
@@ -3636,13 +4517,25 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     )
     .await;
     assert_eq!(traversal["type"], "mcp.diff.error");
-    assert!(traversal["error"].as_str().unwrap().contains("config_path_escape"));
+    assert!(traversal["error"]
+        .as_str()
+        .unwrap()
+        .contains("config_path_escape"));
 
     // Events contain lifecycle rows but no secret material.
     let events_path = broker._dir.path().join("data/events.jsonl");
     let events = fs::read_to_string(&events_path).unwrap_or_default();
-    assert!(events.contains("mcp.config.applied"), "missing mcp apply events");
-    for forbidden in [claude_secret, codex_secret, opencode_secret, added_secret, "private-user-value"] {
+    assert!(
+        events.contains("mcp.config.applied"),
+        "missing mcp apply events"
+    );
+    for forbidden in [
+        claude_secret,
+        codex_secret,
+        opencode_secret,
+        added_secret,
+        "private-user-value",
+    ] {
         assert!(!events.contains(forbidden), "event log leaked {forbidden}");
     }
 
@@ -3653,26 +4546,17 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     }
 }
 
-
 fn worker_script(gate_dir: &Path, prompt_log: &Path) -> String {
     let gate_dir_s = gate_dir.to_string_lossy().replace('\'', "'\"'\"'");
     let prompt_log_s = prompt_log.to_string_lossy().replace('\'', "'\"'\"'");
-    let contract_shell = shell_single_quote(RESPONSE_FORMAT_CONTRACT);
     format!(
         r#"#!/bin/sh
 prompt=""
 for arg in "$@"; do prompt="$arg"; done
 printf '%s\n' "$prompt" >> '{prompt_log_s}'
-contract={contract_shell}
-suffix="
-
-$contract"
-case "$prompt" in
-  *"$suffix") raw_prompt="${{prompt%"$suffix"}}" ;;
-  *) raw_prompt="$prompt" ;;
-esac
+raw=$(printf '%s\n' "$prompt" | head -n 1)
 gate=""
-case "$raw_prompt" in
+case "$raw" in
   ORCH1*) gate="{gate_dir_s}/o1" ;;
   ORCH2*) gate="{gate_dir_s}/o2" ;;
   ORCH3*) gate="{gate_dir_s}/o3" ;;
@@ -3688,7 +4572,7 @@ if [ -n "$gate" ]; then
   done
 fi
 printf '{{"type":"thread.started","thread_id":"fake-session"}}\n'
-printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$raw_prompt"
+printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"reply for %s"}}}}\n' "$raw"
 printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}}}}\n'
 "#
     )
@@ -3703,7 +4587,12 @@ async fn wait_for_worker_status(
 ) -> Value {
     let mut last = Value::Null;
     for _ in 0..(timeout_ms / 50) {
-        let res = rpc(ws, "orchestrator.get", json!({"orchestrator_id": orchestrator_id})).await;
+        let res = rpc(
+            ws,
+            "orchestrator.get",
+            json!({"orchestrator_id": orchestrator_id}),
+        )
+        .await;
         assert_eq!(res["type"], "orchestrator.get.ok", "{res}");
         last = res["payload"]["orchestrator"].clone();
         let worker = last["workers"]
@@ -3724,10 +4613,14 @@ async fn wait_for_worker_status(
     panic!("worker {worker_id} did not reach {statuses:?}: {last}");
 }
 
-async fn connect_paired(port: u16, secret: &str) -> async_tungstenite::WebSocketStream<async_tungstenite::tokio::ConnectStream> {
+async fn connect_paired(
+    port: u16,
+    secret: &str,
+) -> async_tungstenite::WebSocketStream<async_tungstenite::tokio::ConnectStream> {
     let url = format!("ws://127.0.0.1:{port}");
     let mut req = url.as_str().into_client_request().unwrap();
-    req.headers_mut().insert("Origin", EXT_ORIGIN.parse().unwrap());
+    req.headers_mut()
+        .insert("Origin", EXT_ORIGIN.parse().unwrap());
     let (mut ws, _) = connect_async(req).await.expect("connect");
     let pair = rpc(&mut ws, "pair", json!({"secret": secret})).await;
     assert_eq!(pair["type"], "pair.ok", "{pair}");
@@ -3758,7 +4651,7 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let mut broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let mut broker = start_broker(fake_home.path()).await;
     let mut ws = connect_paired(broker.port, &broker.secret).await;
 
     let added = rpc(
@@ -3773,7 +4666,10 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     )
     .await;
     assert_eq!(added["type"], "project.add_source.commit.ok", "{added}");
-    let project_id = added["payload"]["project"]["id"].as_str().unwrap().to_string();
+    let project_id = added["payload"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
     let codex_cap = caps["payload"]["harnesses"]
@@ -3783,7 +4679,10 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
         .find(|item| item["id"] == "codex")
         .expect("fake codex discovered");
     let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
-    let effort_id = codex_cap["models"][0]["efforts"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Parent thread with an active run so we can prove parent stop propagates to workers.
     let parent1 = rpc(
@@ -3800,7 +4699,10 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     )
     .await;
     assert_eq!(parent1["type"], "thread.create.ok");
-    let parent1_tid = parent1["payload"]["thread_id"].as_str().unwrap().to_string();
+    let parent1_tid = parent1["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let parent_run = rpc(
         &mut ws,
         "run.start",
@@ -3815,7 +4717,10 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     )
     .await;
     assert_eq!(parent_run["type"], "run.start.ok", "{parent_run}");
-    let parent_run_id = parent_run["payload"]["run_id"].as_str().unwrap().to_string();
+    let parent_run_id = parent_run["payload"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     wait_for_path(&gate_dir.join("parent.ready"), 8_000).await;
 
     // Empty worker prompt is refused before any side effect.
@@ -3825,7 +4730,10 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
         json!({"parent_thread_id": parent1_tid, "permission_mode": "supervised"}),
     )
     .await;
-    let oid1 = planned["payload"]["orchestrator"]["orchestrator_id"].as_str().unwrap().to_string();
+    let oid1 = planned["payload"]["orchestrator"]["orchestrator_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let refused = rpc(
         &mut ws,
         "orchestrator.start",
@@ -3833,10 +4741,27 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     )
     .await;
     assert_eq!(refused["type"], "orchestrator.start.error", "{refused}");
-    assert!(refused["error"].as_str().unwrap().contains("worker prompt is required"));
-    let after_refused = rpc(&mut ws, "orchestrator.get", json!({"orchestrator_id": oid1})).await;
-    assert_eq!(after_refused["payload"]["orchestrator"]["workers"].as_array().unwrap().len(), 0);
-    assert_eq!(after_refused["payload"]["orchestrator"]["state"], "planning");
+    assert!(refused["error"]
+        .as_str()
+        .unwrap()
+        .contains("worker prompt is required"));
+    let after_refused = rpc(
+        &mut ws,
+        "orchestrator.get",
+        json!({"orchestrator_id": oid1}),
+    )
+    .await;
+    assert_eq!(
+        after_refused["payload"]["orchestrator"]["workers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        after_refused["payload"]["orchestrator"]["state"],
+        "planning"
+    );
 
     // Real launch: two child threads, two worktrees, two harness runs. Worker A asks for
     // full-access and must be capped at the parent supervised ceiling.
@@ -3883,7 +4808,10 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     let mut worktree_paths: BTreeSet<String> = BTreeSet::new();
     for worker in workers1 {
         assert_eq!(worker["status"], "working");
-        assert_eq!(worker["permission_mode"], "supervised", "permission must be capped");
+        assert_eq!(
+            worker["permission_mode"], "supervised",
+            "permission must be capped"
+        );
         assert!(worker["run_id"].is_string());
         assert!(worker["terminal_id"].is_string());
         assert!(worker["worktree_id"].is_string());
@@ -3896,7 +4824,11 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     }
     assert_eq!(run_ids.len(), 2, "workers must own distinct child runs");
     assert_eq!(terminal_ids.len(), 2, "workers must own distinct terminals");
-    assert_eq!(worktree_paths.len(), 2, "workers must own distinct worktrees");
+    assert_eq!(
+        worktree_paths.len(),
+        2,
+        "workers must own distinct worktrees"
+    );
     assert!(worktree_paths.iter().all(|p| p.contains(".worktrees")));
 
     wait_for_path(&gate_dir.join("o1.ready"), 8_000).await;
@@ -3914,10 +4846,21 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
         assert_eq!(row["status"], "working");
         assert_eq!(row["permission_mode"], "supervised");
         assert!(row["worktree"].as_str().unwrap().contains(".worktrees"));
-        assert_eq!(row["branch"], format!("task/{}", if child.ends_with('a') { "wt-a" } else { "wt-b" }));
+        assert_eq!(
+            row["branch"],
+            format!(
+                "task/{}",
+                if child.ends_with('a') { "wt-a" } else { "wt-b" }
+            )
+        );
     }
 
-    let listed_workers = rpc(&mut ws, "worker.list", json!({"parent_thread_id": parent1_tid})).await;
+    let listed_workers = rpc(
+        &mut ws,
+        "worker.list",
+        json!({"parent_thread_id": parent1_tid}),
+    )
+    .await;
     let listed = listed_workers["payload"]["workers"].as_array().unwrap();
     assert_eq!(listed.len(), 2);
     assert!(listed.iter().all(|w| w["orchestrator_id"] == oid1.as_str()));
@@ -3928,7 +4871,12 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     assert_eq!(stopped_parent["type"], "run.stop.ok", "{stopped_parent}");
     assert_eq!(stopped_parent["payload"]["status"], "stopped");
 
-    let after_stop = rpc(&mut ws, "orchestrator.get", json!({"orchestrator_id": oid1})).await;
+    let after_stop = rpc(
+        &mut ws,
+        "orchestrator.get",
+        json!({"orchestrator_id": oid1}),
+    )
+    .await;
     let orch1_after = &after_stop["payload"]["orchestrator"];
     assert_eq!(orch1_after["state"], "cancelled");
     for worker in orch1_after["workers"].as_array().unwrap() {
@@ -3940,7 +4888,7 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
         let run = &rec["payload"]["run"];
         assert_eq!(run["status"], "stopped");
         assert_eq!(run["receipt"]["process_tree_gone"], true);
-        assert_eq!(run["worker_id"].is_string(), true);
+        assert!(run["worker_id"].is_string());
     }
     let threads_after = rpc(&mut ws, "thread.list", json!({})).await;
     for child in ["worker-thread-a", "worker-thread-b"] {
@@ -3967,14 +4915,20 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
         }),
     )
     .await;
-    let parent2_tid = parent2["payload"]["thread_id"].as_str().unwrap().to_string();
+    let parent2_tid = parent2["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let planned2 = rpc(
         &mut ws,
         "orchestrator.plan",
         json!({"parent_thread_id": parent2_tid, "permission_mode": "supervised"}),
     )
     .await;
-    let oid2 = planned2["payload"]["orchestrator"]["orchestrator_id"].as_str().unwrap().to_string();
+    let oid2 = planned2["payload"]["orchestrator"]["orchestrator_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let started2 = rpc(
         &mut ws,
         "orchestrator.start",
@@ -4001,13 +4955,27 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     let run_c = worker_c["run_id"].as_str().unwrap().to_string();
     wait_for_path(&gate_dir.join("o3.ready"), 8_000).await;
 
-    let stopped2 = rpc(&mut ws, "orchestrator.stop", json!({"orchestrator_id": oid2})).await;
+    let stopped2 = rpc(
+        &mut ws,
+        "orchestrator.stop",
+        json!({"orchestrator_id": oid2}),
+    )
+    .await;
     assert_eq!(stopped2["type"], "orchestrator.stop.ok", "{stopped2}");
     assert_eq!(stopped2["payload"]["orchestrator"]["state"], "cancelled");
-    assert_eq!(stopped2["payload"]["stopped_workers"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        stopped2["payload"]["stopped_workers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     let run_c_final = rpc(&mut ws, "run.get", json!({"run_id": run_c})).await;
     assert_eq!(run_c_final["payload"]["run"]["status"], "stopped");
-    assert_eq!(run_c_final["payload"]["run"]["receipt"]["process_tree_gone"], true);
+    assert_eq!(
+        run_c_final["payload"]["run"]["receipt"]["process_tree_gone"],
+        true
+    );
 
     // Restart reconciliation: leave a gated worker running, kill only this broker,
     // restart it on the same data dir and port, and prove no worker or child run stays active.
@@ -4017,7 +4985,10 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
         json!({"parent_thread_id": parent2_tid, "permission_mode": "supervised"}),
     )
     .await;
-    let oid3 = planned3["payload"]["orchestrator"]["orchestrator_id"].as_str().unwrap().to_string();
+    let oid3 = planned3["payload"]["orchestrator"]["orchestrator_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let started3 = rpc(
         &mut ws,
         "orchestrator.start",
@@ -4053,7 +5024,10 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     let mut restarted: Option<(Child, u16)> = None;
     for attempt in 0..20 {
         let port = free_port();
-        let ready_file = broker._dir.path().join(format!("ready-restart-{attempt}.json"));
+        let ready_file = broker
+            ._dir
+            .path()
+            .join(format!("ready-restart-{attempt}.json"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_openbrowser-broker"));
         command
             .args([
@@ -4095,14 +5069,19 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
 
     let mut ws2 = connect_paired(restarted_port, &broker.secret).await;
 
-    let reconciled = rpc(&mut ws2, "orchestrator.get", json!({"orchestrator_id": oid3})).await;
+    let reconciled = rpc(
+        &mut ws2,
+        "orchestrator.get",
+        json!({"orchestrator_id": oid3}),
+    )
+    .await;
     assert_eq!(reconciled["type"], "orchestrator.get.ok", "{reconciled}");
     let orch3 = &reconciled["payload"]["orchestrator"];
     assert_eq!(orch3["state"], "failed");
     let wd = &orch3["workers"][0];
     assert_eq!(wd["status"], "failed");
     assert!(wd["error"].as_str().unwrap().contains("broker restarted"));
-    assert_eq!(wd["finished_at_ms"].is_number(), true);
+    assert!(wd["finished_at_ms"].is_number());
 
     let run_d_final = rpc(&mut ws2, "run.get", json!({"run_id": run_d})).await;
     assert_eq!(run_d_final["type"], "run.get.ok", "{run_d_final}");
@@ -4133,7 +5112,27 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     assert!(events.contains("orchestrator.started"));
     assert!(events.contains("worker.updated"));
     assert!(events.contains("orchestrator.stopped"));
-    assert!(!events.contains(&broker.secret), "event log leaked pairing secret");
+    assert!(
+        !events.contains(&broker.secret),
+        "event log leaked pairing secret"
+    );
+
+    let prompt_text = fs::read_to_string(&prompt_log).unwrap();
+    assert_contract_delivered(
+        &prompt_text,
+        &[
+            "PARENTGATE parent run",
+            "ORCH1 worker a",
+            "ORCH2 worker b",
+            "ORCH3 worker c",
+            "ORCH4 worker d",
+        ],
+    );
+    assert_eq!(
+        prompt_text.matches(RESPONSE_FORMAT_CONTRACT_MARKER).count(),
+        5,
+        "orchestrator parent and each worker must receive exactly one response-format contract"
+    );
 
     let _ = restarted.kill();
     let _ = restarted.wait();
@@ -4215,8 +5214,8 @@ fn tls_pin_cli_and_listener_require_explicit_configuration() {
 async fn remote_tls_spki_pinning_lifecycle() {
     let home_a = TempDir::new().unwrap();
     let home_b = TempDir::new().unwrap();
-    let broker_a = start_broker(&home_a.path().to_path_buf()).await;
-    let mut broker_b = start_tls_broker(&home_b.path().to_path_buf()).await;
+    let broker_a = start_broker(home_a.path()).await;
+    let mut broker_b = start_tls_broker(home_b.path()).await;
     let tls_pin = broker_b.tls_pin.clone().expect("TLS broker pin");
     let tls_route = format!("wss://127.0.0.1:{}", broker_b.port);
     let plain_route = format!("ws://127.0.0.1:{}", broker_b.port);
@@ -4270,8 +5269,14 @@ async fn remote_tls_spki_pinning_lifecycle() {
         }),
     )
     .await;
-    assert_eq!(wrong_started["type"], "remote.pair.start.ok", "{wrong_started}");
-    assert_eq!(wrong_started["payload"]["host"]["tls_pin_sha256"], wrong_pin);
+    assert_eq!(
+        wrong_started["type"], "remote.pair.start.ok",
+        "{wrong_started}"
+    );
+    assert_eq!(
+        wrong_started["payload"]["host"]["tls_pin_sha256"],
+        wrong_pin
+    );
     assert_eq!(wrong_started["payload"]["route"]["transport"], "wss");
     assert!(wrong_started["payload"]["host"]["transport_identity"]
         .as_str()
@@ -4292,7 +5297,10 @@ async fn remote_tls_spki_pinning_lifecycle() {
         }),
     )
     .await;
-    assert_eq!(wrong_complete["type"], "remote.pair.complete.error", "{wrong_complete}");
+    assert_eq!(
+        wrong_complete["type"], "remote.pair.complete.error",
+        "{wrong_complete}"
+    );
     assert!(wrong_complete.to_string().contains("tls_spki_pin_mismatch"));
     let after_wrong = rpc(&mut ws, "remote.hosts.list", json!({})).await;
     let wrong_host = after_wrong["payload"]["hosts"]
@@ -4313,7 +5321,12 @@ async fn remote_tls_spki_pinning_lifecycle() {
         .iter()
         .any(|device| device["host_id"] == wrong_host_id.as_str()));
     assert_eq!(
-        rpc(&mut ws, "remote.host.revoke", json!({"host_id": wrong_host_id})).await["type"],
+        rpc(
+            &mut ws,
+            "remote.host.revoke",
+            json!({"host_id": wrong_host_id})
+        )
+        .await["type"],
         "remote.host.revoke.ok"
     );
 
@@ -4330,7 +5343,10 @@ async fn remote_tls_spki_pinning_lifecycle() {
     )
     .await;
     assert_eq!(started["type"], "remote.pair.start.ok", "{started}");
-    assert_eq!(started["payload"]["host"]["tls_pin_sha256"], tls_pin.as_str());
+    assert_eq!(
+        started["payload"]["host"]["tls_pin_sha256"],
+        tls_pin.as_str()
+    );
     assert_eq!(started["payload"]["route"]["transport"], "wss");
     let host_id = started["payload"]["host"]["host_id"]
         .as_str()
@@ -4354,8 +5370,14 @@ async fn remote_tls_spki_pinning_lifecycle() {
         .to_string();
     assert_eq!(paired["payload"]["host"]["state"], "paired");
     assert_eq!(paired["payload"]["host"]["identity_verified"], true);
-    assert_eq!(paired["payload"]["host"]["remote_host_id"], broker_b.host_id);
-    assert_eq!(paired["payload"]["host"]["tls_pin_sha256"], tls_pin.as_str());
+    assert_eq!(
+        paired["payload"]["host"]["remote_host_id"],
+        broker_b.host_id
+    );
+    assert_eq!(
+        paired["payload"]["host"]["tls_pin_sha256"],
+        tls_pin.as_str()
+    );
 
     let connected = rpc(
         &mut ws,
@@ -4457,7 +5479,10 @@ async fn remote_tls_spki_pinning_lifecycle() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(terminal_exited, "remote TLS terminal output: {terminal_output:?}");
+    assert!(
+        terminal_exited,
+        "remote TLS terminal output: {terminal_output:?}"
+    );
 
     let sleep_request = rpc(
         &mut ws,
@@ -4525,10 +5550,18 @@ async fn remote_tls_spki_pinning_lifecycle() {
     )
     .await;
     assert_eq!(stopped["type"], "remote.rpc.ok", "{stopped}");
-    assert_eq!(stopped["payload"]["result"]["terminal"]["process_tree_gone"], true);
+    assert_eq!(
+        stopped["payload"]["result"]["terminal"]["process_tree_gone"],
+        true
+    );
 
     assert_eq!(
-        rpc(&mut ws, "remote.host.disconnect", json!({"host_id": host_id})).await["type"],
+        rpc(
+            &mut ws,
+            "remote.host.disconnect",
+            json!({"host_id": host_id})
+        )
+        .await["type"],
         "remote.host.disconnect.ok"
     );
     let reconnected = rpc(
@@ -4541,7 +5574,10 @@ async fn remote_tls_spki_pinning_lifecycle() {
         }),
     )
     .await;
-    assert_eq!(reconnected["type"], "remote.host.connect.ok", "{reconnected}");
+    assert_eq!(
+        reconnected["type"], "remote.host.connect.ok",
+        "{reconnected}"
+    );
 
     let wrong_route = rpc(
         &mut ws,
@@ -4595,7 +5631,10 @@ async fn remote_tls_spki_pinning_lifecycle() {
         }),
     )
     .await;
-    assert_eq!(restored_route["type"], "remote.route.set.ok", "{restored_route}");
+    assert_eq!(
+        restored_route["type"], "remote.route.set.ok",
+        "{restored_route}"
+    );
     let restored_connect = rpc(
         &mut ws,
         "remote.host.connect",
@@ -4606,11 +5645,22 @@ async fn remote_tls_spki_pinning_lifecycle() {
         }),
     )
     .await;
-    assert_eq!(restored_connect["type"], "remote.host.connect.ok", "{restored_connect}");
-    assert_eq!(restored_connect["payload"]["host"]["identity_verified"], true);
+    assert_eq!(
+        restored_connect["type"], "remote.host.connect.ok",
+        "{restored_connect}"
+    );
+    assert_eq!(
+        restored_connect["payload"]["host"]["identity_verified"],
+        true
+    );
 
     assert_eq!(
-        rpc(&mut ws, "remote.host.disconnect", json!({"host_id": host_id})).await["type"],
+        rpc(
+            &mut ws,
+            "remote.host.disconnect",
+            json!({"host_id": host_id})
+        )
+        .await["type"],
         "remote.host.disconnect.ok"
     );
     let while_disconnected = rpc(
@@ -4632,7 +5682,10 @@ async fn remote_tls_spki_pinning_lifecycle() {
         }),
     )
     .await;
-    assert_eq!(after_restart["type"], "remote.host.connect.ok", "{after_restart}");
+    assert_eq!(
+        after_restart["type"], "remote.host.connect.ok",
+        "{after_restart}"
+    );
     assert_eq!(after_restart["payload"]["remote_host_id"], broker_b.host_id);
     let post_restart_caps = rpc(
         &mut ws,
@@ -4640,7 +5693,10 @@ async fn remote_tls_spki_pinning_lifecycle() {
         json!({"host_id": host_id, "method": "capabilities.get", "payload": {}}),
     )
     .await;
-    assert_eq!(post_restart_caps["type"], "remote.rpc.ok", "{post_restart_caps}");
+    assert_eq!(
+        post_restart_caps["type"], "remote.rpc.ok",
+        "{post_restart_caps}"
+    );
 
     let revoked = rpc(&mut ws, "remote.host.revoke", json!({"host_id": host_id})).await;
     assert_eq!(revoked["type"], "remote.host.revoke.ok", "{revoked}");
@@ -4676,7 +5732,7 @@ async fn rust_broker_environment_prepare_ships_cli_and_mcp_configs() {
     let secret_file = dir.path().join("pairing-secret");
     let secret = "test-pairing-secret-0123456789abcdef".to_string();
     fs::write(&secret_file, format!("{secret}\n")).unwrap();
-    let child = spawn_broker_child(
+    let mut child = spawn_broker_child(
         home,
         &dir.path().join("data"),
         port,
@@ -4693,7 +5749,7 @@ async fn rust_broker_environment_prepare_ships_cli_and_mcp_configs() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let (host_id, _) = wait_for_ready(&ready).await;
+    let (host_id, _) = wait_for_ready(&mut child, &ready).await;
     let mut broker = SpawnedBroker {
         child,
         port,
@@ -4766,7 +5822,12 @@ async fn rust_broker_environment_prepare_ships_cli_and_mcp_configs() {
         script.to_string_lossy().as_ref()
     );
 
-    let prepared = rpc(&mut ws, "environment.prepare", json!({"install_cli": false})).await;
+    let prepared = rpc(
+        &mut ws,
+        "environment.prepare",
+        json!({"install_cli": false}),
+    )
+    .await;
     assert_eq!(prepared["type"], "environment.prepare.ok", "{prepared}");
     let body = &prepared["payload"];
     assert_eq!(body["cli"]["status"], "present", "{body}");
@@ -4795,7 +5856,7 @@ printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -4812,7 +5873,10 @@ printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n
         .find(|item| item["id"] == "codex")
         .expect("fake codex discovered");
     let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
-    let effort_id = codex_cap["models"][0]["efforts"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let created = rpc(
         &mut ws,
@@ -4827,7 +5891,10 @@ printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n
     )
     .await;
     assert_eq!(created["type"], "thread.create.ok", "{created}");
-    let tid = created["payload"]["thread_id"].as_str().unwrap().to_string();
+    let tid = created["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let started = rpc(
         &mut ws,
@@ -4865,8 +5932,111 @@ printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n
     assert!(streamed.iter().any(|event| {
         event["payload"]["subagent"]["steps"]
             .as_array()
-            .map(|steps| steps.iter().any(|step| step["text"] == "Inspecting checkout tax rules"))
+            .map(|steps| {
+                steps
+                    .iter()
+                    .any(|step| step["text"] == "Inspecting checkout tax rules")
+            })
             .unwrap_or(false)
     }));
+    let _ = ws.close(None).await;
+}
+
+#[tokio::test]
+async fn rust_broker_codex_run_uses_project_cwd_and_skips_git_repo_check() {
+    let fake_home = TempDir::new().unwrap();
+    let bin_dir = fake_home.path().join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let project = fake_home.path().join("plain-project");
+    fs::create_dir_all(&project).unwrap();
+    let invocation_log = fake_home.path().join("codex-invocation.log");
+    let codex = bin_dir.join("codex");
+    let log_s = invocation_log.to_string_lossy().replace('\'', "'\"'\"'");
+    let script = format!(
+        r#"#!/bin/sh
+printf 'cwd=%s\n' "$(pwd -P)" > '{log_s}'
+for arg in "$@"; do printf 'arg=%s\n' "$arg" >> '{log_s}'; done
+printf '{{"type":"thread.started","thread_id":"fake-session"}}\n'
+printf '{{"type":"item.completed","item":{{"id":"msg","type":"agent_message","text":"project cwd ok"}}}}\n'
+printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}}}}\n'
+"#
+    );
+    fs::write(&codex, script).unwrap();
+    let mut perms = fs::metadata(&codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&codex, perms).unwrap();
+
+    let broker = start_broker(fake_home.path()).await;
+    let url = format!("ws://127.0.0.1:{}", broker.port);
+    let mut req = url.as_str().into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Origin", EXT_ORIGIN.parse().unwrap());
+    let (mut ws, _) = connect_async(req).await.expect("connect");
+    let pair = rpc(&mut ws, "pair", json!({"secret": broker.secret})).await;
+    assert_eq!(pair["type"], "pair.ok");
+
+    let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
+    let codex_cap = caps["payload"]["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "codex")
+        .expect("fake codex discovered");
+    let model_id = codex_cap["models"][0]["id"].as_str().unwrap().to_string();
+    let effort_id = codex_cap["models"][0]["efforts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let created = rpc(
+        &mut ws,
+        "thread.create",
+        json!({
+            "title": "Project cwd thread",
+            "project": project.to_string_lossy(),
+            "harness_id": "codex",
+            "model_id": model_id,
+            "effort_id": effort_id,
+            "permission_mode": "supervised"
+        }),
+    )
+    .await;
+    assert_eq!(created["type"], "thread.create.ok", "{created}");
+    let tid = created["payload"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let started = rpc(
+        &mut ws,
+        "run.start",
+        json!({
+            "thread_id": tid,
+            "prompt": "Reply with the project cwd",
+            "harness_id": "codex",
+            "model_id": model_id,
+            "effort_id": effort_id,
+            "permission_mode": "supervised"
+        }),
+    )
+    .await;
+    assert_eq!(started["type"], "run.start.ok", "{started}");
+    let run_id = started["payload"]["run_id"].as_str().unwrap().to_string();
+    let run = wait_for_run_status(&mut ws, &run_id, &["completed"], 15_000).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let log = fs::read_to_string(&invocation_log).unwrap();
+    let expected_cwd = project.canonicalize().unwrap();
+    let cwd_line = log.lines().next().unwrap_or("");
+    assert_eq!(
+        cwd_line,
+        format!("cwd={}", expected_cwd.to_string_lossy()),
+        "{log}"
+    );
+    assert!(
+        log.lines().any(|line| line == "arg=--skip-git-repo-check"),
+        "{log}"
+    );
+    assert!(log.lines().any(|line| line == "arg=--ephemeral"), "{log}");
     let _ = ws.close(None).await;
 }

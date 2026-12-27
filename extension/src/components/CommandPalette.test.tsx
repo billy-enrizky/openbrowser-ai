@@ -75,4 +75,30 @@ describe("CommandPalette", () => {
     expect(runProject).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+
+  it("returns focus to the opener when the palette closes", async () => {
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.textContent = "Commands";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    act(() => {
+      root.render(<CommandPalette open={false} onOpenChange={onOpenChange} actions={actions} />);
+    });
+    await settle();
+    act(() => {
+      root.render(<CommandPalette open onOpenChange={onOpenChange} actions={actions} />);
+    });
+    await settle();
+    expect(document.querySelector(".command-dialog")?.contains(document.activeElement)).toBe(true);
+
+    act(() => {
+      root.render(<CommandPalette open={false} onOpenChange={onOpenChange} actions={actions} />);
+    });
+    await settle();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
 });

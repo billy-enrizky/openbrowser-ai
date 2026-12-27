@@ -11,12 +11,9 @@ use tokio::sync::Mutex;
 use url::Url;
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct OAuthTransaction {
-    pub state: String,
     pub provider: String,
     pub verifier: String,
-    pub nonce: String,
     pub redirect_uri: String,
     pub created_at_ms: i64,
 }
@@ -47,17 +44,26 @@ impl AuthManager {
             .get("auth")
             .and_then(|a| a.get("oauth"))
             .ok_or_else(|| "provider does not support OAuth".to_string())?;
-        if !oauth.get("supported").and_then(Value::as_bool).unwrap_or(false) {
+        if !oauth
+            .get("supported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             return Err("provider does not support OAuth".into());
         }
-        if !oauth.get("configured").and_then(Value::as_bool).unwrap_or(false) {
+        if !oauth
+            .get("configured")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             return Err("permission_denied: OAuth client metadata is not configured".into());
         }
         let redirect_uri = oauth
             .get("redirect_uri")
             .and_then(Value::as_str)
             .ok_or_else(|| "missing redirect_uri".to_string())?;
-        let parsed = Url::parse(redirect_uri).map_err(|_| "unsupported redirect URI".to_string())?;
+        let parsed =
+            Url::parse(redirect_uri).map_err(|_| "unsupported redirect URI".to_string())?;
         match parsed.scheme() {
             "https" => {}
             "http" if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost")) => {}
@@ -90,16 +96,15 @@ impl AuthManager {
         self.transactions.insert(
             state.clone(),
             OAuthTransaction {
-                state: state.clone(),
                 provider: provider.to_string(),
                 verifier,
-                nonce: nonce.clone(),
                 redirect_uri: redirect_uri.to_string(),
                 created_at_ms: now_ms(),
             },
         );
 
-        let mut url = Url::parse(auth_endpoint).map_err(|_| "invalid authorization_endpoint".to_string())?;
+        let mut url =
+            Url::parse(auth_endpoint).map_err(|_| "invalid authorization_endpoint".to_string())?;
         url.query_pairs_mut()
             .append_pair("response_type", "code")
             .append_pair("client_id", client_id)
@@ -123,10 +128,19 @@ impl AuthManager {
         expected_redirect: &str,
     ) -> Result<BTreeMap<String, String>, String> {
         let parsed = Url::parse(callback_url).map_err(|_| "invalid callback_url".to_string())?;
-        let expected = Url::parse(expected_redirect).map_err(|_| "invalid expected redirect".to_string())?;
-        if (parsed.scheme(), parsed.host_str(), parsed.port_or_known_default(), parsed.path())
-            != (expected.scheme(), expected.host_str(), expected.port_or_known_default(), expected.path())
-        {
+        let expected =
+            Url::parse(expected_redirect).map_err(|_| "invalid expected redirect".to_string())?;
+        if (
+            parsed.scheme(),
+            parsed.host_str(),
+            parsed.port_or_known_default(),
+            parsed.path(),
+        ) != (
+            expected.scheme(),
+            expected.host_str(),
+            expected.port_or_known_default(),
+            expected.path(),
+        ) {
             return Err("redirect URI mismatch".into());
         }
         let mut counts: HashMap<String, usize> = HashMap::new();
@@ -157,7 +171,9 @@ impl AuthManager {
         }
         for (k, _) in &callback_pairs {
             let is_expected = expected_pairs.iter().any(|(ek, _)| ek == k);
-            if !is_expected && !matches!(k.as_str(), "code" | "state" | "error" | "error_description") {
+            if !is_expected
+                && !matches!(k.as_str(), "code" | "state" | "error" | "error_description")
+            {
                 return Err("redirect URI mismatch".into());
             }
         }
@@ -176,7 +192,11 @@ impl AuthManager {
             .get("auth")
             .and_then(|a| a.get("oauth"))
             .ok_or_else(|| "OAuth client metadata is not configured".to_string())?;
-        if !oauth.get("configured").and_then(Value::as_bool).unwrap_or(false) {
+        if !oauth
+            .get("configured")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             return Err("permission_denied: OAuth client metadata is not configured".into());
         }
         let redirect_uri = oauth["redirect_uri"].as_str().unwrap_or("");
@@ -286,7 +306,11 @@ impl AuthManager {
             .get("auth")
             .and_then(|a| a.get("oauth"))
             .ok_or_else(|| "OAuth client metadata is not configured".to_string())?;
-        if !oauth.get("configured").and_then(Value::as_bool).unwrap_or(false) {
+        if !oauth
+            .get("configured")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             return Err("permission_denied: OAuth client metadata is not configured".into());
         }
         let lock = self
@@ -330,7 +354,11 @@ impl AuthManager {
             .json()
             .await
             .map_err(|_| "OAuth refresh response is invalid".to_string())?;
-        if refreshed.get("access_token").and_then(Value::as_str).is_none() {
+        if refreshed
+            .get("access_token")
+            .and_then(Value::as_str)
+            .is_none()
+        {
             return Err("OAuth refresh response is invalid".into());
         }
         if let (Some(dst), Some(src)) = (token.as_object_mut(), refreshed.as_object()) {
@@ -383,7 +411,9 @@ impl AuthManager {
             }
         }
         let _ = secrets.delete(&Self::oauth_account(provider));
-        Ok(json!({"provider": provider, "authenticated": false, "method": "oauth", "revoked": true}))
+        Ok(
+            json!({"provider": provider, "authenticated": false, "method": "oauth", "revoked": true}),
+        )
     }
 
     pub async fn api_key_validate(
@@ -402,7 +432,11 @@ impl AuthManager {
             .get("auth")
             .and_then(|a| a.get("api_key"))
             .ok_or_else(|| "API key validation is not configured".to_string())?;
-        if !api.get("supported").and_then(Value::as_bool).unwrap_or(false) {
+        if !api
+            .get("supported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             return Err("API key validation is not configured".into());
         }
         let url = api
@@ -439,11 +473,17 @@ impl AuthManager {
             secrets.set(&Self::api_key_account(provider), clean)?;
             Ok(json!({"provider": provider, "valid": true, "method": "api_key", "stored": true}))
         } else if status == 401 || status == 403 {
-            Ok(json!({"provider": provider, "valid": false, "method": "api_key", "error": "provider rejected the key"}))
+            Ok(
+                json!({"provider": provider, "valid": false, "method": "api_key", "error": "provider rejected the key"}),
+            )
         } else if status == 429 {
-            Ok(json!({"provider": provider, "valid": false, "retryable": true, "error": "provider rate limited validation"}))
+            Ok(
+                json!({"provider": provider, "valid": false, "retryable": true, "error": "provider rate limited validation"}),
+            )
         } else {
-            Ok(json!({"provider": provider, "valid": false, "retryable": true, "error": format!("provider returned {status}")}))
+            Ok(
+                json!({"provider": provider, "valid": false, "retryable": true, "error": format!("provider returned {status}")}),
+            )
         }
     }
 

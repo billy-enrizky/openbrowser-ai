@@ -1,8 +1,8 @@
-use openbrowser_broker_core::response_contract::compose_harness_prompt;
 use openbrowser_broker_core::capabilities::{
     resolve_selection_with_profile, validate_run_prompt, AtomicHarnessSwitchResult, Effort,
     HarnessCapability, ModelCapability, PermissionMode, ProfileCapability, ProviderCapability,
 };
+use openbrowser_broker_core::response_contract::compose_harness_prompt;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,7 +51,13 @@ fn efforts(ids: &[&str]) -> Vec<Effort> {
         .collect()
 }
 
-fn model(id: &str, name: &str, provider: &str, effort_ids: &[&str], image_support: bool) -> ModelCapability {
+fn model(
+    id: &str,
+    name: &str,
+    provider: &str,
+    effort_ids: &[&str],
+    image_support: bool,
+) -> ModelCapability {
     ModelCapability {
         id: id.into(),
         name: name.into(),
@@ -62,8 +68,6 @@ fn model(id: &str, name: &str, provider: &str, effort_ids: &[&str], image_suppor
 }
 
 pub struct HarnessRegistry {
-    #[allow(dead_code)]
-    pub config_path: Option<PathBuf>,
     pub home: PathBuf,
     pub discover_local: bool,
     pub provider_config: Value,
@@ -80,7 +84,6 @@ impl HarnessRegistry {
             .filter(|v| v.is_object())
             .unwrap_or_else(|| json!({}));
         Self {
-            config_path,
             home,
             discover_local,
             provider_config,
@@ -104,7 +107,9 @@ impl HarnessRegistry {
         if self.env_keys_present.contains(k) {
             return true;
         }
-        std::env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false)
+        std::env::var(k)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
     }
 
     fn read_abs_json_file(&self, raw_path: &str) -> Option<Value> {
@@ -185,7 +190,12 @@ impl HarnessRegistry {
         map
     }
 
-    fn ensure_model_first(models: &mut Vec<ModelCapability>, model_id: &str, provider: &str, eff: &[&str]) {
+    fn ensure_model_first(
+        models: &mut Vec<ModelCapability>,
+        model_id: &str,
+        provider: &str,
+        eff: &[&str],
+    ) {
         if model_id.trim().is_empty() || !model_id_re().is_match(model_id.trim()) {
             return;
         }
@@ -198,8 +208,20 @@ impl HarnessRegistry {
         }
     }
 
-    fn discover_codex_profiles(&self, fallback_models: &[ModelCapability]) -> Vec<ProfileCapability> {
-        let codex_eff = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+    fn discover_codex_profiles(
+        &self,
+        fallback_models: &[ModelCapability],
+    ) -> Vec<ProfileCapability> {
+        let codex_eff = &[
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ];
         let base_cfg = self.read_config_file(".codex/config.toml");
         let base_env_keys = base_cfg
             .as_ref()
@@ -261,9 +283,15 @@ impl HarnessRegistry {
                 .and_then(|c| c.get("model_reasoning_effort").and_then(Value::as_str))
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .or_else(|| if is_default { base_effort.clone() } else { None });
-            let catalog_path = cfg_opt
-                .and_then(|c| c.get("model_catalog_json").and_then(Value::as_str));
+                .or_else(|| {
+                    if is_default {
+                        base_effort.clone()
+                    } else {
+                        None
+                    }
+                });
+            let catalog_path =
+                cfg_opt.and_then(|c| c.get("model_catalog_json").and_then(Value::as_str));
             let mut models = if let Some(cp) = catalog_path {
                 let loaded = self.load_codex_catalog(cp);
                 if loaded.is_empty() {
@@ -283,7 +311,8 @@ impl HarnessRegistry {
             if let Some(ref dm) = default_model {
                 Self::ensure_model_first(&mut models, dm, "codex", codex_eff);
             }
-            let resolved_default_model = default_model.or_else(|| models.first().map(|m| m.id.clone()));
+            let resolved_default_model =
+                default_model.or_else(|| models.first().map(|m| m.id.clone()));
             let resolved_default_effort = resolved_default_model.as_deref().and_then(|mid| {
                 let target_model = models.iter().find(|m| m.id == mid)?;
                 default_effort
@@ -316,7 +345,9 @@ impl HarnessRegistry {
             default_label,
             base_cfg.as_ref(),
             true,
-            base_cfg.as_ref().map(|_| "~/.codex/config.toml".to_string()),
+            base_cfg
+                .as_ref()
+                .map(|_| "~/.codex/config.toml".to_string()),
         ));
 
         let mut seen: BTreeSet<String> = BTreeSet::from(["default".to_string()]);
@@ -375,7 +406,11 @@ impl HarnessRegistry {
         profiles
     }
 
-    fn discover_profiles(&self, harness_id: &str, fallback_models: &[ModelCapability]) -> Vec<ProfileCapability> {
+    fn discover_profiles(
+        &self,
+        harness_id: &str,
+        fallback_models: &[ModelCapability],
+    ) -> Vec<ProfileCapability> {
         match harness_id {
             "codex" => self.discover_codex_profiles(fallback_models),
             "claude-code" => {
@@ -588,7 +623,11 @@ impl HarnessRegistry {
                 }
             }
             "claude-code" => {
-                for rel in [".claude/settings.json", ".claude/settings.local.json", ".claude.json"] {
+                for rel in [
+                    ".claude/settings.json",
+                    ".claude/settings.local.json",
+                    ".claude.json",
+                ] {
                     if let Some(cfg) = self.read_config_file(rel) {
                         add(cfg.get("model").and_then(Value::as_str));
                         add(cfg
@@ -672,16 +711,45 @@ impl HarnessRegistry {
         let mut models = Vec::new();
         match harness_id {
             "codex" => {
-                let eff = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+                let eff = &[
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "ultra",
+                    "persistent",
+                ];
                 for cid in &configured {
                     models.push(model(cid, cid, "codex", eff, false));
                 }
                 for (id, label, e) in [
-                    ("gpt-5.6-sol", "GPT-5.6 Sol", &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"][..]),
-                    ("gpt-5.6-terra", "GPT-5.6 Terra", &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"][..]),
-                    ("gpt-5.6-luna", "GPT-5.6 Luna", &["minimal", "low", "medium", "high", "xhigh", "max"][..]),
-                    ("gpt-5.5", "GPT-5.5", &["minimal", "low", "medium", "high", "xhigh"][..]),
-                    ("gpt-5.2-codex", "GPT-5.2 Codex", &["minimal", "low", "medium", "high", "xhigh"][..]),
+                    (
+                        "gpt-5.6-sol",
+                        "GPT-5.6 Sol",
+                        &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"][..],
+                    ),
+                    (
+                        "gpt-5.6-terra",
+                        "GPT-5.6 Terra",
+                        &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"][..],
+                    ),
+                    (
+                        "gpt-5.6-luna",
+                        "GPT-5.6 Luna",
+                        &["minimal", "low", "medium", "high", "xhigh", "max"][..],
+                    ),
+                    (
+                        "gpt-5.5",
+                        "GPT-5.5",
+                        &["minimal", "low", "medium", "high", "xhigh"][..],
+                    ),
+                    (
+                        "gpt-5.2-codex",
+                        "GPT-5.2 Codex",
+                        &["minimal", "low", "medium", "high", "xhigh"][..],
+                    ),
                 ] {
                     if !configured.iter().any(|c| c == id) {
                         models.push(model(id, label, "codex", e, false));
@@ -693,19 +761,29 @@ impl HarnessRegistry {
                 for cid in &configured {
                     models.push(model(cid, cid, "claude-code", eff, false));
                 }
-                for (id, label) in [("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")] {
+                for (id, label) in [
+                    ("fable", "Fable"),
+                    ("opus", "Opus"),
+                    ("sonnet", "Sonnet"),
+                    ("haiku", "Haiku"),
+                ] {
                     if !configured.iter().any(|c| c == id) {
                         models.push(model(id, label, "claude-code", eff, false));
                     }
                 }
             }
             "opencode" => {
-                let eff = &["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
+                let eff = &[
+                    "default", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+                ];
                 for cid in &configured {
                     models.push(model(cid, cid, "opencode", eff, false));
                 }
                 if !configured.iter().any(|c| c == "default") {
-                    models.insert(0, model("default", "OpenCode default", "opencode", eff, false));
+                    models.insert(
+                        0,
+                        model("default", "OpenCode default", "opencode", eff, false),
+                    );
                 }
             }
             "cursor" => {
@@ -736,24 +814,60 @@ impl HarnessRegistry {
         };
         match harness_id {
             "codex" => vec![
-                PermissionMode { id: "supervised".into(), name: "Read-only".into(), terminal: "cli-read-only".into() },
-                PermissionMode { id: "auto-accept-edits".into(), name: "Workspace write".into(), terminal: "cli-workspace-write".into() },
-                PermissionMode { id: "auto".into(), name: "Auto review".into(), terminal: "cli-auto-review".into() },
+                PermissionMode {
+                    id: "supervised".into(),
+                    name: "Read-only".into(),
+                    terminal: "cli-read-only".into(),
+                },
+                PermissionMode {
+                    id: "auto-accept-edits".into(),
+                    name: "Workspace write".into(),
+                    terminal: "cli-workspace-write".into(),
+                },
+                PermissionMode {
+                    id: "auto".into(),
+                    name: "Auto review".into(),
+                    terminal: "cli-auto-review".into(),
+                },
                 full,
             ],
             "claude-code" => vec![
-                PermissionMode { id: "supervised".into(), name: "Manual".into(), terminal: "cli-permission-prompts-denied".into() },
-                PermissionMode { id: "auto-accept-edits".into(), name: "Accept edits".into(), terminal: "cli-accept-edits".into() },
-                PermissionMode { id: "auto".into(), name: "Auto".into(), terminal: "cli-auto".into() },
+                PermissionMode {
+                    id: "supervised".into(),
+                    name: "Manual".into(),
+                    terminal: "cli-permission-prompts-denied".into(),
+                },
+                PermissionMode {
+                    id: "auto-accept-edits".into(),
+                    name: "Accept edits".into(),
+                    terminal: "cli-accept-edits".into(),
+                },
+                PermissionMode {
+                    id: "auto".into(),
+                    name: "Auto".into(),
+                    terminal: "cli-auto".into(),
+                },
                 full,
             ],
             "cursor" => vec![
-                PermissionMode { id: "supervised".into(), name: "Sandboxed".into(), terminal: "cli-sandbox".into() },
-                PermissionMode { id: "auto".into(), name: "Auto-review".into(), terminal: "cli-auto-review".into() },
+                PermissionMode {
+                    id: "supervised".into(),
+                    name: "Sandboxed".into(),
+                    terminal: "cli-sandbox".into(),
+                },
+                PermissionMode {
+                    id: "auto".into(),
+                    name: "Auto-review".into(),
+                    terminal: "cli-auto-review".into(),
+                },
                 full,
             ],
             _ => vec![
-                PermissionMode { id: "supervised".into(), name: "CLI policy".into(), terminal: "cli-default-policy".into() },
+                PermissionMode {
+                    id: "supervised".into(),
+                    name: "CLI policy".into(),
+                    terminal: "cli-default-policy".into(),
+                },
                 full,
             ],
         }
@@ -780,13 +894,19 @@ impl HarnessRegistry {
                 let mut models = Vec::new();
                 for p in &profiles {
                     for m in &p.models {
-                        if !models.iter().any(|existing: &ModelCapability| existing.id == m.id) {
+                        if !models
+                            .iter()
+                            .any(|existing: &ModelCapability| existing.id == m.id)
+                        {
                             models.push(m.clone());
                         }
                     }
                 }
                 for m in base_models {
-                    if !models.iter().any(|existing: &ModelCapability| existing.id == m.id) {
+                    if !models
+                        .iter()
+                        .any(|existing: &ModelCapability| existing.id == m.id)
+                    {
                         models.push(m);
                     }
                 }
@@ -838,11 +958,16 @@ impl HarnessRegistry {
         (harnesses, binaries)
     }
 
-    pub fn capabilities_parts(&self) -> (Vec<HarnessCapability>, BTreeMap<String, ProviderCapability>) {
+    pub fn capabilities_parts(
+        &self,
+    ) -> (Vec<HarnessCapability>, BTreeMap<String, ProviderCapability>) {
         let mut providers = BTreeMap::new();
         providers.insert("google".into(), self.provider_cap("google", "Google"));
         providers.insert("openai".into(), self.provider_cap("openai", "OpenAI"));
-        providers.insert("anthropic".into(), self.provider_cap("anthropic", "Anthropic"));
+        providers.insert(
+            "anthropic".into(),
+            self.provider_cap("anthropic", "Anthropic"),
+        );
 
         let (local, _) = self.discover();
         for h in &local {
@@ -850,9 +975,27 @@ impl HarnessRegistry {
         }
 
         let ob_models = vec![
-            model("gemini-2.5-flash", "Gemini 2.5 Flash", "google", &["provider-default"], true),
-            model("gpt-5-mini", "GPT-5 mini", "openai", &["low", "medium", "high"], true),
-            model("claude-3-5-sonnet-latest", "Claude 3.5 Sonnet", "anthropic", &["provider-default"], true),
+            model(
+                "gemini-2.5-flash",
+                "Gemini 2.5 Flash",
+                "google",
+                &["provider-default"],
+                true,
+            ),
+            model(
+                "gpt-5-mini",
+                "GPT-5 mini",
+                "openai",
+                &["low", "medium", "high"],
+                true,
+            ),
+            model(
+                "claude-3-5-sonnet-latest",
+                "Claude 3.5 Sonnet",
+                "anthropic",
+                &["provider-default"],
+                true,
+            ),
         ];
         let term_models = vec![model("none", "No model", "none", &["fixed"], false)];
         let fallback = vec![
@@ -866,10 +1009,26 @@ impl HarnessRegistry {
                 profiles: self.discover_profiles("openbrowser-code", &ob_models),
                 models: ob_models,
                 permission_modes: vec![
-                    PermissionMode { id: "supervised".into(), name: "Supervised".into(), terminal: "approval-required".into() },
-                    PermissionMode { id: "auto-accept-edits".into(), name: "Auto-accept edits".into(), terminal: "approval-required".into() },
-                    PermissionMode { id: "auto".into(), name: "Auto".into(), terminal: "approval-required-no-provider-review".into() },
-                    PermissionMode { id: "full-access".into(), name: "Full access".into(), terminal: "no-approval".into() },
+                    PermissionMode {
+                        id: "supervised".into(),
+                        name: "Supervised".into(),
+                        terminal: "approval-required".into(),
+                    },
+                    PermissionMode {
+                        id: "auto-accept-edits".into(),
+                        name: "Auto-accept edits".into(),
+                        terminal: "approval-required".into(),
+                    },
+                    PermissionMode {
+                        id: "auto".into(),
+                        name: "Auto".into(),
+                        terminal: "approval-required-no-provider-review".into(),
+                    },
+                    PermissionMode {
+                        id: "full-access".into(),
+                        name: "Full access".into(),
+                        terminal: "no-approval".into(),
+                    },
                 ],
                 supports: BTreeMap::from([
                     ("streaming".into(), false),
@@ -883,7 +1042,10 @@ impl HarnessRegistry {
                     ("agent_run".into(), false),
                     ("native_auth".into(), false),
                 ]),
-                rate_limits: BTreeMap::from([("source".into(), "provider-response-headers".into())]),
+                rate_limits: BTreeMap::from([(
+                    "source".into(),
+                    "provider-response-headers".into(),
+                )]),
                 execution: None,
                 catalog: None,
             },
@@ -897,8 +1059,16 @@ impl HarnessRegistry {
                 profiles: self.discover_profiles("local-terminal", &term_models),
                 models: term_models,
                 permission_modes: vec![
-                    PermissionMode { id: "supervised".into(), name: "Supervised".into(), terminal: "approval-required".into() },
-                    PermissionMode { id: "full-access".into(), name: "Full access".into(), terminal: "no-approval".into() },
+                    PermissionMode {
+                        id: "supervised".into(),
+                        name: "Supervised".into(),
+                        terminal: "approval-required".into(),
+                    },
+                    PermissionMode {
+                        id: "full-access".into(),
+                        name: "Full access".into(),
+                        terminal: "no-approval".into(),
+                    },
                 ],
                 supports: BTreeMap::from([
                     ("streaming".into(), false),
@@ -953,18 +1123,6 @@ impl HarnessRegistry {
         )
     }
 
-    #[allow(dead_code)]
-    pub fn build_run_argv(
-        &self,
-        harness_id: &str,
-        model_id: &str,
-        effort_id: &str,
-        permission_mode: &str,
-        prompt: &str,
-    ) -> Result<(Vec<String>, Vec<String>), String> {
-        self.build_run_argv_with_profile(harness_id, None, model_id, effort_id, permission_mode, prompt)
-    }
-
     pub fn build_run_argv_with_profile(
         &self,
         harness_id: &str,
@@ -975,10 +1133,21 @@ impl HarnessRegistry {
         prompt: &str,
     ) -> Result<(Vec<String>, Vec<String>), String> {
         validate_run_prompt(prompt)?;
-        let run_prompt = compose_harness_prompt(prompt)?;
-        let resolved =
-            self.resolve_with_profile(harness_id, profile_id, model_id, effort_id, permission_mode)?;
-        if !resolved.harness.supports.get("agent_run").copied().unwrap_or(false) {
+        let harness_prompt = compose_harness_prompt(prompt)?;
+        let resolved = self.resolve_with_profile(
+            harness_id,
+            profile_id,
+            model_id,
+            effort_id,
+            permission_mode,
+        )?;
+        if !resolved
+            .harness
+            .supports
+            .get("agent_run")
+            .copied()
+            .unwrap_or(false)
+        {
             return Err("selected harness does not support agent runs".into());
         }
         let (_, binaries) = self.discover();
@@ -1020,26 +1189,47 @@ impl HarnessRegistry {
                     "full-access" => v.push("--dangerously-bypass-approvals-and-sandbox".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), run_prompt.clone()]);
+                v.extend(["--".into(), harness_prompt.clone()]);
                 v
             }
             "claude-code" => {
                 let mut v = vec![
-                    exe, "-p".into(), "--output-format".into(), "stream-json".into(),
-                    "--verbose".into(), "--include-partial-messages".into(),
-                    "--no-session-persistence".into(), "--model".into(), model_id.into(),
+                    exe,
+                    "-p".into(),
+                    "--output-format".into(),
+                    "stream-json".into(),
+                    "--verbose".into(),
+                    "--include-partial-messages".into(),
+                    "--no-session-persistence".into(),
+                    "--model".into(),
+                    model_id.into(),
                 ];
                 if !matches!(effort_id, "default" | "provider-default") {
                     v.extend(["--effort".into(), effort_id.into()]);
                 }
                 match permission_mode {
-                    "supervised" => v.extend(["--permission-mode".into(), "manual".into(), "--permission-prompts".into(), "none".into()]),
-                    "auto-accept-edits" => v.extend(["--permission-mode".into(), "acceptEdits".into(), "--permission-prompts".into(), "none".into()]),
-                    "auto" => v.extend(["--permission-mode".into(), "auto".into(), "--permission-prompts".into(), "none".into()]),
+                    "supervised" => v.extend([
+                        "--permission-mode".into(),
+                        "manual".into(),
+                        "--permission-prompts".into(),
+                        "none".into(),
+                    ]),
+                    "auto-accept-edits" => v.extend([
+                        "--permission-mode".into(),
+                        "acceptEdits".into(),
+                        "--permission-prompts".into(),
+                        "none".into(),
+                    ]),
+                    "auto" => v.extend([
+                        "--permission-mode".into(),
+                        "auto".into(),
+                        "--permission-prompts".into(),
+                        "none".into(),
+                    ]),
                     "full-access" => v.push("--dangerously-skip-permissions".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), run_prompt.clone()]);
+                v.extend(["--".into(), harness_prompt.clone()]);
                 v
             }
             "opencode" => {
@@ -1053,13 +1243,18 @@ impl HarnessRegistry {
                 if permission_mode == "full-access" {
                     v.push("--auto".into());
                 }
-                v.extend(["--".into(), run_prompt.clone()]);
+                v.extend(["--".into(), harness_prompt.clone()]);
                 v
             }
             "cursor" => {
                 let mut v = vec![
-                    exe, "-p".into(), "--output-format".into(), "stream-json".into(),
-                    "--stream-partial-output".into(), "--model".into(), model_id.into(),
+                    exe,
+                    "-p".into(),
+                    "--output-format".into(),
+                    "stream-json".into(),
+                    "--stream-partial-output".into(),
+                    "--model".into(),
+                    model_id.into(),
                 ];
                 match permission_mode {
                     "supervised" => v.extend(["--sandbox".into(), "enabled".into()]),
@@ -1067,7 +1262,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--yolo".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), run_prompt.clone()]);
+                v.extend(["--".into(), harness_prompt.clone()]);
                 v
             }
             _ => return Err("selected harness has no run adapter".into()),
@@ -1128,7 +1323,10 @@ mod tests {
             );
             let rendered = display.join(" ");
             assert!(!rendered.contains(raw), "{harness_id}");
-            assert!(!rendered.contains(RESPONSE_FORMAT_CONTRACT_MARKER), "{harness_id}");
+            assert!(
+                !rendered.contains(RESPONSE_FORMAT_CONTRACT_MARKER),
+                "{harness_id}"
+            );
         }
     }
 }

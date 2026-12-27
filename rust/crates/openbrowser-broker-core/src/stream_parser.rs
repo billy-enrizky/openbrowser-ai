@@ -109,8 +109,7 @@ fn json_summary(value: &Value, limit: usize) -> String {
     match value {
         Value::String(s) => truncate_chars(s, limit),
         other => {
-            let serialized =
-                serde_json::to_string(other).unwrap_or_else(|_| other.to_string());
+            let serialized = serde_json::to_string(other).unwrap_or_else(|_| other.to_string());
             truncate_chars(&serialized, limit)
         }
     }
@@ -159,11 +158,9 @@ fn tool_result_summary(content: &Value) -> String {
         for item in items {
             match item {
                 Value::String(s) => parts.push(s.clone()),
-                Value::Object(obj) => {
-                    if obj.get("type").and_then(Value::as_str) == Some("text") {
-                        if let Some(text) = obj.get("text").and_then(Value::as_str) {
-                            parts.push(text.to_string());
-                        }
+                Value::Object(obj) if obj.get("type").and_then(Value::as_str) == Some("text") => {
+                    if let Some(text) = obj.get("text").and_then(Value::as_str) {
+                        parts.push(text.to_string());
                     }
                 }
                 _ => {}
@@ -180,11 +177,7 @@ fn tool_result_summary(content: &Value) -> String {
 
 pub fn normalise_subagent_status(value: Option<&Value>) -> Option<&'static str> {
     let raw = plain_value_string(value);
-    let key = raw
-        .trim()
-        .to_ascii_lowercase()
-        .replace('-', "_")
-        .replace(' ', "_");
+    let key = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
     match key.as_str() {
         "" => None,
         "pending" | "pending_init" | "init" | "starting" => Some("starting"),
@@ -444,7 +437,8 @@ impl HarnessStreamParser {
         }
         self.subagent_counter += 1;
         let name = format!("worker-{}", self.subagent_counter);
-        self.subagent_names.insert(agent_id.to_string(), name.clone());
+        self.subagent_names
+            .insert(agent_id.to_string(), name.clone());
         trim_map(&mut self.subagent_names, MAX_PARSER_TRACKED_TOOLS);
         name
     }
@@ -479,11 +473,9 @@ impl HarnessStreamParser {
         self.subagent_names
             .insert(normalized_agent_id.clone(), normalized_name.clone());
         trim_map(&mut self.subagent_names, MAX_PARSER_TRACKED_TOOLS);
-        let normalized_status = status.and_then(|value| {
-            normalise_subagent_status(Some(&Value::String(value.to_string())))
-        });
-        let action_norm =
-            normalise_collab_tool(action.as_deref().unwrap_or("collab"));
+        let normalized_status = status
+            .and_then(|value| normalise_subagent_status(Some(&Value::String(value.to_string()))));
+        let action_norm = normalise_collab_tool(action.as_deref().unwrap_or("collab"));
         let call_id = call_id.map(|value| truncate_chars(&value, 200));
         let task = task.map(|value| truncate_chars(&value, 1_000));
         let summary = summary.map(|value| truncate_chars(&value, 1_000));
@@ -554,8 +546,7 @@ impl HarnessStreamParser {
         item: &Map<String, Value>,
         item_kind: &str,
     ) -> Vec<Value> {
-        let call_id =
-            value_to_opt_string(item.get("id").or_else(|| event.get("id")));
+        let call_id = value_to_opt_string(item.get("id").or_else(|| event.get("id")));
         let tool_source = item
             .get("tool")
             .and_then(Value::as_str)
@@ -573,11 +564,9 @@ impl HarnessStreamParser {
                     "completed".to_string()
                 }
             });
-        let tool_status = normalise_subagent_status(Some(&Value::String(
-            raw_tool_status.clone(),
-        )))
-        .unwrap_or("working")
-        .to_string();
+        let tool_status = normalise_subagent_status(Some(&Value::String(raw_tool_status.clone())))
+            .unwrap_or("working")
+            .to_string();
 
         let mut receiver_ids: Vec<String> = Vec::new();
         if let Some(values) = item.get("receiver_thread_ids").and_then(Value::as_array) {
@@ -629,9 +618,8 @@ impl HarnessStreamParser {
         let agents_states = item.get("agents_states").and_then(Value::as_object);
         let prompt = value_to_opt_string(item.get("prompt"));
         let model_id = value_to_opt_string(item.get("model"));
-        let harness_id = value_to_opt_string(
-            item.get("harness_id").or_else(|| item.get("harness")),
-        );
+        let harness_id =
+            value_to_opt_string(item.get("harness_id").or_else(|| item.get("harness")));
         let mut events = Vec::new();
         for agent_id in receiver_ids {
             let raw_state = agents_states.and_then(|states| states.get(&agent_id));
@@ -639,16 +627,14 @@ impl HarnessStreamParser {
             let mut state_message: Option<String> = None;
             if let Some(state) = raw_state {
                 if let Some(obj) = state.as_object() {
-                    state_status =
-                        normalise_subagent_status(obj.get("status")).map(str::to_string);
+                    state_status = normalise_subagent_status(obj.get("status")).map(str::to_string);
                     if let Some(message) = obj.get("message").and_then(Value::as_str) {
                         state_message = Some(message.to_string());
                     }
                 } else if let Some(text) = state.as_str() {
-                    state_status = normalise_subagent_status(Some(&Value::String(
-                        text.to_string(),
-                    )))
-                    .map(str::to_string);
+                    state_status =
+                        normalise_subagent_status(Some(&Value::String(text.to_string())))
+                            .map(str::to_string);
                 }
             }
             let status: Option<String> = if let Some(value) = state_status {
@@ -684,8 +670,7 @@ impl HarnessStreamParser {
             } else {
                 None
             };
-            let task = if ["spawn_agent", "resume_agent", "followup_task"]
-                .contains(&tool.as_str())
+            let task = if ["spawn_agent", "resume_agent", "followup_task"].contains(&tool.as_str())
             {
                 prompt.clone()
             } else {
@@ -693,9 +678,7 @@ impl HarnessStreamParser {
             };
             let state_text = state_message.clone();
             let mut summary = state_message;
-            if summary.is_none()
-                && ["send_input", "send_message"].contains(&tool.as_str())
-            {
+            if summary.is_none() && ["send_input", "send_message"].contains(&tool.as_str()) {
                 summary = prompt.clone();
             }
             events.extend(self.subagent(
@@ -749,8 +732,12 @@ impl HarnessStreamParser {
                 return Vec::new();
             };
             let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-            if ["collab_tool_call", "collab_agent_tool_call", "CollabAgentToolCall"]
-                .contains(&item_type)
+            if [
+                "collab_tool_call",
+                "collab_agent_tool_call",
+                "CollabAgentToolCall",
+            ]
+            .contains(&item_type)
             {
                 return self.parse_collab_item(obj, item, kind);
             }
@@ -870,14 +857,13 @@ impl HarnessStreamParser {
                     }
                 }
                 let summary = if let Some(cid) = call_id.as_ref() {
-                    let empty_input = input_value
-                        .as_object()
-                        .map(Map::is_empty)
-                        .unwrap_or(false);
+                    let empty_input = input_value.as_object().map(Map::is_empty).unwrap_or(false);
                     if empty_input {
                         self.tool_input_json
                             .get(cid)
-                            .map(|stored| json_summary(&Value::String(stored.clone()), MAX_TOOL_SUMMARY_CHARS))
+                            .map(|stored| {
+                                json_summary(&Value::String(stored.clone()), MAX_TOOL_SUMMARY_CHARS)
+                            })
                             .unwrap_or_default()
                     } else {
                         tool_summary(block)
@@ -885,12 +871,7 @@ impl HarnessStreamParser {
                 } else {
                     tool_summary(block)
                 };
-                events.extend(self.tool(
-                    &tool_name,
-                    "started",
-                    call_id.as_deref(),
-                    &summary,
-                ));
+                events.extend(self.tool(&tool_name, "started", call_id.as_deref(), &summary));
             } else if block_type == "tool_result" {
                 let call_id = value_to_opt_string(obj.get("tool_use_id"));
                 let is_error = obj.get("is_error").and_then(Value::as_bool) == Some(true);
@@ -967,10 +948,7 @@ impl HarnessStreamParser {
                         }
                     }
                     "tool_use" => {
-                        let name = block
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("tool");
+                        let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
                         let input = json_summary(
                             block.get("input").unwrap_or(&Value::Null),
                             MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS,
@@ -1046,11 +1024,12 @@ impl HarnessStreamParser {
                 }
                 if delta_type == "input_json_delta" {
                     let index = inner.get("index").and_then(Value::as_i64);
-                    let call_id = index.and_then(|i| self.stream_tool_indices.get(&i)).cloned();
-                    if let (Some(cid), Some(partial)) = (
-                        call_id,
-                        delta.get("partial_json").and_then(Value::as_str),
-                    ) {
+                    let call_id = index
+                        .and_then(|i| self.stream_tool_indices.get(&i))
+                        .cloned();
+                    if let (Some(cid), Some(partial)) =
+                        (call_id, delta.get("partial_json").and_then(Value::as_str))
+                    {
                         self.remember_tool_input(&cid, partial);
                     }
                 }
@@ -1129,12 +1108,12 @@ impl HarnessStreamParser {
         }
         if kind == "result" {
             let mut events = Vec::new();
-            let subtype = obj.get("subtype").and_then(Value::as_str).unwrap_or("success");
+            let subtype = obj
+                .get("subtype")
+                .and_then(Value::as_str)
+                .unwrap_or("success");
             if subtype != "success" {
-                let message = obj
-                    .get("result")
-                    .and_then(Value::as_str)
-                    .unwrap_or(subtype);
+                let message = obj.get("result").and_then(Value::as_str).unwrap_or(subtype);
                 events.push(json!({"type": "error", "message": truncate_chars(message, 1_000)}));
             } else if !self.saw_text {
                 if let Some(result) = obj.get("result").and_then(Value::as_str) {
@@ -1243,13 +1222,16 @@ impl HarnessStreamParser {
             );
         }
         if kind == "step_finish" || kind == "usage" {
-            let usage = obj.get("usage").filter(|value| value.is_object()).or_else(|| {
-                obj.get("part").and_then(Value::as_object).and_then(|part| {
-                    part.get("tokens")
-                        .filter(|value| value.is_object())
-                        .or_else(|| part.get("usage"))
-                })
-            });
+            let usage = obj
+                .get("usage")
+                .filter(|value| value.is_object())
+                .or_else(|| {
+                    obj.get("part").and_then(Value::as_object).and_then(|part| {
+                        part.get("tokens")
+                            .filter(|value| value.is_object())
+                            .or_else(|| part.get("usage"))
+                    })
+                });
             return match usage {
                 Some(usage) => vec![json!({"type": "usage", "usage": usage})],
                 None => Vec::new(),
@@ -1263,8 +1245,16 @@ impl HarnessStreamParser {
             let message = data
                 .and_then(|data| data.get("message"))
                 .and_then(Value::as_str)
-                .or_else(|| error.and_then(|error| error.get("message")).and_then(Value::as_str))
-                .or_else(|| error.and_then(|error| error.get("name")).and_then(Value::as_str))
+                .or_else(|| {
+                    error
+                        .and_then(|error| error.get("message"))
+                        .and_then(Value::as_str)
+                })
+                .or_else(|| {
+                    error
+                        .and_then(|error| error.get("name"))
+                        .and_then(Value::as_str)
+                })
                 .unwrap_or("OpenCode reported an error");
             return vec![json!({"type": "error", "message": truncate_chars(message, 1_000)})];
         }
@@ -1311,10 +1301,7 @@ impl HarnessStreamParser {
                 .get("call_id")
                 .or_else(|| obj.get("id"))
                 .and_then(|value| value_to_opt_string(Some(value)));
-            let status = obj
-                .get("status")
-                .and_then(Value::as_str)
-                .or(default_status);
+            let status = obj.get("status").and_then(Value::as_str).or(default_status);
             let task = obj
                 .get("task")
                 .or_else(|| obj.get("prompt"))
@@ -1332,15 +1319,7 @@ impl HarnessStreamParser {
                 .or_else(|| obj.get("harness"))
                 .and_then(|value| value_to_opt_string(Some(value)));
             return self.subagent(
-                agent_id,
-                name,
-                action,
-                call_id,
-                status,
-                task,
-                summary,
-                model_id,
-                harness_id,
+                agent_id, name, action, call_id, status, task, summary, model_id, harness_id,
             );
         }
         if kind == "system" || kind == "init" {
@@ -1414,12 +1393,7 @@ impl HarnessStreamParser {
                 .and_then(Value::as_str)
                 .or_else(|| obj.get("tool").and_then(Value::as_str))
                 .unwrap_or("tool");
-            return self.tool(
-                name,
-                status,
-                call_id.as_deref(),
-                &tool_summary(event),
-            );
+            return self.tool(name, status, call_id.as_deref(), &tool_summary(event));
         }
         if kind == "result" || kind == "finished" {
             let mut events = Vec::new();
@@ -1491,7 +1465,10 @@ mod tests {
         let events = parser.feed(&huge);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["type"], "delta");
-        assert_eq!(events[0]["text"].as_str().unwrap().len(), MAX_PARSER_BUFFER_CHARS + 1);
+        assert_eq!(
+            events[0]["text"].as_str().unwrap().len(),
+            MAX_PARSER_BUFFER_CHARS + 1
+        );
     }
 
     #[test]
@@ -1520,7 +1497,10 @@ mod tests {
         assert!(plain.feed(&"x".repeat(MAX_PARSER_BUFFER_CHARS)).is_empty());
         let spill = plain.feed("x");
         assert_eq!(spill.len(), 1);
-        assert_eq!(spill[0]["text"].as_str().unwrap().len(), MAX_PARSER_BUFFER_CHARS + 1);
+        assert_eq!(
+            spill[0]["text"].as_str().unwrap().len(),
+            MAX_PARSER_BUFFER_CHARS + 1
+        );
 
         let oversized = json!({
             "type": "item.completed",
@@ -1586,9 +1566,7 @@ mod tests {
     #[test]
     fn codex_subagent_collab_items_map_to_subagent_events() {
         let mut parser = HarnessStreamParser::new("codex");
-        let events = parser.feed(concat!(
-            "{\"type\":\"item.started\",\"item\":{\"id\":\"c1\",\"type\":\"collab_tool_call\",\"tool\":\"spawnAgent\",\"receiver_thread_ids\":[\"agent-1\"],\"prompt\":\"do work\",\"status\":\"in_progress\"}}\n"
-        ));
+        let events = parser.feed("{\"type\":\"item.started\",\"item\":{\"id\":\"c1\",\"type\":\"collab_tool_call\",\"tool\":\"spawnAgent\",\"receiver_thread_ids\":[\"agent-1\"],\"prompt\":\"do work\",\"status\":\"in_progress\"}}\n");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["type"], "subagent");
         assert_eq!(events[0]["agent_id"], "agent-1");
@@ -1625,7 +1603,10 @@ mod tests {
         );
         let first = parser.feed(spawn);
         assert!(first.iter().any(|event| event["type"] == "subagent"));
-        let steps: Vec<&Value> = first.iter().filter(|event| event["type"] == "subagent_step").collect();
+        let steps: Vec<&Value> = first
+            .iter()
+            .filter(|event| event["type"] == "subagent_step")
+            .collect();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0]["agent_id"], "agent-1");
         assert_eq!(steps[0]["step_type"], "status");
@@ -1637,7 +1618,10 @@ mod tests {
             "{\"type\":\"item.completed\",\"item\":{\"id\":\"c2\",\"type\":\"collab_tool_call\",\"tool\":\"wait\",\"status\":\"completed\",",
             "\"receiver_thread_ids\":[\"agent-1\"],\"agents_states\":{\"agent-1\":{\"status\":\"completed\",\"message\":\"Done.\"}}}}\n"
         ));
-        let steps: Vec<&Value> = finished.iter().filter(|event| event["type"] == "subagent_step").collect();
+        let steps: Vec<&Value> = finished
+            .iter()
+            .filter(|event| event["type"] == "subagent_step")
+            .collect();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0]["status"], "completed");
         assert_eq!(steps[0]["text"], "Done.");
@@ -1662,15 +1646,24 @@ mod tests {
             .collect();
         assert_eq!(deltas, vec!["Parent reply"]);
         assert!(!events.iter().any(|event| event["type"] == "tool"));
-        let subagents: Vec<&Value> = events.iter().filter(|event| event["type"] == "subagent").collect();
+        let subagents: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["type"] == "subagent")
+            .collect();
         assert_eq!(subagents.len(), 1);
         assert_eq!(subagents[0]["agent_id"], "toolu_task");
-        let steps: Vec<&Value> = events.iter().filter(|event| event["type"] == "subagent_step").collect();
+        let steps: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["type"] == "subagent_step")
+            .collect();
         assert_eq!(steps.len(), 4);
         assert_eq!(steps[0]["step_type"], "assistant");
         assert_eq!(steps[0]["text"], "Inspecting the tax table");
         assert_eq!(steps[0]["tool_calls"][0]["name"], "Read");
-        assert!(steps[0]["tool_calls"][0]["input"].as_str().unwrap().contains("tax.ts"));
+        assert!(steps[0]["tool_calls"][0]["input"]
+            .as_str()
+            .unwrap()
+            .contains("tax.ts"));
         assert_eq!(steps[1]["step_type"], "tool_result");
         assert_eq!(steps[1]["status"], "completed");
         assert_eq!(steps[1]["text"], "ok");

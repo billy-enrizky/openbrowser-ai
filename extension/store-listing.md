@@ -46,12 +46,15 @@ Key capabilities:
 - Broker-owned local Codex, Claude Code, OpenCode, and Cursor runs with streamed assistant output, tool activity, usage when reported, stop, and process-group proof.
 - Codex is fixture-run verified. Claude Code, OpenCode, and Cursor are experimental: their CLI help and stream parser are verified, an authenticated end-to-end run is not yet verified, and the workspace shows that disclosure before you start a run.
 - OAuth Authorization Code with PKCE or API-key sign-in. No client secret and no token in a WebSocket URL.
-- Explicit per-tab browser scope. Focus, read, create, close, group, and screenshot only within the user's grant.
+- Full tab and window management for the current browser profile: list, focus, read metadata, rename a local workspace label, navigate, pin, mute, reload, discard, duplicate, move, create, close, and confirmed bulk close of other tabs. Page content, screenshots, debugger attachment, and agent browser RPC require an explicit per-tab scope grant.
+- `@tab:<id>` mention picker in the composer and thread list with keyboard navigation, chips, and provenance limited to tab id, sanitized origin, and scope state.
+- Collapsible right inspector with ten tabs; inactive tabs show icons only and the active tab expands to icon plus label.
 - Broker-owned terminal execution with exact command, working directory, environment summary, provenance, approval, timeout, and owned process-group proof with escaped-process reporting.
+- Agent runs have no automatic timeout by default. An explicit positive run timeout clamps to 0.1 to 3600 seconds, and stopped or timed-out runs prove the owned process group is gone. Token usage is labeled as input, output, or total when reported, with no estimated split.
 - Worktree creation, diff, cleanup with dirty-work archive, and pull-request inspection.
 - One-click OpenBrowser CLI and MCP skill installation with a source, version, hash, and symlink receipt.
 - Local harness discovery for Codex, Claude Code, Antigravity, Cursor, and OpenCode, with automatic incremental import of Codex, Claude Code, Antigravity, Cursor, and OpenCode session history. Credentials, account tables, and token stores are excluded. Antigravity chunk-only transcripts and Cursor ACP store databases are not imported. Projection-only OpenCode sessions import user prompts when local assistant rows are empty.
-- Local audit log and a clear data-flow notice before any model sharing. Local harness runs accept user prompts only and reject page and attachment provenance until confinement is verified. Codex and Claude runs pass no-persistence flags; OpenCode and Cursor native session stores remain harness-controlled.
+- Local audit log and a clear data-flow notice before any model sharing. Local harness runs accept user prompts only and reject page and attachment provenance until confinement is verified. Tab mentions send only tab id, sanitized origin, and scope state as provenance, never page text or page URL paths. Codex and Claude runs pass no-persistence flags; OpenCode and Cursor native session stores remain harness-controlled.
 
 The extension does not sell data, run advertising, or include third-party analytics. It does not ship remote executable code.
 

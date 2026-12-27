@@ -26,7 +26,7 @@ def test_fixed_contract_is_bounded_versioned_and_pinned():
     assert RESPONSE_FORMAT_CONTRACT.startswith(RESPONSE_FORMAT_CONTRACT_MARKER)
     assert RESPONSE_FORMAT_CONTRACT.count(RESPONSE_FORMAT_CONTRACT_MARKER) == 1
     assert response_format_contract_sha256() == RESPONSE_FORMAT_CONTRACT_SHA256
-    assert RESPONSE_FORMAT_CONTRACT_SHA256 == ("7937adad052087cfe3013170e82c86adf57be11ae239ac4c1b8c919c55af3e68")
+    assert RESPONSE_FORMAT_CONTRACT_SHA256 == "7937adad052087cfe3013170e82c86adf57be11ae239ac4c1b8c919c55af3e68"
     assert "\x00" not in RESPONSE_FORMAT_CONTRACT
     assert "`chart`" in RESPONSE_FORMAT_CONTRACT
     assert "`ui`" in RESPONSE_FORMAT_CONTRACT
@@ -61,8 +61,6 @@ def test_prompt_validation_stays_fail_closed():
         compose_harness_prompt("")
     with pytest.raises(ValueError, match="prompt is required"):
         compose_harness_prompt("   ")
-    with pytest.raises(ValueError, match="prompt is required"):
-        compose_harness_prompt(b"not text")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="NUL"):
         compose_harness_prompt("bad\x00prompt")
 

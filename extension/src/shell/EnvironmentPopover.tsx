@@ -21,6 +21,8 @@ export interface EnvironmentInfo {
   branch: string;
   host: string;
   worktree_count: number;
+  worktree_id?: string | null;
+  worktree_slug?: string | null;
   editors_available: string[];
   can_add_project_script: boolean;
 }
@@ -33,10 +35,12 @@ export interface EnvironmentInfo {
 export function EnvironmentPopover({
   broker,
   projectId,
+  worktreeId,
   onAddProjectScript,
 }: {
   broker: BrokerClient;
   projectId?: string;
+  worktreeId?: string;
   onAddProjectScript?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -70,8 +74,11 @@ export function EnvironmentPopover({
     let cancelled = false;
     setLoading(true);
     setError(null);
+    const envParams: Record<string, unknown> = {};
+    if (projectId) envParams.project_id = projectId;
+    if (worktreeId) envParams.worktree_id = worktreeId;
     void Promise.all([
-      broker.request("project.environment", projectId ? { project_id: projectId } : {}),
+      broker.request("project.environment", envParams),
       broker.request("env.get").catch(() => null),
     ])
       .then(([res, envRes]) => {
@@ -92,7 +99,7 @@ export function EnvironmentPopover({
     return () => {
       cancelled = true;
     };
-  }, [open, broker, brokerStatus, projectId]);
+  }, [open, broker, brokerStatus, projectId, worktreeId]);
 
   const tryAutoConnect = async () => {
     if (typeof broker.autoConnect !== "function") return;
@@ -147,8 +154,10 @@ export function EnvironmentPopover({
     if (!info) return;
     setOpeningEditor(editor);
     try {
-      await broker.request("project.open_editor", { project_id: info.project_id, editor });
-      toast.success(`Opened ${info.name} in ${editor}`);
+      const payload: Record<string, unknown> = { project_id: info.project_id, editor };
+      if (worktreeId) payload.worktree_id = worktreeId;
+      await broker.request("project.open_editor", payload);
+      toast.success(`Opened ${info.worktree_slug ?? info.name} in ${editor}`);
       setOpen(false);
     } catch (err) {
       toast.error(userErrorMessage(err, "Could not open the editor"));
@@ -249,6 +258,9 @@ export function EnvironmentPopover({
                 <GitBranch size={13} />
                 <span>{info.branch} ({info.worktree_count} worktrees)</span>
               </div>
+              {info.worktree_slug ? (
+                <div data-testid="env-worktree-slug" style={{ opacity: 0.85 }}>Worktree: {info.worktree_slug}</div>
+              ) : null}
               <div style={{ opacity: 0.75 }}>Host: {info.host}</div>
               {shellEnv && (
                 <div

@@ -1,0 +1,265 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChartBlock } from "./ChartBlock";
+import { RichText } from "./RichText";
+import { CHART_PALETTE, parseChartSpec } from "../lib/rich-text";
+
+function chartText(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    type: "bar",
+    title: "Release checks",
+    description: "Exact counts",
+    unit: "checks",
+    labels: ["Draft", "Review", "Shipped"],
+    series: [
+      { name: "Passed", values: [4, 8, 12] },
+      { name: "Failed", values: [1, 0, 2] },
+      { name: "Skipped", values: [0, 1, 0] },
+    ],
+    ...overrides,
+  });
+}
+
+function uiText(spec: Record<string, unknown>): string {
+  return JSON.stringify(spec);
+}
+
+describe("RichText rendering", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  async function render(text: string) {
+    await act(async () => {
+      root.render(<RichText text={text} />);
+    });
+  }
+
+  it("renders headings, nested lists, task items, inline styles, tables, quotes, rules, and code without raw HTML", async () => {
+    await render([
+      "# Release report",
+      "",
+      "A **bold** and *italic* line with `inline` and ==highlight== plus [safe](https://example.com/docs) and [unsafe](javascript:alert(1)).",
+      "",
+      "2. First numbered",
+      "   1. Sub one",
+      "   2. Sub two",
+      "3. Second numbered",
+      "   - [x] Done task",
+      "   - [ ] Open task",
+      "",
+      "| Check | Result |",
+      "| :--- | ---: |",
+      "| Tests | 15 |",
+      "| Build | pass |",
+      "",
+      "> Quoted note",
+      "",
+      "---",
+      "",
+      "```js",
+      "const answer = 42;",
+      "```",
+      "",
+      "<script>window.__openbrowserPwned = true</script>",
+    ].join("\n"));
+
+    expect(container.querySelectorAll("[data-testid=rich-heading]")).toHaveLength(1);
+    expect(container.querySelector(".rich-heading-1")?.textContent).toBe("Release report");
+    expect(container.querySelector(".rich-strong")?.textContent).toBe("bold");
+    expect(container.querySelector(".rich-em")?.textContent).toBe("italic");
+    expect(container.querySelector(".rich-inline-code")?.textContent).toBe("inline");
+    expect(container.querySelector(".rich-mark")?.textContent).toBe("highlight");
+    const links = Array.from(container.querySelectorAll("a.rich-link"));
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute("href")).toBe("https://example.com/docs");
+    expect(container.textContent).toContain("unsafe");
+    expect(container.querySelector("a[href^='javascript']")).toBeNull();
+
+    const outer = container.querySelector("ol.rich-list[data-ordered='true']");
+    expect(outer?.getAttribute("start")).toBe("2");
+    const markers = Array.from(container.querySelectorAll(".rich-list-marker")).map((node) => node.textContent);
+    expect(markers).toEqual(["2.", "2.1.", "2.2.", "3."]);
+    const tasks = Array.from(container.querySelectorAll("[data-testid=rich-task-item]"));
+    expect(tasks).toHaveLength(2);
+    expect(tasks[0].getAttribute("data-checked")).toBe("true");
+    expect(tasks[1].getAttribute("data-checked")).toBe("false");
+
+    const table = container.querySelector("[data-testid=rich-table]");
+    expect(table?.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(table?.querySelector("th")?.textContent).toBe("Check");
+    expect(container.querySelector("[data-testid=rich-quote]")?.textContent).toContain("Quoted note");
+    expect(container.querySelector(".rich-rule")).not.toBeNull();
+
+    const code = container.querySelector("[data-testid=rich-code-block]");
+    expect(code?.getAttribute("data-lang")).toBe("js");
+    expect(code?.querySelector(".rich-code-lang")?.textContent).toBe("js");
+    expect(code?.querySelector(".rich-token-kw")?.textContent).toBe("const");
+    expect(code?.querySelector(".rich-token-num")?.textContent).toBe("42");
+
+    expect(container.querySelector("script")).toBeNull();
+    expect((window as unknown as { __openbrowserPwned?: boolean }).__openbrowserPwned).toBeUndefined();
+    expect(container.textContent).toContain("<script>");
+  });
+
+  it("copies fenced code through the clipboard button and updates its label", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await render("```python\nprint('ok')\n```");
+    const button = container.querySelector<HTMLButtonElement>("[data-testid=rich-code-copy]");
+    expect(button?.textContent).toBe("Copy");
+    await act(async () => {
+      button?.click();
+    });
+    expect(writeText).toHaveBeenCalledWith("print('ok')");
+    expect(button?.textContent).toBe("Copied");
+  });
+
+  it("renders a multi-series chart with legend toggles, keyboard inspection, and a data table", async () => {
+    await render(`\`\`\`chart\n${chartText()}\n\`\`\``);
+    const chart = container.querySelector("[data-testid=rich-chart]");
+    expect(chart).not.toBeNull();
+    expect(chart?.getAttribute("data-chart-kind")).toBe("bar");
+    expect(container.querySelector(".rich-chart-title")?.textContent).toBe("Release checks");
+    expect(container.querySelectorAll("[data-testid^=rich-chart-series-]")).toHaveLength(3);
+    const bars = Array.from(container.querySelectorAll("[data-testid=rich-chart-bar]"));
+    expect(bars).toHaveLength(9);
+    const fills = new Set(bars.map((bar) => bar.getAttribute("fill")));
+    expect(fills.has(CHART_PALETTE[0])).toBe(true);
+    expect(fills.has(CHART_PALETTE[1])).toBe(true);
+    expect(fills.has(CHART_PALETTE[2])).toBe(true);
+    expect(container.querySelectorAll("[data-testid=rich-chart-point]")).toHaveLength(0);
+
+    const failedToggle = container.querySelector<HTMLButtonElement>("[data-testid=rich-chart-series-1]");
+    await act(async () => {
+      failedToggle?.click();
+    });
+    expect(failedToggle?.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelectorAll("[data-testid=rich-chart-bar]")).toHaveLength(6);
+
+    const canvas = container.querySelector<HTMLDivElement>("[data-testid=rich-chart-canvas]");
+    await act(async () => {
+      canvas?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(container.querySelector("[data-testid=rich-chart-readout]")?.textContent).toContain("Review");
+    expect(container.querySelector("[data-testid=rich-chart-readout]")?.textContent).toContain("8 checks");
+    expect(container.querySelector("[data-testid=rich-chart-readout]")?.textContent).not.toContain("Failed");
+
+    const table = container.querySelector(".rich-chart-table");
+    expect(table?.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(table?.querySelector("tbody tr:nth-child(2) td:nth-child(2)")?.textContent).toBe("8 checks");
+  });
+
+  it("renders a line chart with palette colors and point markers", async () => {
+    const spec = parseChartSpec(chartText({ type: "line" }));
+    expect(spec).not.toBeNull();
+    await act(async () => {
+      root.render(<ChartBlock spec={spec!} blockIndex={0} />);
+    });
+    expect(container.querySelectorAll("[data-testid=rich-chart-point]")).toHaveLength(9);
+    expect(container.querySelectorAll("[data-testid=rich-chart-bar]")).toHaveLength(0);
+    const paths = Array.from(container.querySelectorAll(".rich-chart-svg path"));
+    expect(paths).toHaveLength(3);
+    expect(new Set(paths.map((path) => path.getAttribute("stroke"))).size).toBe(3);
+  });
+
+  it("renders cards with distinct tones", async () => {
+    await render(`\`\`\`ui\n${uiText({ kind: "cards", title: "Checks", columns: 2, cards: [{ label: "Tests", value: 15, tone: "success", detail: "all passing" }, { label: "Failures", value: 0, tone: "danger" }] })}\n\`\`\``);
+    expect(container.querySelectorAll("[data-testid=rich-ui-card]")).toHaveLength(2);
+    expect(container.querySelector(".rich-ui-card-tone-success .rich-ui-card-value")?.textContent).toBe("15");
+    expect(container.querySelector(".rich-ui-card-tone-danger .rich-ui-card-value")?.textContent).toBe("0");
+  });
+
+  it("toggles checklist items and updates exact progress text", async () => {
+    await render(`\`\`\`ui\n${uiText({ kind: "checklist", title: "Plan", items: [{ label: "One", checked: false }, { label: "Two", checked: true }] })}\n\`\`\``);
+    const progress = container.querySelector("[data-testid=rich-ui-checklist-progress]");
+    expect(progress?.textContent).toBe("1 of 2 done");
+    const inputs = container.querySelectorAll<HTMLInputElement>("[data-testid=rich-ui-checklist-item] input");
+    await act(async () => {
+      inputs[0].click();
+    });
+    expect(progress?.textContent).toBe("2 of 2 done");
+    await act(async () => {
+      inputs[1].click();
+    });
+    expect(progress?.textContent).toBe("1 of 2 done");
+  });
+
+  it("increments, decrements, clamps, and resets a counter", async () => {
+    await render(`\`\`\`ui\n${uiText({ kind: "counter", title: "Retries", label: "Attempts", value: 1, min: 0, max: 2, step: 1, unit: "tries" })}\n\`\`\``);
+    const value = container.querySelector("[data-testid=rich-ui-counter-value]");
+    expect(value?.textContent).toBe("1 tries");
+    const inc = container.querySelector<HTMLButtonElement>("[data-testid=rich-ui-counter-inc]")!;
+    const dec = container.querySelector<HTMLButtonElement>("[data-testid=rich-ui-counter-dec]")!;
+    const reset = container.querySelector<HTMLButtonElement>("[data-testid=rich-ui-counter-reset]")!;
+    expect(reset.disabled).toBe(true);
+    await act(async () => { inc.click(); });
+    expect(value?.textContent).toBe("2 tries");
+    expect(inc.disabled).toBe(true);
+    await act(async () => { dec.click(); dec.click(); });
+    expect(value?.textContent).toBe("0 tries");
+    expect(dec.disabled).toBe(true);
+    await act(async () => { reset.click(); });
+    expect(value?.textContent).toBe("1 tries");
+  });
+
+  it("moves a slider and resets it to its declared value", async () => {
+    await render(`\`\`\`ui\n${uiText({ kind: "slider", label: "Budget", value: 20, min: 0, max: 100, step: 10, unit: "%" })}\n\`\`\``);
+    const slider = container.querySelector<HTMLInputElement>("[data-testid=rich-ui-slider] input[type=range]")!;
+    expect(container.querySelector("[data-testid=rich-ui-slider-value]")?.textContent).toBe("20%");
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(slider, "70");
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      slider.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-testid=rich-ui-slider-value]")?.textContent).toBe("70%");
+    const reset = Array.from(container.querySelectorAll<HTMLButtonElement>(".rich-ui-button")).find((button) => button.textContent === "Reset")!;
+    await act(async () => { reset.click(); });
+    expect(container.querySelector("[data-testid=rich-ui-slider-value]")?.textContent).toBe("20%");
+  });
+
+  it("switches tabs by click and arrow keys and renders nested rich content", async () => {
+    const tabsSpec = uiText({ kind: "tabs", title: "Details", tabs: [{ label: "Summary", text: "**First** tab" }, { label: "Data", text: "- Alpha\n- Beta" }] });
+    await render(`\`\`\`ui\n${tabsSpec}\n\`\`\``);
+    const first = container.querySelector<HTMLButtonElement>("[data-testid=rich-ui-tab-0]")!;
+    const second = container.querySelector<HTMLButtonElement>("[data-testid=rich-ui-tab-1]")!;
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector("[data-testid=rich-ui-tabpanel] strong")?.textContent).toBe("First");
+    await act(async () => { second.click(); });
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelectorAll("[data-testid=rich-ui-tabpanel] [data-testid=rich-list] li")).toHaveLength(2);
+    await act(async () => {
+      second.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(first);
+  });
+
+  it("keeps task, checklist, and tab state across streamed suffix updates", async () => {
+    const prefix = "```ui\n" + uiText({ kind: "checklist", items: [{ label: "Stable", checked: false }] }) + "\n```\n";
+    await render(prefix);
+    const checkbox = container.querySelector<HTMLInputElement>("[data-testid=rich-ui-checklist-item] input")!;
+    await act(async () => { checkbox.click(); });
+    expect(checkbox.checked).toBe(true);
+    await render(prefix + "streamed suffix");
+    const after = container.querySelector<HTMLInputElement>("[data-testid=rich-ui-checklist-item] input")!;
+    expect(after.checked).toBe(true);
+    expect(container.textContent).toContain("streamed suffix");
+  });
+});

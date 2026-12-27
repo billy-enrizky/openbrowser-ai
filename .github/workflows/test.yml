@@ -37,6 +37,7 @@ env:
   PYTHON_VERSION: "3.12"
   UV_VERSION: "0.9.15"
   SHARDS: "6"
+  RUST_VERSION: "1.100.1"
   TIMINGS_KEY: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
 
 jobs:
@@ -324,6 +325,43 @@ jobs:
         working-directory: frontend
         run: bun run build
 
+  rust-runtime:
+    name: rust-runtime ${{ matrix.os }}
+    # Standard runners are free for the public repository only, so these literal
+    # labels ignore the CI_*_RUNNER variables and other repositories skip the job.
+    if: github.repository == 'billy-enrizky/openbrowser-ai'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    env:
+      OPENBROWSER_BROKER_SECRET_BACKEND: file
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-runtime-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
+
   record-timings:
     name: record-timings
     needs: [test]
@@ -399,7 +437,7 @@ jobs:
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [selection-guard, static, test, backend-smoke, frontend-static]
+    needs: [selection-guard, static, test, backend-smoke, frontend-static, rust-runtime]
     runs-on: ${{ vars.CI_UBUNTU_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
@@ -411,10 +449,14 @@ jobs:
           TEST: ${{ needs.test.result }}
           BACKEND: ${{ needs.backend-smoke.result }}
           FRONTEND: ${{ needs.frontend-static.result }}
+          RUST: ${{ needs.rust-runtime.result }}
         run: |
           set -euo pipefail
-          echo "selection-guard=$SELECTION static=$STATIC test=$TEST backend-smoke=$BACKEND frontend-static=$FRONTEND"
-          for result in "$SELECTION" "$STATIC" "$TEST" "$BACKEND" "$FRONTEND"; do
+          echo "selection-guard=$SELECTION static=$STATIC test=$TEST backend-smoke=$BACKEND frontend-static=$FRONTEND rust-runtime=$RUST"
+          if [ "$RUST" = "skipped" ] && [ "$GITHUB_REPOSITORY" != "billy-enrizky/openbrowser-ai" ]; then
+            RUST=success
+          fi
+          for result in "$SELECTION" "$STATIC" "$TEST" "$BACKEND" "$FRONTEND" "$RUST"; do
             if [ "$result" != "success" ]; then
               echo "ci-gate failed: a required job did not succeed" >&2
               exit 1

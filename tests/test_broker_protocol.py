@@ -775,6 +775,34 @@ async def test_tab_action_record_is_idempotent_bounded_and_survives_ledger_rebui
 
 
 @pytest.mark.asyncio
+async def test_tab_action_record_accepts_navigate_and_rename_intents_only(tmp_path):
+    server, task, port, secret = await start_broker(tmp_path)
+    try:
+        ws = await connect(port)
+        await pair(ws, secret)
+        for index, intent in enumerate(("navigate_tab", "rename_tab")):
+            payload = _tab_action_payload(
+                operation_id=f"tabop-test-010{index}",
+                intent=intent,
+                undo="not_applicable",
+            )
+            response = await rpc(ws, "browser.tab.record", payload, f"tab-audit-intent-{index}")
+            assert response["type"] == "browser.tab.record.ok", response
+            assert response["payload"]["row"]["intent"] == intent
+        unknown = await rpc(
+            ws,
+            "browser.tab.record",
+            _tab_action_payload(operation_id="tabop-test-0199", intent="set_native_title"),
+            "tab-audit-unknown-intent",
+        )
+        assert unknown["type"] == "browser.tab.record.error"
+        assert unknown["code"] == "invalid_request"
+        await ws.close()
+    finally:
+        await stop_broker(server, task)
+
+
+@pytest.mark.asyncio
 async def test_tab_action_record_rejects_origin_confusion_and_unbounded_data(tmp_path):
     server, task, port, secret = await start_broker(tmp_path)
     try:

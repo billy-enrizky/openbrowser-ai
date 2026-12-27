@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import copy
 import json
-import math
 import os
 import pty
 import re
@@ -25,6 +24,7 @@ import psutil
 from openbrowser.broker.redaction import REDACTION_MARKERS
 
 from .protocol import MAX_MESSAGE_BYTES, canonical, digest, new_id, now_ms
+from .timeout import normalize_timeout_seconds
 
 Emit = Callable[[str, dict[str, Any]], Awaitable[Any]]
 Notify = Callable[[dict[str, Any]], None]
@@ -776,14 +776,8 @@ class TerminalManager:
         provenance = payload.get("provenance") or {"kind": "user"}
         if not isinstance(provenance, dict) or not isinstance(provenance.get("kind"), str):
             raise ValueError("provenance must be an object with a kind")
-        raw_timeout = payload.get("timeout_seconds", 60)
-        if (
-            isinstance(raw_timeout, bool)
-            or not isinstance(raw_timeout, (int, float))
-            or not math.isfinite(float(raw_timeout))
-        ):
-            raise ValueError("timeout_seconds must be a finite number")
-        timeout = min(max(float(raw_timeout), 0.1), 3600)
+        raw_timeout = payload.get("timeout_seconds", 60.0)
+        timeout = normalize_timeout_seconds(raw_timeout)
         request = TerminalRequest(
             request_id=new_id(),
             thread_id=str(payload.get("thread_id")) if payload.get("thread_id") else None,
@@ -911,7 +905,8 @@ class TerminalManager:
             self.terminals[terminal.terminal_id] = terminal
             self._record(terminal, "running")
             self._observe_processes(terminal)
-            terminal.timeout_task = asyncio.create_task(self._timeout(terminal))
+            if request.timeout_seconds > 0:
+                terminal.timeout_task = asyncio.create_task(self._timeout(terminal))
             await self.emit(
                 "terminal.started",
                 {
@@ -1413,6 +1408,8 @@ class TerminalManager:
                 os.close(terminal.master_fd)
 
     async def _timeout(self, terminal: Terminal) -> None:
+        if terminal.request.timeout_seconds <= 0:
+            return
         try:
             await asyncio.sleep(terminal.request.timeout_seconds)
         except asyncio.CancelledError:

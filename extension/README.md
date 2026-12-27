@@ -26,12 +26,13 @@ A full-tab agent IDE and optional side panel for OpenBrowser. The extension is a
 - Pairs with the local broker using a pairing code and first-message authentication. No bearer token is placed in a WebSocket URL.
 - Shows connection, host, harness, model, effort, permission mode, run state, and memory.
 - Runs one explicitly approved terminal command through a broker-owned PTY and proves the owned process group is gone on stop, with observed escaped-descendant reporting.
-- Lists tabs and windows, lets the user choose scope, and performs focus, read, create, close, group, and screenshot only within that scope.
-- Provides threads, projects, worktrees, automations, connectors, skills, search, settings, a command palette, and a right inspector.
+- Lists every tab and window in the current browser profile and supports focus, metadata read, workspace-label rename, navigate, pin, mute, reload, discard, duplicate, move, create, close, and confirmed bulk close of other tabs without a scope grant. Page content, screenshots, debugger attachment, and agent browser RPC remain gated by an explicit per-tab scope grant.
+- Supports `@tab:<id>` mentions from the composer and thread-list picker, with keyboard selection, removable chips, and provenance limited to tab id, sanitized origin, and scope state.
+- Provides threads, projects, worktrees, automations, connectors, skills, search, settings, a command palette, and a collapsible right inspector whose inactive tabs are icon-only and whose active tab shows its icon and label.
 - Keeps the thread sidebar and inspector collapsible and mounted while hidden, with keyboard resize, persisted width, and a topbar environment popover when collapsed. Switching harness replaces the model catalog, selected model, effort, provider, and permission mode together via the locally bundled Rust WebAssembly policy core (`assets/openbrowser_core.wasm`).
 - Provides a searchable Settings sheet (including redacted MCP configuration diff/apply and honest Voice/People/Usage disclosures), an Add Project source sheet, and a Parity Workbench for Boards, Workers, Artifacts, Plugins, Notes and Snapshots, Session Vault, and Ports.
 - Discovers installed Codex, Claude Code, OpenCode, and Cursor CLIs as execution harnesses, renders capability-driven model and effort pickers, and runs broker-owned streaming agent processes with stop and process-group receipts.
-- Renders a running-thread workspace with streamed assistant output, tool activity, usage when reported by the harness, and a compact harness/model/effort/permission composer.
+- Renders a running-thread workspace with streamed assistant output, tool activity, explicit input, output, or total token labels when reported, and a compact harness/model/effort/permission composer. Agent runs have no automatic timeout by default.
 - Installs the canonical OpenBrowser CLI and MCP skills into isolated or user-selected Codex, Claude, and agent skill directories with a receipt.
 - Discovers local Codex, Claude Code, Antigravity, Cursor, and OpenCode configuration, MCP servers, skills, and settings. Imports Codex, Claude Code, Antigravity, Cursor, and OpenCode session history automatically by default, with incremental cursors and redaction.
 
@@ -124,6 +125,7 @@ See [permission-justifications.md](permission-justifications.md) for the per-per
 - API keys are sent only to the broker for validation and OS-backed storage. The input is cleared immediately.
 - Page text stays in the browser and is not sent to a model or local harness run. Screenshots are raw local captures that cross the authenticated loopback broker only for the active workspace and are not saved in broker records or sent to models. Attachments are thread notes only. A data-flow notice is shown before any model sharing.
 - `chrome.debugger` is attached only after explicit in-product consent, accepts only `Page.captureScreenshot`, serializes attach and detach, attaches to one HTTP(S) tab at a time, expires after 30 seconds, and detaches after capture, scope exclusion, cross-origin navigation, reload, tab removal, disconnect, or suspend.
+- Tab rename is a local workspace alias stored in `chrome.storage.local` (`openbrowser.tabAliases`), bound to tab id, window id, and a SHA-256 URL fingerprint. It never changes the native Chrome tab title and clears on navigation or close.
 - Codex and Claude runs pass verified no-persistence flags; OpenCode and Cursor native session stores remain harness-controlled and outside OpenBrowser retention and purge.
 - Harness permission flags govern built-in CLI tools. Same-user hooks, MCP servers, plugins, custom agents, and harness-internal subagents are trusted out-of-band code. Codex non-full-access runs pass `--no-subagents`; OpenBrowser does not create wider subagents.
 - Page text is untrusted. Direct terminal commands derived from page content require provenance and explicit approval for destructive actions.
@@ -150,7 +152,8 @@ uv run --locked pytest -q tests/test_broker_*.py tests/test_extension_*.py
 - Antigravity chunk-only transcripts are not merged when no monolithic transcript exists. Cursor ACP `store.db` conversations are not imported; Cursor agent-transcript JSONL sessions are. OpenCode sessions are imported from `~/.local/share/opencode/opencode.db`; the `account`, `credential`, `control_account`, and `session_share` tables are never queried.
 - Interactive `chrome.identity.launchWebAuthFlow` requires a headful browser and is covered in Daytona, not in the local headless lane.
 - Remote multi-host control-plane scheduling is not implemented. This build accepts loopback broker URLs only and rejects non-loopback binds.
-- Token usage appears when the harness reports it and is shown as unavailable otherwise; OpenBrowser never estimates it.
+- Agent runs have no automatic timeout by default. An explicit positive run timeout is clamped to 0.1 to 3600 seconds, and Stop still proves the owned process tree is gone. Timed-out runs finalize as stopped with `timed_out: true` and no synthetic exit code; a missing exit code is displayed as "process terminated without an exit code".
+- Token usage is labeled as input, output, or total when the harness reports it, with an explicit missing-split disclosure when only a total is available. OpenBrowser never estimates it.
 
 ## 9. Store and public surfaces
 

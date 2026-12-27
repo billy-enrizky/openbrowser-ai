@@ -12,9 +12,17 @@ export interface BrowserTab {
   tab_id: number;
   window_id: number;
   title: string;
+  alias?: string | null;
   url: string;
   active: boolean;
   in_scope: boolean;
+  index: number;
+  pinned: boolean;
+  muted: boolean;
+  audible: boolean;
+  discarded: boolean;
+  group_id: number;
+  status: string;
   document_id?: string | null;
   scope_grant?: BrowserScopeGrant | null;
 }
@@ -105,17 +113,27 @@ export async function listTabsAndWindows(scope: BrowserScope): Promise<{ tabs: B
       .map((tab) => {
         const grant = scope.get(tab.id!);
         const inScope = grant ? tabMatchesScopeGrant(tab, grant) : false;
+        const pending = (tab as chrome.tabs.Tab & { pendingUrl?: string }).pendingUrl;
         return {
           tab_id: tab.id!,
           window_id: tab.windowId!,
           title: tab.title || "Untitled tab",
-          url: tab.url || (tab as chrome.tabs.Tab & { pendingUrl?: string }).pendingUrl || "",
+          alias: null,
+          url: tab.url || pending || "",
           active: tab.active === true,
+          index: Number.isInteger(tab.index) && tab.index! >= 0 ? tab.index! : 0,
+          pinned: tab.pinned === true,
+          muted: tab.mutedInfo?.muted === true,
+          audible: tab.audible === true,
+          discarded: tab.discarded === true,
+          group_id: Number.isInteger(tab.groupId) ? tab.groupId! : -1,
+          status: tab.status || (tab.discarded ? "discarded" : "unknown"),
           document_id: tabDocumentId(tab),
           in_scope: inScope,
           scope_grant: inScope ? grant! : null,
         };
-      }),
+      })
+      .sort((left, right) => left.window_id - right.window_id || left.index - right.index || left.tab_id - right.tab_id),
     windows: windows
       .filter((item) => Number.isInteger(item.id))
       .map((item) => ({ window_id: item.id!, focused: item.focused === true, type: item.type || "normal" })),
@@ -126,6 +144,26 @@ export function requireScope(tab: BrowserTab): void {
   if (!tab.in_scope) throw new Error("Tab is outside the approved scope. Include it before using it.");
 }
 
+export function isWorkspaceTabUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "chrome-extension:" || !url.pathname.endsWith("/workspace.html")) return false;
+    if (typeof chrome !== "undefined" && chrome.runtime?.getURL) {
+      const own = new URL(chrome.runtime.getURL(""));
+      return url.host === own.host;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function currentWorkspaceTabId(): Promise<number | null> {
+  if (typeof chrome === "undefined" || typeof chrome.tabs?.getCurrent !== "function") return null;
+  const current = await chrome.tabs.getCurrent();
+  return Number.isInteger(current?.id) ? current!.id! : null;
+}
+
 async function requireCurrentScope(tab: BrowserTab): Promise<{ tab: chrome.tabs.Tab; grant: BrowserScopeGrant }> {
   const grant = tab.scope_grant;
   if (!tab.in_scope || !grant) throw new Error("Tab is outside the approved scope. Include it before using it.");
@@ -134,6 +172,82 @@ async function requireCurrentScope(tab: BrowserTab): Promise<{ tab: chrome.tabs.
     throw new Error("Tab changed or is outside the approved scope. Refresh tabs and include it again.");
   }
   return { tab: current, grant };
+}
+
+async function requireCurrentUserTab(tab: BrowserTab): Promise<chrome.tabs.Tab> {
+  if (!Number.isInteger(tab.tab_id) || tab.tab_id < 1) throw new Error("Tab not found.");
+  const current = await chrome.tabs.get(tab.tab_id);
+  if (!current || current.id !== tab.tab_id) throw new Error("Tab not found.");
+  return current;
+}
+
+export async function focusUserTab(tab: BrowserTab): Promise<void> {
+  const current = await requireCurrentUserTab(tab);
+  if (typeof chrome.windows?.update === "function" && Number.isInteger(current.windowId)) {
+    await chrome.windows.update(current.windowId, { focused: true });
+  }
+  await chrome.tabs.update(current.id!, { active: true });
+}
+
+export async function readUserTab(tab: BrowserTab): Promise<{ tab_id: number; window_id: number; title: string; url: string }> {
+  const current = await requireCurrentUserTab(tab);
+  return {
+    tab_id: current.id!,
+    window_id: current.windowId,
+    title: current.title || "Untitled tab",
+    url: current.url || "",
+  };
+}
+
+export async function navigateUserTab(tab: BrowserTab, url: string): Promise<chrome.tabs.Tab> {
+  if (!tabOrigin(url)) throw new Error("Only HTTP and HTTPS addresses can navigate an existing tab.");
+  const current = await requireCurrentUserTab(tab);
+  const updated = await chrome.tabs.update(current.id!, { url });
+  if (!updated) throw new Error("Chrome did not return the tab after navigation.");
+  return updated;
+}
+
+export async function closeUserTab(tab: BrowserTab): Promise<void> {
+  await closeUserTabs([tab.tab_id]);
+}
+
+export async function closeUserTabs(tabIds: number[]): Promise<void> {
+  const ids = Array.from(new Set(tabIds.filter((id) => Number.isInteger(id) && id >= 1)));
+  if (ids.length === 0) return;
+  await chrome.tabs.remove(ids);
+}
+
+export async function moveUserTab(tab: BrowserTab, index: number): Promise<void> {
+  const current = await requireCurrentUserTab(tab);
+  if (!Number.isInteger(index) || index < 0) throw new Error("Move index must be a non-negative integer.");
+  await chrome.tabs.move(current.id!, { index });
+}
+
+export async function pinUserTab(tab: BrowserTab, pinned: boolean): Promise<void> {
+  const current = await requireCurrentUserTab(tab);
+  await chrome.tabs.update(current.id!, { pinned });
+}
+
+export async function muteUserTab(tab: BrowserTab, muted: boolean): Promise<void> {
+  const current = await requireCurrentUserTab(tab);
+  await chrome.tabs.update(current.id!, { muted });
+}
+
+export async function reloadUserTab(tab: BrowserTab, bypassCache = false): Promise<void> {
+  const current = await requireCurrentUserTab(tab);
+  await chrome.tabs.reload(current.id!, { bypassCache });
+}
+
+export async function discardUserTab(tab: BrowserTab): Promise<void> {
+  const current = await requireCurrentUserTab(tab);
+  await chrome.tabs.discard(current.id!);
+}
+
+export async function duplicateUserTab(tab: BrowserTab): Promise<chrome.tabs.Tab> {
+  const current = await requireCurrentUserTab(tab);
+  const created = await chrome.tabs.duplicate(current.id!);
+  if (!created) throw new Error("Chrome did not return the duplicated tab.");
+  return created;
 }
 
 export async function focusTab(tab: BrowserTab): Promise<void> {

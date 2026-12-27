@@ -59,6 +59,7 @@ from .store import (
 )
 from .terminal import SAFE_RUN_ENV_KEYS, TerminalManager, process_alive, process_group_alive
 from .threads import ThreadStore
+from .timeout import normalize_timeout_seconds
 
 PAIRING_RENEWAL_FILENAME = "pairing-renew.json"
 MAX_PAIRING_TTL_MS = 15 * 60 * 1000
@@ -576,22 +577,6 @@ class BrokerServer:
             raise PermissionError(str(message["error"]))
         return message.get("payload", {})
 
-    @staticmethod
-    def _event_page(pending: list[dict[str, Any]], since: int, limit: int) -> tuple[list[dict[str, Any]], int, bool]:
-        """Bound replay by encoded bytes as well as count so a page fits one frame."""
-        batch: list[dict[str, Any]] = []
-        encoded_bytes = 0
-        for event in pending[:limit]:
-            size = len(canonical(event).encode("utf-8"))
-            if batch and encoded_bytes + size > EVENT_PAGE_BYTES:
-                break
-            if not batch and size > EVENT_PAGE_BYTES:
-                raise ValueError("event exceeds the replay page budget")
-            batch.append(event)
-            encoded_bytes += size
-        next_since = int(batch[-1]["seq"]) if batch else since
-        return batch, next_since, len(batch) < len(pending)
-
     def host_payload(self) -> dict[str, Any]:
         return {
             "id": self.host_identity.host_id,
@@ -838,14 +823,8 @@ class BrokerServer:
                 profile_id=selection.get("profile_id"),
             )
             env_keys = [key for key in SAFE_RUN_ENV_KEYS if self.shell_env.get(key) or os.environ.get(key)]
-            raw_timeout = payload.get("timeout_seconds", 900)
-            if (
-                isinstance(raw_timeout, bool)
-                or not isinstance(raw_timeout, (int, float))
-                or not math.isfinite(float(raw_timeout))
-            ):
-                raise ValueError("timeout_seconds must be a finite number")
-            timeout_seconds = min(max(float(raw_timeout), 0.1), 3600.0)
+            raw_timeout = payload.get("timeout_seconds", 0.0)
+            timeout_seconds = normalize_timeout_seconds(raw_timeout)
             run = await self.runs.prepare(
                 {
                     **selection,

@@ -6,7 +6,9 @@ use rustls::crypto::{
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::ParsedCertificate;
-use rustls::{ClientConfig, DigitallySignedStruct, Error as RustlsError, ServerConfig, SignatureScheme};
+use rustls::{
+    ClientConfig, DigitallySignedStruct, Error as RustlsError, ServerConfig, SignatureScheme,
+};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::path::Path;
@@ -34,8 +36,9 @@ impl fmt::Debug for SpkiPinVerifier {
 }
 
 fn decode_normalized_pin(pin_hex: &str) -> Result<[u8; 32], String> {
-    let normalized = normalize_tls_pin_sha256(Some(pin_hex))?
-        .ok_or_else(|| "tls_pin_required: a 64-character hex SHA-256 SPKI pin is required".to_string())?;
+    let normalized = normalize_tls_pin_sha256(Some(pin_hex))?.ok_or_else(|| {
+        "tls_pin_required: a 64-character hex SHA-256 SPKI pin is required".to_string()
+    })?;
     let decoded = hex::decode(normalized)
         .map_err(|_| "tls_pin_invalid: SHA-256 SPKI pin must be hexadecimal".to_string())?;
     decoded
@@ -125,7 +128,10 @@ fn load_cert_chain(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> 
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("parse TLS certificate {}: {e}", path.display()))?;
     if certs.is_empty() {
-        return Err(format!("TLS certificate {} contains no certificates", path.display()));
+        return Err(format!(
+            "TLS certificate {} contains no certificates",
+            path.display()
+        ));
     }
     Ok(certs)
 }
@@ -135,7 +141,10 @@ pub fn pin_from_cert_file(path: &Path) -> Result<String, String> {
     spki_pin_sha256_hex(&certs[0])
 }
 
-pub fn load_server_material(cert_path: &Path, key_path: &Path) -> Result<TlsServerMaterial, String> {
+pub fn load_server_material(
+    cert_path: &Path,
+    key_path: &Path,
+) -> Result<TlsServerMaterial, String> {
     let certs = load_cert_chain(cert_path)?;
     let pin_sha256 = spki_pin_sha256_hex(&certs[0])?;
     let key = PrivateKeyDer::from_pem_file(key_path)

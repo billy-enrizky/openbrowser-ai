@@ -1,4 +1,5 @@
 use crate::auth::AuthManager;
+use crate::connectors::{self, ConfigureRequest, ConnectorStore, KeyCheck};
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
 use crate::projects::{ProjectManager, MAX_SNAPSHOTS_PER_PROJECT};
@@ -13,7 +14,10 @@ use crate::store::{
     token_urlsafe, write_atomic_0600, write_versioned, BrokerLock, EventStore, OutboxStore,
     SessionStore,
 };
-use crate::terminal::{process_alive, process_group_alive, TerminalManager, SAFE_RUN_ENV_KEYS};
+use crate::terminal::{
+    normalize_timeout_seconds, process_alive, process_group_alive, TerminalManager,
+    SAFE_RUN_ENV_KEYS,
+};
 use crate::tls::TlsServerMaterial;
 use async_tungstenite::tokio::accept_hdr_async;
 use futures_util::StreamExt;
@@ -26,29 +30,29 @@ use openbrowser_broker_core::protocol::{
     MAX_MESSAGE_BYTES, PROTOCOL_VERSION, SCHEMA_VERSION,
 };
 use openbrowser_broker_core::queue::ThreadDraft;
+use openbrowser_broker_core::redaction::Redactor;
 use openbrowser_broker_core::remote_policy::{
     authorize_remote_rpc, remote_proof, validate_remote_permission_mode, verify_remote_proof,
     RemoteAuthParams, REMOTE_PROTOCOL_VERSION,
 };
+use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
 use openbrowser_broker_core::stream_parser::{
     bounded_json_text, json_char_bytes, json_string_bytes, normalise_subagent_status,
     truncate_chars, HarnessStreamParser, MAX_RUN_ASSISTANT_BYTES, MAX_RUN_ASSISTANT_CHARS,
-    MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENT_STEPS_JSON_BYTES, MAX_RUN_SUBAGENTS,
-    MAX_RUN_SUBAGENTS_JSON_BYTES, MAX_RUN_TOOLS, MAX_RUN_TOOLS_JSON_BYTES,
-    MAX_SUBAGENT_STEPS, MAX_SUBAGENT_STEP_TEXT_CHARS, MAX_SUBAGENT_STEP_TOOL_CALLS,
-    MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS, MAX_TOOL_SUMMARY_CHARS,
+    MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENTS, MAX_RUN_SUBAGENTS_JSON_BYTES,
+    MAX_RUN_SUBAGENT_STEPS_JSON_BYTES, MAX_RUN_TOOLS, MAX_RUN_TOOLS_JSON_BYTES, MAX_SUBAGENT_STEPS,
+    MAX_SUBAGENT_STEP_TEXT_CHARS, MAX_SUBAGENT_STEP_TOOL_CALLS, MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS,
+    MAX_TOOL_SUMMARY_CHARS,
 };
-use openbrowser_broker_core::redaction::Redactor;
-use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
 use openbrowser_broker_core::tab_audit::TabAuditValidationError;
 use openbrowser_broker_core::workspace_stores::{BoardMoveCommand, BoardState, PluginManifest};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -93,8 +97,6 @@ pub struct BrokerConfig {
 
 struct ClientHandle {
     tx: mpsc::UnboundedSender<Message>,
-    #[allow(dead_code)]
-    origin: String,
 }
 
 struct RemoteLink {
@@ -109,6 +111,10 @@ struct RemotePeerConnection {
     device_id: String,
     tx: mpsc::UnboundedSender<Message>,
 }
+
+type SharedState = Arc<Mutex<BrokerState>>;
+type SharedTerminals = Arc<Mutex<TerminalManager>>;
+type RpcFuture = Pin<Box<dyn Future<Output = Result<Value, (String, String)>> + Send>>;
 
 pub struct BrokerState {
     pub config: BrokerConfig,
@@ -137,6 +143,7 @@ pub struct BrokerState {
     pub settings: SettingsAndMcpStore,
     pub skills: SkillInstaller,
     pub domain: ParityDomainStore,
+    pub connectors: ConnectorStore,
     pub selections: HashMap<String, Selection>,
     clients: HashMap<String, ClientHandle>,
     remote_links: HashMap<String, RemoteLink>,
@@ -148,7 +155,7 @@ pub struct BrokerState {
 }
 
 impl BrokerState {
-    pub fn open(config: BrokerConfig) -> Result<(Arc<Mutex<Self>>, Arc<Mutex<TerminalManager>>), String> {
+    pub fn open(config: BrokerConfig) -> Result<(SharedState, SharedTerminals), String> {
         if !is_loopback_host(&config.host) && config.tls.is_none() {
             return Err("non-loopback broker binding requires --tls-cert and --tls-key".into());
         }
@@ -164,7 +171,7 @@ impl BrokerState {
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(1024 * 1024 * 1024);
 
-        let events = EventStore::open(config.data_dir.join("events.jsonl"), max_journal_bytes)?;
+        let mut events = EventStore::open(config.data_dir.join("events.jsonl"), max_journal_bytes)?;
         let outbox = OutboxStore::rebuild(&events);
         let tab_audits = TabActionAuditLedger::rebuild(&events);
         let sessions = SessionStore::open(config.data_dir.join("sessions.json"))?;
@@ -210,8 +217,21 @@ impl BrokerState {
             }
         }
 
+        let (connectors, repair) = ConnectorStore::open(
+            config.data_dir.join("connectors.json"),
+            secrets.as_ref(),
+            &mut redactor,
+        )?;
+        for id in &repair.moved {
+            eprintln!("connector {id}: moved its saved key to the secret store");
+        }
+        for id in &repair.dropped {
+            eprintln!("connector {id}: its saved key could not be moved and was removed");
+        }
+
         let mut terminals = TerminalManager::open(config.data_dir.join("terminals.json"))?;
         let _ = terminals.reconcile()?;
+        cancel_unresolved_approvals(&mut events, &terminals)?;
 
         let mut threads = ThreadAndQueueStore::open(&config.data_dir)?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -241,7 +261,11 @@ impl BrokerState {
                     continue;
                 }
                 if let Some(run_id) = worker.run_id.as_deref() {
-                    let active = domain.runs.get(run_id).map(run_record_active).unwrap_or(false);
+                    let active = domain
+                        .runs
+                        .get(run_id)
+                        .map(run_record_active)
+                        .unwrap_or(false);
                     if active {
                         let prior = domain
                             .runs
@@ -345,6 +369,7 @@ impl BrokerState {
             settings,
             skills,
             domain,
+            connectors,
             selections: HashMap::new(),
             clients: HashMap::new(),
             remote_links: HashMap::new(),
@@ -355,10 +380,7 @@ impl BrokerState {
             last_auto_prepare_ms: None,
         };
 
-        Ok((
-            Arc::new(Mutex::new(state)),
-            Arc::new(Mutex::new(terminals)),
-        ))
+        Ok((Arc::new(Mutex::new(state)), Arc::new(Mutex::new(terminals))))
     }
 
     pub fn refresh_pairing_renewal(&mut self) {
@@ -382,10 +404,20 @@ impl BrokerState {
         else {
             return;
         };
-        let created = data.get("created_at_ms").and_then(Value::as_i64).unwrap_or(0);
-        let expires = data.get("expires_at_ms").and_then(Value::as_i64).unwrap_or(0);
+        let created = data
+            .get("created_at_ms")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let expires = data
+            .get("expires_at_ms")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         let now = now_ms();
-        if created > now || expires <= now || expires <= created || expires - created > MAX_PAIRING_TTL_MS {
+        if created > now
+            || expires <= now
+            || expires <= created
+            || expires - created > MAX_PAIRING_TTL_MS
+        {
             return;
         }
         self.pairing_request_id = Some(req_id.to_string());
@@ -466,10 +498,12 @@ impl BrokerState {
     }
 
     pub fn refresh_shell_env(&mut self) -> Value {
-        let next = ShellEnvLoader::for_home(self.config.harness_home.clone(), self.is_real_home).load();
+        let next =
+            ShellEnvLoader::for_home(self.config.harness_home.clone(), self.is_real_home).load();
         next.register_secrets(&mut self.redactor);
         self.registry.set_shell_path(Some(next.resolved_path()));
-        self.registry.set_env_keys(next.env.keys().cloned().collect());
+        self.registry
+            .set_env_keys(next.env.keys().cloned().collect());
         self.shell_env = next;
         self.shell_env.sanitized_payload(200)
     }
@@ -483,6 +517,56 @@ impl BrokerState {
     }
 }
 
+/// Cancels requests that were waiting when the broker stopped.
+///
+/// Approvals live in memory, so nobody can answer them after a restart. Without this event
+/// the extension keeps showing a prompt that no longer does anything.
+fn cancel_unresolved_approvals(
+    events: &mut EventStore,
+    terminals: &TerminalManager,
+) -> Result<usize, String> {
+    let kinds = BTreeSet::from([
+        "approval.requested",
+        "approval.cancelled",
+        "approval.decided",
+        "terminal.started",
+    ]);
+    let mut waiting: Vec<(String, Value)> = Vec::new();
+    let mut finished: BTreeSet<String> = terminals
+        .records
+        .values()
+        .filter_map(|record| record.request_id.clone())
+        .collect();
+    for event in events.iter_events(Some(&kinds)) {
+        let payload = &event["payload"];
+        let Some(request_id) = payload["request_id"].as_str() else {
+            continue;
+        };
+        match event["event"].as_str() {
+            Some("approval.requested") => {
+                waiting.push((request_id.to_string(), payload["command_hash"].clone()));
+            }
+            Some("approval.decided") if payload["status"] != "declined" => {}
+            _ => {
+                finished.insert(request_id.to_string());
+            }
+        }
+    }
+    waiting.retain(|(request_id, _)| !finished.contains(request_id));
+    for (request_id, command_hash) in &waiting {
+        events.append(
+            "approval.cancelled",
+            json!({
+                "request_id": request_id,
+                "command_hash": command_hash,
+                "reason": "broker_restarted",
+                "cancelled_at_ms": now_ms(),
+            }),
+        )?;
+    }
+    Ok(waiting.len())
+}
+
 fn current_rss_bytes() -> u64 {
     #[cfg(target_os = "macos")]
     {
@@ -494,7 +578,11 @@ fn current_rss_bytes() -> u64 {
     #[cfg(target_os = "linux")]
     {
         if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-            if let Some(pages) = statm.split_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok()) {
+            if let Some(pages) = statm
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u64>().ok())
+            {
                 return pages * 4096;
             }
         }
@@ -649,7 +737,9 @@ async fn handle_connection<S>(
         let origin_ok = allowed_origins
             .iter()
             .any(|o| o.trim_end_matches('/') == origin);
-        let host_ok = allowed_hosts.contains(&host) || host.starts_with("127.0.0.1:") || host.starts_with("localhost:");
+        let host_ok = allowed_hosts.contains(&host)
+            || host.starts_with("127.0.0.1:")
+            || host.starts_with("localhost:");
         if !origin_ok || !host_ok {
             let err = http::Response::builder()
                 .status(403)
@@ -682,12 +772,13 @@ async fn handle_connection<S>(
     });
 
     // First message authentication (EX02): must be `pair` or `resume` within 15 seconds.
-    let first_msg = match tokio::time::timeout(std::time::Duration::from_secs(15), ws_read.next()).await {
-        Ok(Some(Ok(Message::Text(text)))) => text.to_string(),
-        _ => {
-            return;
-        }
-    };
+    let first_msg =
+        match tokio::time::timeout(std::time::Duration::from_secs(15), ws_read.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => text.to_string(),
+            _ => {
+                return;
+            }
+        };
     let first: Value = match serde_json::from_str::<Value>(&first_msg) {
         Ok(v) if v.is_object() => v,
         _ => {
@@ -701,7 +792,13 @@ async fn handle_connection<S>(
     let req_id = first.get("id").and_then(Value::as_str);
     let first_type = first.get("type").and_then(Value::as_str).unwrap_or("");
     if first.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION as u64) {
-        let err = error_response(first_type, req_id, "protocol version mismatch", "invalid_request", None);
+        let err = error_response(
+            first_type,
+            req_id,
+            "protocol version mismatch",
+            "invalid_request",
+            None,
+        );
         let _ = tx.send(Message::Text(canonical_json(&err).into()));
         let _ = tx.send(Message::Close(Some(CloseFrame {
             code: CloseCode::Library(4400),
@@ -738,13 +835,8 @@ async fn handle_connection<S>(
                 return;
             };
             s.redactor.add_secret(&resume_token);
-            s.clients.insert(
-                cid.clone(),
-                ClientHandle {
-                    tx: tx.clone(),
-                    origin: captured_origin.clone(),
-                },
-            );
+            s.clients
+                .insert(cid.clone(), ClientHandle { tx: tx.clone() });
             let resp = ok_response(
                 "pair",
                 req_id,
@@ -759,8 +851,15 @@ async fn handle_connection<S>(
             cid
         }
         "resume" => {
-            let cid = payload.get("client_id").and_then(Value::as_str).unwrap_or("").to_string();
-            let tok = payload.get("resume_token").and_then(Value::as_str).unwrap_or("");
+            let cid = payload
+                .get("client_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let tok = payload
+                .get("resume_token")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let since = payload.get("since").and_then(Value::as_u64).unwrap_or(0);
             let mut s = state.lock().await;
             if cid.is_empty() {
@@ -784,7 +883,13 @@ async fn handle_connection<S>(
                 }
             };
             if since > s.events.sequence {
-                let err = error_response("resume", req_id, "since is outside the broker event log", "invalid_request", None);
+                let err = error_response(
+                    "resume",
+                    req_id,
+                    "since is outside the broker event log",
+                    "invalid_request",
+                    None,
+                );
                 let _ = tx.send(Message::Text(canonical_json(&err).into()));
                 let _ = tx.send(Message::Close(Some(CloseFrame {
                     code: CloseCode::Library(4400),
@@ -794,13 +899,10 @@ async fn handle_connection<S>(
             }
             s.redactor.add_secret(tok);
             s.redactor.add_secret(&rotated);
-            if let Some(old) = s.clients.insert(
-                cid.clone(),
-                ClientHandle {
-                    tx: tx.clone(),
-                    origin: captured_origin.clone(),
-                },
-            ) {
+            if let Some(old) = s
+                .clients
+                .insert(cid.clone(), ClientHandle { tx: tx.clone() })
+            {
                 let _ = old.tx.send(Message::Close(Some(CloseFrame {
                     code: CloseCode::Library(4000),
                     reason: "replaced by a newer connection".into(),
@@ -861,10 +963,20 @@ async fn handle_connection<S>(
                 break;
             }
         };
-        let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+        let msg_type = msg
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let req_id = msg.get("id").and_then(Value::as_str).map(str::to_string);
         if msg.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION as u64) {
-            let err = error_response(&msg_type, req_id.as_deref(), "protocol version mismatch", "invalid_request", None);
+            let err = error_response(
+                &msg_type,
+                req_id.as_deref(),
+                "protocol version mismatch",
+                "invalid_request",
+                None,
+            );
             let _ = tx.send(Message::Text(canonical_json(&err).into()));
             break;
         }
@@ -884,11 +996,22 @@ async fn handle_connection<S>(
         let cid_c = client_id.clone();
         let orig_c = captured_origin.clone();
         tokio::spawn(async move {
-            let result = dispatch_rpc(st.clone(), tm, &cid_c, &orig_c, &msg_type, msg.get("payload").cloned().unwrap_or_else(|| json!({}))).await;
+            let result = dispatch_rpc(
+                st.clone(),
+                tm,
+                &cid_c,
+                &orig_c,
+                &msg_type,
+                msg.get("payload").cloned().unwrap_or_else(|| json!({})),
+            )
+            .await;
             let outgoing = match result {
                 Ok(payload) => {
                     let s = st.lock().await;
-                    let safe = if matches!(msg_type.as_str(), "events.since" | "audit.list" | "outbox.list") {
+                    let safe = if matches!(
+                        msg_type.as_str(),
+                        "events.since" | "audit.list" | "outbox.list"
+                    ) {
                         payload
                     } else {
                         s.redactor.redact_value(&payload)
@@ -985,9 +1108,7 @@ where
 }
 
 fn valid_remote_identifier(value: &str) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= 200
-        && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
 }
 
 async fn attempt_offline_remote_revocation(
@@ -1086,22 +1207,30 @@ async fn handle_remote_peer_connection<S>(
         }
     });
 
-    let hello = match read_remote_ws_json(&mut read, &tx, Some(std::time::Duration::from_secs(15))).await {
-        Ok(frame) => frame,
-        Err(_) => {
-            return;
-        }
-    };
+    let hello =
+        match read_remote_ws_json(&mut read, &tx, Some(std::time::Duration::from_secs(15))).await {
+            Ok(frame) => frame,
+            Err(_) => {
+                return;
+            }
+        };
     let hello_id = hello.get("id").and_then(Value::as_str);
     if hello.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION as u64)
         || hello.get("type").and_then(Value::as_str) != Some("remote.hello")
     {
-        let _ = send_ws_json(&tx, &remote_error_frame(hello_id, "invalid_request", "remote.hello is required"));
+        let _ = send_ws_json(
+            &tx,
+            &remote_error_frame(hello_id, "invalid_request", "remote.hello is required"),
+        );
         return;
     }
     let hello_payload = hello.get("payload").cloned().unwrap_or_else(|| json!({}));
-    if hello_payload.get("protocol").and_then(Value::as_u64) != Some(REMOTE_PROTOCOL_VERSION as u64) {
-        let _ = send_ws_json(&tx, &remote_error_frame(hello_id, "invalid_request", "remote protocol mismatch"));
+    if hello_payload.get("protocol").and_then(Value::as_u64) != Some(REMOTE_PROTOCOL_VERSION as u64)
+    {
+        let _ = send_ws_json(
+            &tx,
+            &remote_error_frame(hello_id, "invalid_request", "remote protocol mismatch"),
+        );
         return;
     }
     let client_host_id = hello_payload
@@ -1114,8 +1243,13 @@ async fn handle_remote_peer_connection<S>(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if !valid_remote_identifier(&client_host_id) || !matches!(auth_kind.as_str(), "pairing" | "device") {
-        let _ = send_ws_json(&tx, &remote_error_frame(hello_id, "invalid_request", "invalid remote peer identity"));
+    if !valid_remote_identifier(&client_host_id)
+        || !matches!(auth_kind.as_str(), "pairing" | "device")
+    {
+        let _ = send_ws_json(
+            &tx,
+            &remote_error_frame(hello_id, "invalid_request", "invalid remote peer identity"),
+        );
         return;
     }
 
@@ -1127,7 +1261,10 @@ async fn handle_remote_peer_connection<S>(
     ) {
         Ok(mode) => mode,
         Err(err) => {
-            let _ = send_ws_json(&tx, &remote_error_frame(hello_id, "permission_denied", &err));
+            let _ = send_ws_json(
+                &tx,
+                &remote_error_frame(hello_id, "permission_denied", &err),
+            );
             return;
         }
     };
@@ -1166,14 +1303,22 @@ async fn handle_remote_peer_connection<S>(
             let Some(record) = s.domain.remote_peer_get(&device_id) else {
                 let _ = send_ws_json(
                     &tx,
-                    &remote_error_frame(hello_id, "permission_denied", "remote authentication denied"),
+                    &remote_error_frame(
+                        hello_id,
+                        "permission_denied",
+                        "remote authentication denied",
+                    ),
                 );
                 return;
             };
             if record.peer_host_id != client_host_id {
                 let _ = send_ws_json(
                     &tx,
-                    &remote_error_frame(hello_id, "permission_denied", "remote authentication denied"),
+                    &remote_error_frame(
+                        hello_id,
+                        "permission_denied",
+                        "remote authentication denied",
+                    ),
                 );
                 return;
             }
@@ -1182,23 +1327,28 @@ async fn handle_remote_peer_connection<S>(
                 _ => {
                     let _ = send_ws_json(
                         &tx,
-                        &remote_error_frame(hello_id, "permission_denied", "remote authentication denied"),
+                        &remote_error_frame(
+                            hello_id,
+                            "permission_denied",
+                            "remote authentication denied",
+                        ),
                     );
                     writer_task.abort();
                     return;
                 }
             };
             s.redactor.add_secret(&secret);
-            let effective = match intersect_permission_mode(&server_ceiling, &record.permission_ceiling) {
-                Ok(mode) => mode,
-                Err(err) => {
-                    let _ = send_ws_json(
-                        &tx,
-                        &remote_error_frame(hello_id, "permission_denied", &err),
-                    );
-                    return;
-                }
-            };
+            let effective =
+                match intersect_permission_mode(&server_ceiling, &record.permission_ceiling) {
+                    Ok(mode) => mode,
+                    Err(err) => {
+                        let _ = send_ws_json(
+                            &tx,
+                            &remote_error_frame(hello_id, "permission_denied", &err),
+                        );
+                        return;
+                    }
+                };
             (secret, effective, Some(device_id), record.revoked)
         }
     };
@@ -1225,18 +1375,25 @@ async fn handle_remote_peer_connection<S>(
         return;
     }
 
-    let authenticate = match read_remote_ws_json(&mut read, &tx, Some(std::time::Duration::from_secs(15))).await {
-        Ok(frame) => frame,
-        Err(_) => {
-            return;
-        }
-    };
+    let authenticate =
+        match read_remote_ws_json(&mut read, &tx, Some(std::time::Duration::from_secs(15))).await {
+            Ok(frame) => frame,
+            Err(_) => {
+                return;
+            }
+        };
     let auth_id = authenticate.get("id").and_then(Value::as_str);
     if authenticate.get("type").and_then(Value::as_str) != Some("remote.authenticate") {
-        let _ = send_ws_json(&tx, &remote_error_frame(auth_id, "permission_denied", "remote authentication denied"));
+        let _ = send_ws_json(
+            &tx,
+            &remote_error_frame(auth_id, "permission_denied", "remote authentication denied"),
+        );
         return;
     }
-    let auth_payload = authenticate.get("payload").cloned().unwrap_or_else(|| json!({}));
+    let auth_payload = authenticate
+        .get("payload")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let supplied_mac = auth_payload
         .get("client_mac")
         .and_then(Value::as_str)
@@ -1250,15 +1407,21 @@ async fn handle_remote_peer_connection<S>(
         challenge,
         permission_ceiling: permission_ceiling.clone(),
     };
-    let hello_ids_match = auth_payload.get("handshake_id").and_then(Value::as_str) == Some(handshake_id.as_str())
-        && auth_payload.get("client_host_id").and_then(Value::as_str) == Some(client_host_id.as_str())
+    let hello_ids_match = auth_payload.get("handshake_id").and_then(Value::as_str)
+        == Some(handshake_id.as_str())
+        && auth_payload.get("client_host_id").and_then(Value::as_str)
+            == Some(client_host_id.as_str())
         && (auth_kind == "pairing"
-            || auth_payload.get("device_id").and_then(Value::as_str) == authenticated_device_id.as_deref());
+            || auth_payload.get("device_id").and_then(Value::as_str)
+                == authenticated_device_id.as_deref());
     if !hello_ids_match || verify_remote_proof(&secret, "client", &params, supplied_mac).is_err() {
         let mut s = state.lock().await;
         let _ = s.record_auth_failure(&peer.ip().to_string());
         drop(s);
-        let _ = send_ws_json(&tx, &remote_error_frame(auth_id, "permission_denied", "remote authentication denied"));
+        let _ = send_ws_json(
+            &tx,
+            &remote_error_frame(auth_id, "permission_denied", "remote authentication denied"),
+        );
         return;
     }
     if peer_already_revoked {
@@ -1274,7 +1437,10 @@ async fn handle_remote_peer_connection<S>(
         let (device_id, new_secret, ceiling) = if auth_kind == "pairing" {
             let device_id = new_id();
             let new_secret = token_urlsafe(32);
-            if let Err(err) = s.domain.remote_peer_create(&device_id, &client_host_id, &permission_ceiling) {
+            if let Err(err) =
+                s.domain
+                    .remote_peer_create(&device_id, &client_host_id, &permission_ceiling)
+            {
                 drop(s);
                 let _ = send_ws_json(&tx, &remote_error_frame(auth_id, "internal_error", &err));
                 return;
@@ -1344,7 +1510,10 @@ async fn handle_remote_peer_connection<S>(
             Err(_) => break,
         };
         if frame.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION as u64) {
-            let _ = send_ws_json(&tx, &remote_error_frame(None, "invalid_request", "protocol version mismatch"));
+            let _ = send_ws_json(
+                &tx,
+                &remote_error_frame(None, "invalid_request", "protocol version mismatch"),
+            );
             break;
         }
         let frame_type = frame.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1386,7 +1555,10 @@ async fn handle_remote_peer_connection<S>(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let mut payload = request_payload.get("payload").cloned().unwrap_or_else(|| json!({}));
+                let mut payload = request_payload
+                    .get("payload")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 if method == "remote.peer.revoke" {
                     let revoked = {
                         let mut s = state.lock().await;
@@ -1404,7 +1576,11 @@ async fn handle_remote_peer_connection<S>(
                     );
                     break;
                 }
-                let effective = match authorize_remote_rpc(&method, &permission_ceiling, &mut payload) {
+                let effective = match authorize_remote_rpc(
+                    &method,
+                    &permission_ceiling,
+                    &mut payload,
+                ) {
                     Ok(value) => value,
                     Err(err) => {
                         let _ = send_ws_json(
@@ -1640,6 +1816,82 @@ fn linked_thread_items(
         .collect()
 }
 
+const MAX_RUN_PROVENANCE_KEYS: usize = 16;
+const MAX_RUN_PROVENANCE_BYTES: usize = 4096;
+const MAX_RUN_PROVENANCE_KEY_CHARS: usize = 64;
+const MAX_RUN_PROVENANCE_VALUE_CHARS: usize = 512;
+
+fn validate_run_provenance(raw: Option<&Value>) -> Result<Value, (String, String)> {
+    let Some(raw) = raw else {
+        return Ok(json!({"kind": "user"}));
+    };
+    let Some(map) = raw.as_object() else {
+        return Err((
+            "invalid_request".into(),
+            "provenance must be an object".into(),
+        ));
+    };
+    if map.len() > MAX_RUN_PROVENANCE_KEYS {
+        return Err((
+            "invalid_request".into(),
+            "provenance has too many keys".into(),
+        ));
+    }
+    let mut clean = serde_json::Map::new();
+    for (key, value) in map {
+        if key.is_empty()
+            || key.chars().count() > MAX_RUN_PROVENANCE_KEY_CHARS
+            || !key.chars().all(|character| {
+                character.is_alphanumeric() || matches!(character, '.' | '_' | '-')
+            })
+        {
+            return Err((
+                "invalid_request".into(),
+                "provenance contains an invalid key".into(),
+            ));
+        }
+        let valid = match value {
+            Value::String(text) => {
+                if text.chars().count() > MAX_RUN_PROVENANCE_VALUE_CHARS {
+                    return Err((
+                        "invalid_request".into(),
+                        "provenance value exceeds the character limit".into(),
+                    ));
+                }
+                true
+            }
+            Value::Null | Value::Bool(_) => true,
+            Value::Number(number) => number.as_f64().map(f64::is_finite).unwrap_or(false),
+            _ => false,
+        };
+        if !valid {
+            return Err((
+                "invalid_request".into(),
+                "provenance values must be flat scalars".into(),
+            ));
+        }
+        clean.insert(key.clone(), value.clone());
+    }
+    let kind = clean.get("kind").and_then(Value::as_str).unwrap_or("");
+    if !matches!(kind, "user" | "automation" | "page" | "attachment") {
+        return Err(("invalid_request".into(), "invalid run provenance".into()));
+    }
+    if matches!(kind, "page" | "attachment") {
+        return Err((
+            "permission_denied".into(),
+            "page and attachment provenance are disabled for harness runs".into(),
+        ));
+    }
+    let value = Value::Object(clean);
+    if canonical_json(&value).len() > MAX_RUN_PROVENANCE_BYTES {
+        return Err((
+            "invalid_request".into(),
+            format!("provenance exceeds the {MAX_RUN_PROVENANCE_BYTES}-byte limit"),
+        ));
+    }
+    Ok(value)
+}
+
 struct RunStartSpec {
     thread_id: String,
     prompt: String,
@@ -1655,14 +1907,15 @@ struct RunStartSpec {
     orchestrator_id: Option<String>,
     worker_id: Option<String>,
     surface: Option<String>,
+    provenance: Option<Value>,
 }
 
 fn thread_payload(
     rec: &crate::state_stores::ThreadRecord,
     queue: Option<&openbrowser_broker_core::queue::ThreadQueueState>,
 ) -> Result<Value, (String, String)> {
-    let rec_val = serde_json::to_value(rec)
-        .map_err(|e| ("internal_error".into(), e.to_string()))?;
+    let rec_val =
+        serde_json::to_value(rec).map_err(|e| ("internal_error".into(), e.to_string()))?;
     let mut out = rec_val.clone();
     if let Some(obj) = out.as_object_mut() {
         if let Some(q) = queue {
@@ -1675,7 +1928,6 @@ fn thread_payload(
     }
     Ok(out)
 }
-
 
 fn json_bytes(value: &Value) -> usize {
     serde_json::to_vec(value)
@@ -1745,7 +1997,8 @@ fn build_usage_summary(runs: &BTreeMap<String, Value>) -> Value {
         runs_with_reported_usage += 1;
         input_tokens += run_input.unwrap_or(0);
         output_tokens += run_output.unwrap_or(0);
-        total_tokens += run_total.unwrap_or_else(|| run_input.unwrap_or(0) + run_output.unwrap_or(0));
+        total_tokens +=
+            run_total.unwrap_or_else(|| run_input.unwrap_or(0) + run_output.unwrap_or(0));
         if let Some(cost) = usage.get("cost_usd").and_then(Value::as_f64) {
             if cost.is_finite() {
                 cost_usd += cost;
@@ -1776,8 +2029,7 @@ fn build_usage_summary(runs: &BTreeMap<String, Value>) -> Value {
 fn parse_delta_accept(current: &str, text: &str) -> (String, bool) {
     let remaining_chars = MAX_RUN_ASSISTANT_CHARS.saturating_sub(current.chars().count());
     let remaining_bytes = MAX_RUN_ASSISTANT_BYTES.saturating_sub(current.len());
-    let remaining_json =
-        MAX_RUN_ASSISTANT_JSON_BYTES.saturating_sub(json_string_bytes(current));
+    let remaining_json = MAX_RUN_ASSISTANT_JSON_BYTES.saturating_sub(json_string_bytes(current));
     let text_chars = text.chars().count();
     let mut accepted = String::new();
     let mut accepted_chars = 0usize;
@@ -1880,16 +2132,14 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let existing_index = subagents.iter().position(|entry| {
-        entry.get("agent_id").and_then(Value::as_str) == Some(agent_id.as_str())
-    });
+    let existing_index = subagents
+        .iter()
+        .position(|entry| entry.get("agent_id").and_then(Value::as_str) == Some(agent_id.as_str()));
     let existing = existing_index
         .map(|index| subagents[index].clone())
         .unwrap_or(Value::Null);
-    let incoming_action = truncate_chars(
-        item.get("action").and_then(Value::as_str).unwrap_or(""),
-        60,
-    );
+    let incoming_action =
+        truncate_chars(item.get("action").and_then(Value::as_str).unwrap_or(""), 60);
     let action = if !incoming_action.is_empty() {
         incoming_action
     } else {
@@ -1937,10 +2187,11 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
             _ => "interrupted".to_string(),
         };
     }
-    if terminal.contains(&existing_status.as_str()) && active.contains(&status.as_str()) {
-        if action != "resume_agent" {
-            status = existing_status.clone();
-        }
+    if terminal.contains(&existing_status.as_str())
+        && active.contains(&status.as_str())
+        && action != "resume_agent"
+    {
+        status = existing_status.clone();
     }
     if !all.contains(&status.as_str()) {
         status = if all.contains(&existing_status.as_str()) {
@@ -1984,10 +2235,7 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
     let name = if !incoming_name.is_empty() {
         incoming_name
     } else {
-        let existing_name = existing
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let existing_name = existing.get("name").and_then(Value::as_str).unwrap_or("");
         if !existing_name.is_empty() {
             truncate_chars(existing_name, 80)
         } else {
@@ -2023,7 +2271,10 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
         incoming_summary
     } else {
         truncate_chars(
-            existing.get("summary").and_then(Value::as_str).unwrap_or(""),
+            existing
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
             500,
         )
     };
@@ -2214,10 +2465,7 @@ fn append_subagent_step(run: &mut Value, item: &Value, now: i64) -> Option<Value
                             .trim(),
                         100,
                     );
-                    let input = call
-                        .get("input")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
+                    let input = call.get("input").and_then(Value::as_str).unwrap_or("");
                     json!({
                         "name": if name.is_empty() { "tool".to_string() } else { name },
                         "input": bounded_json_text(
@@ -2276,7 +2524,8 @@ fn append_subagent_step(run: &mut Value, item: &Value, now: i64) -> Option<Value
     entry["updated_at_ms"] = json!(now);
     subagents[index] = entry;
     let mut guard = 0usize;
-    while subagent_steps_json_bytes(&subagents) > MAX_RUN_SUBAGENT_STEPS_JSON_BYTES && guard < 10_000
+    while subagent_steps_json_bytes(&subagents) > MAX_RUN_SUBAGENT_STEPS_JSON_BYTES
+        && guard < 10_000
     {
         guard += 1;
         if !trim_oldest_step(&mut subagents) {
@@ -2482,6 +2731,20 @@ fn apply_parser_events(
     outgoing
 }
 
+fn process_exit_message(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("process exited with code {code}"),
+        None => "process terminated without an exit code".to_string(),
+    }
+}
+
+fn worker_exit_message(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("worker exited with code {code}"),
+        None => "worker exited without an exit code".to_string(),
+    }
+}
+
 fn finalize_run_record(
     prior: &Value,
     terminal: Option<&crate::terminal::TerminalRecord>,
@@ -2511,21 +2774,31 @@ fn finalize_run_record(
         json!(sha256_hex(assistant_text.as_bytes()))
     };
     if let Some(t) = terminal {
+        let was_timed_out = prior
+            .get("timed_out")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         out["terminal_id"] = json!(t.terminal_id);
         out["pid"] = json!(t.pid);
         out["pgid"] = json!(t.pgid);
         out["exit_code"] = json!(t.exit_code);
+        out["timed_out"] = json!(was_timed_out || t.timed_out);
         out["raw_output"] = json!(t.output.chars().take(65_536).collect::<String>());
         out["receipt"] = json!({
             "terminal_id": t.terminal_id,
             "terminal_status": t.status,
             "exit_code": t.exit_code,
+            "timed_out": t.timed_out,
             "process_tree_gone": t.process_tree_gone,
             "process_group_alive": t.pgid.map(process_group_alive).unwrap_or(false),
             "leader_alive": t.pid.map(process_alive).unwrap_or(false),
         });
-        if status == "failed" && out.get("error").map(Value::is_null).unwrap_or(true) {
-            out["error"] = json!(format!("process exited with code {:?}", t.exit_code));
+        if status == "failed"
+            && out.get("error").map(Value::is_null).unwrap_or(true)
+            && !was_timed_out
+            && !t.timed_out
+        {
+            out["error"] = json!(process_exit_message(t.exit_code));
         }
     }
     finalize_subagents(&mut out, status);
@@ -2536,7 +2809,7 @@ fn spawn_thread_run(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
     spec: RunStartSpec,
-) -> Pin<Box<dyn Future<Output = Result<Value, (String, String)>> + Send>> {
+) -> RpcFuture {
     Box::pin(async move {
         let tid = spec.thread_id.clone();
         let prompt = spec.prompt.clone();
@@ -2545,8 +2818,14 @@ fn spawn_thread_run(
         if prompt.trim().is_empty() {
             return Err(("invalid_request".into(), "prompt is required".into()));
         }
-        let timeout_seconds = spec.timeout_seconds.clamp(0.1, 3600.0);
+        let timeout_seconds = normalize_timeout_seconds(spec.timeout_seconds)
+            .map_err(|message| ("invalid_request".to_string(), message))?;
         let side = spec.surface.as_deref() == Some("side");
+        let run_provenance = if side {
+            json!({"kind": "side-chat-run"})
+        } else {
+            validate_run_provenance(spec.provenance.as_ref())?
+        };
 
         // Validate and resolve before mutating run or queue state.
         let (argv, display_argv, sel, profile_env_key, cwd, run_id, terminal_id) = {
@@ -2693,11 +2972,10 @@ fn spawn_thread_run(
                 }
                 None
             } else {
-                let q = s
-                    .threads
-                    .queues
-                    .entry(tid.clone())
-                    .or_insert_with(|| openbrowser_broker_core::queue::ThreadQueueState::new(&tid));
+                let q =
+                    s.threads.queues.entry(tid.clone()).or_insert_with(|| {
+                        openbrowser_broker_core::queue::ThreadQueueState::new(&tid)
+                    });
                 if q.active_run_id.is_some() {
                     return Err((
                         "invalid_request".into(),
@@ -2740,7 +3018,7 @@ fn spawn_thread_run(
                 "command_preview": display_argv,
                 "prompt_sha256": sha256_hex(prompt.as_bytes()),
                 "prompt_chars": prompt.chars().count(),
-                "provenance": if side { json!({"kind": "side-chat-run"}) } else { json!({"kind": "agent-run"}) },
+                "provenance": run_provenance.clone(),
                 "surface": if side { json!("side") } else { Value::Null },
                 "status": "starting",
                 "created_at_ms": now,
@@ -2777,17 +3055,19 @@ fn spawn_thread_run(
                 "model_id": sel_model,
                 "effort_id": sel_effort,
                 "permission_mode": sel_permission,
-                "provenance": if side { json!({"kind": "side-chat-run"}) } else { json!({"kind": "agent-run"}) },
+                "provenance": run_provenance.clone(),
             });
-            match s
-                .threads
-                .append_message(&tid, "user", if side { "side" } else { "chat" }, &prompt, metadata, &redactor)
-            {
+            match s.threads.append_message(
+                &tid,
+                "user",
+                if side { "side" } else { "chat" },
+                &prompt,
+                metadata,
+                &redactor,
+            ) {
                 Ok(msg) => {
-                    let _ = s.emit_event(
-                        "thread.message",
-                        json!({"thread_id": tid, "message": msg}),
-                    );
+                    let _ =
+                        s.emit_event("thread.message", json!({"thread_id": tid, "message": msg}));
                 }
                 Err(err) => {
                     let _ = s.emit_event(
@@ -2876,10 +3156,8 @@ fn spawn_thread_run(
                 }
             });
         }
-        let structured_jsonl_harness = matches!(
-            sel_harness.as_str(),
-            "codex" | "claude-code" | "opencode"
-        );
+        let structured_jsonl_harness =
+            matches!(sel_harness.as_str(), "codex" | "claude-code" | "opencode");
         let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
         let on_chunk = {
             let tx = chunk_tx;
@@ -2940,15 +3218,17 @@ fn spawn_thread_run(
                     for (event_type, payload) in flush_out {
                         let _ = s.emit_event(&event_type, payload);
                     }
-                    let prior = s
-                        .domain
-                        .runs
-                        .get(&r2)
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    let was_stopping = prior.get("status").and_then(Value::as_str) == Some("stopping");
-                    let was_stopped = prior.get("status").and_then(Value::as_str) == Some("stopped");
-                    let stop_path = was_stopping || was_stopped;
+                    let prior = s.domain.runs.get(&r2).cloned().unwrap_or_else(|| json!({}));
+                    let was_stopping =
+                        prior.get("status").and_then(Value::as_str) == Some("stopping");
+                    let was_stopped =
+                        prior.get("status").and_then(Value::as_str) == Some("stopped");
+                    let timed_out = rec.timed_out
+                        || prior
+                            .get("timed_out")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    let stop_path = was_stopping || was_stopped || timed_out;
                     let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
                     let next = if side_run {
                         None
@@ -3020,7 +3300,11 @@ fn spawn_thread_run(
                     }
                     if !side_run {
                         if let Some(thread) = s.threads.threads.get_mut(&t2) {
-                            thread.status = if status == "stopped" { "settled".into() } else { "active".into() };
+                            thread.status = if status == "stopped" {
+                                "settled".into()
+                            } else {
+                                "active".into()
+                            };
                             thread.updated_at_ms = now_ms();
                         }
                     }
@@ -3036,7 +3320,7 @@ fn spawn_thread_run(
                                 .get("error")
                                 .and_then(Value::as_str)
                                 .map(str::to_string)
-                                .or_else(|| Some(format!("worker exited with code {:?}", rec.exit_code)))
+                                .or_else(|| Some(worker_exit_message(rec.exit_code)))
                         } else {
                             None
                         };
@@ -3055,8 +3339,9 @@ fn spawn_thread_run(
                                         serde_json::to_value(&sync.worker).unwrap_or(Value::Null),
                                     );
                                     if sync.orchestrator_transition.is_some() {
-                                        orchestrator_event =
-                                            Some(serde_json::to_value(&*orch).unwrap_or(Value::Null));
+                                        orchestrator_event = Some(
+                                            serde_json::to_value(&*orch).unwrap_or(Value::Null),
+                                        );
                                     }
                                 }
                                 Ok(None) => {}
@@ -3077,10 +3362,10 @@ fn spawn_thread_run(
                         "terminal.exited",
                         serde_json::to_value(&rec).unwrap_or(Value::Null),
                     );
-                    if was_stopping {
-                        let _ = s.emit_event("run.stopped", final_rec);
-                    } else if !was_stopped {
-                        let event = if status == "completed" {
+                    if !was_stopped {
+                        let event = if status == "stopped" {
+                            "run.stopped"
+                        } else if status == "completed" {
                             "run.completed"
                         } else {
                             "run.failed"
@@ -3120,12 +3405,13 @@ fn spawn_thread_run(
                             effort_id,
                             permission_mode: Some(item.permission_mode.clone()),
                             cwd: None,
-                            timeout_seconds: 900.0,
+                            timeout_seconds: 0.0,
                             client_id: None,
                             queued_queue_id: Some(item.queue_id.clone()),
                             orchestrator_id: None,
                             worker_id: None,
                             surface: None,
+                            provenance: None,
                         },
                     )
                     .await;
@@ -3172,7 +3458,9 @@ fn spawn_thread_run(
                 let _ = s.domain.save_runs();
                 let mut worker_attached: Option<Value> = None;
                 let mut worker_attach_error: Option<String> = None;
-                if let (Some(oid), Some(wid)) = (worker_orchestrator.as_deref(), worker_id.as_deref()) {
+                if let (Some(oid), Some(wid)) =
+                    (worker_orchestrator.as_deref(), worker_id.as_deref())
+                {
                     let attach_now = now_ms();
                     if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
                         match orch.attach_run(
@@ -3247,10 +3535,13 @@ fn spawn_thread_run(
                     );
                 }
                 let mut failed_worker: Option<Value> = None;
-                if let (Some(oid), Some(wid)) = (worker_orchestrator.as_deref(), worker_id.as_deref()) {
+                if let (Some(oid), Some(wid)) =
+                    (worker_orchestrator.as_deref(), worker_id.as_deref())
+                {
                     if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
                         if let Ok(worker) = orch.record_launch_failure(wid, err.clone(), now) {
-                            failed_worker = Some(serde_json::to_value(&worker).unwrap_or(Value::Null));
+                            failed_worker =
+                                Some(serde_json::to_value(&worker).unwrap_or(Value::Null));
                         }
                     }
                     if failed_worker.is_some() {
@@ -3265,7 +3556,6 @@ fn spawn_thread_run(
         }
     })
 }
-
 
 struct OrchestratorStopRequest {
     orchestrator_id: String,
@@ -3321,7 +3611,11 @@ async fn stop_orchestrator_targets(
                 })
                 .collect();
             if !targets.is_empty() || req.cancel_orchestrator {
-                plans.push((req.orchestrator_id.clone(), req.cancel_orchestrator, targets));
+                plans.push((
+                    req.orchestrator_id.clone(),
+                    req.cancel_orchestrator,
+                    targets,
+                ));
             }
         }
         if dirty {
@@ -3338,7 +3632,9 @@ async fn stop_orchestrator_targets(
         let mut tm = terminals.lock().await;
         for (_, _, targets) in &plans {
             for t in targets {
-                let Some(tid) = t.terminal_id.as_deref() else { continue };
+                let Some(tid) = t.terminal_id.as_deref() else {
+                    continue;
+                };
                 if stopped_terminals.contains_key(tid) || terminal_errors.contains_key(tid) {
                     continue;
                 }
@@ -3392,7 +3688,8 @@ async fn stop_orchestrator_targets(
                         if matches!(prior_status.as_str(), "completed" | "failed" | "stopped") {
                             outcome_status = prior_status;
                         } else {
-                            let mut rec = finalize_run_record(&prior, terminal_rec.as_ref(), "stopped");
+                            let mut rec =
+                                finalize_run_record(&prior, terminal_rec.as_ref(), "stopped");
                             if let Some(err) = terminal_err.as_deref() {
                                 rec["error"] = json!(err);
                                 rec["receipt"] = json!({
@@ -3497,7 +3794,11 @@ async fn stop_orchestrator_targets(
     stopped_workers
 }
 
-fn worker_project_ref(s: &BrokerState, explicit: Option<&str>, thread_project: Option<&str>) -> Option<String> {
+fn worker_project_ref(
+    s: &BrokerState,
+    explicit: Option<&str>,
+    thread_project: Option<&str>,
+) -> Option<String> {
     let raw = explicit
         .map(str::trim)
         .filter(|v| !v.is_empty())
@@ -3538,7 +3839,10 @@ async fn start_orchestrator(
         .trim()
         .to_string();
     if oid.is_empty() {
-        return Err(("invalid_request".into(), "orchestrator_id is required".into()));
+        return Err((
+            "invalid_request".into(),
+            "orchestrator_id is required".into(),
+        ));
     }
     let workers_spec = payload
         .get("workers")
@@ -3586,8 +3890,10 @@ async fn start_orchestrator(
             .ok_or_else(|| ("invalid_request".into(), "unknown parent thread".into()))?;
         parent_thread_project = parent_thread.project.clone();
         let ceiling = match parent_thread.permission_mode.as_deref() {
-            Some(current) => intersect_permission_mode(current, &orch_snapshot.parent_permission_mode)
-                .map_err(map_err)?,
+            Some(current) => {
+                intersect_permission_mode(current, &orch_snapshot.parent_permission_mode)
+                    .map_err(map_err)?
+            }
             None => orch_snapshot.parent_permission_mode.clone(),
         };
         let (harnesses, providers) = s.registry.capabilities_parts();
@@ -3647,11 +3953,13 @@ async fn start_orchestrator(
             )
             .map_err(map_err)?;
             let sel = switched.selection;
-            let verified = intersect_permission_mode(&ceiling, &sel.permission_mode).map_err(map_err)?;
+            let verified =
+                intersect_permission_mode(&ceiling, &sel.permission_mode).map_err(map_err)?;
             if verified != sel.permission_mode {
                 return Err((
                     "permission_denied".into(),
-                    "worker_escalates_permission: worker permission exceeds the parent ceiling".into(),
+                    "worker_escalates_permission: worker permission exceeds the parent ceiling"
+                        .into(),
                 ));
             }
             let summary = spec
@@ -3665,17 +3973,17 @@ async fn start_orchestrator(
                 });
             let project_ref = worker_project_ref(
                 &s,
-                spec
-                    .get("project_id")
+                spec.get("project_id")
                     .and_then(Value::as_str)
                     .or(top_project.as_deref()),
                 parent_thread_project.as_deref(),
             );
-            let timeout_seconds = spec
-                .get("timeout_seconds")
-                .and_then(Value::as_f64)
-                .unwrap_or(900.0)
-                .clamp(0.1, 3600.0);
+            let timeout_seconds = normalize_timeout_seconds(
+                spec.get("timeout_seconds")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            )
+            .map_err(map_err)?;
             let plan = WorkerLaunchPlan {
                 worker_id: worker_id.clone(),
                 thread_id: thread_id.clone(),
@@ -3715,7 +4023,11 @@ async fn start_orchestrator(
                     now,
                 )
                 .map_err(map_err)?;
-            if let Some(w) = orch.workers.iter_mut().find(|w| w.worker_id == plan.worker_id) {
+            if let Some(w) = orch
+                .workers
+                .iter_mut()
+                .find(|w| w.worker_id == plan.worker_id)
+            {
                 w.effort_id = Some(plan.effort_id.clone());
                 added_workers.push(w.clone());
             }
@@ -3783,8 +4095,7 @@ async fn start_orchestrator(
                 };
                 let mut failed_worker = None;
                 if let Some(orch) = s.domain.orchestrators.get_mut(&oid) {
-                    if let Ok(w) =
-                        orch.record_launch_failure(&launch.worker_id, redacted, now_ms())
+                    if let Ok(w) = orch.record_launch_failure(&launch.worker_id, redacted, now_ms())
                     {
                         failed_worker = Some(w);
                     }
@@ -3819,7 +4130,10 @@ async fn start_orchestrator(
                 "effort_id": launch.effort_id,
                 "permission_mode": launch.permission_mode,
             });
-            match s.threads.create_with_thread_id(&launch.thread_id, &thread_payload_value) {
+            match s
+                .threads
+                .create_with_thread_id(&launch.thread_id, &thread_payload_value)
+            {
                 Ok(rec) => {
                     let _ = s.emit_event(
                         "thread.created",
@@ -3875,6 +4189,7 @@ async fn start_orchestrator(
                 orchestrator_id: Some(oid.clone()),
                 worker_id: Some(launch.worker_id.clone()),
                 surface: None,
+                provenance: None,
             },
         )
         .await;
@@ -3886,7 +4201,10 @@ async fn start_orchestrator(
             };
             let mut failed_worker = None;
             if let Some(orch) = s.domain.orchestrators.get_mut(&oid) {
-                if let Some(existing) = orch.workers.iter().find(|w| w.worker_id == launch.worker_id)
+                if let Some(existing) = orch
+                    .workers
+                    .iter()
+                    .find(|w| w.worker_id == launch.worker_id)
                 {
                     if !existing.is_terminal() {
                         if let Ok(w) =
@@ -3952,7 +4270,10 @@ async fn stop_orchestrator(
         .trim()
         .to_string();
     if oid.is_empty() {
-        return Err(("invalid_request".into(), "orchestrator_id is required".into()));
+        return Err((
+            "invalid_request".into(),
+            "orchestrator_id is required".into(),
+        ));
     }
     {
         let s = state.lock().await;
@@ -4178,11 +4499,20 @@ async fn dispatch_rpc(
                 .get(&provider)
                 .cloned()
                 .ok_or_else(|| ("invalid_request".into(), "unknown provider".into()))?;
-            let _ = s.emit_event("auth.api_key.validation_requested", json!({"provider": provider}));
+            let _ = s.emit_event(
+                "auth.api_key.validation_requested",
+                json!({"provider": provider}),
+            );
             let mut redactor = s.redactor.clone();
             let res = s
                 .auth
-                .api_key_validate(&provider, &api_key, &desc, s.secrets.as_ref(), &mut redactor)
+                .api_key_validate(
+                    &provider,
+                    &api_key,
+                    &desc,
+                    s.secrets.as_ref(),
+                    &mut redactor,
+                )
                 .await
                 .map_err(map_err)?;
             s.redactor = redactor;
@@ -4195,7 +4525,10 @@ async fn dispatch_rpc(
         "auth.api_key.clear" => {
             let mut s = state.lock().await;
             let provider = payload["provider"].as_str().unwrap_or("");
-            let _ = s.emit_event("auth.api_key.clear_requested", json!({"provider": provider}));
+            let _ = s.emit_event(
+                "auth.api_key.clear_requested",
+                json!({"provider": provider}),
+            );
             Ok(s.auth.api_key_clear(provider, s.secrets.as_ref()))
         }
         "auth.oauth.start" => {
@@ -4217,9 +4550,17 @@ async fn dispatch_rpc(
                 .get(&provider)
                 .cloned()
                 .ok_or_else(|| ("invalid_request".into(), "unknown provider".into()))?;
-            let _ = s.emit_event("auth.oauth.complete_requested", json!({"provider": provider}));
+            let _ = s.emit_event(
+                "auth.oauth.complete_requested",
+                json!({"provider": provider}),
+            );
             let res = {
-                let BrokerState { auth, secrets, redactor, .. } = &mut *s;
+                let BrokerState {
+                    auth,
+                    secrets,
+                    redactor,
+                    ..
+                } = &mut *s;
                 auth.oauth_complete(&provider, &callback_url, &desc, secrets.as_ref(), redactor)
                     .await
                     .map_err(map_err)?
@@ -4234,9 +4575,17 @@ async fn dispatch_rpc(
                 .get(&provider)
                 .cloned()
                 .ok_or_else(|| ("invalid_request".into(), "unknown provider".into()))?;
-            let _ = s.emit_event("auth.oauth.refresh_requested", json!({"provider": provider}));
+            let _ = s.emit_event(
+                "auth.oauth.refresh_requested",
+                json!({"provider": provider}),
+            );
             let res = {
-                let BrokerState { auth, secrets, redactor, .. } = &mut *s;
+                let BrokerState {
+                    auth,
+                    secrets,
+                    redactor,
+                    ..
+                } = &mut *s;
                 auth.oauth_refresh(&provider, &desc, secrets.as_ref(), redactor)
                     .await
                     .map_err(map_err)?
@@ -4263,7 +4612,12 @@ async fn dispatch_rpc(
             let argv: Vec<String> = payload
                 .get("argv")
                 .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
             let cwd = payload
                 .get("cwd")
@@ -4277,7 +4631,12 @@ async fn dispatch_rpc(
             let env_keys: Vec<String> = payload
                 .get("env_keys")
                 .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
                 .unwrap_or_else(|| SAFE_RUN_ENV_KEYS.iter().map(|s| (*s).to_string()).collect());
             let permission_mode = {
                 let s = state.lock().await;
@@ -4285,7 +4644,11 @@ async fn dispatch_rpc(
                     .get("permission_mode")
                     .and_then(Value::as_str)
                     .map(str::to_string)
-                    .or_else(|| s.selections.get(client_id).map(|sel| sel.permission_mode.clone()))
+                    .or_else(|| {
+                        s.selections
+                            .get(client_id)
+                            .map(|sel| sel.permission_mode.clone())
+                    })
                     .unwrap_or_else(|| "supervised".into())
             };
             let provenance = payload
@@ -4303,8 +4666,16 @@ async fn dispatch_rpc(
 
             let req = {
                 let mut tm = terminals.lock().await;
-                tm.request_command(argv, cwd, env_keys, permission_mode, provenance, timeout, thread_id)
-                    .map_err(map_err)?
+                tm.request_command(
+                    argv,
+                    cwd,
+                    env_keys,
+                    permission_mode,
+                    provenance,
+                    timeout,
+                    thread_id,
+                )
+                .map_err(map_err)?
             };
             let mut s = state.lock().await;
             let _ = s.emit_event("approval.requested", serde_json::to_value(&req).unwrap());
@@ -4316,7 +4687,8 @@ async fn dispatch_rpc(
             let hash = payload.get("command_hash").and_then(Value::as_str);
             let req = {
                 let mut tm = terminals.lock().await;
-                tm.decide_approval(request_id, decision, hash).map_err(map_err)?
+                tm.decide_approval(request_id, decision, hash)
+                    .map_err(map_err)?
             };
             let mut s = state.lock().await;
             let _ = s.emit_event("approval.decided", serde_json::to_value(&req).unwrap());
@@ -4339,7 +4711,10 @@ async fn dispatch_rpc(
                 let st_c = st_chunk.clone();
                 tokio::spawn(async move {
                     let mut s = st_c.lock().await;
-                    let _ = s.emit_event("terminal.output", json!({"terminal_id": terminal_id, "chunk": chunk}));
+                    let _ = s.emit_event(
+                        "terminal.output",
+                        json!({"terminal_id": terminal_id, "chunk": chunk}),
+                    );
                 });
             });
             let on_exit = Arc::new(move |rec: crate::terminal::TerminalRecord| {
@@ -4359,8 +4734,8 @@ async fn dispatch_rpc(
                 on_chunk,
                 on_exit,
             )
-                .await
-                .map_err(map_err)?;
+            .await
+            .map_err(map_err)?;
             let mut s = state.lock().await;
             let _ = s.emit_event("terminal.started", serde_json::to_value(&rec).unwrap());
             Ok(json!({"terminal": rec}))
@@ -4387,13 +4762,13 @@ async fn dispatch_rpc(
         // --- Browser tab action audit (EX28) & reverse RPC ---
         "browser.tab.record" => {
             let mut s = state.lock().await;
-            let (row, duplicate) = s
-                .tab_audits
-                .prepare(&payload, connection_origin)
-                .map_err(|e| match e {
-                    TabAuditValidationError::Permission(m) => ("permission_denied".into(), m),
-                    TabAuditValidationError::Invalid(m) => ("invalid_request".into(), m),
-                })?;
+            let (row, duplicate) =
+                s.tab_audits
+                    .prepare(&payload, connection_origin)
+                    .map_err(|e| match e {
+                        TabAuditValidationError::Permission(m) => ("permission_denied".into(), m),
+                        TabAuditValidationError::Invalid(m) => ("invalid_request".into(), m),
+                    })?;
             if !duplicate {
                 let ev_type = row.event_type.clone();
                 let _ = s.emit_event(&ev_type, serde_json::to_value(&row).unwrap());
@@ -4404,14 +4779,17 @@ async fn dispatch_rpc(
         "browser.tabs.list" => request_browser_rpc(state, client_id, "tabs.list", json!({})).await,
         "browser.tab.focus" => request_browser_rpc(state, client_id, "tab.focus", payload).await,
         "browser.tab.read" => request_browser_rpc(state, client_id, "tab.read", payload).await,
-        "browser.tab.screenshot" => request_browser_rpc(state, client_id, "tab.screenshot", payload).await,
+        "browser.tab.screenshot" => {
+            request_browser_rpc(state, client_id, "tab.screenshot", payload).await
+        }
 
         // --- Events / Audit / Outbox / Receipt ---
         "events.since" => {
             let s = state.lock().await;
             let since = payload.get("since").and_then(Value::as_u64).unwrap_or(0);
             let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
-            let (events, next_since, has_more) = s.events.page(since, limit.clamp(1, 500), EVENT_PAGE_BYTES);
+            let (events, next_since, has_more) =
+                s.events.page(since, limit.clamp(1, 500), EVENT_PAGE_BYTES);
             Ok(json!({
                 "events": events,
                 "next_since": next_since,
@@ -4426,7 +4804,8 @@ async fn dispatch_rpc(
                 .get("before_seq")
                 .and_then(Value::as_u64)
                 .unwrap_or(s.events.sequence + 1);
-            let (events, next_since, next_before_seq, has_more) = s.events.audit_slice(before, limit);
+            let (events, next_since, next_before_seq, has_more) =
+                s.events.audit_slice(before, limit);
             Ok(json!({
                 "events": events,
                 "next_since": next_since,
@@ -4437,10 +4816,18 @@ async fn dispatch_rpc(
         "outbox.list" => {
             let s = state.lock().await;
             let effects = s.outbox.list();
-            let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(200).clamp(1, 500) as usize;
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(200)
+                .clamp(1, 500) as usize;
             let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
             let end = (offset + limit).min(effects.len());
-            let page = if offset < effects.len() { effects[offset..end].to_vec() } else { vec![] };
+            let page = if offset < effects.len() {
+                effects[offset..end].to_vec()
+            } else {
+                vec![]
+            };
             Ok(json!({
                 "effects": page,
                 "sha256": s.outbox.sha256(),
@@ -4489,12 +4876,18 @@ async fn dispatch_rpc(
         "thread.update" => {
             let mut s = state.lock().await;
             let tid = payload["thread_id"].as_str().unwrap_or("").to_string();
-            let mut patch = payload.get("patch").cloned().unwrap_or_else(|| payload.clone());
+            let mut patch = payload
+                .get("patch")
+                .cloned()
+                .unwrap_or_else(|| payload.clone());
             if !patch.is_object() {
                 return Err(("invalid_request".into(), "patch must be an object".into()));
             }
             let selection_fields = ["harness_id", "model_id", "effort_id", "permission_mode"];
-            if selection_fields.iter().any(|field| patch.get(*field).is_some()) {
+            if selection_fields
+                .iter()
+                .any(|field| patch.get(*field).is_some())
+            {
                 let current = s
                     .threads
                     .threads
@@ -4548,10 +4941,19 @@ async fn dispatch_rpc(
         "thread.message" => {
             let mut s = state.lock().await;
             let tid = payload["thread_id"].as_str().unwrap_or("");
-            let role = payload.get("role").and_then(Value::as_str).unwrap_or("user");
-            let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("chat");
+            let role = payload
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
+            let kind = payload
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("chat");
             let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
-            let meta = payload.get("metadata").cloned().unwrap_or_else(|| json!({}));
+            let meta = payload
+                .get("metadata")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             let redactor = s.redactor.clone();
             let msg = s
                 .threads
@@ -4571,10 +4973,22 @@ async fn dispatch_rpc(
             let draft = ThreadDraft {
                 thread_id: tid.to_string(),
                 content: payload["content"].as_str().unwrap_or("").to_string(),
-                harness_id: payload.get("harness_id").and_then(Value::as_str).map(str::to_string),
-                model_id: payload.get("model_id").and_then(Value::as_str).map(str::to_string),
-                effort_id: payload.get("effort_id").and_then(Value::as_str).map(str::to_string),
-                permission_mode: payload.get("permission_mode").and_then(Value::as_str).map(str::to_string),
+                harness_id: payload
+                    .get("harness_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                model_id: payload
+                    .get("model_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                effort_id: payload
+                    .get("effort_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                permission_mode: payload
+                    .get("permission_mode")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 updated_at_ms: now_ms(),
             };
             let saved = s.threads.save_draft(tid, draft).map_err(map_err)?;
@@ -4585,7 +4999,10 @@ async fn dispatch_rpc(
             let mut s = state.lock().await;
             let tid = payload["thread_id"].as_str().unwrap_or("");
             let discarded = s.threads.discard_draft(tid).map_err(map_err)?;
-            let _ = s.emit_event("thread.draft.discarded", json!({"thread_id": tid, "discarded": discarded}));
+            let _ = s.emit_event(
+                "thread.draft.discarded",
+                json!({"thread_id": tid, "discarded": discarded}),
+            );
             Ok(json!({"discarded": discarded}))
         }
         "thread.queue.add" => {
@@ -4620,7 +5037,9 @@ async fn dispatch_rpc(
                 .queues
                 .entry(tid.clone())
                 .or_insert_with(|| openbrowser_broker_core::queue::ThreadQueueState::new(&tid));
-            let item = q.enqueue(new_id(), prompt, perm, now_ms()).map_err(map_err)?;
+            let item = q
+                .enqueue(new_id(), prompt, perm, now_ms())
+                .map_err(map_err)?;
             s.threads.save().map_err(map_err)?;
             let _ = s.emit_event("thread.queued", serde_json::to_value(&item).unwrap());
             Ok(json!({"queued": item}))
@@ -4656,7 +5075,10 @@ async fn dispatch_rpc(
                 .ok_or_else(|| ("invalid_request".into(), "unknown thread queue".into()))?;
             let removed = q.cancel_queued(qid).map_err(map_err)?;
             s.threads.save().map_err(map_err)?;
-            let _ = s.emit_event("thread.queue.cancelled", serde_json::to_value(&removed).unwrap());
+            let _ = s.emit_event(
+                "thread.queue.cancelled",
+                serde_json::to_value(&removed).unwrap(),
+            );
             Ok(json!({"cancelled": removed}))
         }
         "thread.queue.list" => {
@@ -4682,7 +5104,11 @@ async fn dispatch_rpc(
                     let _ = s.threads.save();
                     let _ = s.emit_event("thread.queue.resumed", json!({"thread_id": tid}));
                 }
-                let front = s.threads.queues.get(&tid).and_then(|q| q.queue.front().cloned());
+                let front = s
+                    .threads
+                    .queues
+                    .get(&tid)
+                    .and_then(|q| q.queue.front().cloned());
                 (resumed, front)
             };
             if !resumed {
@@ -4715,12 +5141,13 @@ async fn dispatch_rpc(
                     effort_id,
                     permission_mode: Some(item.permission_mode.clone()),
                     cwd: None,
-                    timeout_seconds: 900.0,
+                    timeout_seconds: 0.0,
                     client_id: None,
                     queued_queue_id: Some(item.queue_id.clone()),
                     orchestrator_id: None,
                     worker_id: None,
                     surface: None,
+                    provenance: None,
                 },
             )
             .await?;
@@ -4732,11 +5159,10 @@ async fn dispatch_rpc(
             let tid = payload["thread_id"].as_str().unwrap_or("").to_string();
             let thread_defaults = {
                 let s = state.lock().await;
-                let thread = s
-                    .threads
-                    .threads
-                    .get(&tid)
-                    .ok_or_else(|| ("invalid_request".to_string(), "unknown thread".to_string()))?;
+                let thread =
+                    s.threads.threads.get(&tid).ok_or_else(|| {
+                        ("invalid_request".to_string(), "unknown thread".to_string())
+                    })?;
                 (
                     thread.harness_id.clone(),
                     thread.profile_id.clone(),
@@ -4781,16 +5207,20 @@ async fn dispatch_rpc(
                         .and_then(Value::as_str)
                         .map(str::to_string)
                         .or(thread_defaults.4),
-                    cwd: payload.get("cwd").and_then(Value::as_str).map(str::to_string),
+                    cwd: payload
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                     timeout_seconds: payload
                         .get("timeout_seconds")
                         .and_then(Value::as_f64)
-                        .unwrap_or(900.0),
+                        .unwrap_or(0.0),
                     client_id: Some(client_id.to_string()),
                     queued_queue_id: None,
                     orchestrator_id: None,
                     worker_id: None,
                     surface: Some("side".to_string()),
+                    provenance: None,
                 },
             )
             .await
@@ -4802,21 +5232,40 @@ async fn dispatch_rpc(
                 RunStartSpec {
                     thread_id: payload["thread_id"].as_str().unwrap_or("").to_string(),
                     prompt: payload["prompt"].as_str().unwrap_or("").to_string(),
-                    harness_id: payload.get("harness_id").and_then(Value::as_str).map(str::to_string),
-                    profile_id: payload.get("profile_id").and_then(Value::as_str).map(str::to_string),
-                    model_id: payload.get("model_id").and_then(Value::as_str).map(str::to_string),
-                    effort_id: payload.get("effort_id").and_then(Value::as_str).map(str::to_string),
-                    permission_mode: payload.get("permission_mode").and_then(Value::as_str).map(str::to_string),
-                    cwd: payload.get("cwd").and_then(Value::as_str).map(str::to_string),
+                    harness_id: payload
+                        .get("harness_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    profile_id: payload
+                        .get("profile_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    model_id: payload
+                        .get("model_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    effort_id: payload
+                        .get("effort_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    permission_mode: payload
+                        .get("permission_mode")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    cwd: payload
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                     timeout_seconds: payload
                         .get("timeout_seconds")
                         .and_then(Value::as_f64)
-                        .unwrap_or(900.0),
+                        .unwrap_or(0.0),
                     client_id: Some(client_id.to_string()),
                     queued_queue_id: None,
                     orchestrator_id: None,
                     worker_id: None,
                     surface: None,
+                    provenance: payload.get("provenance").cloned(),
                 },
             )
             .await
@@ -4827,9 +5276,16 @@ async fn dispatch_rpc(
                 let mut s = state.lock().await;
                 let (status, tid, terminal_id) = match s.domain.runs.get(&run_id) {
                     Some(rec) => (
-                        rec.get("status").and_then(Value::as_str).unwrap_or("").to_string(),
-                        rec.get("thread_id").and_then(Value::as_str).map(str::to_string),
-                        rec.get("terminal_id").and_then(Value::as_str).map(str::to_string),
+                        rec.get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        rec.get("thread_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        rec.get("terminal_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
                     ),
                     None => {
                         return Err(("invalid_request".into(), "unknown run_id".into()));
@@ -5033,10 +5489,18 @@ async fn dispatch_rpc(
         }
         "project.environment" => {
             let s = state.lock().await;
-            let host = s.host_payload()["name"].as_str().unwrap_or("localhost").to_string();
+            let host = s.host_payload()["name"]
+                .as_str()
+                .unwrap_or("localhost")
+                .to_string();
             let shell_path = s.shell_env.resolved_path();
             s.projects
-                .project_environment(project_ref(&payload), &host, &shell_path)
+                .project_environment(
+                    project_ref(&payload),
+                    worktree_ref(&payload),
+                    &host,
+                    &shell_path,
+                )
                 .map_err(map_err)
         }
         "project.open_editor" => {
@@ -5045,7 +5509,12 @@ async fn dispatch_rpc(
             let shell_path = s.shell_env.resolved_path();
             let res = s
                 .projects
-                .open_editor(project_ref(&payload), editor, &shell_path)
+                .open_editor(
+                    project_ref(&payload),
+                    worktree_ref(&payload),
+                    editor,
+                    &shell_path,
+                )
                 .map_err(map_err)?;
             let _ = s.emit_event("editor.opened", res.clone());
             Ok(res)
@@ -5070,7 +5539,12 @@ async fn dispatch_rpc(
                 crate::projects::pick_local_folder_dialog(start, prompt.as_deref())
             })
             .await
-            .map_err(|e| ("internal_error".into(), format!("folder picker task failed: {e}")))?
+            .map_err(|e| {
+                (
+                    "internal_error".into(),
+                    format!("folder picker task failed: {e}"),
+                )
+            })?
             .map_err(map_err)?;
             Ok(res)
         }
@@ -5091,6 +5565,7 @@ async fn dispatch_rpc(
             s.projects
                 .list_files_entries(
                     project_ref(&payload),
+                    worktree_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                 )
                 .map_err(map_err)
@@ -5100,6 +5575,7 @@ async fn dispatch_rpc(
             s.projects
                 .read_file(
                     project_ref(&payload),
+                    worktree_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                 )
                 .map_err(map_err)
@@ -5110,10 +5586,14 @@ async fn dispatch_rpc(
                 .projects
                 .write_file(
                     project_ref(&payload),
+                    worktree_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                     payload["content"].as_str().unwrap_or(""),
                     payload["base_sha256"].as_str().unwrap_or(""),
-                    payload.get("approved").and_then(Value::as_bool).unwrap_or(false),
+                    payload
+                        .get("approved")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 )
                 .map_err(map_err)?;
             let _ = s.emit_event("editor.file_saved", res.clone());
@@ -5163,7 +5643,10 @@ async fn dispatch_rpc(
                 .unwrap_or("")
                 .to_string();
             if target_raw.trim().is_empty() {
-                return Err(("invalid_request".into(), "worktree cleanup path is required".into()));
+                return Err((
+                    "invalid_request".into(),
+                    "worktree cleanup path is required".into(),
+                ));
             }
             {
                 let s = state.lock().await;
@@ -5183,11 +5666,10 @@ async fn dispatch_rpc(
                 )
             };
             let mut s = state.lock().await;
-            match s.projects.cleanup_worktree(
-                project_ref(&payload),
-                &target_raw,
-                active_terminal,
-            ) {
+            match s
+                .projects
+                .cleanup_worktree(project_ref(&payload), &target_raw, active_terminal)
+            {
                 Ok(res) => {
                     let _ = s.projects.effect_record(&operation_id, &res);
                     let _ = s.emit_event(
@@ -5244,7 +5726,12 @@ async fn dispatch_rpc(
             let paths: Vec<String> = payload
                 .get("paths")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
             let mut s = state.lock().await;
             let _ = s.emit_event(
@@ -5259,8 +5746,14 @@ async fn dispatch_rpc(
             match s.projects.execute_git_write(
                 wt_id,
                 action,
-                payload.get("approved").and_then(Value::as_bool).unwrap_or(false),
-                payload.get("force").and_then(Value::as_bool).unwrap_or(false),
+                payload
+                    .get("approved")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                payload
+                    .get("force")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 active_terminal,
                 paths,
                 payload.get("message").and_then(Value::as_str),
@@ -5323,7 +5816,10 @@ async fn dispatch_rpc(
             let rec = s
                 .projects
                 .save_note(
-                    payload.get("note_id").and_then(Value::as_str).map(str::to_string),
+                    payload
+                        .get("note_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                     project_ref(&payload).map(str::to_string),
                     payload["title"].as_str().unwrap_or("").to_string(),
                     payload["body"].as_str().unwrap_or("").to_string(),
@@ -5346,7 +5842,10 @@ async fn dispatch_rpc(
                 .delete_note(
                     payload["note_id"].as_str().unwrap_or(""),
                     project_ref(&payload),
-                    payload.get("approved").and_then(Value::as_bool).unwrap_or(false),
+                    payload
+                        .get("approved")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 )
                 .map_err(map_err)?;
             let _ = s.emit_event("notes.deleted", res.clone());
@@ -5415,7 +5914,10 @@ async fn dispatch_rpc(
                 .delete_snapshot(
                     payload["snapshot_id"].as_str().unwrap_or(""),
                     project_ref(&payload),
-                    payload.get("approved").and_then(Value::as_bool).unwrap_or(false),
+                    payload
+                        .get("approved")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 )
                 .map_err(map_err)?;
             let _ = s.emit_event("snapshot.deleted", res.clone());
@@ -5424,7 +5926,10 @@ async fn dispatch_rpc(
         "snapshots.restore" => {
             let mut s = state.lock().await;
             let snapshot_id = payload["snapshot_id"].as_str().unwrap_or("");
-            let approved = payload.get("approved").and_then(Value::as_bool).unwrap_or(false);
+            let approved = payload
+                .get("approved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let snapshots_enabled = s.settings.preferences.snapshots_enabled;
             if !snapshots_enabled {
                 return Err(map_err(
@@ -5485,9 +5990,18 @@ async fn dispatch_rpc(
                 .domain
                 .ingest_artifact(
                     payload["name"].as_str().unwrap_or("artifact.txt"),
-                    payload.get("mime_type").and_then(Value::as_str).unwrap_or("text/plain"),
-                    payload.get("source_kind").and_then(Value::as_str).unwrap_or("run"),
-                    payload.get("source_id").and_then(Value::as_str).unwrap_or("local"),
+                    payload
+                        .get("mime_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("text/plain"),
+                    payload
+                        .get("source_kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("run"),
+                    payload
+                        .get("source_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("local"),
                     payload["content"].as_str().unwrap_or(""),
                     &redactor,
                 )
@@ -5505,17 +6019,21 @@ async fn dispatch_rpc(
             let s = state.lock().await;
             let offset = match payload.get("offset") {
                 None => 0usize,
-                Some(value) => value
-                    .as_u64()
-                    .ok_or_else(|| ("invalid_request".to_string(), "offset must be a nonnegative integer".to_string()))?
-                    as usize,
+                Some(value) => value.as_u64().ok_or_else(|| {
+                    (
+                        "invalid_request".to_string(),
+                        "offset must be a nonnegative integer".to_string(),
+                    )
+                })? as usize,
             };
             let max_bytes = match payload.get("max_bytes") {
                 None => 65_536usize,
-                Some(value) => value
-                    .as_u64()
-                    .ok_or_else(|| ("invalid_request".to_string(), "max_bytes must be a nonnegative integer".to_string()))?
-                    as usize,
+                Some(value) => value.as_u64().ok_or_else(|| {
+                    (
+                        "invalid_request".to_string(),
+                        "max_bytes must be a nonnegative integer".to_string(),
+                    )
+                })? as usize,
             };
             s.domain
                 .read_artifact_chunk(
@@ -5573,8 +6091,12 @@ async fn dispatch_rpc(
             }))
         }
         "plugins.manifest_digest" => {
-            let manifest: PluginManifest = serde_json::from_value(payload)
-                .map_err(|e| ("invalid_request".into(), format!("invalid plugin manifest: {e}")))?;
+            let manifest: PluginManifest = serde_json::from_value(payload).map_err(|e| {
+                (
+                    "invalid_request".into(),
+                    format!("invalid plugin manifest: {e}"),
+                )
+            })?;
             let s = state.lock().await;
             let digest = s
                 .domain
@@ -5587,11 +6109,18 @@ async fn dispatch_rpc(
             }))
         }
         "plugins.install" => {
-            let manifest: PluginManifest = serde_json::from_value(payload)
-                .map_err(|e| ("invalid_request".into(), format!("invalid plugin manifest: {e}")))?;
+            let manifest: PluginManifest = serde_json::from_value(payload).map_err(|e| {
+                (
+                    "invalid_request".into(),
+                    format!("invalid plugin manifest: {e}"),
+                )
+            })?;
             let mut s = state.lock().await;
             let redactor = s.redactor.clone();
-            let (installed, receipt) = s.domain.install_plugin(manifest, &redactor).map_err(map_err)?;
+            let (installed, receipt) = s
+                .domain
+                .install_plugin(manifest, &redactor)
+                .map_err(map_err)?;
             let _ = s.emit_event(
                 "plugin.installed",
                 json!({"plugin": installed, "receipt_id": receipt.receipt_id}),
@@ -5643,7 +6172,10 @@ async fn dispatch_rpc(
         }
         "boards.get" => {
             let s = state.lock().await;
-            let ws = payload.get("workspace_id").and_then(Value::as_str).unwrap_or("default");
+            let ws = payload
+                .get("workspace_id")
+                .and_then(Value::as_str)
+                .unwrap_or("default");
             Ok(json!({"board": s.domain.get_board(ws)}))
         }
         "boards.layout.set" => {
@@ -5663,9 +6195,17 @@ async fn dispatch_rpc(
                 .cloned()
                 .map(serde_json::from_value)
                 .transpose()
-                .map_err(|e| ("invalid_request".into(), format!("invalid board layout: {e}")))?;
+                .map_err(|e| {
+                    (
+                        "invalid_request".into(),
+                        format!("invalid board layout: {e}"),
+                    )
+                })?;
             let mut s = state.lock().await;
-            let next = s.domain.set_board_layout(&ws, move_cmd, direct).map_err(map_err)?;
+            let next = s
+                .domain
+                .set_board_layout(&ws, move_cmd, direct)
+                .map_err(map_err)?;
             let _ = s.emit_event("board.updated", serde_json::to_value(&next).unwrap());
             Ok(json!({"board": next}))
         }
@@ -5694,11 +6234,19 @@ async fn dispatch_rpc(
         "agent_sessions.open" | "agent_sessions.get" => {
             let s = state.lock().await;
             let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
-            let session_id = payload.get("session_id").and_then(Value::as_str).unwrap_or("");
+            let session_id = payload
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if !source.is_empty() || !session_id.is_empty() {
-                s.imports.session_detail(source, session_id).map_err(map_err)
+                s.imports
+                    .session_detail(source, session_id)
+                    .map_err(map_err)
             } else {
-                let thread_id = payload.get("thread_id").and_then(Value::as_str).unwrap_or("");
+                let thread_id = payload
+                    .get("thread_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let limit = payload
                     .get("limit")
                     .and_then(Value::as_u64)
@@ -5709,12 +6257,26 @@ async fn dispatch_rpc(
         }
         "agent_sessions.delete" => {
             let mut s = state.lock().await;
-            let approved = payload.get("approved").and_then(Value::as_bool).unwrap_or(false);
-            let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("session");
+            let approved = payload
+                .get("approved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let kind = payload
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("session");
             match kind {
                 "session" => {
-                    let source = payload.get("source").and_then(Value::as_str).unwrap_or("").to_string();
-                    let session_id = payload.get("session_id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let source = payload
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let session_id = payload
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     let linked_active = s
                         .imports
                         .session_thread_id(&source, &session_id)
@@ -5723,15 +6285,23 @@ async fn dispatch_rpc(
                     if linked_active || active_run_references_session(&s.domain.runs, &session_id) {
                         return Err((
                             "session_has_active_run".into(),
-                            "stop the active run before removing this session from the vault".into(),
+                            "stop the active run before removing this session from the vault"
+                                .into(),
                         ));
                     }
-                    let receipt = s.imports.delete_session(&source, &session_id, approved).map_err(map_err)?;
+                    let receipt = s
+                        .imports
+                        .delete_session(&source, &session_id, approved)
+                        .map_err(map_err)?;
                     let _ = s.emit_event("agent_session.removed", receipt.clone());
                     Ok(receipt)
                 }
                 "run" => {
-                    let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let run_id = payload
+                        .get("run_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     let Some(existing) = s.domain.runs.get(&run_id).cloned() else {
                         return Err(("unknown_run".into(), "unknown run_id".into()));
                     };
@@ -5780,10 +6350,19 @@ async fn dispatch_rpc(
         }
         "agent_sessions.retention.set" => {
             let mut s = state.lock().await;
-            let max_age_days = payload.get("max_age_days").and_then(Value::as_u64).unwrap_or(0);
-            let max_count = payload.get("max_count").and_then(Value::as_u64).unwrap_or(0);
+            let max_age_days = payload
+                .get("max_age_days")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let max_count = payload
+                .get("max_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             if max_age_days > u64::from(u32::MAX) || max_count > u64::from(u32::MAX) {
-                return Err(("invalid_request".into(), "retention limits are out of range".into()));
+                return Err((
+                    "invalid_request".into(),
+                    "retention limits are out of range".into(),
+                ));
             }
             let retention = s
                 .imports
@@ -5794,7 +6373,10 @@ async fn dispatch_rpc(
         }
         "agent_sessions.prune" => {
             let mut s = state.lock().await;
-            let approved = payload.get("approved").and_then(Value::as_bool).unwrap_or(false);
+            let approved = payload
+                .get("approved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let protected: BTreeSet<(String, String)> = s
                 .imports
                 .state
@@ -5807,8 +6389,11 @@ async fn dispatch_rpc(
                         .or_else(|| record.get("harness_id").and_then(Value::as_str))
                         .unwrap_or("")
                         .to_string();
-                    let session_id =
-                        record.get("session_id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let session_id = record
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     let linked_active = record
                         .get("thread_id")
                         .and_then(Value::as_str)
@@ -5818,7 +6403,10 @@ async fn dispatch_rpc(
                         .then_some((source, session_id))
                 })
                 .collect();
-            let receipt = s.imports.prune_sessions(approved, &protected).map_err(map_err)?;
+            let receipt = s
+                .imports
+                .prune_sessions(approved, &protected)
+                .map_err(map_err)?;
             let _ = s.emit_event("agent_session.pruned", receipt.clone());
             Ok(receipt)
         }
@@ -5862,7 +6450,12 @@ async fn dispatch_rpc(
                     Ok(preview)
                 }
                 Err(err) => {
-                    let code = err.split(':').next().unwrap_or("mcp_diff_failed").trim().to_string();
+                    let code = err
+                        .split(':')
+                        .next()
+                        .unwrap_or("mcp_diff_failed")
+                        .trim()
+                        .to_string();
                     let harness_id = payload
                         .get("harness_id")
                         .and_then(Value::as_str)
@@ -5892,7 +6485,12 @@ async fn dispatch_rpc(
                     Ok(res)
                 }
                 Err(err) => {
-                    let code = err.split(':').next().unwrap_or("mcp_apply_failed").trim().to_string();
+                    let code = err
+                        .split(':')
+                        .next()
+                        .unwrap_or("mcp_apply_failed")
+                        .trim()
+                        .to_string();
                     let harness_id = payload
                         .get("harness_id")
                         .and_then(Value::as_str)
@@ -5960,14 +6558,19 @@ async fn dispatch_rpc(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let consent = payload.get("consent").and_then(Value::as_bool).unwrap_or(false);
+            let consent = payload
+                .get("consent")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if !consent {
                 return Err(map_err(
                     "explicit_consent_required: explicit user consent is required to pair a remote device".into(),
                 ));
             }
             if pairing_code.trim().is_empty() {
-                return Err(map_err("pairing_code_required: enter the pairing code shown by the remote host".into()));
+                return Err(map_err(
+                    "pairing_code_required: enter the pairing code shown by the remote host".into(),
+                ));
             }
             let (host, client_host_id) = {
                 let mut s = state.lock().await;
@@ -6025,11 +6628,13 @@ async fn dispatch_rpc(
                     &outcome.permission_ceiling,
                 ) {
                     Ok((host_snapshot, device, route)) => {
-                        if let Err(err) = s
-                            .secrets
-                            .set(&remote_device_secret_account(&outcome.device_id), &device_secret)
-                        {
-                            let _ = s.domain.remote_revoke_host_or_device(&host_snapshot.host_id);
+                        if let Err(err) = s.secrets.set(
+                            &remote_device_secret_account(&outcome.device_id),
+                            &device_secret,
+                        ) {
+                            let _ = s
+                                .domain
+                                .remote_revoke_host_or_device(&host_snapshot.host_id);
                             Err(err)
                         } else {
                             s.redactor.add_secret(&device_secret);
@@ -6077,13 +6682,7 @@ async fn dispatch_rpc(
                 let opt_in = s.settings.preferences.remote_opt_in;
                 let (host, device, _pre_effective) = s
                     .domain
-                    .remote_connect_prepare(
-                        &host_id,
-                        &device_id,
-                        &requested_mode,
-                        fallback,
-                        opt_in,
-                    )
+                    .remote_connect_prepare(&host_id, &device_id, &requested_mode, fallback, opt_in)
                     .map_err(map_err)?;
                 let Some(device_secret) = s
                     .secrets
@@ -6095,7 +6694,13 @@ async fn dispatch_rpc(
                     ));
                 };
                 let previous_link = s.remote_links.remove(&host.host_id);
-                (host, device, device_secret, s.host_id.clone(), previous_link)
+                (
+                    host,
+                    device,
+                    device_secret,
+                    s.host_id.clone(),
+                    previous_link,
+                )
             };
             if let Some(link) = previous_link {
                 link.client.close().await;
@@ -6153,16 +6758,16 @@ async fn dispatch_rpc(
                     Err(err) => Err(err),
                 }
             };
-            let (host_after, device_after, route_after, effective, previous_link) =
-                match completed {
-                    Ok(value) => value,
-                    Err(err) => {
-                        let mut s = state.lock().await;
-                        let _ = s.domain.remote_connect_failed(&host.host_id, &err);
-                        // The client is dropped here, which closes its tasks and transport.
-                        return Err(map_err(err));
-                    }
-                };
+            let (host_after, device_after, route_after, effective, previous_link) = match completed
+            {
+                Ok(value) => value,
+                Err(err) => {
+                    let mut s = state.lock().await;
+                    let _ = s.domain.remote_connect_failed(&host.host_id, &err);
+                    // The client is dropped here, which closes its tasks and transport.
+                    return Err(map_err(err));
+                }
+            };
             if let Some(link) = previous_link {
                 link.client.close().await;
             }
@@ -6250,7 +6855,10 @@ async fn dispatch_rpc(
                 .to_string();
             let (revocation, links) = {
                 let mut s = state.lock().await;
-                let revocation = s.domain.remote_revoke_host_or_device(&id).map_err(map_err)?;
+                let revocation = s
+                    .domain
+                    .remote_revoke_host_or_device(&id)
+                    .map_err(map_err)?;
                 let keys: Vec<String> = s
                     .remote_links
                     .iter()
@@ -6271,7 +6879,11 @@ async fn dispatch_rpc(
                 let handle = link.client.request_handle();
                 let ok = tokio::time::timeout(
                     std::time::Duration::from_secs(2),
-                    handle.request("remote.peer.revoke", json!({}), std::time::Duration::from_secs(2)),
+                    handle.request(
+                        "remote.peer.revoke",
+                        json!({}),
+                        std::time::Duration::from_secs(2),
+                    ),
                 )
                 .await
                 .map(|res| res.is_ok())
@@ -6324,7 +6936,9 @@ async fn dispatch_rpc(
                     .get(&host_id)
                     .ok_or_else(|| map_err("unknown remote host_id".into()))?;
                 if host.state == "revoked" {
-                    return Err(map_err("revoked_host_reconnects: remote host has been revoked".into()));
+                    return Err(map_err(
+                        "revoked_host_reconnects: remote host has been revoked".into(),
+                    ));
                 }
                 if host.state != "connected" {
                     return Err(map_err(format!(
@@ -6332,18 +6946,21 @@ async fn dispatch_rpc(
                         host.state
                     )));
                 }
-                let link = s
-                    .remote_links
-                    .get(&host_id)
-                    .ok_or_else(|| map_err("remote host has no active authenticated link".into()))?;
+                let link = s.remote_links.get(&host_id).ok_or_else(|| {
+                    map_err("remote host has no active authenticated link".into())
+                })?;
                 if link.route_id != host.route_id {
                     return Err(map_err(
                         "route_substitution: active remote link belongs to a stale route".into(),
                     ));
                 }
-                (link.client.request_handle(), link.permission_ceiling.clone())
+                (
+                    link.client.request_handle(),
+                    link.permission_ceiling.clone(),
+                )
             };
-            let effective = authorize_remote_rpc(&method, &ceiling, &mut forwarded).map_err(map_err)?;
+            let effective =
+                authorize_remote_rpc(&method, &ceiling, &mut forwarded).map_err(map_err)?;
             match handle
                 .request(&method, forwarded, std::time::Duration::from_secs(30))
                 .await
@@ -6380,7 +6997,10 @@ async fn dispatch_rpc(
             let run = s
                 .domain
                 .plan_orchestrator(
-                    payload["parent_thread_id"].as_str().unwrap_or("root").to_string(),
+                    payload["parent_thread_id"]
+                        .as_str()
+                        .unwrap_or("root")
+                        .to_string(),
                     payload
                         .get("permission_mode")
                         .and_then(Value::as_str)
@@ -6392,12 +7012,8 @@ async fn dispatch_rpc(
             let _ = s.emit_event("orchestrator.planned", serde_json::to_value(&run).unwrap());
             Ok(json!({"orchestrator": run}))
         }
-        "orchestrator.start" => {
-            start_orchestrator(state.clone(), terminals.clone(), payload).await
-        }
-        "orchestrator.stop" => {
-            stop_orchestrator(state.clone(), terminals.clone(), payload).await
-        }
+        "orchestrator.start" => start_orchestrator(state.clone(), terminals.clone(), payload).await,
+        "orchestrator.stop" => stop_orchestrator(state.clone(), terminals.clone(), payload).await,
         "orchestrator.get" => {
             let s = state.lock().await;
             let oid = payload["orchestrator_id"].as_str().unwrap_or("");
@@ -6410,11 +7026,19 @@ async fn dispatch_rpc(
         }
         "orchestrator.worker.steer" => {
             let mut s = state.lock().await;
-            let worker_id = payload["worker_id"].as_str().unwrap_or("").trim().to_string();
+            let worker_id = payload["worker_id"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if worker_id.is_empty() {
                 return Err(("invalid_request".into(), "worker_id is required".into()));
             }
-            let instruction = payload["instruction"].as_str().unwrap_or("").trim().to_string();
+            let instruction = payload["instruction"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             let requested_permission = payload
                 .get("permission_mode")
                 .and_then(Value::as_str)
@@ -6522,7 +7146,10 @@ async fn dispatch_rpc(
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let configure_mcp = payload.get("mcp").and_then(Value::as_bool).unwrap_or(true);
-            let install_skills = payload.get("skills").and_then(Value::as_bool).unwrap_or(true);
+            let install_skills = payload
+                .get("skills")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             run_environment_prepare(
                 state.clone(),
                 "rpc",
@@ -6542,17 +7169,23 @@ async fn dispatch_rpc(
         "imports.discover" => Ok(state.lock().await.imports.discover()),
         "imports.status" => Ok(state.lock().await.imports.status()),
         "imports.run" => {
-            let harnesses: Option<Vec<String>> = payload
-                .get("harnesses")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
+            let harnesses: Option<Vec<String>> =
+                payload.get("harnesses").and_then(Value::as_array).map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                });
             let mut s = state.lock().await;
             let redactor = s.redactor.clone();
             let res = s
                 .imports
                 .run_import(harnesses.as_deref(), &redactor)
                 .map_err(map_err)?;
-            let _ = s.emit_event("imports.completed", json!({"newly_imported": res["newly_imported"], "total": res["total_imported"]}));
+            let _ = s.emit_event(
+                "imports.completed",
+                json!({"newly_imported": res["newly_imported"], "total": res["total_imported"]}),
+            );
             Ok(res)
         }
         "imports.sessions" => {
@@ -6571,7 +7204,12 @@ async fn dispatch_rpc(
         "imports.auto.set" => {
             let mut s = state.lock().await;
             s.imports
-                .set_auto(payload.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                .set_auto(
+                    payload
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                )
                 .map_err(map_err)
         }
         "imports.harness.set" => {
@@ -6579,7 +7217,10 @@ async fn dispatch_rpc(
             s.imports
                 .set_harness_enabled(
                     payload["harness_id"].as_str().unwrap_or(""),
-                    payload.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                    payload
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
                 )
                 .map_err(map_err)
         }
@@ -6597,7 +7238,10 @@ async fn dispatch_rpc(
                     reason: "session revoked".into(),
                 })));
             }
-            let _ = s.emit_event("session.revoked", json!({"client_id": target, "revoked": revoked}));
+            let _ = s.emit_event(
+                "session.revoked",
+                json!({"client_id": target, "revoked": revoked}),
+            );
             Ok(json!({"revoked": revoked}))
         }
         "automation.list" => {
@@ -6637,9 +7281,9 @@ async fn dispatch_rpc(
                 let valid = argv
                     .as_array()
                     .map(|items| {
-                        items.iter().all(|item| {
-                            item.as_str().map(|s| !s.is_empty()).unwrap_or(false)
-                        })
+                        items
+                            .iter()
+                            .all(|item| item.as_str().map(|s| !s.is_empty()).unwrap_or(false))
                     })
                     .unwrap_or(false);
                 if !valid {
@@ -6735,23 +7379,69 @@ async fn dispatch_rpc(
         }
         "connector.list" => {
             let s = state.lock().await;
-            Ok(json!({"connectors": s.domain.connectors.values().cloned().collect::<Vec<_>>()}))
+            Ok(json!({"connectors": s.connectors.list(s.secrets.as_ref())}))
         }
-        "connector.configure" => {
-            let mut s = state.lock().await;
-            let id = payload
-                .get("connector_id")
-                .or_else(|| payload.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if id.is_empty() {
-                return Err(("invalid_request".into(), "connector id required".into()));
+        "connector.configure" => match connectors::parse_configure(&payload).map_err(map_err)? {
+            ConfigureRequest::Webhook { url, secret } => {
+                let mut guard = state.lock().await;
+                let s = &mut *guard;
+                s.connectors
+                    .save_webhook(&url, secret.as_deref(), s.secrets.as_ref(), &mut s.redactor)
+                    .map_err(map_err)
             }
-            let safe = s.redactor.redact_value(&payload);
-            s.domain.connectors.insert(id, safe.clone());
-            s.domain.save_connectors().map_err(map_err)?;
-            Ok(json!({"connector": safe}))
+            ConfigureRequest::Key { id, key } => {
+                let github_api = {
+                    let mut s = state.lock().await;
+                    s.redactor.add_secret(&key);
+                    s.connectors.github_api()
+                };
+                let verified = match connectors::check_key(&id, &key, &github_api)
+                    .await
+                    .map_err(map_err)?
+                {
+                    KeyCheck::Verified => true,
+                    KeyCheck::NotChecked => false,
+                    KeyCheck::TryAgain(reason) => {
+                        return Ok(connectors::try_again_reply(&id, &reason));
+                    }
+                };
+                let mut guard = state.lock().await;
+                let s = &mut *guard;
+                s.connectors
+                    .save_api_key(&id, &key, verified, s.secrets.as_ref(), &mut s.redactor)
+                    .map_err(map_err)
+            }
+        },
+        "connector.clear" => {
+            let id = payload["connector_id"].as_str().unwrap_or("").to_string();
+            let mut guard = state.lock().await;
+            let s = &mut *guard;
+            s.connectors.clear(&id, s.secrets.as_ref()).map_err(map_err)
+        }
+        "connector.test_webhook" => {
+            let operation_id = payload["operation_id"].as_str().unwrap_or("");
+            if operation_id.is_empty() || operation_id.len() > 128 {
+                return Err((
+                    "invalid_request".into(),
+                    "connector.test_webhook requires a caller-stable operation_id".into(),
+                ));
+            }
+            let effect = format!("connector.test_webhook:{operation_id}");
+            let delivery = {
+                let s = state.lock().await;
+                if let Some(done) = s.projects.effect_lookup(&effect) {
+                    return Ok(done);
+                }
+                s.connectors
+                    .webhook_delivery(s.secrets.as_ref())
+                    .map_err(map_err)?
+            };
+            let result = connectors::deliver(delivery)
+                .await
+                .map_err(|message| ("retryable".to_string(), message))?;
+            let mut s = state.lock().await;
+            let _ = s.projects.effect_record(&effect, &result);
+            Ok(result)
         }
         "search.query" => {
             let s = state.lock().await;
@@ -6919,10 +7609,20 @@ mod subagent_step_tests {
         )
         .unwrap();
         let last = capped["steps"].as_array().unwrap().last().unwrap().clone();
-        assert_eq!(last["text"].as_str().unwrap().chars().count(), MAX_SUBAGENT_STEP_TEXT_CHARS);
-        assert_eq!(last["tool_calls"].as_array().unwrap().len(), MAX_SUBAGENT_STEP_TOOL_CALLS);
         assert_eq!(
-            last["tool_calls"][0]["input"].as_str().unwrap().chars().count(),
+            last["text"].as_str().unwrap().chars().count(),
+            MAX_SUBAGENT_STEP_TEXT_CHARS
+        );
+        assert_eq!(
+            last["tool_calls"].as_array().unwrap().len(),
+            MAX_SUBAGENT_STEP_TOOL_CALLS
+        );
+        assert_eq!(
+            last["tool_calls"][0]["input"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
             MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS
         );
     }
@@ -6968,6 +7668,75 @@ mod subagent_step_tests {
         assert!(subagent_steps_json_bytes(subagents) <= MAX_RUN_SUBAGENT_STEPS_JSON_BYTES);
         assert_eq!(run["subagents"][0]["steps_truncated"], json!(true));
         let newest = run["subagents"][1]["steps"].as_array().unwrap();
-        assert!(newest.last().unwrap()["text"].as_str().unwrap().contains("bbb"));
+        assert!(newest.last().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .contains("bbb"));
+    }
+}
+
+#[cfg(test)]
+mod run_finalize_tests {
+    use super::*;
+
+    fn terminal_record(
+        exit_code: Option<i32>,
+        timed_out: bool,
+        status: &str,
+    ) -> crate::terminal::TerminalRecord {
+        serde_json::from_value(json!({
+            "terminal_id": "term-1",
+            "request_id": "req-1",
+            "argv": ["/bin/sh", "-c", "exit 2"],
+            "display_argv": ["/bin/sh", "-c", "exit 2"],
+            "cwd": "/tmp",
+            "permission_mode": "supervised",
+            "provenance": {"kind": "agent-run"},
+            "pid": null,
+            "pgid": null,
+            "status": status,
+            "exit_code": exit_code,
+            "timed_out": timed_out,
+            "output": "",
+            "started_at_ms": 1,
+            "finished_at_ms": 2,
+            "process_tree_gone": true
+        }))
+        .expect("terminal record")
+    }
+
+    fn failed_run() -> Value {
+        json!({
+            "run_id": "run-1",
+            "status": "running",
+            "assistant_text": "",
+            "error": null,
+            "timed_out": false
+        })
+    }
+
+    #[test]
+    fn failed_run_uses_readable_exit_message_without_debug_formatting() {
+        let rec = terminal_record(Some(2), false, "exited");
+        let out = finalize_run_record(&failed_run(), Some(&rec), "failed");
+        assert_eq!(out["error"], "process exited with code 2");
+        assert_eq!(out["receipt"]["timed_out"], false);
+        assert!(!out["error"].as_str().unwrap().contains("Some("));
+
+        let missing = terminal_record(None, false, "failed");
+        let out = finalize_run_record(&failed_run(), Some(&missing), "failed");
+        assert_eq!(out["error"], "process terminated without an exit code");
+        assert!(!out["error"].as_str().unwrap().contains("Some("));
+    }
+
+    #[test]
+    fn timed_out_run_records_flag_and_receipt_without_synthetic_error() {
+        let rec = terminal_record(None, true, "exited");
+        let out = finalize_run_record(&failed_run(), Some(&rec), "stopped");
+        assert_eq!(out["status"], "stopped");
+        assert_eq!(out["timed_out"], true);
+        assert_eq!(out["receipt"]["timed_out"], true);
+        assert!(out["error"].is_null());
+        assert!(!out.to_string().contains("Some(-1)"));
     }
 }

@@ -185,7 +185,10 @@ impl BrokerPreferences {
             self.fallback_model = v.as_str().map(str::to_string);
         }
         if let Some(v) = obj.get("default_permission_mode").and_then(Value::as_str) {
-            if !matches!(v, "supervised" | "auto-accept-edits" | "auto" | "full-access") {
+            if !matches!(
+                v,
+                "supervised" | "auto-accept-edits" | "auto" | "full-access"
+            ) {
                 return Err("invalid default_permission_mode".into());
             }
             self.default_permission_mode = v.into();
@@ -259,9 +262,9 @@ impl BrokerPreferences {
                     self.keybindings.remove(action);
                     continue;
                 }
-                let raw = chord
-                    .as_str()
-                    .ok_or_else(|| format!("keybinding '{action}' must be a chord string or null"))?;
+                let raw = chord.as_str().ok_or_else(|| {
+                    format!("keybinding '{action}' must be a chord string or null")
+                })?;
                 let normalized = normalize_keybinding_chord(raw)?;
                 self.keybindings.insert(action.clone(), normalized);
             }
@@ -276,9 +279,9 @@ impl BrokerPreferences {
             for (key, value) in diff {
                 match key.as_str() {
                     "layout" => {
-                        let layout = value
-                            .as_str()
-                            .ok_or_else(|| "diff_defaults.layout must be unified or split".to_string())?;
+                        let layout = value.as_str().ok_or_else(|| {
+                            "diff_defaults.layout must be unified or split".to_string()
+                        })?;
                         if !matches!(layout, "unified" | "split") {
                             return Err("diff_defaults.layout must be unified or split".into());
                         }
@@ -573,14 +576,19 @@ fn mcp_target_descriptor(harness_id: &str, relative_path: &str) -> Option<McpTar
 }
 
 /// EX37: Allowlisted MCP config targets per harness. Refuses path traversal or unknown targets.
-pub fn allowlisted_mcp_relative_path(harness_id: &str, relative_path: &str) -> Result<String, String> {
+pub fn allowlisted_mcp_relative_path(
+    harness_id: &str,
+    relative_path: &str,
+) -> Result<String, String> {
     if relative_path.is_empty()
         || relative_path.contains("..")
         || relative_path.starts_with('/')
         || relative_path.contains('\\')
         || relative_path.contains('\0')
     {
-        return Err("config_path_escape: MCP target path must be a relative allowlisted path".into());
+        return Err(
+            "config_path_escape: MCP target path must be a relative allowlisted path".into(),
+        );
     }
     if mcp_target_descriptor(harness_id, relative_path).is_some() {
         Ok(relative_path.to_string())
@@ -761,7 +769,10 @@ fn redact_mcp_value(redactor: &Redactor, value: &Value) -> Value {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    next.insert(key.clone(), serde_json::json!(redact_mcp_args(redactor, &args)));
+                    next.insert(
+                        key.clone(),
+                        serde_json::json!(redact_mcp_args(redactor, &args)),
+                    );
                 } else if lower == "command" && item.is_array() {
                     let args: Vec<String> = item
                         .as_array()
@@ -772,7 +783,10 @@ fn redact_mcp_value(redactor: &Redactor, value: &Value) -> Value {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    next.insert(key.clone(), serde_json::json!(redact_mcp_args(redactor, &args)));
+                    next.insert(
+                        key.clone(),
+                        serde_json::json!(redact_mcp_args(redactor, &args)),
+                    );
                 } else if lower == "command" && item.is_string() {
                     next.insert(
                         key.clone(),
@@ -787,9 +801,12 @@ fn redact_mcp_value(redactor: &Redactor, value: &Value) -> Value {
             }
             Value::Object(next)
         }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| redact_mcp_value(redactor, item)).collect())
-        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| redact_mcp_value(redactor, item))
+                .collect(),
+        ),
         Value::String(text) => Value::String(redact_mcp_text(redactor, text)),
         other => other.clone(),
     }
@@ -808,8 +825,18 @@ fn mcp_key_names(redactor: &Redactor, value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-fn find_mcp_url<'a>(object: &'a Map<String, Value>, descriptor: &McpTargetDescriptor) -> Option<(String, &'a str)> {
-    let mut candidates = vec![descriptor.remote_url_field.as_str(), "url", "serverUrl", "server_url", "httpUrl", "http_url"];
+fn find_mcp_url<'a>(
+    object: &'a Map<String, Value>,
+    descriptor: &McpTargetDescriptor,
+) -> Option<(String, &'a str)> {
+    let mut candidates = vec![
+        descriptor.remote_url_field.as_str(),
+        "url",
+        "serverUrl",
+        "server_url",
+        "httpUrl",
+        "http_url",
+    ];
     let mut seen = BTreeSet::new();
     for candidate in candidates.drain(..) {
         if !seen.insert(candidate) {
@@ -864,7 +891,10 @@ pub fn inspect_mcp_server(
         .as_ref()
         .and_then(|(_, raw)| mcp_safe_url(raw))
         .map(|safe| redactor.redact_text(&safe));
-    let declared_type = object.get("type").and_then(Value::as_str).unwrap_or_default();
+    let declared_type = object
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let transport = if declared_type.eq_ignore_ascii_case("remote") || url.is_some() {
         "http"
     } else if !command.is_empty() {
@@ -875,7 +905,12 @@ pub fn inspect_mcp_server(
     let enabled = object
         .get("enabled")
         .and_then(Value::as_bool)
-        .unwrap_or_else(|| !object.get("disabled").and_then(Value::as_bool).unwrap_or(false));
+        .unwrap_or_else(|| {
+            !object
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        });
     let env_keys = mcp_key_names(
         redactor,
         object
@@ -914,9 +949,9 @@ pub fn inspect_mcp_document(
     allowlisted_mcp_relative_path(harness_id, relative_path)?;
     let descriptor = mcp_target_descriptor(harness_id, relative_path)
         .ok_or_else(|| "config_path_escape: unknown MCP target".to_string())?;
-    let root = document
-        .as_object()
-        .ok_or_else(|| "unsupported_mcp_structure: MCP config root must be an object".to_string())?;
+    let root = document.as_object().ok_or_else(|| {
+        "unsupported_mcp_structure: MCP config root must be an object".to_string()
+    })?;
     let servers = match root.get(&descriptor.servers_key) {
         Some(Value::Object(map)) => map.clone(),
         Some(_) => {
@@ -932,7 +967,11 @@ pub fn inspect_mcp_document(
     names.truncate(MAX_MCP_SERVERS);
     let summaries = names
         .iter()
-        .filter_map(|name| servers.get(name).map(|spec| inspect_mcp_server(name, spec, &descriptor, redactor)))
+        .filter_map(|name| {
+            servers
+                .get(name)
+                .map(|spec| inspect_mcp_server(name, spec, &descriptor, redactor))
+        })
         .collect();
     Ok((descriptor, summaries))
 }
@@ -953,11 +992,15 @@ fn validate_scalar_map(value: &Value, field: &str) -> Result<(), String> {
         .as_object()
         .ok_or_else(|| format!("invalid_mcp_server_spec: '{field}' must be an object"))?;
     if map.len() > 128 {
-        return Err(format!("invalid_mcp_server_spec: '{field}' exceeds 128 entries"));
+        return Err(format!(
+            "invalid_mcp_server_spec: '{field}' exceeds 128 entries"
+        ));
     }
     for (key, item) in map {
         if key.is_empty() || key.chars().count() > 128 || key.chars().any(char::is_control) {
-            return Err(format!("invalid_mcp_server_spec: '{field}' contains an invalid key"));
+            return Err(format!(
+                "invalid_mcp_server_spec: '{field}' contains an invalid key"
+            ));
         }
         if !(item.is_string() || item.is_number() || item.is_boolean()) {
             return Err(format!(
@@ -968,7 +1011,10 @@ fn validate_scalar_map(value: &Value, field: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_mcp_spec_fields(object: &Map<String, Value>, require_endpoint: bool) -> Result<(), String> {
+fn validate_mcp_spec_fields(
+    object: &Map<String, Value>,
+    require_endpoint: bool,
+) -> Result<(), String> {
     let size = canonical_json(&Value::Object(object.clone())).len();
     if size > MAX_MCP_SPEC_BYTES {
         return Err("invalid_mcp_server_spec: spec exceeds 64 KiB".into());
@@ -976,12 +1022,14 @@ fn validate_mcp_spec_fields(object: &Map<String, Value>, require_endpoint: bool)
     if require_endpoint {
         let has_command = match object.get("command") {
             Some(Value::String(command)) => !command.trim().is_empty(),
-            Some(Value::Array(parts)) => !parts.is_empty() && parts.iter().all(|part| part.as_str().is_some()),
+            Some(Value::Array(parts)) => {
+                !parts.is_empty() && parts.iter().all(|part| part.as_str().is_some())
+            }
             _ => false,
         };
-        let has_url = object
-            .iter()
-            .any(|(key, value)| is_url_field(key) && value.as_str().and_then(mcp_safe_url).is_some());
+        let has_url = object.iter().any(|(key, value)| {
+            is_url_field(key) && value.as_str().and_then(mcp_safe_url).is_some()
+        });
         if !has_command && !has_url {
             return Err("invalid_mcp_server_spec: command or url is required".into());
         }
@@ -989,28 +1037,37 @@ fn validate_mcp_spec_fields(object: &Map<String, Value>, require_endpoint: bool)
     for (key, value) in object {
         let lower = key.to_ascii_lowercase();
         match lower.as_str() {
-            "command" => match value {
-                Value::String(command) if command.trim().is_empty() => {
-                    return Err("invalid_mcp_server_spec: command cannot be empty".into())
-                }
-                Value::String(_) => {}
-                Value::Array(parts) => {
-                    if parts.is_empty()
-                        || parts.iter().any(|part| {
-                            part.as_str().map(str::trim).unwrap_or_default().is_empty()
-                        })
-                    {
-                        return Err("invalid_mcp_server_spec: command array must contain non-empty strings".into());
+            "command" => {
+                match value {
+                    Value::String(command) if command.trim().is_empty() => {
+                        return Err("invalid_mcp_server_spec: command cannot be empty".into())
+                    }
+                    Value::String(_) => {}
+                    Value::Array(parts) => {
+                        if parts.is_empty()
+                            || parts.iter().any(|part| {
+                                part.as_str().map(str::trim).unwrap_or_default().is_empty()
+                            })
+                        {
+                            return Err("invalid_mcp_server_spec: command array must contain non-empty strings".into());
+                        }
+                    }
+                    _ => {
+                        return Err(
+                            "invalid_mcp_server_spec: command must be a string or string array"
+                                .into(),
+                        )
                     }
                 }
-                _ => return Err("invalid_mcp_server_spec: command must be a string or string array".into()),
-            },
+            }
             "args" => {
                 let parts = value
                     .as_array()
                     .ok_or_else(|| "invalid_mcp_server_spec: args must be an array".to_string())?;
                 if parts.len() > 64 || parts.iter().any(|part| part.as_str().is_none()) {
-                    return Err("invalid_mcp_server_spec: args must contain at most 64 strings".into());
+                    return Err(
+                        "invalid_mcp_server_spec: args must contain at most 64 strings".into(),
+                    );
                 }
             }
             "env" | "environment" | "headers" | "http_headers" | "env_http_headers" => {
@@ -1018,7 +1075,9 @@ fn validate_mcp_spec_fields(object: &Map<String, Value>, require_endpoint: bool)
             }
             "enabled" | "disabled" => {
                 if !value.is_boolean() {
-                    return Err(format!("invalid_mcp_server_spec: '{key}' must be a boolean"));
+                    return Err(format!(
+                        "invalid_mcp_server_spec: '{key}' must be a boolean"
+                    ));
                 }
             }
             "type" => {
@@ -1026,10 +1085,8 @@ fn validate_mcp_spec_fields(object: &Map<String, Value>, require_endpoint: bool)
                     return Err("invalid_mcp_server_spec: type must be a non-empty string".into());
                 }
             }
-            _ if is_url_field(key) => {
-                if value.as_str().and_then(mcp_safe_url).is_none() {
-                    return Err("invalid_mcp_server_spec: url must be http, https, ws, or wss".into());
-                }
+            _ if is_url_field(key) && value.as_str().and_then(mcp_safe_url).is_none() => {
+                return Err("invalid_mcp_server_spec: url must be http, https, ws, or wss".into());
             }
             _ => {}
         }
@@ -1091,10 +1148,9 @@ pub fn compute_mcp_json_diff_with_patches(
     allowlisted_mcp_relative_path(harness_id, relative_path)?;
     let descriptor = mcp_target_descriptor(harness_id, relative_path)
         .ok_or_else(|| "config_path_escape: unknown MCP target".to_string())?;
-    let base_obj = existing_doc
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "unsupported_mcp_structure: MCP config root must be an object".to_string())?;
+    let base_obj = existing_doc.as_object().cloned().ok_or_else(|| {
+        "unsupported_mcp_structure: MCP config root must be an object".to_string()
+    })?;
     let base_sha256 = sha256_hex(canonical_json(&Value::Object(base_obj.clone())).as_bytes());
     let preserved_unknown_keys = sorted_unique(
         base_obj
@@ -1140,9 +1196,9 @@ pub fn compute_mcp_json_diff_with_patches(
 
     for (name, patch_value) in server_patches {
         validate_mcp_server_name(name)?;
-        let patch = patch_value
-            .as_object()
-            .ok_or_else(|| format!("invalid_mcp_server_spec: patch for '{name}' must be an object"))?;
+        let patch = patch_value.as_object().ok_or_else(|| {
+            format!("invalid_mcp_server_spec: patch for '{name}' must be an object")
+        })?;
         let previous = next_servers
             .get(name)
             .and_then(Value::as_object)
@@ -1153,8 +1209,13 @@ pub fn compute_mcp_json_diff_with_patches(
         }
         let mut merged = previous.clone();
         for (field, value) in patch {
-            if field.is_empty() || field.chars().count() > 128 || field.chars().any(char::is_control) {
-                return Err(format!("invalid_mcp_server_spec: invalid field name for '{name}'"));
+            if field.is_empty()
+                || field.chars().count() > 128
+                || field.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "invalid_mcp_server_spec: invalid field name for '{name}'"
+                ));
             }
             if value.is_null() {
                 merged.remove(field);
@@ -1172,9 +1233,9 @@ pub fn compute_mcp_json_diff_with_patches(
 
     for (name, spec) in server_updates {
         validate_mcp_server_name(name)?;
-        let object = spec
-            .as_object()
-            .ok_or_else(|| format!("invalid_mcp_server_spec: server '{name}' spec must be an object"))?;
+        let object = spec.as_object().ok_or_else(|| {
+            format!("invalid_mcp_server_spec: server '{name}' spec must be an object")
+        })?;
         validate_mcp_spec_fields(object, true)?;
         if let Some(previous) = next_servers.get(name) {
             if previous != spec {
@@ -1187,12 +1248,17 @@ pub fn compute_mcp_json_diff_with_patches(
     }
 
     if next_servers.len() > MAX_MCP_SERVERS {
-        return Err(format!("invalid_mcp_server_spec: config exceeds {MAX_MCP_SERVERS} servers"));
+        return Err(format!(
+            "invalid_mcp_server_spec: config exceeds {MAX_MCP_SERVERS} servers"
+        ));
     }
 
     let mut after_obj = base_obj.clone();
     if !next_servers.is_empty() || base_obj.contains_key(&descriptor.servers_key) {
-        after_obj.insert(descriptor.servers_key.clone(), Value::Object(next_servers.clone()));
+        after_obj.insert(
+            descriptor.servers_key.clone(),
+            Value::Object(next_servers.clone()),
+        );
     }
     let after_val = Value::Object(after_obj);
     let next_sha256 = sha256_hex(canonical_json(&after_val).as_bytes());
@@ -1262,15 +1328,9 @@ mod tests {
             "openbrowser".into(),
             serde_json::json!({"command": "openbrowser-ai", "args": ["--mcp"], "env": {"GITHUB_TOKEN": "ghp_123456789012345678901234"}}),
         );
-        let (preview, merged) = compute_mcp_json_diff(
-            "claude-code",
-            ".claude.json",
-            &existing,
-            &updates,
-            &[],
-            &r,
-        )
-        .unwrap();
+        let (preview, merged) =
+            compute_mcp_json_diff("claude-code", ".claude.json", &existing, &updates, &[], &r)
+                .unwrap();
         assert_eq!(preview.preserved_unknown_keys, vec!["customUnknownKey"]);
         assert_eq!(merged["customUnknownKey"]["keep"], Value::Bool(true));
         let preview_json = serde_json::to_string(&preview).unwrap();
@@ -1298,7 +1358,11 @@ mod tests {
         assert!(opencode.supports_enabled_toggle);
         assert!(allowlisted_mcp_relative_path("claude-code", "../.ssh/id_rsa").is_err());
         assert!(allowlisted_mcp_relative_path("unknown", ".claude.json").is_err());
-        assert!(allowlisted_mcp_relative_path("antigravity", ".gemini/antigravity/mcp_config.json").is_err());
+        assert!(allowlisted_mcp_relative_path(
+            "antigravity",
+            ".gemini/antigravity/mcp_config.json"
+        )
+        .is_err());
     }
 
     #[test]
@@ -1326,7 +1390,8 @@ mod tests {
         assert!(!summary_json.contains("sk-inline-1234567890abcdef"));
         assert!(!summary_json.contains("plain-value"));
 
-        let antigravity = mcp_target_descriptor("antigravity", ".gemini/config/mcp_config.json").unwrap();
+        let antigravity =
+            mcp_target_descriptor("antigravity", ".gemini/config/mcp_config.json").unwrap();
         let remote = inspect_mcp_server(
             "remote",
             &serde_json::json!({
@@ -1377,9 +1442,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(preview.updated_servers, vec!["existing"]);
-        assert_eq!(preview.preserved_unknown_keys, vec!["customUnknownKey", "privateUserID"]);
+        assert_eq!(
+            preview.preserved_unknown_keys,
+            vec!["customUnknownKey", "privateUserID"]
+        );
         assert_eq!(merged["mcpServers"]["existing"]["command"], "node-v2");
-        assert_eq!(merged["mcpServers"]["existing"]["env"]["API_KEY"], "sk-supersecret1234567890");
+        assert_eq!(
+            merged["mcpServers"]["existing"]["env"]["API_KEY"],
+            "sk-supersecret1234567890"
+        );
         assert_eq!(merged["customUnknownKey"]["keep"], Value::Bool(true));
         assert_eq!(merged["privateUserID"], "private-user-value");
         assert_eq!(
@@ -1485,7 +1556,10 @@ mod tests {
         .is_err());
 
         let mut bad_url = Map::new();
-        bad_url.insert("bad".into(), serde_json::json!({"url": "file:///etc/passwd"}));
+        bad_url.insert(
+            "bad".into(),
+            serde_json::json!({"url": "file:///etc/passwd"}),
+        );
         assert!(compute_mcp_json_diff_with_patches(
             "claude-code",
             ".claude.json",
@@ -1543,7 +1617,7 @@ mod tests {
         prefs
             .apply_patch(&serde_json::json!({"keybindings": {"newThread": null}}))
             .unwrap();
-        assert!(prefs.keybindings.get("newThread").is_none());
+        assert!(!prefs.keybindings.contains_key("newThread"));
         assert!(prefs.keybindings.contains_key("commandPalette"));
 
         // The full extension defaults map must be accepted so SettingsModal save and reset never fail.
@@ -1596,9 +1670,15 @@ mod tests {
     #[test]
     fn keybinding_chord_normalization_matches_ui_rules() {
         assert_eq!(normalize_keybinding_chord("mod+,").unwrap(), "Mod+,");
-        assert_eq!(normalize_keybinding_chord("Alt+Shift+f5").unwrap(), "Alt+Shift+F5");
+        assert_eq!(
+            normalize_keybinding_chord("Alt+Shift+f5").unwrap(),
+            "Alt+Shift+F5"
+        );
         assert_eq!(normalize_keybinding_chord("space").unwrap(), "Space");
-        assert_eq!(normalize_keybinding_chord("option+enter").unwrap(), "Alt+Enter");
+        assert_eq!(
+            normalize_keybinding_chord("option+enter").unwrap(),
+            "Alt+Enter"
+        );
         assert!(normalize_keybinding_chord("").is_err());
         assert!(normalize_keybinding_chord("Mod+").is_err());
         assert!(normalize_keybinding_chord("Mod+A+B").is_err());
@@ -1616,11 +1696,23 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(prefs.keybindings.get("newThread").unwrap(), "Mod+Shift+U");
-        assert_eq!(prefs.diff_defaults.get("layout"), Some(&serde_json::json!("split")));
-        assert_eq!(prefs.diff_defaults.get("word_wrap"), Some(&serde_json::json!(false)));
-        assert!(prefs.apply_patch(&serde_json::json!({"diff_defaults": {"layout": "grid"}})).is_err());
-        assert!(prefs.apply_patch(&serde_json::json!({"diff_defaults": {"unknown": true}})).is_err());
-        assert!(prefs.apply_patch(&serde_json::json!({"diff_defaults": {"word_wrap": "yes"}})).is_err());
+        assert_eq!(
+            prefs.diff_defaults.get("layout"),
+            Some(&serde_json::json!("split"))
+        );
+        assert_eq!(
+            prefs.diff_defaults.get("word_wrap"),
+            Some(&serde_json::json!(false))
+        );
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"diff_defaults": {"layout": "grid"}}))
+            .is_err());
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"diff_defaults": {"unknown": true}}))
+            .is_err());
+        assert!(prefs
+            .apply_patch(&serde_json::json!({"diff_defaults": {"word_wrap": "yes"}}))
+            .is_err());
     }
 
     #[test]
@@ -1643,8 +1735,14 @@ mod tests {
         assert_eq!(prefs.default_effort.as_deref(), Some("max"));
         assert_eq!(prefs.fallback_model.as_deref(), Some("gpt-5.6-luna"));
         let serialized = serde_json::to_value(&prefs).unwrap();
-        assert_eq!(serialized["default_profile"], serde_json::json!("litellm-ergo"));
-        assert_eq!(serialized["fallback_model"], serde_json::json!("gpt-5.6-luna"));
+        assert_eq!(
+            serialized["default_profile"],
+            serde_json::json!("litellm-ergo")
+        );
+        assert_eq!(
+            serialized["fallback_model"],
+            serde_json::json!("gpt-5.6-luna")
+        );
 
         prefs
             .apply_patch(&serde_json::json!({

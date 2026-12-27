@@ -4,6 +4,8 @@ import { isWasmCoreReady, wasmSanitizeOriginSync } from "./wasm-core";
 export type TabAuditIntent =
   | "open_url"
   | "open_search"
+  | "navigate_tab"
+  | "rename_tab"
   | "close_tab"
   | "close_tabs_matching"
   | "move_tab"
@@ -91,6 +93,8 @@ export const MAX_PENDING_TAB_AUDITS = 2000;
 const INTENTS = new Set<TabAuditIntent>([
   "open_url",
   "open_search",
+  "navigate_tab",
+  "rename_tab",
   "close_tab",
   "close_tabs_matching",
   "move_tab",

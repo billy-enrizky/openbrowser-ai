@@ -58,10 +58,12 @@ The broker accepts only the matching `chrome-extension://` Origin.
 - Locally bundled Rust WebAssembly policy module (`assets/openbrowser_core.wasm`) compiled from `rust/crates/openbrowser-wasm` under MV3 CSP (`'wasm-unsafe-eval'`), alongside the Rust broker (`rust/crates/openbrowser-broker`) and origin-pinned Rust native messaging host (`rust/crates/openbrowser-native-host`).
 - Capability-driven harness, model, effort, and permission-mode pickers. A harness switch replaces the model catalog and resolves the new model, effort, provider, and permission mode together.
 - Broker-owned local Codex, Claude Code, OpenCode, and Cursor execution with normalized streaming, tool activity, stop, and process-group receipts.
-- Collapsible thread and inspector sidebars, with a keyboard-resizable thread sidebar and persisted width.
+- Collapsible thread and inspector sidebars, with a keyboard-resizable thread sidebar, persisted width, and a right inspector whose inactive tabs are icon-only while the active tab shows icon plus label.
 - OAuth Authorization Code with PKCE or API-key sign-in.
-- Explicit per-tab browser scope for focus, read, create, close, group, and screenshot.
+- Full tab and window management for the current browser profile: list, focus, read metadata, workspace-label rename, navigate, pin, mute, reload, discard, duplicate, move, create, close, and confirmed bulk close of other tabs. Page content, screenshots, debugger attachment, and agent browser RPC require an explicit per-tab scope grant.
+- `@tab:<id>` mention picker in the composer and thread list with keyboard navigation, removable chips, and provenance limited to tab id, sanitized origin, and scope state.
 - Broker-owned terminal execution with exact command, working directory, environment summary, provenance, approval, timeout, and process-tree proof.
+- Agent runs have no automatic timeout by default. An explicit positive run timeout clamps to 0.1 to 3600 seconds, and stopped or timed-out runs prove the owned process tree is gone. Token usage is labeled as input, output, or total when reported, with no estimated split.
 - Worktree creation, diff, cleanup with dirty-work archive, and pull-request inspection.
 - One-click OpenBrowser CLI and MCP skill installation with a source, version, hash, and symlink receipt.
 - Local harness discovery for Codex, Claude Code, Antigravity, Cursor, and OpenCode. Codex, Claude Code, Antigravity, Cursor, and OpenCode session history imports automatically by default with incremental cursors and redaction.
@@ -111,4 +113,4 @@ Browser integration is verified against pinned Chrome for Testing over CDP with 
 - Antigravity chunk-only transcripts are not merged when no monolithic transcript exists. Cursor ACP `store.db` conversations are not imported; Cursor agent-transcript JSONL sessions are. OpenCode sessions are imported from `~/.local/share/opencode/opencode.db`; credential and account tables are never queried.
 - Interactive `chrome.identity.launchWebAuthFlow` requires a headful browser and is covered in Daytona.
 - Remote multi-host scheduling is not implemented. This build accepts loopback brokers only. Codex and Claude runs pass verified no-persistence flags; OpenCode and Cursor native session stores remain harness-controlled.
-- Token usage appears when the harness reports it and is shown as unavailable otherwise; OpenBrowser never estimates it.
+- Agent runs have no automatic timeout by default unless the caller supplies a positive timeout (clamped to 0.1 to 3600 seconds). Token usage is labeled as input, output, or total when the harness reports it, with an explicit missing-split disclosure when only a total is available; OpenBrowser never estimates it.

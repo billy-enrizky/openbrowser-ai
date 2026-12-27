@@ -1,4 +1,5 @@
 mod auth;
+mod connectors;
 mod harnesses;
 mod imports;
 mod preinstall;
@@ -161,7 +162,9 @@ async fn main() {
         _ => unreachable!("TLS flag pairing was validated above"),
     };
     if !is_loopback_host(&args.host) && tls.is_none() {
-        eprintln!("--host requires a loopback address unless --tls-cert and --tls-key are provided");
+        eprintln!(
+            "--host requires a loopback address unless --tls-cert and --tls-key are provided"
+        );
         std::process::exit(2);
     }
     let ext_id = match args.extension_id {

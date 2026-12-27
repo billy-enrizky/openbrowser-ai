@@ -228,7 +228,9 @@ pub fn resolve_selection_with_profile(
                         .profiles
                         .iter()
                         .find(|p| p.id == pid)
-                        .ok_or_else(|| format!("profile '{pid}' is not in the harness capability descriptor"))?,
+                        .ok_or_else(|| {
+                            format!("profile '{pid}' is not in the harness capability descriptor")
+                        })?,
                 )
             }
         }
@@ -293,6 +295,7 @@ pub fn resolve_selection_with_profile(
 /// preserving any field only if it is validly declared by the target harness descriptor
 /// (and bounded by `permission_ceiling` if provided), otherwise replacing with target defaults
 /// so no stale profile, model, effort, auth path, or permission mode remains selectable.
+#[allow(clippy::too_many_arguments)]
 pub fn atomic_switch_harness(
     harnesses: &[HarnessCapability],
     providers: &BTreeMap<String, ProviderCapability>,
@@ -362,7 +365,8 @@ pub fn atomic_switch_harness_with_profile(
             }
         }
     };
-    let profile_changed = previous.and_then(|s| s.profile_id.as_deref()) != profile.map(|p| p.id.as_str());
+    let profile_changed =
+        previous.and_then(|s| s.profile_id.as_deref()) != profile.map(|p| p.id.as_str());
     let active_models = models_for_profile(harness, profile);
 
     let profile_default_model = profile
@@ -515,8 +519,14 @@ mod tests {
                         name: "GPT-5.6 Luna".into(),
                         provider: "codex".into(),
                         efforts: vec![
-                            Effort { id: "low".into(), name: "Low".into() },
-                            Effort { id: "xhigh".into(), name: "Extra high".into() },
+                            Effort {
+                                id: "low".into(),
+                                name: "Low".into(),
+                            },
+                            Effort {
+                                id: "xhigh".into(),
+                                name: "Extra high".into(),
+                            },
                         ],
                         image_support: false,
                     }],
@@ -536,8 +546,14 @@ mod tests {
                         name: "Ergo".into(),
                         provider: "codex".into(),
                         efforts: vec![
-                            Effort { id: "high".into(), name: "High".into() },
-                            Effort { id: "max".into(), name: "Max".into() },
+                            Effort {
+                                id: "high".into(),
+                                name: "High".into(),
+                            },
+                            Effort {
+                                id: "max".into(),
+                                name: "Max".into(),
+                            },
                         ],
                         image_support: false,
                     }],
@@ -551,8 +567,14 @@ mod tests {
                     name: "GPT-5.6 Luna".into(),
                     provider: "codex".into(),
                     efforts: vec![
-                        Effort { id: "low".into(), name: "Low".into() },
-                        Effort { id: "xhigh".into(), name: "Extra high".into() },
+                        Effort {
+                            id: "low".into(),
+                            name: "Low".into(),
+                        },
+                        Effort {
+                            id: "xhigh".into(),
+                            name: "Extra high".into(),
+                        },
                     ],
                     image_support: false,
                 },
@@ -561,15 +583,29 @@ mod tests {
                     name: "Ergo".into(),
                     provider: "codex".into(),
                     efforts: vec![
-                        Effort { id: "high".into(), name: "High".into() },
-                        Effort { id: "max".into(), name: "Max".into() },
+                        Effort {
+                            id: "high".into(),
+                            name: "High".into(),
+                        },
+                        Effort {
+                            id: "max".into(),
+                            name: "Max".into(),
+                        },
                     ],
                     image_support: false,
                 },
             ],
             permission_modes: vec![
-                PermissionMode { id: "supervised".into(), name: "Read-only".into(), terminal: "cli-read-only".into() },
-                PermissionMode { id: "full-access".into(), name: "Full access".into(), terminal: "no-approval".into() },
+                PermissionMode {
+                    id: "supervised".into(),
+                    name: "Read-only".into(),
+                    terminal: "cli-read-only".into(),
+                },
+                PermissionMode {
+                    id: "full-access".into(),
+                    name: "Full access".into(),
+                    terminal: "no-approval".into(),
+                },
             ],
             supports: BTreeMap::from([("agent_run".into(), true)]),
             rate_limits: BTreeMap::new(),
@@ -588,20 +624,39 @@ mod tests {
                 id: "opus".into(),
                 name: "Opus".into(),
                 provider: "claude-code".into(),
-                efforts: vec![Effort { id: "high".into(), name: "High".into() }],
+                efforts: vec![Effort {
+                    id: "high".into(),
+                    name: "High".into(),
+                }],
                 image_support: false,
             }],
-            permission_modes: vec![
-                PermissionMode { id: "supervised".into(), name: "Manual".into(), terminal: "cli-manual".into() },
-            ],
+            permission_modes: vec![PermissionMode {
+                id: "supervised".into(),
+                name: "Manual".into(),
+                terminal: "cli-manual".into(),
+            }],
             supports: BTreeMap::from([("agent_run".into(), true)]),
             rate_limits: BTreeMap::new(),
             execution: None,
             catalog: None,
         };
         let mut providers = BTreeMap::new();
-        providers.insert("codex".into(), ProviderCapability { id: "codex".into(), name: "Codex".into(), auth: serde_json::json!({"native":{"supported":true}}) });
-        providers.insert("claude-code".into(), ProviderCapability { id: "claude-code".into(), name: "Claude Code".into(), auth: serde_json::json!({"native":{"supported":true}}) });
+        providers.insert(
+            "codex".into(),
+            ProviderCapability {
+                id: "codex".into(),
+                name: "Codex".into(),
+                auth: serde_json::json!({"native":{"supported":true}}),
+            },
+        );
+        providers.insert(
+            "claude-code".into(),
+            ProviderCapability {
+                id: "claude-code".into(),
+                name: "Claude Code".into(),
+                auth: serde_json::json!({"native":{"supported":true}}),
+            },
+        );
         (vec![codex, claude], providers)
     }
 
@@ -632,9 +687,15 @@ mod tests {
         assert_eq!(switched.selection.effort_id, "high");
         assert_eq!(switched.selection.permission_mode, "supervised");
         assert_eq!(switched.selection.provider_id, "claude-code");
-        assert!(switched.stale_fields_cleared.contains(&"model_id".to_string()));
-        assert!(switched.stale_fields_cleared.contains(&"effort_id".to_string()));
-        assert!(switched.stale_fields_cleared.contains(&"permission_mode".to_string()));
+        assert!(switched
+            .stale_fields_cleared
+            .contains(&"model_id".to_string()));
+        assert!(switched
+            .stale_fields_cleared
+            .contains(&"effort_id".to_string()));
+        assert!(switched
+            .stale_fields_cleared
+            .contains(&"permission_mode".to_string()));
     }
 
     #[test]
@@ -660,10 +721,15 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(switched.selection.profile_id.as_deref(), Some("litellm-ergo"));
+        assert_eq!(
+            switched.selection.profile_id.as_deref(),
+            Some("litellm-ergo")
+        );
         assert_eq!(switched.selection.model_id, "rits/Amazon-FMR/Ergo");
         assert_eq!(switched.selection.effort_id, "max");
-        assert!(switched.stale_fields_cleared.contains(&"model_id".to_string()));
+        assert!(switched
+            .stale_fields_cleared
+            .contains(&"model_id".to_string()));
         assert!(resolve_selection_with_profile(
             &harnesses,
             &providers,
@@ -678,7 +744,13 @@ mod tests {
 
     #[test]
     fn permission_intersection_only_narrows() {
-        assert_eq!(intersect_permission_mode("supervised", "full-access").unwrap(), "supervised");
-        assert_eq!(intersect_permission_mode("full-access", "auto").unwrap(), "auto");
+        assert_eq!(
+            intersect_permission_mode("supervised", "full-access").unwrap(),
+            "supervised"
+        );
+        assert_eq!(
+            intersect_permission_mode("full-access", "auto").unwrap(),
+            "auto"
+        );
     }
 }

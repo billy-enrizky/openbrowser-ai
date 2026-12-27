@@ -1,11 +1,16 @@
-import { ChevronDown, ChevronRight, CircleAlert, FolderGit2, GitPullRequest, Pin, Plus, Search } from "lucide-react";
-import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { AtSign, ChevronDown, ChevronRight, CircleAlert, FolderGit2, GitPullRequest, Pin, Plus, Search } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { elapsed, type Thread } from "../lib/workspace-types";
 import type { BrokerClient, Capabilities } from "../lib/protocol";
 import { Button, Input, ShowMore } from "../components/ui";
 import { ExternalLink } from "../components/ExternalLink";
 import { clampThreadSidebarWidth, THREAD_SIDEBAR_MAX, THREAD_SIDEBAR_MIN } from "../state/store";
+import { useWorkspaceStore } from "../state/store";
+import { listDecoratedTabs } from "../lib/tab-aliases";
+import type { BrowserTab } from "../lib/chrome";
+import { tabMentionToken } from "../lib/tab-mentions";
+import { TabMentionPicker } from "./TabMentionPicker";
 
 const GROUPS: Array<{ id: string; label: string; test: (thread: Thread) => boolean }> = [
   { id: "pinned", label: "Pinned", test: (thread) => thread.pinned && !thread.archived },
@@ -78,10 +83,54 @@ export function ThreadList({
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ archived: true });
   const [limits, setLimits] = useState<Record<string, number>>({});
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState("");
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const mentionRootRef = useRef<HTMLDivElement>(null);
+  const tabs = useWorkspaceStore((state) => state.tabs);
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; latest: number } | null>(null);
   const visible = useMemo(() => threads, [threads]);
   const searchText = query.trim();
   const showEmpty = !loading && !error && visible.length === 0;
+
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      if (!mentionRootRef.current?.contains(event.target as Node)) setMentionOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [mentionOpen]);
+
+  const refreshMentionTabs = async () => {
+    setMentionLoading(true);
+    try {
+      const result = await listDecoratedTabs(useWorkspaceStore.getState().scope);
+      useWorkspaceStore.getState().setTabs(result.tabs, result.windows);
+    } catch {
+      // Keep the last tab snapshot when Chrome tab access fails.
+    } finally {
+      setMentionLoading(false);
+    }
+  };
+
+  const toggleMentionPicker = () => {
+    if (!activeThreadId) return;
+    if (mentionOpen) {
+      setMentionOpen(false);
+      setMentionQuery("");
+      return;
+    }
+    setMentionQuery("");
+    setMentionOpen(true);
+    void refreshMentionTabs();
+  };
+
+  const selectTabMention = (tab: BrowserTab) => {
+    useWorkspaceStore.getState().requestComposer(`${tabMentionToken(tab.tab_id)} `);
+    setMentionOpen(false);
+    setMentionQuery("");
+  };
 
   const resizeKey = (event: KeyboardEvent<HTMLDivElement>) => {
     let next: number | null = null;
@@ -148,6 +197,40 @@ export function ThreadList({
           <Plus size={14} aria-hidden="true" />
           New thread
         </Button>
+      </div>
+
+      <div className="thread-list-mention" ref={mentionRootRef}>
+        <button
+          type="button"
+          className="thread-mention-trigger"
+          data-testid="thread-list-tab-mention"
+          aria-expanded={mentionOpen}
+          aria-haspopup="dialog"
+          aria-controls={mentionOpen ? "thread-list-tab-mention-picker" : undefined}
+          disabled={!activeThreadId}
+          title={activeThreadId ? "Mention a browser tab in the active thread" : "Open a thread to mention a tab"}
+          onClick={toggleMentionPicker}
+        >
+          <AtSign size={13} aria-hidden="true" />
+          <span>Mention a tab</span>
+        </button>
+        {mentionOpen ? (
+          <div className="thread-mention-popover">
+            <TabMentionPicker
+              id="thread-list-tab-mention-picker"
+              tabs={tabs}
+              query={mentionQuery}
+              onQueryChange={setMentionQuery}
+              loading={mentionLoading}
+              showSearch
+              onSelect={selectTabMention}
+              onClose={() => {
+                setMentionOpen(false);
+                setMentionQuery("");
+              }}
+            />
+          </div>
+        ) : null}
       </div>
 
       {error ? (
