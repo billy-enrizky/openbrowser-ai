@@ -2,6 +2,7 @@ use crate::auth::AuthManager;
 use crate::connectors::{self, ConfigureRequest, ConnectorStore, KeyCheck};
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
+use crate::platform;
 use crate::projects::{ProjectManager, MAX_SNAPSHOTS_PER_PROJECT};
 use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, RemoteRequestFailure};
 use crate::secrets::{default_secret_store, SecretStore};
@@ -14,10 +15,7 @@ use crate::store::{
     token_urlsafe, write_atomic_0600, write_versioned, BrokerLock, EventStore, OutboxStore,
     SessionStore,
 };
-use crate::terminal::{
-    normalize_timeout_seconds, process_alive, process_group_alive, TerminalManager,
-    SAFE_RUN_ENV_KEYS,
-};
+use crate::terminal::{normalize_timeout_seconds, TerminalManager, SAFE_RUN_ENV_KEYS};
 use crate::tls::TlsServerMaterial;
 use async_tungstenite::tokio::accept_hdr_async;
 use futures_util::StreamExt;
@@ -481,7 +479,7 @@ impl BrokerState {
             "release": std::env::consts::ARCH,
             "pid": std::process::id(),
             "default_cwd": cwd,
-            "broker_rss_bytes": current_rss_bytes(),
+            "broker_rss_bytes": platform::resident_memory_bytes(),
             "engine": "openbrowser-broker-rust",
         })
     }
@@ -565,29 +563,6 @@ fn cancel_unresolved_approvals(
         )?;
     }
     Ok(waiting.len())
-}
-
-fn current_rss_bytes() -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
-            return usage.ru_maxrss as u64;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-            if let Some(pages) = statm
-                .split_whitespace()
-                .nth(1)
-                .and_then(|s| s.parse::<u64>().ok())
-            {
-                return pages * 4096;
-            }
-        }
-    }
-    0
 }
 
 pub async fn run_server(
@@ -2790,8 +2765,8 @@ fn finalize_run_record(
             "exit_code": t.exit_code,
             "timed_out": t.timed_out,
             "process_tree_gone": t.process_tree_gone,
-            "process_group_alive": t.pgid.map(process_group_alive).unwrap_or(false),
-            "leader_alive": t.pid.map(process_alive).unwrap_or(false),
+            "process_group_alive": platform::recorded_group_alive(t.pgid),
+            "leader_alive": t.pid.map(platform::process_alive).unwrap_or(false),
         });
         if status == "failed"
             && out.get("error").map(Value::is_null).unwrap_or(true)

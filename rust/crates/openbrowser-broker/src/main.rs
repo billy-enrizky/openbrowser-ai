@@ -2,6 +2,7 @@ mod auth;
 mod connectors;
 mod harnesses;
 mod imports;
+mod platform;
 mod preinstall;
 mod projects;
 mod remote_transport;

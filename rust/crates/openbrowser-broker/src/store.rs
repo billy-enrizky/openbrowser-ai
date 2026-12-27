@@ -1,3 +1,4 @@
+use crate::platform;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use openbrowser_broker_core::protocol::{
@@ -8,10 +9,8 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, TryLockError};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
@@ -45,16 +44,8 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 
 /// Ensures directory exists with mode 0700 (owner-only).
 pub fn ensure_private_dir(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        fs::create_dir_all(path).map_err(|e| format!("create_dir_all {}: {e}", path.display()))?;
-    }
-    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("chmod 0700 {}: {e}", path.display()))?;
-    }
-    Ok(())
+    platform::make_private_dir(path)
+        .map_err(|e| format!("create private folder {}: {e}", path.display()))
 }
 
 /// Atomically writes text with mode 0600 + fsync + rename.
@@ -67,20 +58,21 @@ pub fn write_atomic_0600(path: &Path, content: &str) -> Result<(), String> {
         path.file_name().unwrap_or_default().to_string_lossy(),
         std::process::id()
     ));
-    let mut file = OpenOptions::new()
+    let mut file = platform::private_options()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
         .open(&tmp)
         .map_err(|e| format!("open tmp {}: {e}", tmp.display()))?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("chmod 0600 {}: {e}", tmp.display()))?;
+    platform::protect_file(&tmp).map_err(|e| format!("protect {}: {e}", tmp.display()))?;
     file.write_all(content.as_bytes())
         .map_err(|e| format!("write tmp {}: {e}", tmp.display()))?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
-    fs::rename(&tmp, path).map_err(|e| format!("rename to {}: {e}", path.display()))?;
+    if let Err(e) = platform::replace_file(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename to {}: {e}", path.display()));
+    }
     Ok(())
 }
 
@@ -119,7 +111,7 @@ pub fn write_versioned(path: &Path, data: &Value) -> Result<(), String> {
     write_atomic_0600(path, &text)
 }
 
-/// Exclusive non-blocking `flock` lock on `<data_dir>/broker.lock`.
+/// Exclusive lock on `<data_dir>/broker.lock`.
 pub struct BrokerLock {
     _file: File,
 }
@@ -128,22 +120,21 @@ impl BrokerLock {
     pub fn acquire(data_dir: &Path) -> Result<Self, String> {
         ensure_private_dir(data_dir)?;
         let path = data_dir.join("broker.lock");
-        let file = OpenOptions::new()
+        let file = platform::private_options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
             .open(&path)
             .map_err(|e| format!("open lock {}: {e}", path.display()))?;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
-            return Err(format!(
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => Err(format!(
                 "another broker is already using {}",
                 data_dir.display()
-            ));
+            )),
+            Err(TryLockError::Error(e)) => Err(format!("lock {}: {e}", path.display())),
         }
-        Ok(Self { _file: file })
     }
 }
 
@@ -174,23 +165,15 @@ impl EventStore {
             ensure_private_dir(parent)?;
         }
         if !path.exists() {
-            let f = OpenOptions::new()
+            let f = platform::private_options()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
                 .open(&path)
                 .map_err(|e| format!("create journal {}: {e}", path.display()))?;
             drop(f);
         } else {
-            let mode = fs::metadata(&path)
-                .map_err(|e| e.to_string())?
-                .permissions()
-                .mode()
-                & 0o777;
-            if mode & 0o077 != 0 {
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-                    .map_err(|e| e.to_string())?;
-            }
+            platform::protect_file(&path)
+                .map_err(|e| format!("protect {}: {e}", path.display()))?;
         }
 
         let mut store = Self {
@@ -284,10 +267,9 @@ impl EventStore {
             ));
         }
 
-        let mut file = OpenOptions::new()
+        let mut file = platform::private_options()
             .create(true)
             .append(true)
-            .mode(0o600)
             .open(&self.path)
             .map_err(|e| format!("append journal {}: {e}", self.path.display()))?;
         file.write_all(line_bytes).map_err(|e| e.to_string())?;

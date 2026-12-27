@@ -1,3 +1,4 @@
+use crate::platform;
 use openbrowser_broker_core::capabilities::{
     resolve_selection_with_profile, validate_run_prompt, AtomicHarnessSwitchResult, Effort,
     HarnessCapability, ModelCapability, PermissionMode, ProfileCapability, ProviderCapability,
@@ -7,8 +8,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
@@ -654,12 +654,6 @@ impl HarnessRegistry {
         found
     }
 
-    fn is_executable(path: &Path) -> bool {
-        fs::metadata(path)
-            .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-            .unwrap_or(false)
-    }
-
     pub fn find_executable(&self, harness_id: &str, command: &str) -> Option<String> {
         let env_key = format!(
             "OPENBROWSER_BROKER_{}_BIN",
@@ -671,7 +665,7 @@ impl HarnessRegistry {
                 return None;
             }
             let p = PathBuf::from(trimmed);
-            if p.is_absolute() && Self::is_executable(&p) {
+            if p.is_absolute() && platform::is_executable(&p) {
                 return Some(p.to_string_lossy().to_string());
             }
             return None;
@@ -680,30 +674,15 @@ impl HarnessRegistry {
             self.home.join(".local/bin"),
             self.home.join(".cargo/bin"),
             self.home.join("bin"),
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
         ];
-        if let Some(ref sp) = self.shell_path {
-            for seg in sp.split(':') {
-                if !seg.trim().is_empty() {
-                    dirs.push(PathBuf::from(seg));
-                }
-            }
+        dirs.extend(platform::common_program_dirs());
+        if let Some(path) = &self.shell_path {
+            dirs.extend(platform::path_dirs(path));
         }
-        if let Ok(path_env) = std::env::var("PATH") {
-            for seg in path_env.split(':') {
-                if !seg.trim().is_empty() {
-                    dirs.push(PathBuf::from(seg));
-                }
-            }
+        if let Ok(path) = std::env::var("PATH") {
+            dirs.extend(platform::path_dirs(&path));
         }
-        for dir in dirs {
-            let cand = dir.join(command);
-            if Self::is_executable(&cand) {
-                return Some(cand.to_string_lossy().to_string());
-            }
-        }
-        None
+        platform::find_program(command, &dirs).map(|path| path.to_string_lossy().to_string())
     }
 
     fn local_catalog(&self, harness_id: &str) -> Vec<ModelCapability> {
@@ -1289,7 +1268,7 @@ mod tests {
         for name in ["codex", "claude", "opencode", "cursor-agent"] {
             let path = bin.join(name);
             fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            platform::make_executable(&path);
         }
         let registry = HarnessRegistry::new(None, home.path().to_path_buf(), true);
         let raw = "Summarize the checkout failures.";

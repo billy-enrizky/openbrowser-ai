@@ -1,3 +1,4 @@
+use crate::platform;
 use crate::store::{ensure_private_dir, new_id, now_ms, read_versioned, write_versioned};
 use openbrowser_broker_core::git_policy::{
     is_protected_branch, is_secret_filename, secret_exclude_pathspecs, secret_include_pathspecs,
@@ -246,20 +247,14 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         ensure_private_dir(parent)?;
     }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    let mut file = platform::private_options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
     file.write_all(bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
+    let _ = platform::protect_file(path);
     Ok(())
 }
 
@@ -411,24 +406,6 @@ fn safe_slug(raw: &str) -> Result<String, String> {
 
 const ALLOWED_EDITORS: [&str; 4] = ["code", "cursor", "zed", "nvim"];
 
-fn is_executable_editor_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
 fn editor_candidate_paths(editor: &str, dir: &Path) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -459,7 +436,7 @@ pub fn resolve_allowlisted_editor(editor: &str, search_path: &str) -> Option<Pat
         }
         let dir = PathBuf::from(trimmed);
         for candidate in editor_candidate_paths(editor, &dir) {
-            if is_executable_editor_file(&candidate) {
+            if platform::is_executable(&candidate) {
                 return Some(candidate);
             }
         }
@@ -2234,15 +2211,7 @@ impl ProjectManager {
                         if let Some(parent) = destination.parent() {
                             let _ = ensure_private_dir(parent);
                         }
-                        #[cfg(unix)]
-                        let written =
-                            std::os::unix::fs::symlink(&link_target, &destination).is_ok();
-                        #[cfg(not(unix))]
-                        let written = write_private_file(
-                            &destination,
-                            link_target.to_string_lossy().as_bytes(),
-                        )
-                        .is_ok();
+                        let written = platform::copy_link(&link_target, &destination).is_ok();
                         if written {
                             quarantined_secrets.push(format!("secrets/{clean}"));
                         }
@@ -3104,16 +3073,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn resolve_editor_uses_supplied_shell_path_and_allowlist() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = std::env::temp_dir().join(format!("ob-editor-resolve-{}", new_id()));
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let code = bin.join("code");
         fs::write(&code, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut perms = fs::metadata(&code).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&code, perms).unwrap();
+        platform::make_executable(&code);
         fs::create_dir_all(bin.join("cursor")).unwrap();
 
         let path = bin.to_string_lossy().to_string();
@@ -3390,7 +3355,7 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         let link = repo.join("link");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        platform::copy_link(&outside, &link).unwrap();
         #[cfg(unix)]
         {
             let mut escape_files = BTreeMap::new();
@@ -3478,7 +3443,7 @@ mod tests {
         {
             let outside = root.join("outside.txt");
             fs::write(&outside, "outside\n").unwrap();
-            std::os::unix::fs::symlink(&outside, repo.join("link.txt")).unwrap();
+            platform::copy_link(&outside, &repo.join("link.txt")).unwrap();
             let outside_sha = sha256_hex(b"outside\n");
             let escaped = manager
                 .write_file(
@@ -3539,7 +3504,7 @@ mod tests {
         fs::write(repo.join("README.md"), "inside\n").unwrap();
         let outside = root.join("outside.txt");
         fs::write(&outside, "outside-sensitive\n").unwrap();
-        std::os::unix::fs::symlink(&outside, repo.join("escape.txt")).unwrap();
+        platform::copy_link(&outside, &repo.join("escape.txt")).unwrap();
         git_write_cmd(&repo, &["init", "-q", "-b", "main"]).unwrap();
         git_write_cmd(&repo, &["add", "README.md", "escape.txt"]).unwrap();
         git_write_cmd(
@@ -3565,7 +3530,7 @@ mod tests {
 
         let outside_dir = root.join("outside-dir");
         fs::create_dir_all(&outside_dir).unwrap();
-        std::os::unix::fs::symlink(&outside_dir, repo.join("link")).unwrap();
+        platform::copy_link(&outside_dir, &repo.join("link")).unwrap();
         let mut files = BTreeMap::new();
         files.insert(
             "a-good.txt".to_string(),
@@ -3936,10 +3901,7 @@ mod tests {
         .unwrap();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&editor).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&editor, perms).unwrap();
+            platform::make_executable(&editor);
         }
         let unknown_editor = manager
             .open_editor(
