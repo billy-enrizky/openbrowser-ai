@@ -2168,10 +2168,16 @@ export function ConnectorsView({ broker }: { broker: BrokerClient }) {
         payload.api_key = secret;
       }
       const result = await broker.request("connector.configure", payload);
+      if (result.configured === false) {
+        const message = `Your key was not saved. ${result.error ?? "The service could not check it"}. Try again.`;
+        setError({ scope: "action", message });
+        toast.error(message);
+        return;
+      }
       setSecret("");
       setError(null);
       await load();
-      toast.success(result.verified ? "Connector verified" : "Connector saved with the stated verification status");
+      toast.success(result.verified ? "Connector saved and verified" : "Connector saved");
     } catch (caught) {
       const message = userErrorMessage(caught, "Connector configuration failed.");
       setError({ scope: "action", message });
@@ -2184,8 +2190,14 @@ export function ConnectorsView({ broker }: { broker: BrokerClient }) {
     setTesting(true);
     try {
       const result = await broker.requestWithOperation("connector.test_webhook", "connector.test_webhook:webhooks", {});
+      if (!result.delivered) {
+        const message = `The webhook answered with status ${result.status}.`;
+        setError({ scope: "action", message });
+        toast.error(message);
+        return;
+      }
       setError(null);
-      toast.success(JSON.stringify(result));
+      toast.success("Webhook delivered");
     } catch (caught) {
       const message = userErrorMessage(caught, "Webhook test failed.");
       setError({ scope: "action", message });
