@@ -11,11 +11,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Read;
 use std::net::TcpListener;
 use std::os::unix::fs as unix_fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 use tempfile::TempDir;
 use tungstenite::client::IntoClientRequest;
@@ -68,12 +70,25 @@ fn assert_contract_delivered(prompt_log: &str, raw_prompts: &[&str]) {
     }
 }
 
+/// Hands out ports that no other test and no outgoing connection can take.
+///
+/// Binding port 0 and releasing it let a parallel test receive the same port, and the
+/// broker then failed with "Address already in use". The range sits below the automatic
+/// port ranges of Linux, macOS and Windows.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    const FIRST: u16 = 20_000;
+    const COUNT: u16 = 12_000;
+    // Test processes started together have neighboring ids, so space their ranges apart.
+    let start = (std::process::id().wrapping_mul(257) % u32::from(COUNT)) as u16;
+    for _ in 0..COUNT {
+        let step = NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = FIRST + (start + step % COUNT) % COUNT;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free test port");
 }
 
 struct SpawnedBroker {
@@ -113,7 +128,7 @@ impl SpawnedBroker {
             self.tls_key.as_deref(),
             &[],
         );
-        let (host_id, _) = wait_for_ready(&self.ready_file).await;
+        let (host_id, _) = wait_for_ready(&mut self.child, &self.ready_file).await;
         self.host_id = host_id;
     }
 }
@@ -178,14 +193,21 @@ fn spawn_broker_child(
     command.spawn().expect("spawn openbrowser-broker")
 }
 
-async fn wait_for_ready(ready: &Path) -> (String, Value) {
-    for _ in 0..100 {
-        if ready.exists() {
-            break;
+async fn wait_for_ready(child: &mut Child, ready: &Path) -> (String, Value) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !ready.exists() {
+        let exited = child.try_wait().expect("poll broker");
+        let late = std::time::Instant::now() >= deadline;
+        if exited.is_some() || late {
+            let _ = child.kill();
+            let mut log = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut log);
+            }
+            panic!("broker did not write its ready file (exit {exited:?}): {log}");
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(ready.exists(), "broker did not write ready file");
     let ready_body = fs::read_to_string(ready).expect("read ready file");
     let ready_json: Value = serde_json::from_str(&ready_body).expect("parse ready file");
     let host_id = ready_json["host_id"]
@@ -206,7 +228,7 @@ async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> Spaw
     let secret_file = dir.path().join("pairing-secret");
     let secret = "test-pairing-secret-0123456789abcdef".to_string();
     fs::write(&secret_file, format!("{secret}\n")).unwrap();
-    let child = spawn_broker_child(
+    let mut child = spawn_broker_child(
         home,
         &dir.path().join("data"),
         port,
@@ -217,7 +239,7 @@ async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> Spaw
         None,
         &[],
     );
-    let (host_id, _) = wait_for_ready(&ready).await;
+    let (host_id, _) = wait_for_ready(&mut child, &ready).await;
     SpawnedBroker {
         child,
         port,
@@ -241,7 +263,7 @@ async fn start_tls_broker(home: &Path) -> SpawnedBroker {
     let secret_file = dir.path().join("pairing-secret");
     let secret = "test-pairing-secret-0123456789abcdef".to_string();
     fs::write(&secret_file, format!("{secret}\n")).unwrap();
-    let child = spawn_broker_child(
+    let mut child = spawn_broker_child(
         home,
         &dir.path().join("data"),
         port,
@@ -252,7 +274,7 @@ async fn start_tls_broker(home: &Path) -> SpawnedBroker {
         Some(&key_path),
         &[],
     );
-    let (host_id, ready_json) = wait_for_ready(&ready).await;
+    let (host_id, ready_json) = wait_for_ready(&mut child, &ready).await;
     assert_eq!(ready_json["url"], format!("wss://127.0.0.1:{port}"));
     assert_eq!(ready_json["tls_enabled"], true);
     assert_eq!(ready_json["tls_pin_sha256"], tls_pin.as_str());
@@ -5947,7 +5969,7 @@ async fn rust_broker_environment_prepare_ships_cli_and_mcp_configs() {
     let secret_file = dir.path().join("pairing-secret");
     let secret = "test-pairing-secret-0123456789abcdef".to_string();
     fs::write(&secret_file, format!("{secret}\n")).unwrap();
-    let child = spawn_broker_child(
+    let mut child = spawn_broker_child(
         home,
         &dir.path().join("data"),
         port,
@@ -5964,7 +5986,7 @@ async fn rust_broker_environment_prepare_ships_cli_and_mcp_configs() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let (host_id, _) = wait_for_ready(&ready).await;
+    let (host_id, _) = wait_for_ready(&mut child, &ready).await;
     let mut broker = SpawnedBroker {
         child,
         port,
