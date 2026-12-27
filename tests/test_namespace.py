@@ -5,16 +5,15 @@ import os
 import platform
 from unittest.mock import patch
 
-from openbrowser.code_use.namespace import (
+from openbrowser.code_use.namespace import _is_expression_source, _prepare_evaluate_code
+from openbrowser.daemon import IS_WINDOWS, get_pid_path, get_socket_path
+from openbrowser.js_source import (
     _is_declaration_context,
-    _is_expression_source,
     _is_iife,
     _JsToken,
     _lex_javascript,
-    _prepare_evaluate_code,
     _strip_js_comments,
 )
-from openbrowser.daemon import IS_WINDOWS, get_pid_path, get_socket_path
 
 logger = logging.getLogger(__name__)
 

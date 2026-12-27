@@ -257,11 +257,70 @@ class TestPageEvaluate:
             await page.evaluate('() => undefined_var')
 
     async def test_evaluate_rejects_non_arrow(self):
-        session, _ = _make_mock_browser_session()
+        session, client = _make_mock_browser_session()
+        page = Page(session, target_id='tid-123')
+
+        with pytest.raises(ValueError, match='arrow function or an IIFE'):
+            await page.evaluate('document.title')
+        client.send.Target.attachToTarget.assert_not_called()
+        client.send.Runtime.evaluate.assert_not_called()
+
+    async def test_evaluate_accepts_async_arrow(self):
+        session, client = _make_mock_browser_session()
+        client.send.Runtime.evaluate.return_value = {'result': {'value': 42}}
         page = Page(session, target_id='tid-123', session_id='sid-abc')
 
-        with pytest.raises(ValueError, match='must start with'):
-            await page.evaluate('document.title')
+        result = await page.evaluate('async () => 42')
+
+        assert result == '42'
+        call_args = client.send.Runtime.evaluate.call_args[0][0]
+        assert call_args['expression'] == '(async () => 42)()'
+
+    async def test_evaluate_accepts_arrow_iife_without_double_wrapping(self):
+        session, client = _make_mock_browser_session()
+        client.send.Runtime.evaluate.return_value = {'result': {'value': {'ok': True}}}
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        result = await page.evaluate('(() => ({ok: true}))()')
+
+        assert result == '{"ok": true}'
+        call_args = client.send.Runtime.evaluate.call_args[0][0]
+        assert call_args['expression'] == '(() => ({ok: true}))()'
+
+    async def test_evaluate_accepts_function_iife_without_wrapping(self):
+        session, client = _make_mock_browser_session()
+        client.send.Runtime.evaluate.return_value = {'result': {'value': 7}}
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        result = await page.evaluate('(function () { return 7; })()')
+
+        assert result == '7'
+        assert client.send.Runtime.evaluate.call_args[0][0]['expression'] == '(function () { return 7; })()'
+
+    async def test_evaluate_iife_rejects_extra_args(self):
+        session, client = _make_mock_browser_session()
+        page = Page(session, target_id='tid-123')
+
+        with pytest.raises(ValueError, match='already invoked'):
+            await page.evaluate('(() => 1)()', 5)
+        client.send.Target.attachToTarget.assert_not_called()
+        client.send.Runtime.evaluate.assert_not_called()
+
+    async def test_evaluate_rejects_compound_source_before_cdp(self):
+        session, client = _make_mock_browser_session()
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        with pytest.raises(ValueError, match='arrow function or an IIFE'):
+            await page.evaluate('(() => 1)() + (() => 2)()')
+        client.send.Runtime.evaluate.assert_not_called()
+
+    async def test_evaluate_rejects_malformed_arrow_before_cdp(self):
+        session, client = _make_mock_browser_session()
+        page = Page(session, target_id='tid-123', session_id='sid-abc')
+
+        with pytest.raises(ValueError, match='arrow function or an IIFE'):
+            await page.evaluate('(x) =>')
+        client.send.Runtime.evaluate.assert_not_called()
 
 
 class TestFixJavascriptString:

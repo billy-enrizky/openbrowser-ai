@@ -1,6 +1,7 @@
 """Page class for page-level operations."""
 
 import asyncio
+import json
 from collections.abc import Awaitable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -20,6 +21,7 @@ from openbrowser.browser.navigation import (
 )
 from openbrowser.dom.serializer.serializer import DOMTreeSerializer
 from openbrowser.dom.service import DomService
+from openbrowser.js_source import classify_evaluate_source
 from openbrowser.llm.messages import SystemMessage, UserMessage
 
 T = TypeVar('T', bound=BaseModel)
@@ -233,34 +235,40 @@ class Page:
 		"""Execute JavaScript in the target.
 
 		Args:
-			page_function: JavaScript code that MUST start with (...args) => format
-			*args: Arguments to pass to the function
+			page_function: JavaScript arrow function, async arrow function, or IIFE expression.
+			*args: Arguments to pass to an arrow function. IIFEs do not accept extra arguments.
 
 		Returns:
 			String representation of the JavaScript execution result.
 			Objects and arrays are JSON-stringified.
 		"""
+		# Clean, classify, and reject invalid sources before any browser-side action.
+		page_function = self._fix_javascript_string(page_function)
+		source_kind = classify_evaluate_source(page_function)
+
+		if source_kind == 'iife':
+			if args:
+				raise ValueError(
+					'IIFEs are already invoked and do not accept extra evaluate arguments; '
+					"pass an arrow function such as '(x) => x' instead."
+				)
+			expression = page_function
+		elif source_kind == 'arrow':
+			if args:
+				arg_strs = [json.dumps(arg) for arg in args]
+				expression = f'({page_function})({", ".join(arg_strs)})'
+			else:
+				expression = f'({page_function})()'
+		else:
+			raise ValueError(
+				'JavaScript code must be an arrow function or an IIFE, for example '
+				f"'() => document.title' or '(() => document.title)()'. Got: {page_function[:60]}..."
+			)
+
 		session_id = await self._ensure_session()
 		mark = getattr(self._browser_session, 'mark_dom_cache_provisional', None)
 		if callable(mark):
 			mark(target_id=self._target_id, reason='page_actor_evaluate')
-
-		# Clean and fix common JavaScript string parsing issues
-		page_function = self._fix_javascript_string(page_function)
-
-		# Enforce arrow function format
-		if not (page_function.startswith('(') and '=>' in page_function):
-			raise ValueError(f'JavaScript code must start with (...args) => format. Got: {page_function[:50]}...')
-
-		# Build the expression - call the arrow function with provided args
-		if args:
-			# Convert args to JSON representation for safe passing
-			import json
-
-			arg_strs = [json.dumps(arg) for arg in args]
-			expression = f'({page_function})({", ".join(arg_strs)})'
-		else:
-			expression = f'({page_function})()'
 
 		params: 'EvaluateParameters' = {'expression': expression, 'returnByValue': True, 'awaitPromise': True}
 		result = await self._client.send.Runtime.evaluate(
@@ -280,8 +288,6 @@ class Page:
 			return value
 		else:
 			# Convert objects, numbers, booleans to string
-			import json
-
 			try:
 				return json.dumps(value) if isinstance(value, (dict, list)) else str(value)
 			except (TypeError, ValueError):
