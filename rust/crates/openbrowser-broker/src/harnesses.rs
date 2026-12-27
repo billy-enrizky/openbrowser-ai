@@ -67,6 +67,56 @@ fn model(
     }
 }
 
+/// One agent start: its command, the command shown to people, and what it reads.
+#[derive(Debug)]
+pub struct HarnessInvocation {
+    pub argv: Vec<String>,
+    pub display_argv: Vec<String>,
+    pub stdin: Option<String>,
+}
+
+/// Decides how the prompt, which is the last argument of `argv`, reaches the agent.
+///
+/// npm installs agents on Windows as `.cmd` files. The command processor reads their
+/// arguments again, so line breaks, quotes and `%` in a prompt would change it. Codex and
+/// Claude Code read the prompt from standard input there.
+fn deliver_prompt(
+    harness_id: &str,
+    mut argv: Vec<String>,
+    windows: bool,
+) -> Result<HarnessInvocation, String> {
+    let mut stdin = None;
+    if windows {
+        let program = argv[0].to_ascii_lowercase();
+        match harness_id {
+            "codex" | "claude-code" => {
+                stdin = argv.pop();
+                argv.pop(); // the "--" in front of the prompt
+            }
+            _ if program.ends_with(".cmd") || program.ends_with(".bat") => {
+                return Err(
+                    "OpenBrowser cannot start this agent from its current installation. \
+                     Install its Windows version and try again."
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    let mut display_argv = argv.clone();
+    if stdin.is_none() {
+        display_argv.pop();
+    } else if harness_id == "codex" {
+        argv.push("-".into());
+    }
+    display_argv.push("<prompt>".into());
+    Ok(HarnessInvocation {
+        argv,
+        display_argv,
+        stdin,
+    })
+}
+
 pub struct HarnessRegistry {
     pub home: PathBuf,
     pub discover_local: bool,
@@ -1110,7 +1160,7 @@ impl HarnessRegistry {
         effort_id: &str,
         permission_mode: &str,
         prompt: &str,
-    ) -> Result<(Vec<String>, Vec<String>), String> {
+    ) -> Result<HarnessInvocation, String> {
         validate_run_prompt(prompt)?;
         let harness_prompt = compose_harness_prompt(prompt)?;
         let resolved = self.resolve_with_profile(
@@ -1246,11 +1296,7 @@ impl HarnessRegistry {
             }
             _ => return Err("selected harness has no run adapter".into()),
         };
-        let mut display = argv.clone();
-        if let Some(last) = display.last_mut() {
-            *last = "<prompt>".into();
-        }
-        Ok((argv, display))
+        deliver_prompt(harness_id, argv, cfg!(windows))
     }
 }
 
@@ -1280,7 +1326,11 @@ mod tests {
             ("cursor", "claude-opus-4-8", "high", "auto"),
         ];
         for (harness_id, model_id, effort_id, permission_mode) in cases {
-            let (argv, display) = registry
+            let HarnessInvocation {
+                argv,
+                display_argv: display,
+                stdin,
+            } = registry
                 .build_run_argv_with_profile(
                     harness_id,
                     None,
@@ -1300,6 +1350,7 @@ mod tests {
                 Some("<prompt>"),
                 "{harness_id}"
             );
+            assert_eq!(stdin, None, "{harness_id}");
             let rendered = display.join(" ");
             assert!(!rendered.contains(raw), "{harness_id}");
             assert!(
@@ -1307,5 +1358,57 @@ mod tests {
                 "{harness_id}"
             );
         }
+    }
+
+    fn built(program: &str) -> Vec<String> {
+        [program, "exec", "--json", "--", "one\n\"two\" %PATH%"]
+            .map(str::to_string)
+            .to_vec()
+    }
+
+    #[test]
+    fn windows_agents_read_the_prompt_from_standard_input() {
+        let prompt = "one\n\"two\" %PATH%";
+        for (harness_id, argv, display) in [
+            (
+                "codex",
+                vec!["codex.cmd", "exec", "--json", "-"],
+                vec!["codex.cmd", "exec", "--json", "<prompt>"],
+            ),
+            (
+                "claude-code",
+                vec!["codex.cmd", "exec", "--json"],
+                vec!["codex.cmd", "exec", "--json", "<prompt>"],
+            ),
+        ] {
+            let invocation = deliver_prompt(harness_id, built("codex.cmd"), true).unwrap();
+            assert_eq!(invocation.argv, argv, "{harness_id}");
+            assert_eq!(invocation.display_argv, display, "{harness_id}");
+            assert_eq!(invocation.stdin.as_deref(), Some(prompt), "{harness_id}");
+        }
+    }
+
+    #[test]
+    fn windows_script_agents_without_standard_input_are_refused() {
+        for harness_id in ["opencode", "cursor"] {
+            for program in ["C:\\npm\\agent.cmd", "C:\\npm\\agent.BAT"] {
+                let error = deliver_prompt(harness_id, built(program), true).unwrap_err();
+                assert_eq!(
+                    error,
+                    "OpenBrowser cannot start this agent from its current installation. \
+                     Install its Windows version and try again."
+                );
+            }
+            let exe = deliver_prompt(harness_id, built("C:\\bin\\agent.exe"), true).unwrap();
+            assert_eq!(exe.argv, built("C:\\bin\\agent.exe"));
+            assert_eq!(exe.stdin, None);
+        }
+    }
+
+    #[test]
+    fn mac_and_linux_argv_is_unchanged() {
+        let invocation = deliver_prompt("codex", built("codex"), false).unwrap();
+        assert_eq!(invocation.argv, built("codex"));
+        assert_eq!(invocation.stdin, None);
     }
 }

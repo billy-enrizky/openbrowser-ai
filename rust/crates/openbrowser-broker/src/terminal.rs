@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
@@ -48,6 +48,12 @@ pub const SAFE_RUN_ENV_KEYS: &[&str] = &[
     "SYSTEMROOT",
     "COMSPEC",
     "PATHEXT",
+    "TEMP",
+    "TMP",
+    "SYSTEMDRIVE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "USERNAME",
 ];
 
 /// How long output may stay open after the program itself has ended.
@@ -319,6 +325,7 @@ impl TerminalManager {
             redactor,
             shell_env,
             extra_env,
+            None,
             wrapped,
             on_exit,
         )
@@ -336,6 +343,7 @@ impl TerminalManager {
         redactor: Redactor,
         shell_env: Option<openbrowser_broker_core::shell_env::ShellEnvSnapshot>,
         extra_env: Option<BTreeMap<String, String>>,
+        stdin_text: Option<String>,
         on_chunk: Arc<dyn Fn(String, String, bool) + Send + Sync>,
         on_exit: Arc<dyn Fn(TerminalRecord) + Send + Sync>,
     ) -> Result<TerminalRecord, String> {
@@ -367,13 +375,23 @@ impl TerminalManager {
         cmd.env("PATH", resolved_path);
         cmd.env("TERM", "xterm-256color");
         cmd.env("NO_COLOR", "1");
-        cmd.stdin(Stdio::null());
+        cmd.stdin(if stdin_text.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
 
         let mut child =
             platform::spawn_tree(cmd).map_err(|e| format!("failed to spawn command: {e}"))?;
         let tree = child.tree.clone();
+        if let (Some(mut stdin), Some(text)) = (child.stdin.take(), stdin_text) {
+            // An agent that ends early closes this pipe. Its exit code tells the story.
+            tokio::spawn(async move {
+                let _ = stdin.write_all(text.as_bytes()).await;
+            });
+        }
 
         let initial = TerminalRecord {
             terminal_id: terminal_id.clone(),
@@ -569,6 +587,13 @@ mod tests {
         let stopped = manager.stop_terminal("t1").unwrap();
         assert!(stopped.process_tree_gone);
         assert_eq!(stopped.status, "exited");
+    }
+
+    #[test]
+    fn safe_environment_includes_windows_temp() {
+        for key in ["TEMP", "TMP", "SYSTEMDRIVE", "PROGRAMDATA", "USERNAME"] {
+            assert!(SAFE_RUN_ENV_KEYS.contains(&key), "{key}");
+        }
     }
 
     #[test]

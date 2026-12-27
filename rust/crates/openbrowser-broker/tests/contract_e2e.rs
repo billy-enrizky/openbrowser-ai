@@ -514,3 +514,129 @@ async fn second_broker_on_same_folder_is_refused() {
         "{message}"
     );
 }
+
+/// Installs a `codex` that records the prompt it received. On Windows it is a `.cmd` file,
+/// the form npm installs.
+fn install_recording_codex(home: &Path) {
+    let bin = home.join(".local").join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let agent = bin.join(if cfg!(windows) { "agent.exe" } else { "agent" });
+    fs::copy(stand_in_agent(), agent).unwrap();
+    if cfg!(windows) {
+        let script = "@\"%~dp0agent.exe\" --echo-stdin \"%~dp0prompt.txt\" -- %*\r\n";
+        fs::write(bin.join("codex.cmd"), script).unwrap();
+    } else {
+        let script = "#!/bin/sh\nhere=$(dirname \"$0\")\n\
+                      exec \"$here/agent\" --echo-args \"$here/args.json\" -- \"$@\"\n";
+        fs::write(bin.join("codex"), script).unwrap();
+        std::process::Command::new("chmod")
+            .arg("+x")
+            .arg(bin.join("codex"))
+            .status()
+            .unwrap();
+    }
+}
+
+fn received_prompt(home: &Path) -> Option<String> {
+    let bin = home.join(".local").join("bin");
+    if cfg!(windows) {
+        return fs::read_to_string(bin.join("prompt.txt")).ok();
+    }
+    let args = fs::read_to_string(bin.join("args.json")).ok()?;
+    let args: Vec<String> = serde_json::from_str(&args).ok()?;
+    args.last().cloned()
+}
+
+/// Sends `prompt` through the fake Codex and returns what arrived and the finished run.
+async fn run_prompt(home: &Path, prompt: &str) -> (String, Value) {
+    install_recording_codex(home);
+    let broker = start_broker(home).await;
+    let mut ws = pair(&broker).await;
+    let thread = rpc(&mut ws, "thread.create", json!({"title": "Prompt"})).await;
+    let thread_id = thread["payload"]["thread"]["thread_id"].clone();
+    let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
+    let codex = caps["payload"]["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "codex")
+        .unwrap_or_else(|| panic!("Codex was not found: {caps}"))
+        .clone();
+    let model = &codex["models"][0];
+    let started = rpc(
+        &mut ws,
+        "run.start",
+        json!({
+            "thread_id": thread_id,
+            "prompt": prompt,
+            "harness_id": "codex",
+            "model_id": model["id"],
+            "effort_id": model["efforts"][0]["id"],
+            "permission_mode": "supervised",
+        }),
+    )
+    .await;
+    assert_eq!(started["type"], "run.start.ok", "{started}");
+    let run_id = started["payload"]["run_id"].clone();
+    let run = wait_until(20, "the run finishes", async || {
+        let reply = rpc(&mut ws, "run.get", json!({"run_id": run_id})).await;
+        let run = reply["payload"]["run"].clone();
+        let finished = ["completed", "failed", "stopped", "cancelled"];
+        finished
+            .iter()
+            .any(|status| run["status"] == *status)
+            .then_some(run)
+    })
+    .await;
+    let received = received_prompt(home)
+        .unwrap_or_else(|| panic!("the agent never received the prompt: {run}"));
+    (received, run)
+}
+
+#[tokio::test]
+async fn special_characters_in_a_prompt_reach_the_agent_unchanged() {
+    let home = TempDir::new().unwrap();
+    let prompt = "first line\nsecond \"quoted\" %PATH% & echo hacked\n^caret | pipe > file";
+    let (received, run) = run_prompt(home.path(), prompt).await;
+    assert!(
+        received.starts_with(&format!("{prompt}\n\n")),
+        "{received:?}"
+    );
+    assert_eq!(run["status"], "completed", "{run}");
+    let output = run["raw_output"].as_str().unwrap();
+    assert!(
+        output.lines().all(|line| line.trim() != "hacked"),
+        "{output}"
+    );
+}
+
+#[tokio::test]
+async fn long_prompt_reaches_agent() {
+    let home = TempDir::new().unwrap();
+    let prompt = "long prompt ".repeat(3_334);
+    assert!(prompt.len() > 40_000);
+    let (received, _) = run_prompt(home.path(), prompt.trim_end()).await;
+    assert!(received.starts_with(prompt.trim_end()));
+}
+
+#[tokio::test]
+async fn home_with_spaces_and_accents_works() {
+    let root = TempDir::new().unwrap();
+    let home = root.path().join("José Núñez");
+    fs::create_dir_all(&home).unwrap();
+    let (received, run) = run_prompt(&home, "hello").await;
+    assert!(received.starts_with("hello\n\n"));
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let mut broker = start_broker_in(&home, &home.join("data folder")).await;
+    let mut ws = pair(&broker).await;
+    let created = rpc(&mut ws, "thread.create", json!({"title": "Año nuevo"})).await;
+    let id = created["payload"]["thread"]["thread_id"].clone();
+    broker.restart().await;
+    let mut ws = pair(&broker).await;
+    let listed = rpc(&mut ws, "thread.list", json!({})).await;
+    let threads = listed["payload"]["threads"].as_array().unwrap();
+    assert!(threads
+        .iter()
+        .any(|thread| thread["thread_id"] == id && thread["title"] == "Año nuevo"));
+}

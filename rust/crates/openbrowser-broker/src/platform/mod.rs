@@ -16,11 +16,12 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::Arc;
-use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 /// A started program together with everything it starts later.
 pub struct SpawnedTree {
     pub pid: Option<u32>,
+    pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
     pub stderr: Option<ChildStderr>,
     /// Shared, so one task can stop the program while another waits for it.
@@ -46,6 +47,7 @@ pub fn spawn_tree(mut cmd: Command) -> io::Result<SpawnedTree> {
     };
     Ok(SpawnedTree {
         pid: child.id(),
+        stdin: child.stdin.take(),
         stdout: child.stdout.take(),
         stderr: child.stderr.take(),
         tree,

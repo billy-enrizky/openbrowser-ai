@@ -959,10 +959,7 @@ fn worktree_status_view(worktree: &WorktreeRecord) -> Value {
 fn expand_home_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
         if trimmed == "~" {
             return home;
         }
@@ -971,9 +968,15 @@ fn expand_home_path(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+/// `HOME` first, so tests can use their own home folder.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+}
+
 fn default_projects_base(default_root: &Path) -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        let home_path = PathBuf::from(home);
+    if let Some(home_path) = home_dir() {
         // Never default into macOS TCC-protected Documents or Desktop: the broker is a
         // separate process and would trigger a system permission prompt on first project.
         return home_path.join("Projects");
@@ -1065,12 +1068,7 @@ pub fn pick_local_folder_dialog(
     let start_dir = initial_dir
         .filter(|p| p.is_dir())
         .map(Path::to_path_buf)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-                .filter(|p| p.is_dir())
-        });
+        .or_else(|| home_dir().filter(|p| p.is_dir()));
 
     #[cfg(target_os = "macos")]
     let picked: Option<String> = {

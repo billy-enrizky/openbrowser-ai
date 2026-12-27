@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -34,7 +34,10 @@ pub fn free_port() -> u16 {
     for _ in 0..COUNT {
         let step = NEXT.fetch_add(1, Ordering::Relaxed);
         let port = FIRST + (start + step % COUNT) % COUNT;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        // Binding to test the port would hold it: a program started by another test at that
+        // moment inherits the socket for an instant.
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        if TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err() {
             return port;
         }
     }
@@ -52,12 +55,13 @@ pub struct SpawnedBroker {
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
     pub tls_pin: Option<String>,
+    pub data: PathBuf,
     pub _dir: TempDir,
 }
 
 impl SpawnedBroker {
     pub fn data_dir(&self) -> PathBuf {
-        self._dir.path().join("data")
+        self.data.clone()
     }
 
     pub fn stop(&mut self) {
@@ -178,6 +182,21 @@ pub async fn start_broker(home: &Path) -> SpawnedBroker {
 
 pub async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> SpawnedBroker {
     let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    launch(home, path_prefix, dir, data).await
+}
+
+/// Starts a broker that keeps its data in `data`.
+pub async fn start_broker_in(home: &Path, data: &Path) -> SpawnedBroker {
+    launch(home, None, TempDir::new().unwrap(), data.to_path_buf()).await
+}
+
+async fn launch(
+    home: &Path,
+    path_prefix: Option<&Path>,
+    dir: TempDir,
+    data: PathBuf,
+) -> SpawnedBroker {
     let port = free_port();
     let ready = dir.path().join("ready.json");
     let secret_file = dir.path().join("pairing-secret");
@@ -185,7 +204,7 @@ pub async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> 
     fs::write(&secret_file, format!("{secret}\n")).unwrap();
     let mut child = spawn_broker_child(
         home,
-        &dir.path().join("data"),
+        &data,
         port,
         &secret_file,
         &ready,
@@ -206,6 +225,7 @@ pub async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> 
         tls_cert: None,
         tls_key: None,
         tls_pin: None,
+        data,
         _dir: dir,
     }
 }
@@ -322,7 +342,7 @@ impl HookServer {
     }
 }
 
-fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+fn read_http_request(stream: &mut TcpStream) -> String {
     let mut data = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -361,12 +381,24 @@ pub fn stand_in_agent() -> PathBuf {
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            String::from_utf8_lossy(&output.stdout)
+            let built = String::from_utf8_lossy(&output.stdout)
                 .lines()
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .filter(|message| message["target"]["name"] == "stand_in_agent")
                 .find_map(|message| message["executable"].as_str().map(PathBuf::from))
-                .expect("cargo reports the example path")
+                .expect("cargo reports the example path");
+            // Another test process can rebuild the file while this one uses it.
+            let copy = TempDir::new()
+                .unwrap()
+                .keep()
+                .join(built.file_name().unwrap());
+            for _ in 0..50 {
+                if fs::copy(&built, &copy).is_ok() {
+                    return copy;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("could not copy {}", built.display());
         })
         .clone()
 }
