@@ -52,6 +52,20 @@
     "playwright-mcp": "Version 0.0.88"
   },
   "excluded_lanes": {},
+  "hosts": {
+    "interactive": {
+      "fingerprint_sha256": "f68f5b66badd033c269d34d4ecfa6a4680d8c0598935ffd1c529d8cebfe9f5a9",
+      "machine": "x86_64",
+      "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+      "python": "3.12.3"
+    },
+    "scraping": {
+      "fingerprint_sha256": "2f3d6dbc7a3b913a4658342b25acceb697339ad3a09be8b12aa105d8e4a152e4",
+      "machine": "x86_64",
+      "platform": "Linux-7.0.0-1018-aws-x86_64-with-glibc2.39",
+      "python": "3.12.3"
+    }
+  },
   "interactive": {
     "cold": {
       "all_collected_ok": true,

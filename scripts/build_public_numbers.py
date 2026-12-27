@@ -354,6 +354,51 @@ def _load1(env: dict[str, Any]) -> float | None:
     return max(values) if values else None
 
 
+def _host_fingerprint(host: dict[str, str]) -> str:
+    canonical = json.dumps(
+        {"machine": host["machine"], "platform": host["platform"], "python": host["python"]},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _host_binding() -> dict[str, dict[str, str]]:
+    warm_arms = (_json(ARTIFACTS["interactive_warm_summary"]).get("environment") or {}).get("arms") or {}
+    assert warm_arms, "warm host arms"
+    platforms = {str(arm.get("platform")) for arm in warm_arms.values()}
+    machines = {str(arm.get("machine")) for arm in warm_arms.values()}
+    assert len(platforms) == 1 and "None" not in platforms, platforms
+    assert len(machines) == 1 and "None" not in machines, machines
+    interactive_platform = platforms.pop()
+    interactive_machine = machines.pop()
+
+    cold_row = _jsonl(ARTIFACTS["interactive_cold_resources"])[0]
+    warm_row = _jsonl(ARTIFACTS["interactive_warm_resources"])[0]
+    assert cold_row["platform"] == interactive_platform, "cold resources host"
+    assert warm_row["platform"] == interactive_platform, "warm resources host"
+    interactive_python = str(cold_row["python"])
+    assert str(warm_row["python"]) == interactive_python, "interactive python"
+
+    scrape_latency_env = _jsonl(ARTIFACTS["scraping_latency_raw"])[0]["environment"]
+    scrape_resources_env = _json(ARTIFACTS["scraping_resources"])["environment"]
+    scraping = {
+        "platform": str(scrape_latency_env["platform"]),
+        "machine": str(scrape_latency_env["machine"]),
+        "python": str(scrape_latency_env["python"]),
+    }
+    assert scraping == {key: str(scrape_resources_env[key]) for key in scraping}, "scraping host mismatch"
+
+    interactive = {
+        "platform": interactive_platform,
+        "machine": interactive_machine,
+        "python": interactive_python,
+    }
+    interactive["fingerprint_sha256"] = _host_fingerprint(interactive)
+    scraping["fingerprint_sha256"] = _host_fingerprint(scraping)
+    return {"interactive": interactive, "scraping": scraping}
+
+
 def _scraping_latency() -> dict[str, Any]:
     raw = _jsonl(ARTIFACTS["scraping_latency_raw"])
     samples = [row for row in raw if row.get("record_type") == "sample"]
@@ -647,6 +692,7 @@ def build() -> dict[str, Any]:
             "resources": _scraping_resources(),
         },
         "excluded_lanes": {},
+        "hosts": _host_binding(),
         "retained_prior_cohort": {
             "typing_send_keys": {
                 "cohort": "0.1.209",
