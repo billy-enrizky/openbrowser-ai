@@ -33,21 +33,12 @@ pub struct SkippedFileRecord {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct VaultRetentionPolicy {
     #[serde(default)]
     pub max_age_days: u32,
     #[serde(default)]
     pub max_count: u32,
-}
-
-impl Default for VaultRetentionPolicy {
-    fn default() -> Self {
-        Self {
-            max_age_days: 0,
-            max_count: 0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -353,6 +344,7 @@ fn normalize_session_record(record: &mut Value) {
     obj.insert("updated_at_ms".into(), json!(updated_at));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_session_record(
     harness_id: &str,
     import_key: &str,
@@ -384,25 +376,25 @@ fn build_session_record(
         .unwrap_or_default();
     let extracted_project = first_meta_string(&records, &["project"]).unwrap_or_default();
     let project = if !extracted_project.is_empty() {
-        extract_session_text(&redactor, &extracted_project, 120)
+        extract_session_text(redactor, &extracted_project, 120)
     } else {
-        extract_session_text(&redactor, &project_name_from_cwd(&cwd), 120)
+        extract_session_text(redactor, &project_name_from_cwd(&cwd), 120)
     };
     let branch = extract_session_text(
-        &redactor,
+        redactor,
         &first_meta_string(&records, &["branch", "git_branch"]).unwrap_or_default(),
         200,
     );
     let model = extract_session_text(
-        &redactor,
+        redactor,
         &first_meta_string(&records, &["model", "model_id"]).unwrap_or_default(),
         200,
     );
     let first = first_user_prompt(&records).unwrap_or_else(|| redacted_text.to_string());
-    let first_prompt = extract_session_text(&redactor, &first, 1024);
+    let first_prompt = extract_session_text(redactor, &first, 1024);
     let preview = truncate_chars(&first_prompt, 512);
     let extracted_title = first_meta_string(&records, &["title", "conversation_name", "summary"])
-        .map(|title| extract_session_text(&redactor, &title, 200))
+        .map(|title| extract_session_text(redactor, &title, 200))
         .unwrap_or_default();
     let source_title = Path::new(source_path)
         .file_stem()
@@ -412,9 +404,9 @@ fn build_session_record(
         extracted_title
     } else if !first_prompt.is_empty() {
         let first_line = first_prompt.lines().next().unwrap_or("").trim();
-        extract_session_text(&redactor, first_line, 120)
+        extract_session_text(redactor, first_line, 120)
     } else {
-        extract_session_text(&redactor, source_title, 200)
+        extract_session_text(redactor, source_title, 200)
     };
     let messages = count_message_records(&records).max(usize::from(!first_prompt.is_empty()));
     let updated_at_ms = if modified_ms > 0 {

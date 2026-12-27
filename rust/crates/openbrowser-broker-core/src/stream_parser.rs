@@ -158,11 +158,9 @@ fn tool_result_summary(content: &Value) -> String {
         for item in items {
             match item {
                 Value::String(s) => parts.push(s.clone()),
-                Value::Object(obj) => {
-                    if obj.get("type").and_then(Value::as_str) == Some("text") {
-                        if let Some(text) = obj.get("text").and_then(Value::as_str) {
-                            parts.push(text.to_string());
-                        }
+                Value::Object(obj) if obj.get("type").and_then(Value::as_str) == Some("text") => {
+                    if let Some(text) = obj.get("text").and_then(Value::as_str) {
+                        parts.push(text.to_string());
                     }
                 }
                 _ => {}
@@ -179,11 +177,7 @@ fn tool_result_summary(content: &Value) -> String {
 
 pub fn normalise_subagent_status(value: Option<&Value>) -> Option<&'static str> {
     let raw = plain_value_string(value);
-    let key = raw
-        .trim()
-        .to_ascii_lowercase()
-        .replace('-', "_")
-        .replace(' ', "_");
+    let key = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
     match key.as_str() {
         "" => None,
         "pending" | "pending_init" | "init" | "starting" => Some("starting"),
@@ -1572,9 +1566,7 @@ mod tests {
     #[test]
     fn codex_subagent_collab_items_map_to_subagent_events() {
         let mut parser = HarnessStreamParser::new("codex");
-        let events = parser.feed(concat!(
-            "{\"type\":\"item.started\",\"item\":{\"id\":\"c1\",\"type\":\"collab_tool_call\",\"tool\":\"spawnAgent\",\"receiver_thread_ids\":[\"agent-1\"],\"prompt\":\"do work\",\"status\":\"in_progress\"}}\n"
-        ));
+        let events = parser.feed("{\"type\":\"item.started\",\"item\":{\"id\":\"c1\",\"type\":\"collab_tool_call\",\"tool\":\"spawnAgent\",\"receiver_thread_ids\":[\"agent-1\"],\"prompt\":\"do work\",\"status\":\"in_progress\"}}\n");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["type"], "subagent");
         assert_eq!(events[0]["agent_id"], "agent-1");

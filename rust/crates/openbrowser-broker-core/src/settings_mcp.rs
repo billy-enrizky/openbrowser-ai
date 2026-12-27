@@ -1085,12 +1085,8 @@ fn validate_mcp_spec_fields(
                     return Err("invalid_mcp_server_spec: type must be a non-empty string".into());
                 }
             }
-            _ if is_url_field(key) => {
-                if value.as_str().and_then(mcp_safe_url).is_none() {
-                    return Err(
-                        "invalid_mcp_server_spec: url must be http, https, ws, or wss".into(),
-                    );
-                }
+            _ if is_url_field(key) && value.as_str().and_then(mcp_safe_url).is_none() => {
+                return Err("invalid_mcp_server_spec: url must be http, https, ws, or wss".into());
             }
             _ => {}
         }
@@ -1621,7 +1617,7 @@ mod tests {
         prefs
             .apply_patch(&serde_json::json!({"keybindings": {"newThread": null}}))
             .unwrap();
-        assert!(prefs.keybindings.get("newThread").is_none());
+        assert!(!prefs.keybindings.contains_key("newThread"));
         assert!(prefs.keybindings.contains_key("commandPalette"));
 
         // The full extension defaults map must be accepted so SettingsModal save and reset never fail.

@@ -180,11 +180,7 @@ impl ThreadQueueState {
     }
 
     pub fn complete_active(&mut self) -> Option<QueuedMessage> {
-        if self.active_run_id.is_none() {
-            // A user stop already cleared the active run and paused the queue. A late
-            // terminal exit must not overwrite that state or start the next item.
-            return None;
-        }
+        self.active_run_id.as_ref()?;
         self.active_run_id = None;
         self.active_permission_mode = None;
         if self.queue.is_empty() {

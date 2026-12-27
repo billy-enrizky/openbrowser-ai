@@ -129,6 +129,7 @@ impl OrchestratorRun {
         matches!(self.state.as_str(), "completed" | "failed" | "cancelled")
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_worker(
         &mut self,
         worker_id: String,
@@ -680,7 +681,7 @@ mod tests {
         )
         .unwrap();
         let no_worktree = orch.attach_run(
-            "w-1".into(),
+            "w-1",
             "run-1".into(),
             "term-1".into(),
             Some(10),
@@ -691,7 +692,7 @@ mod tests {
             .unwrap_err()
             .contains("worker_working_without_worktree"));
         orch.attach_worktree(
-            "w-1".into(),
+            "w-1",
             "wt-id-1".into(),
             "/tmp/wt-w1".into(),
             "task/wt-w1".into(),
@@ -701,7 +702,7 @@ mod tests {
         .unwrap();
         let attached = orch
             .attach_run(
-                "w-1".into(),
+                "w-1",
                 "run-1".into(),
                 "term-1".into(),
                 Some(10),
@@ -737,7 +738,7 @@ mod tests {
         )
         .unwrap();
         orch.attach_worktree(
-            "w-1".into(),
+            "w-1",
             "wt-id-1".into(),
             "/tmp/wt-w1".into(),
             "task/wt-w1".into(),
@@ -746,7 +747,7 @@ mod tests {
         )
         .unwrap();
         orch.attach_run(
-            "w-1".into(),
+            "w-1",
             "run-1".into(),
             "term-1".into(),
             Some(10),
@@ -836,7 +837,7 @@ mod tests {
             ("w-2", "th-w2", "wt-w2", "run-2", 106),
         ] {
             orch.attach_worktree(
-                id.into(),
+                id,
                 format!("{slug}-id"),
                 format!("/tmp/{slug}"),
                 format!("task/{slug}"),
@@ -845,7 +846,7 @@ mod tests {
             )
             .unwrap();
             orch.attach_run(
-                id.into(),
+                id,
                 run.into(),
                 format!("term-{id}"),
                 Some(10),

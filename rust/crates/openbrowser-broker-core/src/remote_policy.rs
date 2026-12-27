@@ -625,7 +625,7 @@ mod tests {
             previous_expires_at_ms: Some(1000 + SESSION_ROTATION_GRACE_MS),
             previous_used: false,
         };
-        assert_eq!(g.verify_and_consume("prev", 2000).unwrap(), true);
+        assert!(g.verify_and_consume("prev", 2000).unwrap());
         assert!(g.verify_and_consume("prev", 2001).is_err());
     }
 }

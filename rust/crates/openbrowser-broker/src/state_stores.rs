@@ -225,7 +225,7 @@ impl ThreadAndQueueStore {
 
     pub fn list_rows(&self) -> Vec<Value> {
         let mut items: Vec<&ThreadRecord> = self.threads.values().collect();
-        items.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        items.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
         items.into_iter().map(|t| self.row_for(t)).collect()
     }
 
@@ -358,7 +358,7 @@ impl ThreadAndQueueStore {
                         .any(|m| m.content.to_ascii_lowercase().contains(&q))
             })
             .collect();
-        items.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        items.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
         items.into_iter().map(|t| self.row_for(t)).collect()
     }
 
@@ -1352,7 +1352,7 @@ impl ParityDomainStore {
         self.plugin_receipts
             .iter()
             .rev()
-            .filter(|receipt| plugin_id.map_or(true, |id| receipt.plugin_id == id))
+            .filter(|receipt| plugin_id.is_none_or(|id| receipt.plugin_id == id))
             .take(max)
             .cloned()
             .collect()
@@ -1563,6 +1563,7 @@ impl ParityDomainStore {
         Ok((rec, route))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn remote_pair_finalize(
         &mut self,
         host_id: &str,

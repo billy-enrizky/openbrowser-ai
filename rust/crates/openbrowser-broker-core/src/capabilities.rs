@@ -295,6 +295,7 @@ pub fn resolve_selection_with_profile(
 /// preserving any field only if it is validly declared by the target harness descriptor
 /// (and bounded by `permission_ceiling` if provided), otherwise replacing with target defaults
 /// so no stale profile, model, effort, auth path, or permission mode remains selectable.
+#[allow(clippy::too_many_arguments)]
 pub fn atomic_switch_harness(
     harnesses: &[HarnessCapability],
     providers: &BTreeMap<String, ProviderCapability>,

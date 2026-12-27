@@ -588,7 +588,7 @@ impl ProjectManager {
         let links_caches = read_versioned(&links_path)
             .ok()
             .and_then(|(_, v)| v)
-            .map(|v| {
+            .and_then(|v| {
                 serde_json::from_value::<LinksCaches>(v.clone())
                     .ok()
                     .or_else(|| {
@@ -600,7 +600,6 @@ impl ProjectManager {
                             })
                     })
             })
-            .flatten()
             .unwrap_or_default();
         let effects = read_versioned(&effects_path)
             .ok()

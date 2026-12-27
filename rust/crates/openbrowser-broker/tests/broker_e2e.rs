@@ -125,6 +125,7 @@ impl Drop for SpawnedBroker {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_broker_child(
     home: &Path,
     data_dir: &Path,
@@ -194,11 +195,11 @@ async fn wait_for_ready(ready: &Path) -> (String, Value) {
     (host_id, ready_json)
 }
 
-async fn start_broker(home: &PathBuf) -> SpawnedBroker {
+async fn start_broker(home: &Path) -> SpawnedBroker {
     start_broker_with_path(home, None).await
 }
 
-async fn start_broker_with_path(home: &PathBuf, path_prefix: Option<&Path>) -> SpawnedBroker {
+async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> SpawnedBroker {
     let dir = TempDir::new().unwrap();
     let port = free_port();
     let ready = dir.path().join("ready.json");
@@ -222,7 +223,7 @@ async fn start_broker_with_path(home: &PathBuf, path_prefix: Option<&Path>) -> S
         port,
         secret,
         host_id,
-        home: home.clone(),
+        home: home.to_path_buf(),
         secret_file,
         ready_file: ready,
         tls_cert: None,
@@ -232,7 +233,7 @@ async fn start_broker_with_path(home: &PathBuf, path_prefix: Option<&Path>) -> S
     }
 }
 
-async fn start_tls_broker(home: &PathBuf) -> SpawnedBroker {
+async fn start_tls_broker(home: &Path) -> SpawnedBroker {
     let dir = TempDir::new().unwrap();
     let port = free_port();
     let (cert_path, key_path, tls_pin) = generate_ephemeral_tls_material(dir.path());
@@ -260,7 +261,7 @@ async fn start_tls_broker(home: &PathBuf) -> SpawnedBroker {
         port,
         secret,
         host_id,
-        home: home.clone(),
+        home: home.to_path_buf(),
         secret_file,
         ready_file: ready,
         tls_cert: Some(cert_path),
@@ -388,7 +389,7 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     )
     .unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
 
     // 1. Evil Origin MUST be rejected with 403
@@ -998,8 +999,8 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
 async fn remote_host_two_broker_lifecycle() {
     let home_a = TempDir::new().unwrap();
     let home_b = TempDir::new().unwrap();
-    let broker_a = start_broker(&home_a.path().to_path_buf()).await;
-    let mut broker_b = start_broker(&home_b.path().to_path_buf()).await;
+    let broker_a = start_broker(home_a.path()).await;
+    let mut broker_b = start_broker(home_b.path()).await;
     let route_b = format!("ws://127.0.0.1:{}", broker_b.port);
 
     let url_a = format!("ws://127.0.0.1:{}", broker_a.port);
@@ -1693,7 +1694,7 @@ exit 1
     gh_perms.set_mode(0o755);
     fs::set_permissions(&gh, gh_perms).unwrap();
 
-    let broker = start_broker_with_path(&fake_home.path().to_path_buf(), Some(bin.path())).await;
+    let broker = start_broker_with_path(fake_home.path(), Some(bin.path())).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -2389,7 +2390,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -2829,7 +2830,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let mut ws = connect_paired(broker.port, &broker.secret).await;
     let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
     let codex_cap = caps["payload"]["harnesses"]
@@ -3001,7 +3002,7 @@ sleep 30
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -3122,7 +3123,7 @@ printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -3283,7 +3284,7 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         .unwrap()
         .success());
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -3675,7 +3676,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     touch(&session_two_path, "202001010000");
     touch(&session_three_path, "202612251100");
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -4220,18 +4221,12 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         .collect();
     assert_eq!(remaining_final_ids, vec!["vault-third"]);
     // Source transcript files remain byte-for-byte unchanged.
-    assert_eq!(
-        fs::read_to_string(&session_three_path)
-            .unwrap()
-            .contains("vault-third"),
-        true
-    );
-    assert_eq!(
-        fs::read_to_string(&session_four_path)
-            .unwrap()
-            .contains("vault-fourth"),
-        true
-    );
+    assert!(fs::read_to_string(&session_three_path)
+        .unwrap()
+        .contains("vault-third"));
+    assert!(fs::read_to_string(&session_four_path)
+        .unwrap()
+        .contains("vault-fourth"));
 }
 
 #[tokio::test]
@@ -4314,7 +4309,7 @@ async fn rust_broker_mcp_discovery_redaction_patch_remove_and_conflict() {
     fs::set_permissions(home, fs::Permissions::from_mode(0o755)).unwrap();
     let home_mode_before = fs::metadata(home).unwrap().permissions().mode() & 0o777;
 
-    let broker = start_broker(&home.to_path_buf()).await;
+    let broker = start_broker(home).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -4871,7 +4866,7 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let mut broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let mut broker = start_broker(fake_home.path()).await;
     let mut ws = connect_paired(broker.port, &broker.secret).await;
 
     let added = rpc(
@@ -5108,7 +5103,7 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
         let run = &rec["payload"]["run"];
         assert_eq!(run["status"], "stopped");
         assert_eq!(run["receipt"]["process_tree_gone"], true);
-        assert_eq!(run["worker_id"].is_string(), true);
+        assert!(run["worker_id"].is_string());
     }
     let threads_after = rpc(&mut ws, "thread.list", json!({})).await;
     for child in ["worker-thread-a", "worker-thread-b"] {
@@ -5301,7 +5296,7 @@ async fn rust_broker_orchestrator_real_workers_stop_and_restart() {
     let wd = &orch3["workers"][0];
     assert_eq!(wd["status"], "failed");
     assert!(wd["error"].as_str().unwrap().contains("broker restarted"));
-    assert_eq!(wd["finished_at_ms"].is_number(), true);
+    assert!(wd["finished_at_ms"].is_number());
 
     let run_d_final = rpc(&mut ws2, "run.get", json!({"run_id": run_d})).await;
     assert_eq!(run_d_final["type"], "run.get.ok", "{run_d_final}");
@@ -5434,8 +5429,8 @@ fn tls_pin_cli_and_listener_require_explicit_configuration() {
 async fn remote_tls_spki_pinning_lifecycle() {
     let home_a = TempDir::new().unwrap();
     let home_b = TempDir::new().unwrap();
-    let broker_a = start_broker(&home_a.path().to_path_buf()).await;
-    let mut broker_b = start_tls_broker(&home_b.path().to_path_buf()).await;
+    let broker_a = start_broker(home_a.path()).await;
+    let mut broker_b = start_tls_broker(home_b.path()).await;
     let tls_pin = broker_b.tls_pin.clone().expect("TLS broker pin");
     let tls_route = format!("wss://127.0.0.1:{}", broker_b.port);
     let plain_route = format!("ws://127.0.0.1:{}", broker_b.port);
@@ -6076,7 +6071,7 @@ printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
@@ -6186,7 +6181,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
     perms.set_mode(0o755);
     fs::set_permissions(&codex, perms).unwrap();
 
-    let broker = start_broker(&fake_home.path().to_path_buf()).await;
+    let broker = start_broker(fake_home.path()).await;
     let url = format!("ws://127.0.0.1:{}", broker.port);
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()

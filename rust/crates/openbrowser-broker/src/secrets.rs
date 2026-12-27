@@ -177,7 +177,7 @@ pub fn default_secret_store(data_dir: &Path) -> Result<Box<dyn SecretStore>, Str
     }
     #[cfg(target_os = "macos")]
     {
-        return Ok(Box::new(MacOSKeychainStore::new("ai.openbrowser.broker")));
+        Ok(Box::new(MacOSKeychainStore::new("ai.openbrowser.broker")))
     }
     #[cfg(not(target_os = "macos"))]
     {

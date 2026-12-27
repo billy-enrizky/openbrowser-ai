@@ -328,6 +328,10 @@ pub extern "C" fn ob_alloc(len: usize) -> *mut u8 {
     ptr
 }
 
+/// Frees a buffer returned by `ob_alloc` or `ob_dispatch`.
+///
+/// # Safety
+/// `ptr` must come from one of those functions with the same `len`, and must not be freed twice.
 #[no_mangle]
 pub unsafe extern "C" fn ob_dealloc(ptr: *mut u8, len: usize) {
     if !ptr.is_null() {
@@ -338,6 +342,9 @@ pub unsafe extern "C" fn ob_dealloc(ptr: *mut u8, len: usize) {
 /// Dispatches UTF-8 JSON bytes at `(ptr, len)`.
 /// Returns a packed u64: high 32 bits = response pointer, low 32 bits = response length.
 /// Caller frees the returned buffer with `ob_dealloc(out_ptr, out_len)`.
+///
+/// # Safety
+/// `ptr` must point to `len` readable bytes, or be null.
 #[no_mangle]
 pub unsafe extern "C" fn ob_dispatch(ptr: *const u8, len: usize) -> u64 {
     let input = if ptr.is_null() || len == 0 {

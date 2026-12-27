@@ -132,6 +132,7 @@ impl BrokerLock {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .mode(0o600)
             .open(&path)
             .map_err(|e| format!("open lock {}: {e}", path.display()))?;
@@ -284,7 +285,6 @@ impl EventStore {
         }
 
         let mut file = OpenOptions::new()
-            .write(true)
             .create(true)
             .append(true)
             .mode(0o600)

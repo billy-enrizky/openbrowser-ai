@@ -327,6 +327,7 @@ impl TerminalManager {
 
     /// EX09 / EX10: Creates a canonical hash-bound approval request.
     /// Page-derived commands require explicit approval in EVERY permission mode, including full-access.
+    #[allow(clippy::too_many_arguments)]
     pub fn request_command(
         &mut self,
         argv: Vec<String>,
@@ -469,6 +470,7 @@ impl TerminalManager {
 
     /// Spawns a real OS process-group leader (`setsid`), streams redacted output via callback,
     /// and updates the durable terminal record.
+    #[allow(clippy::too_many_arguments)]
     pub async fn spawn_terminal(
         manager: Arc<Mutex<Self>>,
         terminal_id: String,

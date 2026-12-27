@@ -53,10 +53,13 @@ impl fmt::Display for RemoteRequestFailure {
     }
 }
 
+type PendingRequests =
+    Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, RemoteRequestFailure>>>>>;
+
 #[derive(Clone)]
 pub struct RemoteRequestHandle {
     tx: mpsc::UnboundedSender<Message>,
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, RemoteRequestFailure>>>>>,
+    pending: PendingRequests,
 }
 
 impl RemoteRequestHandle {
@@ -376,8 +379,7 @@ pub async fn open_remote_client(
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-    let pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, RemoteRequestFailure>>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
     let writer_pending = pending.clone();
     tokio::spawn(async move {
         loop {

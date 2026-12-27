@@ -111,6 +111,10 @@ struct RemotePeerConnection {
     tx: mpsc::UnboundedSender<Message>,
 }
 
+type SharedState = Arc<Mutex<BrokerState>>;
+type SharedTerminals = Arc<Mutex<TerminalManager>>;
+type RpcFuture = Pin<Box<dyn Future<Output = Result<Value, (String, String)>> + Send>>;
+
 pub struct BrokerState {
     pub config: BrokerConfig,
     _lock: BrokerLock,
@@ -149,9 +153,7 @@ pub struct BrokerState {
 }
 
 impl BrokerState {
-    pub fn open(
-        config: BrokerConfig,
-    ) -> Result<(Arc<Mutex<Self>>, Arc<Mutex<TerminalManager>>), String> {
+    pub fn open(config: BrokerConfig) -> Result<(SharedState, SharedTerminals), String> {
         if !is_loopback_host(&config.host) && config.tls.is_none() {
             return Err("non-loopback broker binding requires --tls-cert and --tls-key".into());
         }
@@ -2119,10 +2121,11 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
             _ => "interrupted".to_string(),
         };
     }
-    if terminal.contains(&existing_status.as_str()) && active.contains(&status.as_str()) {
-        if action != "resume_agent" {
-            status = existing_status.clone();
-        }
+    if terminal.contains(&existing_status.as_str())
+        && active.contains(&status.as_str())
+        && action != "resume_agent"
+    {
+        status = existing_status.clone();
     }
     if !all.contains(&status.as_str()) {
         status = if all.contains(&existing_status.as_str()) {
@@ -2724,10 +2727,12 @@ fn finalize_run_record(
             "process_group_alive": t.pgid.map(process_group_alive).unwrap_or(false),
             "leader_alive": t.pid.map(process_alive).unwrap_or(false),
         });
-        if status == "failed" && out.get("error").map(Value::is_null).unwrap_or(true) {
-            if !was_timed_out && !t.timed_out {
-                out["error"] = json!(process_exit_message(t.exit_code));
-            }
+        if status == "failed"
+            && out.get("error").map(Value::is_null).unwrap_or(true)
+            && !was_timed_out
+            && !t.timed_out
+        {
+            out["error"] = json!(process_exit_message(t.exit_code));
         }
     }
     finalize_subagents(&mut out, status);
@@ -2738,7 +2743,7 @@ fn spawn_thread_run(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
     spec: RunStartSpec,
-) -> Pin<Box<dyn Future<Output = Result<Value, (String, String)>> + Send>> {
+) -> RpcFuture {
     Box::pin(async move {
         let tid = spec.thread_id.clone();
         let prompt = spec.prompt.clone();
