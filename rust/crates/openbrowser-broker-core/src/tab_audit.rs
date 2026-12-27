@@ -14,6 +14,8 @@ pub const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 pub const TAB_ACTION_INTENTS: &[&str] = &[
     "open_url",
     "open_search",
+    "navigate_tab",
+    "rename_tab",
     "close_tab",
     "close_tabs_matching",
     "move_tab",

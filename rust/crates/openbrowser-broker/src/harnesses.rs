@@ -1,8 +1,8 @@
-use openbrowser_broker_core::response_contract::compose_harness_prompt;
 use openbrowser_broker_core::capabilities::{
     resolve_selection_with_profile, validate_run_prompt, AtomicHarnessSwitchResult, Effort,
     HarnessCapability, ModelCapability, PermissionMode, ProfileCapability, ProviderCapability,
 };
+use openbrowser_broker_core::response_contract::compose_harness_prompt;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,8 +62,6 @@ fn model(id: &str, name: &str, provider: &str, effort_ids: &[&str], image_suppor
 }
 
 pub struct HarnessRegistry {
-    #[allow(dead_code)]
-    pub config_path: Option<PathBuf>,
     pub home: PathBuf,
     pub discover_local: bool,
     pub provider_config: Value,
@@ -80,7 +78,6 @@ impl HarnessRegistry {
             .filter(|v| v.is_object())
             .unwrap_or_else(|| json!({}));
         Self {
-            config_path,
             home,
             discover_local,
             provider_config,
@@ -953,18 +950,6 @@ impl HarnessRegistry {
         )
     }
 
-    #[allow(dead_code)]
-    pub fn build_run_argv(
-        &self,
-        harness_id: &str,
-        model_id: &str,
-        effort_id: &str,
-        permission_mode: &str,
-        prompt: &str,
-    ) -> Result<(Vec<String>, Vec<String>), String> {
-        self.build_run_argv_with_profile(harness_id, None, model_id, effort_id, permission_mode, prompt)
-    }
-
     pub fn build_run_argv_with_profile(
         &self,
         harness_id: &str,
@@ -975,7 +960,7 @@ impl HarnessRegistry {
         prompt: &str,
     ) -> Result<(Vec<String>, Vec<String>), String> {
         validate_run_prompt(prompt)?;
-        let run_prompt = compose_harness_prompt(prompt)?;
+        let harness_prompt = compose_harness_prompt(prompt)?;
         let resolved =
             self.resolve_with_profile(harness_id, profile_id, model_id, effort_id, permission_mode)?;
         if !resolved.harness.supports.get("agent_run").copied().unwrap_or(false) {
@@ -1020,7 +1005,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--dangerously-bypass-approvals-and-sandbox".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), run_prompt.clone()]);
+                v.extend(["--".into(), harness_prompt.clone()]);
                 v
             }
             "claude-code" => {
@@ -1039,7 +1024,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--dangerously-skip-permissions".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), run_prompt.clone()]);
+                v.extend(["--".into(), harness_prompt.clone()]);
                 v
             }
             "opencode" => {
@@ -1053,7 +1038,7 @@ impl HarnessRegistry {
                 if permission_mode == "full-access" {
                     v.push("--auto".into());
                 }
-                v.extend(["--".into(), run_prompt.clone()]);
+                v.extend(["--".into(), harness_prompt.clone()]);
                 v
             }
             "cursor" => {
@@ -1067,7 +1052,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--yolo".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), run_prompt.clone()]);
+                v.extend(["--".into(), harness_prompt.clone()]);
                 v
             }
             _ => return Err("selected harness has no run adapter".into()),

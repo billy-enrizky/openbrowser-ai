@@ -11,12 +11,9 @@ use tokio::sync::Mutex;
 use url::Url;
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct OAuthTransaction {
-    pub state: String,
     pub provider: String,
     pub verifier: String,
-    pub nonce: String,
     pub redirect_uri: String,
     pub created_at_ms: i64,
 }
@@ -90,10 +87,8 @@ impl AuthManager {
         self.transactions.insert(
             state.clone(),
             OAuthTransaction {
-                state: state.clone(),
                 provider: provider.to_string(),
                 verifier,
-                nonce: nonce.clone(),
                 redirect_uri: redirect_uri.to_string(),
                 created_at_ms: now_ms(),
             },

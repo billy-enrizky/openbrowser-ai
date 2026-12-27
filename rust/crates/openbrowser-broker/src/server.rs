@@ -13,7 +13,10 @@ use crate::store::{
     token_urlsafe, write_atomic_0600, write_versioned, BrokerLock, EventStore, OutboxStore,
     SessionStore,
 };
-use crate::terminal::{process_alive, process_group_alive, TerminalManager, SAFE_RUN_ENV_KEYS};
+use crate::terminal::{
+    normalize_timeout_seconds, process_alive, process_group_alive, TerminalManager,
+    SAFE_RUN_ENV_KEYS,
+};
 use crate::tls::TlsServerMaterial;
 use async_tungstenite::tokio::accept_hdr_async;
 use futures_util::StreamExt;
@@ -93,8 +96,6 @@ pub struct BrokerConfig {
 
 struct ClientHandle {
     tx: mpsc::UnboundedSender<Message>,
-    #[allow(dead_code)]
-    origin: String,
 }
 
 struct RemoteLink {
@@ -740,10 +741,7 @@ async fn handle_connection<S>(
             s.redactor.add_secret(&resume_token);
             s.clients.insert(
                 cid.clone(),
-                ClientHandle {
-                    tx: tx.clone(),
-                    origin: captured_origin.clone(),
-                },
+                ClientHandle { tx: tx.clone() },
             );
             let resp = ok_response(
                 "pair",
@@ -796,10 +794,7 @@ async fn handle_connection<S>(
             s.redactor.add_secret(&rotated);
             if let Some(old) = s.clients.insert(
                 cid.clone(),
-                ClientHandle {
-                    tx: tx.clone(),
-                    origin: captured_origin.clone(),
-                },
+                ClientHandle { tx: tx.clone() },
             ) {
                 let _ = old.tx.send(Message::Close(Some(CloseFrame {
                     code: CloseCode::Library(4000),
@@ -1640,6 +1635,82 @@ fn linked_thread_items(
         .collect()
 }
 
+const MAX_RUN_PROVENANCE_KEYS: usize = 16;
+const MAX_RUN_PROVENANCE_BYTES: usize = 4096;
+const MAX_RUN_PROVENANCE_KEY_CHARS: usize = 64;
+const MAX_RUN_PROVENANCE_VALUE_CHARS: usize = 512;
+
+fn validate_run_provenance(raw: Option<&Value>) -> Result<Value, (String, String)> {
+    let Some(raw) = raw else {
+        return Ok(json!({"kind": "user"}));
+    };
+    let Some(map) = raw.as_object() else {
+        return Err((
+            "invalid_request".into(),
+            "provenance must be an object".into(),
+        ));
+    };
+    if map.len() > MAX_RUN_PROVENANCE_KEYS {
+        return Err((
+            "invalid_request".into(),
+            "provenance has too many keys".into(),
+        ));
+    }
+    let mut clean = serde_json::Map::new();
+    for (key, value) in map {
+        if key.is_empty()
+            || key.chars().count() > MAX_RUN_PROVENANCE_KEY_CHARS
+            || !key
+                .chars()
+                .all(|character| character.is_alphanumeric() || matches!(character, '.' | '_' | '-'))
+        {
+            return Err((
+                "invalid_request".into(),
+                "provenance contains an invalid key".into(),
+            ));
+        }
+        let valid = match value {
+            Value::String(text) => {
+                if text.chars().count() > MAX_RUN_PROVENANCE_VALUE_CHARS {
+                    return Err((
+                        "invalid_request".into(),
+                        "provenance value exceeds the character limit".into(),
+                    ));
+                }
+                true
+            }
+            Value::Null | Value::Bool(_) => true,
+            Value::Number(number) => number.as_f64().map(f64::is_finite).unwrap_or(false),
+            _ => false,
+        };
+        if !valid {
+            return Err((
+                "invalid_request".into(),
+                "provenance values must be flat scalars".into(),
+            ));
+        }
+        clean.insert(key.clone(), value.clone());
+    }
+    let kind = clean.get("kind").and_then(Value::as_str).unwrap_or("");
+    if !matches!(kind, "user" | "automation" | "page" | "attachment") {
+        return Err(("invalid_request".into(), "invalid run provenance".into()));
+    }
+    if matches!(kind, "page" | "attachment") {
+        return Err((
+            "permission_denied".into(),
+            "page and attachment provenance are disabled for harness runs".into(),
+        ));
+    }
+    let value = Value::Object(clean);
+    if canonical_json(&value).len() > MAX_RUN_PROVENANCE_BYTES {
+        return Err((
+            "invalid_request".into(),
+            format!("provenance exceeds the {MAX_RUN_PROVENANCE_BYTES}-byte limit"),
+        ));
+    }
+    Ok(value)
+}
+
 struct RunStartSpec {
     thread_id: String,
     prompt: String,
@@ -1655,6 +1726,7 @@ struct RunStartSpec {
     orchestrator_id: Option<String>,
     worker_id: Option<String>,
     surface: Option<String>,
+    provenance: Option<Value>,
 }
 
 fn thread_payload(
@@ -2482,6 +2554,20 @@ fn apply_parser_events(
     outgoing
 }
 
+fn process_exit_message(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("process exited with code {code}"),
+        None => "process terminated without an exit code".to_string(),
+    }
+}
+
+fn worker_exit_message(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("worker exited with code {code}"),
+        None => "worker exited without an exit code".to_string(),
+    }
+}
+
 fn finalize_run_record(
     prior: &Value,
     terminal: Option<&crate::terminal::TerminalRecord>,
@@ -2511,21 +2597,29 @@ fn finalize_run_record(
         json!(sha256_hex(assistant_text.as_bytes()))
     };
     if let Some(t) = terminal {
+        let was_timed_out = prior
+            .get("timed_out")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         out["terminal_id"] = json!(t.terminal_id);
         out["pid"] = json!(t.pid);
         out["pgid"] = json!(t.pgid);
         out["exit_code"] = json!(t.exit_code);
+        out["timed_out"] = json!(was_timed_out || t.timed_out);
         out["raw_output"] = json!(t.output.chars().take(65_536).collect::<String>());
         out["receipt"] = json!({
             "terminal_id": t.terminal_id,
             "terminal_status": t.status,
             "exit_code": t.exit_code,
+            "timed_out": t.timed_out,
             "process_tree_gone": t.process_tree_gone,
             "process_group_alive": t.pgid.map(process_group_alive).unwrap_or(false),
             "leader_alive": t.pid.map(process_alive).unwrap_or(false),
         });
         if status == "failed" && out.get("error").map(Value::is_null).unwrap_or(true) {
-            out["error"] = json!(format!("process exited with code {:?}", t.exit_code));
+            if !was_timed_out && !t.timed_out {
+                out["error"] = json!(process_exit_message(t.exit_code));
+            }
         }
     }
     finalize_subagents(&mut out, status);
@@ -2545,8 +2639,14 @@ fn spawn_thread_run(
         if prompt.trim().is_empty() {
             return Err(("invalid_request".into(), "prompt is required".into()));
         }
-        let timeout_seconds = spec.timeout_seconds.clamp(0.1, 3600.0);
+        let timeout_seconds = normalize_timeout_seconds(spec.timeout_seconds)
+            .map_err(|message| ("invalid_request".to_string(), message))?;
         let side = spec.surface.as_deref() == Some("side");
+        let run_provenance = if side {
+            json!({"kind": "side-chat-run"})
+        } else {
+            validate_run_provenance(spec.provenance.as_ref())?
+        };
 
         // Validate and resolve before mutating run or queue state.
         let (argv, display_argv, sel, profile_env_key, cwd, run_id, terminal_id) = {
@@ -2740,7 +2840,7 @@ fn spawn_thread_run(
                 "command_preview": display_argv,
                 "prompt_sha256": sha256_hex(prompt.as_bytes()),
                 "prompt_chars": prompt.chars().count(),
-                "provenance": if side { json!({"kind": "side-chat-run"}) } else { json!({"kind": "agent-run"}) },
+                "provenance": run_provenance.clone(),
                 "surface": if side { json!("side") } else { Value::Null },
                 "status": "starting",
                 "created_at_ms": now,
@@ -2777,7 +2877,7 @@ fn spawn_thread_run(
                 "model_id": sel_model,
                 "effort_id": sel_effort,
                 "permission_mode": sel_permission,
-                "provenance": if side { json!({"kind": "side-chat-run"}) } else { json!({"kind": "agent-run"}) },
+                "provenance": run_provenance.clone(),
             });
             match s
                 .threads
@@ -2940,15 +3040,17 @@ fn spawn_thread_run(
                     for (event_type, payload) in flush_out {
                         let _ = s.emit_event(&event_type, payload);
                     }
-                    let prior = s
-                        .domain
-                        .runs
-                        .get(&r2)
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    let was_stopping = prior.get("status").and_then(Value::as_str) == Some("stopping");
-                    let was_stopped = prior.get("status").and_then(Value::as_str) == Some("stopped");
-                    let stop_path = was_stopping || was_stopped;
+                    let prior = s.domain.runs.get(&r2).cloned().unwrap_or_else(|| json!({}));
+                    let was_stopping =
+                        prior.get("status").and_then(Value::as_str) == Some("stopping");
+                    let was_stopped =
+                        prior.get("status").and_then(Value::as_str) == Some("stopped");
+                    let timed_out = rec.timed_out
+                        || prior
+                            .get("timed_out")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    let stop_path = was_stopping || was_stopped || timed_out;
                     let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
                     let next = if side_run {
                         None
@@ -3036,7 +3138,7 @@ fn spawn_thread_run(
                                 .get("error")
                                 .and_then(Value::as_str)
                                 .map(str::to_string)
-                                .or_else(|| Some(format!("worker exited with code {:?}", rec.exit_code)))
+                                .or_else(|| Some(worker_exit_message(rec.exit_code)))
                         } else {
                             None
                         };
@@ -3077,10 +3179,10 @@ fn spawn_thread_run(
                         "terminal.exited",
                         serde_json::to_value(&rec).unwrap_or(Value::Null),
                     );
-                    if was_stopping {
-                        let _ = s.emit_event("run.stopped", final_rec);
-                    } else if !was_stopped {
-                        let event = if status == "completed" {
+                    if !was_stopped {
+                        let event = if status == "stopped" {
+                            "run.stopped"
+                        } else if status == "completed" {
                             "run.completed"
                         } else {
                             "run.failed"
@@ -3120,12 +3222,13 @@ fn spawn_thread_run(
                             effort_id,
                             permission_mode: Some(item.permission_mode.clone()),
                             cwd: None,
-                            timeout_seconds: 900.0,
+                            timeout_seconds: 0.0,
                             client_id: None,
                             queued_queue_id: Some(item.queue_id.clone()),
                             orchestrator_id: None,
                             worker_id: None,
                             surface: None,
+                            provenance: None,
                         },
                     )
                     .await;
@@ -3671,11 +3774,12 @@ async fn start_orchestrator(
                     .or(top_project.as_deref()),
                 parent_thread_project.as_deref(),
             );
-            let timeout_seconds = spec
-                .get("timeout_seconds")
-                .and_then(Value::as_f64)
-                .unwrap_or(900.0)
-                .clamp(0.1, 3600.0);
+            let timeout_seconds = normalize_timeout_seconds(
+                spec.get("timeout_seconds")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            )
+            .map_err(map_err)?;
             let plan = WorkerLaunchPlan {
                 worker_id: worker_id.clone(),
                 thread_id: thread_id.clone(),
@@ -3875,6 +3979,7 @@ async fn start_orchestrator(
                 orchestrator_id: Some(oid.clone()),
                 worker_id: Some(launch.worker_id.clone()),
                 surface: None,
+                provenance: None,
             },
         )
         .await;
@@ -4715,12 +4820,13 @@ async fn dispatch_rpc(
                     effort_id,
                     permission_mode: Some(item.permission_mode.clone()),
                     cwd: None,
-                    timeout_seconds: 900.0,
+                    timeout_seconds: 0.0,
                     client_id: None,
                     queued_queue_id: Some(item.queue_id.clone()),
                     orchestrator_id: None,
                     worker_id: None,
                     surface: None,
+                    provenance: None,
                 },
             )
             .await?;
@@ -4785,12 +4891,13 @@ async fn dispatch_rpc(
                     timeout_seconds: payload
                         .get("timeout_seconds")
                         .and_then(Value::as_f64)
-                        .unwrap_or(900.0),
+                        .unwrap_or(0.0),
                     client_id: Some(client_id.to_string()),
                     queued_queue_id: None,
                     orchestrator_id: None,
                     worker_id: None,
                     surface: Some("side".to_string()),
+                    provenance: None,
                 },
             )
             .await
@@ -4811,12 +4918,13 @@ async fn dispatch_rpc(
                     timeout_seconds: payload
                         .get("timeout_seconds")
                         .and_then(Value::as_f64)
-                        .unwrap_or(900.0),
+                        .unwrap_or(0.0),
                     client_id: Some(client_id.to_string()),
                     queued_queue_id: None,
                     orchestrator_id: None,
                     worker_id: None,
                     surface: None,
+                    provenance: payload.get("provenance").cloned(),
                 },
             )
             .await
@@ -5036,7 +5144,7 @@ async fn dispatch_rpc(
             let host = s.host_payload()["name"].as_str().unwrap_or("localhost").to_string();
             let shell_path = s.shell_env.resolved_path();
             s.projects
-                .project_environment(project_ref(&payload), &host, &shell_path)
+                .project_environment(project_ref(&payload), worktree_ref(&payload), &host, &shell_path)
                 .map_err(map_err)
         }
         "project.open_editor" => {
@@ -5045,7 +5153,7 @@ async fn dispatch_rpc(
             let shell_path = s.shell_env.resolved_path();
             let res = s
                 .projects
-                .open_editor(project_ref(&payload), editor, &shell_path)
+                .open_editor(project_ref(&payload), worktree_ref(&payload), editor, &shell_path)
                 .map_err(map_err)?;
             let _ = s.emit_event("editor.opened", res.clone());
             Ok(res)
@@ -5091,6 +5199,7 @@ async fn dispatch_rpc(
             s.projects
                 .list_files_entries(
                     project_ref(&payload),
+                    worktree_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                 )
                 .map_err(map_err)
@@ -5100,6 +5209,7 @@ async fn dispatch_rpc(
             s.projects
                 .read_file(
                     project_ref(&payload),
+                    worktree_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                 )
                 .map_err(map_err)
@@ -5110,6 +5220,7 @@ async fn dispatch_rpc(
                 .projects
                 .write_file(
                     project_ref(&payload),
+                    worktree_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                     payload["content"].as_str().unwrap_or(""),
                     payload["base_sha256"].as_str().unwrap_or(""),
@@ -6969,5 +7080,71 @@ mod subagent_step_tests {
         assert_eq!(run["subagents"][0]["steps_truncated"], json!(true));
         let newest = run["subagents"][1]["steps"].as_array().unwrap();
         assert!(newest.last().unwrap()["text"].as_str().unwrap().contains("bbb"));
+    }
+}
+
+#[cfg(test)]
+mod run_finalize_tests {
+    use super::*;
+
+    fn terminal_record(
+        exit_code: Option<i32>,
+        timed_out: bool,
+        status: &str,
+    ) -> crate::terminal::TerminalRecord {
+        serde_json::from_value(json!({
+            "terminal_id": "term-1",
+            "request_id": "req-1",
+            "argv": ["/bin/sh", "-c", "exit 2"],
+            "display_argv": ["/bin/sh", "-c", "exit 2"],
+            "cwd": "/tmp",
+            "permission_mode": "supervised",
+            "provenance": {"kind": "agent-run"},
+            "pid": null,
+            "pgid": null,
+            "status": status,
+            "exit_code": exit_code,
+            "timed_out": timed_out,
+            "output": "",
+            "started_at_ms": 1,
+            "finished_at_ms": 2,
+            "process_tree_gone": true
+        }))
+        .expect("terminal record")
+    }
+
+    fn failed_run() -> Value {
+        json!({
+            "run_id": "run-1",
+            "status": "running",
+            "assistant_text": "",
+            "error": null,
+            "timed_out": false
+        })
+    }
+
+    #[test]
+    fn failed_run_uses_readable_exit_message_without_debug_formatting() {
+        let rec = terminal_record(Some(2), false, "exited");
+        let out = finalize_run_record(&failed_run(), Some(&rec), "failed");
+        assert_eq!(out["error"], "process exited with code 2");
+        assert_eq!(out["receipt"]["timed_out"], false);
+        assert!(!out["error"].as_str().unwrap().contains("Some("));
+
+        let missing = terminal_record(None, false, "failed");
+        let out = finalize_run_record(&failed_run(), Some(&missing), "failed");
+        assert_eq!(out["error"], "process terminated without an exit code");
+        assert!(!out["error"].as_str().unwrap().contains("Some("));
+    }
+
+    #[test]
+    fn timed_out_run_records_flag_and_receipt_without_synthetic_error() {
+        let rec = terminal_record(None, true, "exited");
+        let out = finalize_run_record(&failed_run(), Some(&rec), "stopped");
+        assert_eq!(out["status"], "stopped");
+        assert_eq!(out["timed_out"], true);
+        assert_eq!(out["receipt"]["timed_out"], true);
+        assert!(out["error"].is_null());
+        assert!(!out.to_string().contains("Some(-1)"));
     }
 }
