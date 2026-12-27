@@ -1087,7 +1087,6 @@ pub struct ParityDomainStore {
     pub remote_peers: BTreeMap<String, RemotePeerRecord>,
     pub orchestrators: BTreeMap<String, OrchestratorRun>,
     pub automations: BTreeMap<String, Value>,
-    pub connectors: BTreeMap<String, Value>,
     pub runs: BTreeMap<String, Value>,
 }
 
@@ -1158,9 +1157,6 @@ impl ParityDomainStore {
                 .unwrap_or_default(),
             orchestrators,
             automations: load("automations.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            connectors: load("connectors.json")
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default(),
             runs: load("runs.json")
@@ -2139,10 +2135,6 @@ impl ParityDomainStore {
 
     pub fn save_automations(&self) -> Result<(), String> {
         self.save_file("automations.json", &self.automations)
-    }
-
-    pub fn save_connectors(&self) -> Result<(), String> {
-        self.save_file("connectors.json", &self.connectors)
     }
 
     pub fn save_runs(&self) -> Result<(), String> {

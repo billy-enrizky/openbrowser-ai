@@ -1,4 +1,5 @@
 mod auth;
+mod connectors;
 mod harnesses;
 mod imports;
 mod preinstall;

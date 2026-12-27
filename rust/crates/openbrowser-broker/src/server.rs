@@ -1,4 +1,5 @@
 use crate::auth::AuthManager;
+use crate::connectors::{self, ConfigureRequest, ConnectorStore, KeyCheck};
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
 use crate::projects::{ProjectManager, MAX_SNAPSHOTS_PER_PROJECT};
@@ -142,6 +143,7 @@ pub struct BrokerState {
     pub settings: SettingsAndMcpStore,
     pub skills: SkillInstaller,
     pub domain: ParityDomainStore,
+    pub connectors: ConnectorStore,
     pub selections: HashMap<String, Selection>,
     clients: HashMap<String, ClientHandle>,
     remote_links: HashMap<String, RemoteLink>,
@@ -213,6 +215,18 @@ impl BrokerState {
                     }
                 }
             }
+        }
+
+        let (connectors, repair) = ConnectorStore::open(
+            config.data_dir.join("connectors.json"),
+            secrets.as_ref(),
+            &mut redactor,
+        )?;
+        for id in &repair.moved {
+            eprintln!("connector {id}: moved its saved key to the secret store");
+        }
+        for id in &repair.dropped {
+            eprintln!("connector {id}: its saved key could not be moved and was removed");
         }
 
         let mut terminals = TerminalManager::open(config.data_dir.join("terminals.json"))?;
@@ -354,6 +368,7 @@ impl BrokerState {
             settings,
             skills,
             domain,
+            connectors,
             selections: HashMap::new(),
             clients: HashMap::new(),
             remote_links: HashMap::new(),
@@ -7313,23 +7328,69 @@ async fn dispatch_rpc(
         }
         "connector.list" => {
             let s = state.lock().await;
-            Ok(json!({"connectors": s.domain.connectors.values().cloned().collect::<Vec<_>>()}))
+            Ok(json!({"connectors": s.connectors.list(s.secrets.as_ref())}))
         }
-        "connector.configure" => {
-            let mut s = state.lock().await;
-            let id = payload
-                .get("connector_id")
-                .or_else(|| payload.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if id.is_empty() {
-                return Err(("invalid_request".into(), "connector id required".into()));
+        "connector.configure" => match connectors::parse_configure(&payload).map_err(map_err)? {
+            ConfigureRequest::Webhook { url, secret } => {
+                let mut guard = state.lock().await;
+                let s = &mut *guard;
+                s.connectors
+                    .save_webhook(&url, secret.as_deref(), s.secrets.as_ref(), &mut s.redactor)
+                    .map_err(map_err)
             }
-            let safe = s.redactor.redact_value(&payload);
-            s.domain.connectors.insert(id, safe.clone());
-            s.domain.save_connectors().map_err(map_err)?;
-            Ok(json!({"connector": safe}))
+            ConfigureRequest::Key { id, key } => {
+                let github_api = {
+                    let mut s = state.lock().await;
+                    s.redactor.add_secret(&key);
+                    s.connectors.github_api()
+                };
+                let verified = match connectors::check_key(&id, &key, &github_api)
+                    .await
+                    .map_err(map_err)?
+                {
+                    KeyCheck::Verified => true,
+                    KeyCheck::NotChecked => false,
+                    KeyCheck::TryAgain(reason) => {
+                        return Ok(connectors::try_again_reply(&id, &reason));
+                    }
+                };
+                let mut guard = state.lock().await;
+                let s = &mut *guard;
+                s.connectors
+                    .save_api_key(&id, &key, verified, s.secrets.as_ref(), &mut s.redactor)
+                    .map_err(map_err)
+            }
+        },
+        "connector.clear" => {
+            let id = payload["connector_id"].as_str().unwrap_or("").to_string();
+            let mut guard = state.lock().await;
+            let s = &mut *guard;
+            s.connectors.clear(&id, s.secrets.as_ref()).map_err(map_err)
+        }
+        "connector.test_webhook" => {
+            let operation_id = payload["operation_id"].as_str().unwrap_or("");
+            if operation_id.is_empty() || operation_id.len() > 128 {
+                return Err((
+                    "invalid_request".into(),
+                    "connector.test_webhook requires a caller-stable operation_id".into(),
+                ));
+            }
+            let effect = format!("connector.test_webhook:{operation_id}");
+            let delivery = {
+                let s = state.lock().await;
+                if let Some(done) = s.projects.effect_lookup(&effect) {
+                    return Ok(done);
+                }
+                s.connectors
+                    .webhook_delivery(s.secrets.as_ref())
+                    .map_err(map_err)?
+            };
+            let result = connectors::deliver(delivery)
+                .await
+                .map_err(|message| ("retryable".to_string(), message))?;
+            let mut s = state.lock().await;
+            let _ = s.projects.effect_record(&effect, &result);
+            Ok(result)
         }
         "search.query" => {
             let s = state.lock().await;
