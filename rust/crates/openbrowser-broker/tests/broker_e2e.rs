@@ -966,7 +966,8 @@ async fn remote_host_two_broker_lifecycle() {
     )
     .await;
     assert_eq!(decided["type"], "remote.rpc.ok");
-    let started_term = rpc(
+    // A fast command can print before terminal.start is answered, so keep those events too.
+    let (started_term, mut remote_events) = rpc_with_events(
         &mut ws,
         "remote.rpc",
         json!({
@@ -982,7 +983,6 @@ async fn remote_host_two_broker_lifecycle() {
         .unwrap()
         .to_string();
 
-    let mut remote_events = Vec::new();
     let mut terminal_exited = false;
     let mut terminal_output = String::new();
     let mut last_record = Value::Null;
@@ -1012,11 +1012,27 @@ async fn remote_host_two_broker_lifecycle() {
     }
     assert!(terminal_exited, "remote terminal did not exit with expected output: {terminal_output:?} record={last_record}");
     assert!(terminal_output.contains("remote-broker-ok"));
-    assert!(
-        remote_events.iter().any(|event| {
+    let has_output_event = |events: &[Value]| {
+        events.iter().any(|event| {
             event["event"] == "remote.event"
                 && event["payload"]["event"]["event"] == "terminal.output"
-        }),
+        })
+    };
+    for _ in 0..100 {
+        if has_output_event(&remote_events) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (_, events) = rpc_with_events(
+            &mut ws,
+            "remote.rpc",
+            json!({"host_id": host1_id, "method": "terminal.list", "payload": {}}),
+        )
+        .await;
+        remote_events.extend(events);
+    }
+    assert!(
+        has_output_event(&remote_events),
         "expected remote.event terminal.output frames, got {remote_events:?}"
     );
 
