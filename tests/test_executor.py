@@ -262,6 +262,20 @@ class TestCodeExecutor:
         assert suggestion in result.output
 
     @pytest.mark.asyncio
+    async def test_missing_page_gets_a_codeagent_helpers_suggestion(self, mock_namespace):
+        from openbrowser.code_use.executor import CodeExecutor
+
+        executor = CodeExecutor()
+        executor._namespace = dict(mock_namespace)
+
+        result = await executor.execute('await page.title()')
+
+        assert result.success is False
+        assert '`page` is not defined in the CodeAgent namespace' in result.output
+        assert 'Suggestion: use the CodeAgent helpers, not a Playwright Page' in result.output
+        assert 'await page_text()' in result.output
+
+    @pytest.mark.asyncio
     async def test_missing_variable_suggests_a_close_namespace_name(self, mock_namespace):
         from openbrowser.code_use.executor import CodeExecutor
 
@@ -389,6 +403,46 @@ async def test_asyncio_run_inside_execute_code_returns_a_hint(mock_namespace):
     assert "asyncio.run() cannot be called from a running event loop" in result.output
     assert "execute_code already runs in an async context" in result.output
     assert "await main()" in result.output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'code',
+    [
+        'const tabs = await get_tabs();',
+        'let tabs = await get_tabs();',
+        'var tabs = await get_tabs();',
+        'const pick = (tab) => tab.title;',
+        "function click() { return 1; }",
+        "async function click() { return 1; }",
+        "if (ready) { console.log('hello'); }",
+    ],
+)
+async def test_javascript_in_execute_code_gets_a_python_hint(mock_namespace, code):
+    from openbrowser.code_use.executor import CodeExecutor
+
+    executor = CodeExecutor()
+    executor.set_namespace(dict(mock_namespace))
+
+    result = await executor.execute(code)
+
+    assert result.success is False
+    assert 'Hint: execute_code runs Python, not JavaScript.' in result.output
+    assert "await evaluate('document.title')" in result.output
+
+
+@pytest.mark.asyncio
+async def test_plain_python_syntax_error_does_not_get_the_javascript_hint(mock_namespace):
+    from openbrowser.code_use.executor import CodeExecutor
+
+    executor = CodeExecutor()
+    executor.set_namespace(dict(mock_namespace))
+
+    result = await executor.execute('def broken(:\n    pass')
+
+    assert result.success is False
+    assert 'SyntaxError' in result.error
+    assert 'not JavaScript' not in result.output
 
 
 @pytest.mark.asyncio

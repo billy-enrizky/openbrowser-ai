@@ -106,6 +106,7 @@ _MISSING_NAME_SUGGESTIONS = {
     "get_title": "use `await evaluate('document.title')` to read the page title",
     "current_page_title": "use `await evaluate('document.title')` to read the page title",
     "get_text": "use `await evaluate('document.body.innerText')` to read visible page text",
+    "page": "use the CodeAgent helpers, not a Playwright Page: await evaluate(...), await page_text(), or browser",
 }
 
 _CORE_HELPERS = (
@@ -124,6 +125,25 @@ _CORE_HELPERS = (
 
 _ASYNCIO_RUN_IN_LOOP = "asyncio.run() cannot be called from a running event loop"
 
+_JS_IN_PYTHON_HINT = (
+    "Hint: execute_code runs Python, not JavaScript. "
+    "Send JavaScript inside await evaluate(...), for example "
+    "`await evaluate('document.title')`, or use the CodeAgent helpers "
+    "such as navigate(), click_selector(), page_text(), and get_tabs()."
+)
+
+_JS_CODE_PATTERN = re.compile(
+    r"(?m)(?:^\s*(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=)"
+    r"|(?:^\s*(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\()"
+    r"|(?:=>)"
+    r"|(?:\bconsole\.)"
+)
+
+
+def looks_like_javascript(code: str) -> bool:
+    """Return True when submitted code carries JavaScript-only syntax."""
+    return bool(_JS_CODE_PATTERN.search(code))
+
 
 def runtime_error_hint(exc: BaseException, code: str) -> str | None:
     """Return an actionable hint for common async execution mistakes."""
@@ -133,6 +153,8 @@ def runtime_error_hint(exc: BaseException, code: str) -> str | None:
             "Await the coroutine directly, for example `await main()`, "
             "instead of calling `asyncio.run(main())`."
         )
+    if isinstance(exc, SyntaxError) and looks_like_javascript(code):
+        return _JS_IN_PYTHON_HINT
     return None
 
 
