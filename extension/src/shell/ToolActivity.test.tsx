@@ -101,7 +101,7 @@ function makeRun(overrides: Partial<AgentRun> = {}): AgentRun {
   };
 }
 
-describe("ToolActivity collapsible disclosure and Ctrl+T toggle", () => {
+describe("ToolActivity collapsible group, per-tool collapse, and Ctrl+T toggle", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -143,9 +143,9 @@ describe("ToolActivity collapsible disclosure and Ctrl+T toggle", () => {
     container.remove();
   });
 
-  it("renders collapsed by default with Codex-style summary and expands full commands on click", async () => {
+  it("renders group and every individual tool call collapsed by default and expands each tool call on click", async () => {
     await act(async () => {
-      root.render(<ToolActivity tools={SAMPLE_TOOLS} showShortcutHint />);
+      root.render(<ToolActivity tools={SAMPLE_TOOLS} runId="run-1" showShortcutHint />);
     });
 
     const toggle = container.querySelector<HTMLButtonElement>("[data-testid=run-tool-toggle]");
@@ -156,40 +156,79 @@ describe("ToolActivity collapsible disclosure and Ctrl+T toggle", () => {
     expect(toggle?.textContent).toContain("Ctrl+T");
     expect(container.querySelector("[data-testid=run-tool-list]")).toBeNull();
 
+    // Expand outer group -> every individual tool call MUST still start collapsed.
     await act(async () => {
       toggle?.click();
     });
 
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    const rows = container.querySelectorAll("[data-testid=run-tool-row]");
-    expect(rows).toHaveLength(3);
-    const summaries = Array.from(container.querySelectorAll("[data-testid=run-tool-summary]")).map((el) => el.textContent);
-    expect(summaries[2]).toBe(LONG_COMMAND);
+    const itemToggles = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-testid=run-tool-item-toggle]"));
+    expect(itemToggles).toHaveLength(3);
+    expect(itemToggles.every((btn) => btn.getAttribute("aria-expanded") === "false")).toBe(true);
+    expect(container.querySelectorAll("[data-testid=run-tool-item-body]")).toHaveLength(0);
 
+    // Click the 3rd tool call -> only the 3rd expands with the full command.
+    await act(async () => {
+      itemToggles[2].click();
+    });
+
+    expect(itemToggles[0].getAttribute("aria-expanded")).toBe("false");
+    expect(itemToggles[1].getAttribute("aria-expanded")).toBe("false");
+    expect(itemToggles[2].getAttribute("aria-expanded")).toBe("true");
+    const bodies = container.querySelectorAll("[data-testid=run-tool-item-body]");
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].querySelector("[data-testid=run-tool-summary]")?.textContent).toBe(LONG_COMMAND);
+
+    // Click the 1st tool call too -> both 1st and 3rd can be expanded independently.
+    await act(async () => {
+      itemToggles[0].click();
+    });
+    expect(itemToggles[0].getAttribute("aria-expanded")).toBe("true");
+    expect(itemToggles[2].getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelectorAll("[data-testid=run-tool-item-body]")).toHaveLength(2);
+
+    // Click the 3rd tool call again -> collapses just the 3rd.
+    await act(async () => {
+      itemToggles[2].click();
+    });
+    expect(itemToggles[0].getAttribute("aria-expanded")).toBe("true");
+    expect(itemToggles[2].getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelectorAll("[data-testid=run-tool-item-body]")).toHaveLength(1);
+
+    // Collapse outer group.
     await act(async () => {
       toggle?.click();
     });
-
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector("[data-testid=run-tool-list]")).toBeNull();
   });
 
-  it("highlights an in-progress tool in the collapsed summary header", async () => {
+  it("highlights an in-progress tool in the collapsed summary header and handles empty tool summaries", async () => {
     const tools: RunTool[] = [
       { call_id: "a", name: "shell", status: "completed", summary: "echo done", ts: 1 },
       { call_id: "b", name: "mcp_tool_call", status: "started", summary: '{"query":"live call"}', ts: 2 },
-      { call_id: "c", name: "shell", status: "completed", summary: "echo older", ts: 3 },
+      { call_id: "c", name: "shell", status: "completed", summary: "", ts: 3 },
     ];
     await act(async () => {
-      root.render(<ToolActivity tools={tools} />);
+      root.render(<ToolActivity tools={tools} runId="run-2" />);
     });
-    const toggle = container.querySelector("[data-testid=run-tool-toggle]");
+    const toggle = container.querySelector<HTMLButtonElement>("[data-testid=run-tool-toggle]");
     expect(toggle?.textContent).toContain("3 tool calls");
     expect(toggle?.textContent).toContain("mcp_tool_call");
     expect(toggle?.textContent).toContain('{"query":"live call"}');
+
+    await act(async () => {
+      toggle?.click();
+    });
+    const itemToggles = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-testid=run-tool-item-toggle]"));
+    expect(itemToggles.every((btn) => btn.getAttribute("aria-expanded") === "false")).toBe(true);
+    await act(async () => {
+      itemToggles[2].click();
+    });
+    expect(container.querySelector("[data-testid=run-tool-item-body]")?.textContent).toContain("No command details recorded.");
   });
 
-  it("expands and collapses live run tool calls via Ctrl+T and ignores non-matching modifiers or open dialogs", async () => {
+  it("expands and collapses live run tool calls via Ctrl+T with individual items collapsed by default", async () => {
     const liveRun = makeRun({ status: "streaming" });
     const broker = makeBroker(async (method) => {
       if (method === "thread.get") return { thread: THREAD_FIXTURE, messages: [] };
@@ -223,15 +262,24 @@ describe("ToolActivity collapsible disclosure and Ctrl+T toggle", () => {
     });
     expect(container.querySelector("[data-testid=run-tool-list]")).toBeNull();
 
-    // Ctrl+T expands and prevents default.
+    // Ctrl+T expands the group while keeping every individual tool call collapsed by default.
     const expandEvent = new KeyboardEvent("keydown", { key: "t", code: "KeyT", ctrlKey: true, cancelable: true });
     await act(async () => {
       window.dispatchEvent(expandEvent);
     });
     expect(expandEvent.defaultPrevented).toBe(true);
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(container.querySelectorAll("[data-testid=run-tool-row]")).toHaveLength(3);
-    expect(container.textContent).toContain(LONG_COMMAND);
+    const itemToggles = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-testid=run-tool-item-toggle]"));
+    expect(itemToggles).toHaveLength(3);
+    expect(itemToggles.every((btn) => btn.getAttribute("aria-expanded") === "false")).toBe(true);
+    expect(container.querySelector("[data-testid=run-tool-item-body]")).toBeNull();
+
+    // Clicking the 3rd tool call expands its full wrapped command.
+    await act(async () => {
+      itemToggles[2].click();
+    });
+    expect(itemToggles[2].getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector("[data-testid=run-tool-summary]")?.textContent).toBe(LONG_COMMAND);
 
     // Open dialog blocks Ctrl+T.
     const dialog = document.createElement("div");
@@ -258,7 +306,7 @@ describe("ToolActivity collapsible disclosure and Ctrl+T toggle", () => {
     expect(container.querySelector("[data-testid=run-tool-list]")).toBeNull();
   });
 
-  it("renders collapsed tool activity on completed turns and toggles the latest turn with Ctrl+T", async () => {
+  it("renders collapsed tool activity on completed turns and expands individual tool calls on click", async () => {
     const completedRun = makeRun({
       run_id: "run-completed-1",
       status: "completed",
@@ -311,6 +359,14 @@ describe("ToolActivity collapsible disclosure and Ctrl+T toggle", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", ctrlKey: true, cancelable: true }));
     });
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(container.querySelectorAll("[data-testid=run-tool-row]")).toHaveLength(3);
+    const itemToggles = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-testid=run-tool-item-toggle]"));
+    expect(itemToggles).toHaveLength(3);
+    expect(itemToggles.every((btn) => btn.getAttribute("aria-expanded") === "false")).toBe(true);
+
+    await act(async () => {
+      itemToggles[1].click();
+    });
+    expect(itemToggles[1].getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector("[data-testid=run-tool-summary]")?.textContent).toBe(SAMPLE_TOOLS[1].summary);
   });
 });
