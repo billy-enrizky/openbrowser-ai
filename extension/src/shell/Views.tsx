@@ -193,8 +193,63 @@ function formatToolName(tool: RunTool): string {
   return tool.name === "shell" ? "Terminal" : tool.name;
 }
 
+function toolStatusLabel(status: string): string {
+  if (status === "started") return "Running";
+  if (status === "failed") return "Failed";
+  return "Completed";
+}
+
 function summarizeToolPreview(summary: string): string {
   return summary.replace(/\s+/g, " ").trim();
+}
+
+function ToolActivityItem({
+  tool,
+  expanded,
+  onToggle,
+}: {
+  tool: RunTool;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const bodyId = useId();
+  const preview = tool.summary ? summarizeToolPreview(tool.summary) : "";
+  return (
+    <div
+      className="run-tool-row"
+      data-testid="run-tool-row"
+      data-expanded={expanded ? "true" : "false"}
+    >
+      <button
+        type="button"
+        className="run-tool-item-trigger"
+        data-testid="run-tool-item-toggle"
+        aria-expanded={expanded}
+        aria-controls={expanded ? bodyId : undefined}
+        title={expanded ? "Collapse tool call" : "Expand tool call"}
+        onClick={onToggle}
+      >
+        <span className="run-tool-chevron" aria-hidden="true">
+          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </span>
+        <span className={`run-tool-state run-tool-${tool.status}`} aria-hidden="true">
+          {tool.status === "failed" ? <CircleAlert size={13} /> : tool.status === "started" ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}
+        </span>
+        <span className="run-tool-name">{formatToolName(tool)}</span>
+        {!expanded && preview ? <code className="run-tool-item-preview">{preview}</code> : null}
+        {expanded ? <span className="run-tool-item-status">{toolStatusLabel(tool.status)}</span> : null}
+      </button>
+      {expanded ? (
+        <div id={bodyId} className="run-tool-item-body" data-testid="run-tool-item-body">
+          {tool.summary ? (
+            <code className="run-tool-summary" data-testid="run-tool-summary">{tool.summary}</code>
+          ) : (
+            <span className="run-tool-empty-detail">No command details recorded.</span>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function ToolActivity({
@@ -211,13 +266,20 @@ export function ToolActivity({
   showShortcutHint?: boolean;
 }) {
   const [localExpanded, setLocalExpanded] = useState(false);
+  const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
   const listId = useId();
+  useEffect(() => {
+    setExpandedItems({});
+  }, [runId]);
   if (tools.length === 0) return null;
   const isControlled = typeof expanded === "boolean";
   const isExpanded = isControlled ? expanded : localExpanded;
   const handleToggle = () => {
     if (onToggle) onToggle();
     if (!isControlled) setLocalExpanded((value) => !value);
+  };
+  const toggleItem = (key: string) => {
+    setExpandedItems((previous) => ({ ...previous, [key]: !previous[key] }));
   };
   let latestTool = tools[tools.length - 1];
   for (let index = tools.length - 1; index >= 0; index -= 1) {
@@ -261,15 +323,17 @@ export function ToolActivity({
       </button>
       {isExpanded ? (
         <div id={listId} className="run-tool-list" role="region" aria-label="Run activity" data-testid="run-tool-list">
-          {tools.map((tool, index) => (
-            <div className="run-tool-row" data-testid="run-tool-row" key={`${tool.call_id ?? tool.name}-${index}`}>
-              <span className={`run-tool-state run-tool-${tool.status}`} aria-hidden="true">
-                {tool.status === "failed" ? <CircleAlert size={13} /> : tool.status === "started" ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}
-              </span>
-              <span className="run-tool-name">{formatToolName(tool)}</span>
-              {tool.summary ? <code className="run-tool-summary" data-testid="run-tool-summary">{tool.summary}</code> : null}
-            </div>
-          ))}
+          {tools.map((tool, index) => {
+            const itemKey = tool.call_id ? `id:${tool.call_id}` : `idx:${index}:${tool.name}`;
+            return (
+              <ToolActivityItem
+                key={`${tool.call_id ?? tool.name}-${index}`}
+                tool={tool}
+                expanded={Boolean(expandedItems[itemKey])}
+                onToggle={() => toggleItem(itemKey)}
+              />
+            );
+          })}
         </div>
       ) : null}
     </div>
