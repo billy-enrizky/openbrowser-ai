@@ -5,6 +5,12 @@ import pytest
 
 from openbrowser.broker.agent_runs import HarnessStreamParser
 from openbrowser.broker.harnesses import MAX_RUN_PROMPT_BYTES, HarnessRegistry
+from openbrowser.broker.response_contract import (
+    RESPONSE_FORMAT_CONTRACT,
+    RESPONSE_FORMAT_CONTRACT_MARKER,
+    RESPONSE_FORMAT_CONTRACT_SEPARATOR,
+    compose_harness_prompt,
+)
 from openbrowser.broker.store import write_versioned
 
 
@@ -113,6 +119,7 @@ def test_run_argv_mapping_is_shell_free_and_harness_specific(tmp_path):
     (home / ".claude" / "settings.json").write_text(json.dumps({"model": "opus"}))
     registry = HarnessRegistry(home=home, discover_local=True, executables=fake_binaries(tmp_path))
     prompt = "hello; touch nope && $(printf bad)"
+    wire_prompt = compose_harness_prompt(prompt)
 
     codex = registry.build_run_argv("codex", "gpt-5.6-luna", "max", "full-access", prompt)
     assert codex["argv"][1:3] == ["exec", "--json"]
@@ -121,9 +128,7 @@ def test_run_argv_mapping_is_shell_free_and_harness_specific(tmp_path):
     assert codex["argv"][codex["argv"].index("-m") + 1] == "gpt-5.6-luna"
     assert codex["argv"][codex["argv"].index("-c") + 1] == "model_reasoning_effort=max"
     assert "--dangerously-bypass-approvals-and-sandbox" in codex["argv"]
-    assert codex["argv"][-2:] == ["--", prompt]
-    assert codex["display_argv"][-1] == "<prompt>"
-    assert prompt not in json.dumps(codex["display_argv"])
+    assert codex["argv"][-2:] == ["--", wire_prompt]
 
     supervised_codex = registry.build_run_argv("codex", "gpt-5.6-luna", "max", "supervised", prompt)
     assert "--no-subagents" in supervised_codex["argv"]
@@ -136,20 +141,29 @@ def test_run_argv_mapping_is_shell_free_and_harness_specific(tmp_path):
     assert claude["argv"][claude["argv"].index("--effort") + 1] == "xhigh"
     assert claude["argv"][claude["argv"].index("--permission-mode") + 1] == "acceptEdits"
     assert claude["argv"][claude["argv"].index("--permission-prompts") + 1] == "none"
-    assert claude["argv"][-2:] == ["--", prompt]
+    assert claude["argv"][-2:] == ["--", wire_prompt]
 
     opencode = registry.build_run_argv("opencode", "default", "default", "full-access", prompt)
     assert opencode["argv"][1:4] == ["run", "--format", "json"]
     assert "-m" not in opencode["argv"]
     assert "--variant" not in opencode["argv"]
     assert "--auto" in opencode["argv"]
-    assert opencode["argv"][-2:] == ["--", prompt]
+    assert opencode["argv"][-2:] == ["--", wire_prompt]
 
     cursor = registry.build_run_argv("cursor", "claude-opus-4-8", "high", "auto", prompt)
     assert cursor["argv"][cursor["argv"].index("--model") + 1] == "claude-opus-4-8-thinking-high"
     assert "--auto-review" in cursor["argv"]
     assert "--stream-partial-output" in cursor["argv"]
-    assert cursor["argv"][-2:] == ["--", prompt]
+    assert cursor["argv"][-2:] == ["--", wire_prompt]
+
+    for built in (codex, supervised_codex, claude, opencode, cursor):
+        assert built["argv"][-1] == f"{prompt}{RESPONSE_FORMAT_CONTRACT_SEPARATOR}{RESPONSE_FORMAT_CONTRACT}"
+        assert built["argv"][-1].startswith(prompt + RESPONSE_FORMAT_CONTRACT_SEPARATOR)
+        assert built["argv"][-1].endswith(RESPONSE_FORMAT_CONTRACT)
+        assert built["argv"][-1].count(RESPONSE_FORMAT_CONTRACT_MARKER) == 1
+        assert built["display_argv"][-1] == "<prompt>"
+        assert prompt not in json.dumps(built["display_argv"])
+        assert RESPONSE_FORMAT_CONTRACT_MARKER not in json.dumps(built["display_argv"])
 
     with pytest.raises(ValueError, match="prompt exceeds"):
         registry.build_run_argv("codex", "gpt-5.6-luna", "high", "supervised", "x" * (MAX_RUN_PROMPT_BYTES + 1))

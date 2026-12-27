@@ -5,6 +5,7 @@ pub mod protocol;
 pub mod queue;
 pub mod redaction;
 pub mod remote_policy;
+pub mod response_contract;
 pub mod settings_mcp;
 pub mod shell_env;
 pub mod stream_parser;

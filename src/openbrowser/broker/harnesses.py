@@ -15,6 +15,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from .response_contract import compose_harness_prompt
+
 MAX_CONFIG_BYTES = 1024 * 1024
 MAX_CONFIGURED_MODELS = 40
 MAX_RUN_PROMPT_BYTES = 131072
@@ -841,6 +843,7 @@ class HarnessRegistry:
             raise ValueError(f"prompt exceeds the {MAX_RUN_PROMPT_BYTES}-byte run budget")
         if len(json.dumps(prompt, ensure_ascii=False).encode("utf-8")) - 2 > MAX_RUN_PROMPT_JSON_BYTES:
             raise ValueError(f"prompt exceeds the {MAX_RUN_PROMPT_JSON_BYTES}-byte serialized JSON prompt budget")
+        run_prompt = compose_harness_prompt(prompt)
         resolved = self.resolve(harness_id, model_id, effort_id, permission_mode, profile_id=profile_id)
         harness = resolved["harness"]
         if not harness.get("supports", {}).get("agent_run"):
@@ -876,7 +879,7 @@ class HarnessRegistry:
                 argv.append("--approve-for-me")
             elif permission_mode == "full-access":
                 argv.append("--dangerously-bypass-approvals-and-sandbox")
-            argv.extend(["--", prompt])
+            argv.extend(["--", run_prompt])
         elif harness_id == "claude-code":
             argv = [
                 executable,
@@ -899,7 +902,7 @@ class HarnessRegistry:
                 argv.extend(["--permission-mode", "auto", "--permission-prompts", "none"])
             elif permission_mode == "full-access":
                 argv.append("--dangerously-skip-permissions")
-            argv.extend(["--", prompt])
+            argv.extend(["--", run_prompt])
         elif harness_id == "opencode":
             argv = [executable, "run", "--format", "json"]
             if model_id != "default":
@@ -908,7 +911,7 @@ class HarnessRegistry:
                 argv.extend(["--variant", effort_id])
             if permission_mode == "full-access":
                 argv.append("--auto")
-            argv.extend(["--", prompt])
+            argv.extend(["--", run_prompt])
         elif harness_id == "cursor":
             argv = [
                 executable,
@@ -925,7 +928,7 @@ class HarnessRegistry:
                 argv.append("--auto-review")
             elif permission_mode == "full-access":
                 argv.append("--yolo")
-            argv.extend(["--", prompt])
+            argv.extend(["--", run_prompt])
         else:
             raise ValueError("selected harness has no run adapter")
         display = list(argv)

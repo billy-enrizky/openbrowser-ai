@@ -1,3 +1,4 @@
+use openbrowser_broker_core::response_contract::compose_harness_prompt;
 use openbrowser_broker_core::capabilities::{
     resolve_selection_with_profile, validate_run_prompt, AtomicHarnessSwitchResult, Effort,
     HarnessCapability, ModelCapability, PermissionMode, ProfileCapability, ProviderCapability,
@@ -974,6 +975,7 @@ impl HarnessRegistry {
         prompt: &str,
     ) -> Result<(Vec<String>, Vec<String>), String> {
         validate_run_prompt(prompt)?;
+        let run_prompt = compose_harness_prompt(prompt)?;
         let resolved =
             self.resolve_with_profile(harness_id, profile_id, model_id, effort_id, permission_mode)?;
         if !resolved.harness.supports.get("agent_run").copied().unwrap_or(false) {
@@ -1018,7 +1020,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--dangerously-bypass-approvals-and-sandbox".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), prompt.into()]);
+                v.extend(["--".into(), run_prompt.clone()]);
                 v
             }
             "claude-code" => {
@@ -1037,7 +1039,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--dangerously-skip-permissions".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), prompt.into()]);
+                v.extend(["--".into(), run_prompt.clone()]);
                 v
             }
             "opencode" => {
@@ -1051,7 +1053,7 @@ impl HarnessRegistry {
                 if permission_mode == "full-access" {
                     v.push("--auto".into());
                 }
-                v.extend(["--".into(), prompt.into()]);
+                v.extend(["--".into(), run_prompt.clone()]);
                 v
             }
             "cursor" => {
@@ -1065,7 +1067,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--yolo".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), prompt.into()]);
+                v.extend(["--".into(), run_prompt.clone()]);
                 v
             }
             _ => return Err("selected harness has no run adapter".into()),
@@ -1075,5 +1077,58 @@ impl HarnessRegistry {
             *last = "<prompt>".into();
         }
         Ok((argv, display))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openbrowser_broker_core::response_contract::RESPONSE_FORMAT_CONTRACT_MARKER;
+    use tempfile::TempDir;
+
+    #[test]
+    fn all_harness_adapters_deliver_same_response_contract_and_mask_display() {
+        let home = TempDir::new().unwrap();
+        let bin = home.path().join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        for name in ["codex", "claude", "opencode", "cursor-agent"] {
+            let path = bin.join(name);
+            fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let registry = HarnessRegistry::new(None, home.path().to_path_buf(), true);
+        let raw = "Summarize the checkout failures.";
+        let expected = compose_harness_prompt(raw).unwrap();
+        let cases = [
+            ("codex", "gpt-5.6-luna", "high", "supervised"),
+            ("claude-code", "opus", "xhigh", "auto-accept-edits"),
+            ("opencode", "default", "default", "full-access"),
+            ("cursor", "claude-opus-4-8", "high", "auto"),
+        ];
+        for (harness_id, model_id, effort_id, permission_mode) in cases {
+            let (argv, display) = registry
+                .build_run_argv_with_profile(
+                    harness_id,
+                    None,
+                    model_id,
+                    effort_id,
+                    permission_mode,
+                    raw,
+                )
+                .expect(harness_id);
+            assert_eq!(
+                &argv[argv.len() - 2..],
+                &["--".to_string(), expected.clone()],
+                "{harness_id}"
+            );
+            assert_eq!(
+                display.last().map(String::as_str),
+                Some("<prompt>"),
+                "{harness_id}"
+            );
+            let rendered = display.join(" ");
+            assert!(!rendered.contains(raw), "{harness_id}");
+            assert!(!rendered.contains(RESPONSE_FORMAT_CONTRACT_MARKER), "{harness_id}");
+        }
     }
 }
