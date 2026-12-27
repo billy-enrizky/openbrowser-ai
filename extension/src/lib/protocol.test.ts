@@ -7,6 +7,7 @@ import {
   brokerErrorGuidance,
   openSidePanelForWindow,
   userErrorMessage,
+  usageBreakdown,
   usageTotal,
   utf8ByteLength,
   validateBrokerUrl,
@@ -28,6 +29,36 @@ describe("usageTotal", () => {
     expect(usageTotal({ input: 2.5, output: 2.5 })).toBeUndefined();
     expect(usageTotal({ input_tokens: 3, output_tokens: 4.25 })).toBeUndefined();
     expect(usageTotal({})).toBeUndefined();
+  });
+});
+
+
+describe("usageBreakdown", () => {
+  it("reports measured input and output separately and derives only a complete total", () => {
+    expect(usageBreakdown({ input_tokens: 3, output_tokens: 4 })).toEqual({ input: 3, output: 4, total: 7 });
+    expect(usageBreakdown({ input: 2, output: 5 })).toEqual({ input: 2, output: 5, total: 7 });
+  });
+
+  it("keeps a reported total and discloses that no split was reported", () => {
+    expect(usageBreakdown({ total_tokens: 318799 })).toEqual({ total: 318799, reported_total: 318799 });
+    expect(usageBreakdown({ total_tokens: 18, input_tokens: 3, output_tokens: 4 })).toEqual({
+      input: 3,
+      output: 4,
+      total: 18,
+      reported_total: 18,
+    });
+  });
+
+  it("keeps single-sided counts without inventing the other side", () => {
+    expect(usageBreakdown({ input_tokens: 5 })).toEqual({ input: 5 });
+    expect(usageBreakdown({ output_tokens: 7 })).toEqual({ output: 7 });
+    expect(usageBreakdown({ input: 5, output_tokens: -1 })).toEqual({ input: 5 });
+  });
+
+  it("returns an empty breakdown for missing or invalid usage", () => {
+    expect(usageBreakdown(undefined)).toEqual({});
+    expect(usageBreakdown({})).toEqual({});
+    expect(usageBreakdown({ total_tokens: 18.5, input_tokens: "5", output_tokens: true })).toEqual({});
   });
 });
 

@@ -18,8 +18,8 @@ Version: 0.2.0
 
 | Permission | Why it is required | User control |
 | --- | --- | --- |
-| `tabs` | List tab and window metadata so the user can see what is open and choose scope. | Listing is visible. Focus, read, close, and screenshot require an included tab. |
-| `storage` | Store non-secret preferences: broker URL, theme, panel state, and star-prompt dismissal. | No provider token or API key is stored here. |
+| `tabs` | List all tab and window metadata so the user can manage every tab in the current browser profile and choose scope for agent access. | All tabs are listed. Direct user actions (focus, metadata read, workspace-label rename, navigate, pin, mute, reload, discard, duplicate, move, create, close, bulk close) need no page scope. Page text, screenshots, debugger attachment, and agent browser RPC require an included tab. |
+| `storage` | Store non-secret preferences: broker URL, theme, panel state, star-prompt dismissal, and local tab label aliases. | No provider token or API key is stored here. Tab aliases bind to tab id, window id, and a SHA-256 URL fingerprint and never change the native Chrome title. |
 | `sidePanel` | Offer the optional side-panel surface beside the current page. | The user opens it explicitly. |
 | `debugger` | Capture a screenshot through CDP after explicit per-tab consent. Chrome does not allow `debugger` in `optional_permissions`, so it is declared as a required install-time permission while attachment remains gated per tab and only `Page.captureScreenshot` is allowed. | The user includes an HTTP or HTTPS tab in scope and starts a capture. A visible indicator is shown while attached, only one tab is attached at a time, attach and detach serialize, grants expire after 30 seconds, and the debugger detaches after capture, scope exclusion, cross-origin navigation, reload, tab removal, disconnect, or suspend. |
 | `nativeMessaging` | Automatically discover or start the local OpenBrowser runtime (`com.openbrowser.broker`) and establish an authenticated loopback WebSocket session when the user clicks the extension. | Chrome pins the native host manifest strictly to this exact extension ID via `allowed_origins`. No remote host is contacted, no token is written to `chrome.storage.local`, and manual pairing remains available when no native host is registered. |
@@ -53,5 +53,7 @@ No host permissions are declared or requested in this build. The extension does 
 ## 6. Data-flow notice
 
 Local harness imports are read by the broker from the user's home directory, not through Chrome permissions. Credential files and token stores are excluded. OpenCode account, credential, and share tables are never queried, and MCP environment and header values are stored as key names only. Imported history stays in the broker journal on this machine.
+
+Direct user tab actions and metadata reads rely on `tabs` metadata only. Page text, screenshots, debugger attachment, and agent browser RPC require an included tab. `@tab:` mentions send only tab id, sanitized origin, and scope state as provenance, never page text, URL path, query, fragment, or tab title.
 
 Page text stays in the browser and is not sent to a model or local harness run. Screenshots are captured locally through the debugger, cross the authenticated loopback broker only for the active workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs. Local harness runs accept user prompts only and reject page and attachment provenance. The workspace shows a data-flow notice before any model sharing action. Direct terminal commands derived from page content require provenance and explicit approval.

@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import {
   Activity,
   ArrowUp,
+  AtSign,
   Check,
   ChevronDown,
   ChevronRight,
@@ -28,12 +29,28 @@ import {
 } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton } from "../components/ui";
 import { ExternalLink } from "../components/ExternalLink";
-import { activeProfileForHarness, defaultSelectionForHarness, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, profilesForHarness, selectionForProfile, usageTotal, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
+import { RichText } from "../components/RichText";
+import { isRichText } from "../lib/rich-text";
+import { activeProfileForHarness, defaultSelectionForHarness, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentStatusLabel } from "../lib/subagents";
 import { followupActionHint, followupActionLabel, followupModeFromPreferences, resolveFollowupMode, type FollowupMode } from "../lib/followup";
 import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
 import { HostsSettings } from "./HostsSettings";
+import { WorktreeCard } from "./WorktreeCard";
+import { TabMentionPicker } from "./TabMentionPicker";
+import { TabActivityPanel } from "./TabActivityPanel";
+import { listDecoratedTabs } from "../lib/tab-aliases";
+import {
+  buildTabMentionProvenance,
+  filterTabMentions,
+  findActiveTabMention,
+  insertTabMention,
+  parseTabMentionIds,
+  removeTabMention,
+  tabMentionLabel,
+  type ActiveTabMention,
+} from "../lib/tab-mentions";
 
 const ACTIVE_RUN_STATUSES = new Set(["starting", "running", "streaming", "stopping"]);
 const MAX_RUN_ASSISTANT_CHARS = 131_072;
@@ -67,14 +84,17 @@ export function assistantTextChildren(text: string): ReactNode[] {
   return children;
 }
 
-export function AssistantText({ text }: { text: string }) {
+export function AssistantText({ text, broker }: { text: string; broker?: BrokerClient }) {
   const [rendered, setRendered] = useState(ASSISTANT_RENDER_CHARS);
   const bounded = text.length > ASSISTANT_RENDER_CHARS;
   const complete = !bounded || rendered >= text.length;
   const shown = complete ? text : text.slice(0, rendered);
+  const rich = isRichText(shown);
   return (
     <>
-      <div className="assistant-text">{assistantTextChildren(shown)}</div>
+      <div className={rich ? "assistant-text assistant-text-rich" : "assistant-text"}>
+        {rich ? <RichText text={shown} broker={broker} variant="assistant" /> : assistantTextChildren(shown)}
+      </div>
       {bounded ? (
         <div className="assistant-expand">
           <Button
@@ -174,8 +194,16 @@ function durationFor(run: AgentRun | RunDraft | null): string {
 }
 
 function usageLabel(usage: Record<string, unknown>): string {
-  const total = usageTotal(usage);
-  return total === undefined ? "" : `${total.toLocaleString()} tokens`;
+  const breakdown = usageBreakdown(usage);
+  if (breakdown.input !== undefined && breakdown.output !== undefined) {
+    return `Input ${breakdown.input.toLocaleString()} / Output ${breakdown.output.toLocaleString()} tokens`;
+  }
+  if (breakdown.total !== undefined) {
+    return `Total ${breakdown.total.toLocaleString()} tokens (input/output split not reported)`;
+  }
+  if (breakdown.input !== undefined) return `Input ${breakdown.input.toLocaleString()} tokens (output not reported)`;
+  if (breakdown.output !== undefined) return `Output ${breakdown.output.toLocaleString()} tokens (input not reported)`;
+  return "";
 }
 
 function turnStatusLabel(run: AgentRun | RunDraft | null): string {
@@ -346,6 +374,8 @@ export function ThreadsView({
   onRefresh,
   onRunTerminal,
   onOpenWorkers,
+  onOpenBrowser,
+  onRunChange,
   orchestratedWorkers = 0,
 }: {
   broker: BrokerClient;
@@ -353,6 +383,8 @@ export function ThreadsView({
   onRefresh: () => void;
   onRunTerminal: () => void;
   onOpenWorkers: () => void;
+  onOpenBrowser?: () => void;
+  onRunChange?: (run: AgentRun) => void;
   orchestratedWorkers?: number;
 }) {
   const store = useWorkspaceStore();
@@ -387,7 +419,6 @@ export function ThreadsView({
   const [loading, setLoading] = useState(Boolean(thread));
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [runTimeoutSeconds, setRunTimeoutSeconds] = useState(900);
   const [activeRun, setActiveRun] = useState<AgentRun | null>(null);
   const [lastRun, setLastRun] = useState<AgentRun | null>(null);
   const [runRecords, setRunRecords] = useState<AgentRun[]>([]);
@@ -398,10 +429,17 @@ export function ThreadsView({
   const conversationRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const composerCardRef = useRef<HTMLDivElement>(null);
   const runDraftRef = useRef<RunDraft | null>(null);
   const [queueState, setQueueState] = useState<ThreadQueueState | null>(null);
   const [queueBusy, setQueueBusy] = useState(false);
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState("");
+  const [mentionAnchor, setMentionAnchor] = useState<ActiveTabMention | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionLoading, setMentionLoading] = useState(false);
   const draftRestoredRef = useRef(false);
   const lastSavedDraftRef = useRef("");
   const draftRef = useRef("");
@@ -447,6 +485,7 @@ export function ThreadsView({
       setRunRecords([]);
       setQueueState(null);
       setDraftStatus("idle");
+      setDraftRestored(false);
       draftRestoredRef.current = false;
       lastSavedDraftRef.current = "";
       return;
@@ -487,6 +526,7 @@ export function ThreadsView({
         } else if (serverContent) {
           lastSavedDraftRef.current = serverContent;
         }
+        setDraftRestored(true);
       }
       if (latestFull) {
         const full = latestFull;
@@ -587,7 +627,7 @@ export function ThreadsView({
   };
 
   useEffect(() => {
-    if (!thread || !connected || !draftRestoredRef.current) return;
+    if (!thread || !connected || !draftRestored) return;
     if (draft === lastSavedDraftRef.current) return;
     const content = draft;
     if (!content.trim()) {
@@ -625,7 +665,7 @@ export function ThreadsView({
       })();
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [draft, thread?.thread_id, connected, broker, selection?.harness_id, selection?.model_id, selection?.effort_id, selection?.permission_mode]);
+  }, [draft, thread?.thread_id, connected, broker, draftRestored, selection?.harness_id, selection?.model_id, selection?.effort_id, selection?.permission_mode]);
 
   useEffect(() => {
     if (connected && thread) void load();
@@ -748,6 +788,7 @@ export function ThreadsView({
     const { id, text } = store.composerRequest;
     setDraft((previous) => (previous.trim() ? `${previous.trimEnd()} ${text}` : text));
     useWorkspaceStore.getState().consumeComposerRequest(id);
+    composerRef.current?.focus();
     window.requestAnimationFrame(() => {
       const input = composerRef.current;
       if (!input) return;
@@ -756,6 +797,93 @@ export function ThreadsView({
       input.setSelectionRange(end, end);
     });
   }, [store.composerRequest?.id]);
+
+  useEffect(() => {
+    setMentionOpen(false);
+    setMentionQuery("");
+    setMentionAnchor(null);
+    setMentionIndex(0);
+  }, [thread?.thread_id]);
+
+  const refreshMentionTabs = useCallback(async () => {
+    setMentionLoading(true);
+    try {
+      const result = await listDecoratedTabs(useWorkspaceStore.getState().scope);
+      useWorkspaceStore.getState().setTabs(result.tabs, result.windows);
+    } catch {
+      // Keep the last tab snapshot if Chrome tab access fails.
+    } finally {
+      setMentionLoading(false);
+    }
+  }, []);
+
+  const closeMentionPicker = () => {
+    setMentionOpen(false);
+    setMentionAnchor(null);
+    setMentionQuery("");
+    setMentionIndex(0);
+  };
+
+  const selectTabMention = (tab: Parameters<typeof tabMentionLabel>[0]) => {
+    const input = composerRef.current;
+    const caret = input?.selectionStart ?? draft.length;
+    const active = findActiveTabMention(draft, caret) ?? mentionAnchor;
+    if (!active) return;
+    const inserted = insertTabMention(draft, active, tab.tab_id);
+    setDraft(inserted.text);
+    closeMentionPicker();
+    input?.focus();
+    window.requestAnimationFrame(() => {
+      const nextInput = composerRef.current;
+      if (!nextInput) return;
+      nextInput.focus();
+      nextInput.setSelectionRange(inserted.caret, inserted.caret);
+    });
+  };
+
+  const openMentionFromButton = () => {
+    if (mentionOpen) {
+      closeMentionPicker();
+      return;
+    }
+    const input = composerRef.current;
+    const caret = input?.selectionStart ?? input?.value.length ?? draft.length;
+    const active = findActiveTabMention(draft, caret);
+    input?.focus();
+    if (!active) {
+      const nextDraft = `${draft.slice(0, caret)}@${draft.slice(caret)}`;
+      const nextCaret = caret + 1;
+      setDraft(nextDraft);
+      setMentionAnchor({ start: caret, end: nextCaret, query: "" });
+      setMentionQuery("");
+      window.requestAnimationFrame(() => {
+        const nextInput = composerRef.current;
+        if (!nextInput) return;
+        nextInput.focus();
+        nextInput.setSelectionRange(nextCaret, nextCaret);
+      });
+    } else {
+      setMentionAnchor(active);
+      setMentionQuery(active.query);
+    }
+    setMentionIndex(0);
+    setMentionOpen(true);
+    void refreshMentionTabs();
+  };
+
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!composerCardRef.current?.contains(event.target as Node)) closeMentionPicker();
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [mentionOpen]);
+
+  const mentionFiltered = useMemo(() => filterTabMentions(store.tabs, mentionQuery), [store.tabs, mentionQuery]);
+  const mentionIndexClamped = Math.min(Math.max(mentionIndex, 0), Math.max(mentionFiltered.length - 1, 0));
+  const mentionedTabIds = useMemo(() => parseTabMentionIds(draft), [draft]);
+  const tabsById = useMemo(() => new Map(store.tabs.map((tab) => [tab.tab_id, tab])), [store.tabs]);
 
   useEffect(() => {
     if (!thread) {
@@ -830,6 +958,7 @@ export function ThreadsView({
 
   const submit = async () => {
     if (!thread || !draft.trim() || sending || activeRun || queuePausedWithPending) return;
+    closeMentionPicker();
     const prompt = draft.trim();
     setSending(true);
     try {
@@ -838,12 +967,17 @@ export function ThreadsView({
           thread_id: thread.thread_id,
           prompt,
           ...selection,
-          timeout_seconds: runTimeoutSeconds,
-          provenance: { kind: "user", surface: "thread-composer" },
+          timeout_seconds: 0,
+          provenance: {
+            kind: "user",
+            surface: "thread-composer",
+            ...buildTabMentionProvenance(prompt, useWorkspaceStore.getState().tabs),
+          },
         })) as AgentRun;
         setActiveRun(run);
         setLastRun(run);
         setRunDraft(draftFromRun(run));
+        onRunChange?.(run);
         await clearServerDraft();
         await load();
       } else {
@@ -861,6 +995,7 @@ export function ThreadsView({
 
   const followUp = async (mode: FollowupMode) => {
     if (!thread || !draft.trim() || queuePausedWithPending) return;
+    closeMentionPicker();
     const prompt = draft.trim();
     try {
       if (mode === "queue") {
@@ -901,6 +1036,7 @@ export function ThreadsView({
       setLastRun(stopped);
       setActiveRun(null);
       setRunDraft(draftFromRun(stopped));
+      onRunChange?.(stopped);
       const receipt = stopped.receipt ?? {};
       if (receipt.process_group_alive || receipt.leader_alive) toast.error("Process tree is still alive");
       else toast.success("Run stopped and the process group is gone");
@@ -1012,6 +1148,8 @@ export function ThreadsView({
   const visibleWorkers = runDraft?.subagents ?? lastRun?.subagents ?? [];
   const runningWorkers = activeSubagents(visibleWorkers);
   const totalRunningWorkers = runningWorkers.length + orchestratedWorkers;
+  const tabRunSource = runDraft ?? (lastRun ? draftFromRun(lastRun) : null);
+  const tabRunActive = Boolean(tabRunSource && ACTIVE_RUN_STATUSES.has(tabRunSource.status));
 
   return (
     <div className="thread-view thread-workspace" data-testid="thread-workspace">
@@ -1058,9 +1196,12 @@ export function ThreadsView({
               );
             }
             if (message.role === "user") {
+              const rich = isRichText(message.content);
               return (
                 <article key={message.message_id} className="chat-turn chat-user">
-                  <div className="user-bubble">{message.content}</div>
+                  <div className={rich ? "user-bubble user-bubble-rich" : "user-bubble"}>
+                    {rich ? <RichText text={message.content} broker={broker} variant="user" /> : message.content}
+                  </div>
                 </article>
               );
             }
@@ -1085,7 +1226,7 @@ export function ThreadsView({
                       showShortcutHint={ctrlTTargetRunId === run.run_id}
                     />
                   ) : null}
-                  <AssistantText text={message.content} />
+                  <AssistantText text={message.content} broker={broker} />
                   {run ? (
                     <div className="run-footnote">
                       {usageLabel(run.usage ?? {}) ? <span>{usageLabel(run.usage ?? {})}</span> : null}
@@ -1150,7 +1291,7 @@ export function ThreadsView({
                   onToggle={() => toggleToolActivity(runDraft.run_id)}
                   showShortcutHint={ctrlTTargetRunId === runDraft.run_id}
                 />
-                {runDraft.text ? <AssistantText text={runDraft.text} /> : ACTIVE_RUN_STATUSES.has(runDraft.status) ? <div className="thinking-line"><span /><span /><span /></div> : null}
+                {runDraft.text ? <AssistantText text={runDraft.text} broker={broker} /> : ACTIVE_RUN_STATUSES.has(runDraft.status) ? <div className="thinking-line"><span /><span /><span /></div> : null}
                 {runDraft.error ? <p className="run-error" role="alert"><CircleAlert size={14} /> {runDraft.error}</p> : null}
                 {ACTIVE_RUN_STATUSES.has(runDraft.status) ? (
                   <div className="button-row run-controls">
@@ -1160,6 +1301,14 @@ export function ThreadsView({
               </div>
             </article>
           ) : null}
+          <TabActivityPanel
+            tabs={store.tabs}
+            actions={store.browserActions}
+            threadId={thread.thread_id}
+            activeRunId={tabRunSource?.run_id ?? null}
+            runActive={tabRunActive}
+            onOpenBrowser={onOpenBrowser}
+          />
           {timeline.length > 0 ? (
             <details className="thread-activity">
               <summary>Activity <span>{timeline.length}</span></summary>
@@ -1230,14 +1379,85 @@ export function ThreadsView({
           ) : null}
         </section>
       ) : null}
-      <div className="composer composer-card">
+      <div className="composer composer-card" ref={composerCardRef}>
+        {mentionOpen ? (
+          <div className="composer-mention-popover">
+            <TabMentionPicker
+              id="composer-tab-mention-picker"
+              tabs={store.tabs}
+              query={mentionQuery}
+              loading={mentionLoading}
+              activeIndex={mentionIndex}
+              onActiveIndexChange={setMentionIndex}
+              onSelect={selectTabMention}
+              onClose={closeMentionPicker}
+            />
+          </div>
+        ) : null}
         <label className="sr-only" htmlFor="thread-composer">Message</label>
         <textarea
           ref={composerRef}
           id="thread-composer"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={mentionOpen}
+          aria-controls={mentionOpen ? "composer-tab-mention-picker" : undefined}
+          aria-activedescendant={mentionOpen && mentionFiltered[mentionIndexClamped] ? `composer-tab-mention-picker-option-${mentionFiltered[mentionIndexClamped].tab_id}` : undefined}
           value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            draftRef.current = next;
+            setDraft(next);
+            const caret = event.target.selectionStart ?? next.length;
+            const active = findActiveTabMention(next, caret);
+            if (active) {
+              const wasOpen = mentionOpen;
+              setMentionAnchor(active);
+              setMentionQuery(active.query);
+              setMentionIndex(0);
+              setMentionOpen(true);
+              if (!wasOpen) void refreshMentionTabs();
+            } else {
+              setMentionOpen(false);
+              setMentionAnchor(null);
+              setMentionQuery("");
+            }
+          }}
+          onClick={(event) => {
+            const next = event.currentTarget.value;
+            const active = findActiveTabMention(next, event.currentTarget.selectionStart ?? next.length);
+            if (active) {
+              setMentionAnchor(active);
+              setMentionQuery(active.query);
+              setMentionOpen(true);
+            } else if (mentionOpen) {
+              closeMentionPicker();
+            }
+          }}
           onKeyDown={(event) => {
+            if (mentionOpen) {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                closeMentionPicker();
+                return;
+              }
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                if (mentionFiltered.length > 0) {
+                  const delta = event.key === "ArrowDown" ? 1 : -1;
+                  setMentionIndex((mentionIndexClamped + delta + mentionFiltered.length) % mentionFiltered.length);
+                }
+                return;
+              }
+              if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
+                event.preventDefault();
+                const selected = mentionFiltered[mentionIndexClamped];
+                if (selected) selectTabMention(selected);
+                else closeMentionPicker();
+                return;
+              }
+            }
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               if (activeRun) {
@@ -1247,10 +1467,36 @@ export function ThreadsView({
               }
             }
           }}
-          placeholder="Ask anything, @ to mention files, / for commands"
+          placeholder="Ask anything, @ to mention a tab, / for commands"
           rows={3}
           disabled={sending}
         />
+        {mentionedTabIds.length > 0 ? (
+          <div className="composer-mention-chips" data-testid="composer-tab-mentions" aria-label="Mentioned browser tabs">
+            {mentionedTabIds.map((tabId) => {
+              const tab = tabsById.get(tabId);
+              const label = tab ? tabMentionLabel(tab) : "Tab not loaded";
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  className="composer-mention-chip"
+                  data-testid={`composer-tab-mention-chip-${tabId}`}
+                  aria-label={`Remove tab mention ${tabId}: ${label}`}
+                  title={`Tab ${tabId}: ${label}`}
+                  onClick={() => {
+                    setDraft((current) => removeTabMention(current, tabId));
+                    window.requestAnimationFrame(() => composerRef.current?.focus());
+                  }}
+                >
+                  <AtSign size={12} aria-hidden="true" />
+                  <span>{label}</span>
+                  <X size={11} aria-hidden="true" />
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
         <div className="composer-footer">
           <div className="composer-policy">
             <input
@@ -1264,6 +1510,18 @@ export function ThreadsView({
                 event.target.value = "";
               }}
             />
+            <Button
+              className="composer-attach"
+              size="icon"
+              variant="ghost"
+              aria-label="Mention a browser tab"
+              title="Mention a browser tab (@)"
+              aria-expanded={mentionOpen}
+              data-testid="composer-mention-trigger"
+              onClick={openMentionFromButton}
+            >
+              <AtSign size={15} />
+            </Button>
             <Button className="composer-attach" size="icon" variant="ghost" aria-label="Attach file" title="Attach file" onClick={() => fileInputRef.current?.click()}><Paperclip size={15} /></Button>
             {capabilities ? (
               <>
@@ -1298,20 +1556,12 @@ export function ThreadsView({
             ) : null}
           </div>
           <div className="composer-submit">
-            {capabilities ? (
-              <Select aria-label="Run limit" data-testid="thread-timeout-select" className="composer-timeout" value={String(runTimeoutSeconds)} onChange={(event) => setRunTimeoutSeconds(Number(event.target.value))}>
-                <option value="300">5m</option>
-                <option value="900">15m</option>
-                <option value="1800">30m</option>
-                <option value="3600">1h</option>
-              </Select>
-            ) : null}
             {draftStatus !== "idle" && draft.trim() ? (
               <span className="draft-status" data-testid="thread-draft-status" data-status={draftStatus}>
                 {draftStatus === "saving" ? "Saving" : draftStatus === "saved" ? "Draft saved" : "Draft save failed"}
               </span>
             ) : null}
-            {usageLabel(runDraft?.usage ?? {}) ? <span className="usage-chip"><Wrench size={13} /> {usageLabel(runDraft?.usage ?? {})}</span> : null}
+            {usageLabel(runDraft?.usage ?? {}) ? <span className="usage-chip" data-testid="composer-usage"><Wrench size={13} /> {usageLabel(runDraft?.usage ?? {})}</span> : null}
             {activeRun && draft.trim() ? (
               <Button
                 data-testid={followupMode === "queue" ? "queue-followup" : "steer-run"}
@@ -1343,10 +1593,10 @@ export function ThreadsView({
           </div>
         </div>
         {!canRun ? <p className="composer-note">Notes only. Choose a local harness to run an agent.</p> : null}
-        {canRun && activeRun ? <p className="composer-note">Press Esc to stop the run.</p> : null}
+        {canRun && activeRun ? <p className="composer-note">Press Esc to stop the run. Runs have no automatic timeout by default.</p> : null}
         {canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
         {canRun && selectedHarness?.experimental ? <p className="composer-note">Experimental adapter: CLI help and parser are verified; an authenticated end-to-end run is not yet verified.</p> : null}
-        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Page text stays in this browser. Attachments stay in the thread.</p> : null}
+        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Page text stays in this browser. Attachments stay in the thread. Runs have no automatic timeout by default.</p> : null}
       </div>
       <div className="composer-context" aria-label="Workspace context">
         {store.host?.name ? (
@@ -1375,8 +1625,8 @@ export function ProjectsView({
   revision = 0,
 }: {
   broker: BrokerClient;
-  onOpenProject: (project: Project, tab: "files" | "diff") => void;
-  onSelectProject?: (project: Project) => void;
+  onOpenProject: (project: Project, tab: "files" | "diff" | "pull-request", worktree?: Worktree | null) => void;
+  onSelectProject?: (project: Project, worktree?: Worktree | null) => void;
   revision?: number;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -1391,18 +1641,23 @@ export function ProjectsView({
   const [worktreeName, setWorktreeName] = useState("");
   const [worktreeBranch, setWorktreeBranch] = useState("");
   const [worktreeTarget, setWorktreeTarget] = useState("");
+  const [busyWorktreeId, setBusyWorktreeId] = useState<string | null>(null);
   const previewSeqRef = useRef(0);
+  const loadSeqRef = useRef(0);
 
   const load = async () => {
+    const sequence = ++loadSeqRef.current;
     setLoading(true);
     try {
       const result = await broker.request("project.list");
+      if (sequence !== loadSeqRef.current) return;
       setProjects(Array.isArray(result?.projects) ? result.projects : []);
       setError("");
     } catch (err) {
+      if (sequence !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : "Could not list projects");
     } finally {
-      setLoading(false);
+      if (sequence === loadSeqRef.current) setLoading(false);
     }
   };
   useEffect(() => {
@@ -1530,7 +1785,11 @@ export function ProjectsView({
 
   const selectedProject = projects.find((project) => (project.id || project.path) === worktreeTarget) ?? null;
   const removeWorktree = async (project: Project, worktree: Worktree) => {
-    if (!window.confirm(`Remove worktree ${worktree.slug}? Dirty work is archived first.`)) return;
+    const confirmed = window.confirm(
+      `Clean up worktree ${worktree.slug} (${worktree.branch})?\nUnique dirty work is archived first, the branch is preserved, and only ${worktree.path} is removed.`,
+    );
+    if (!confirmed) return;
+    setBusyWorktreeId(worktree.id);
     try {
       const operationKey = `worktree.cleanup:${project.id || project.path}:${worktree.id}`;
       const result = await broker.requestWithOperation("worktree.cleanup", operationKey, {
@@ -1542,6 +1801,29 @@ export function ProjectsView({
       toast.success(result.archive ? `Archived and removed: ${result.archive}` : "Worktree removed");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Worktree cleanup failed");
+    } finally {
+      setBusyWorktreeId(null);
+    }
+  };
+  const openWorktreeEditor = async (project: Project, worktree: Worktree) => {
+    try {
+      const info = await broker.request("project.environment", {
+        project_id: project.id || project.path,
+        worktree_id: worktree.id,
+      });
+      const editors: string[] = Array.isArray(info?.editors_available) ? info.editors_available : [];
+      if (editors.length === 0) {
+        toast.error("No allowlisted local editor detected on this host");
+        return;
+      }
+      await broker.request("project.open_editor", {
+        project_id: project.id || project.path,
+        worktree_id: worktree.id,
+        editor: editors[0],
+      });
+      toast.success(`Opened ${worktree.slug} in ${editors[0]}`);
+    } catch (err) {
+      toast.error(userErrorMessage(err, "Could not open the editor"));
     }
   };
   const canSubmit = Boolean(projectInput.trim()) && !creating && !picking && preview?.valid !== false;
@@ -1614,22 +1896,26 @@ export function ProjectsView({
                 {headShort ? <span className="machine-text">{headShort}</span> : null}
               </div>
               {worktrees.length > 0 ? (
-                <ul className="worktree-list" data-testid={`worktrees-${project.name}`}>
+                <div className="worktree-list" data-testid={`worktrees-${project.name}`}>
                   {worktrees.map((worktree) => (
-                    <li key={worktree.id} className="worktree-row">
-                      <div className="worktree-meta">
-                        <span className="machine-text">{worktree.slug}</span>
-                        <span>{worktree.branch}</span>
-                        {worktree.pushed ? <Badge tone="success">Pushed</Badge> : <Badge tone="warning">Not pushed</Badge>}
-                        {worktree.pr_url ? <ExternalLink broker={broker} href={worktree.pr_url}>Pull request</ExternalLink> : null}
-                      </div>
-                      <div className="button-row">
-                        <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "diff")}>Diff</Button>
-                        <Button data-testid={`cleanup-worktree-${worktree.slug}`} size="sm" variant="danger" onClick={() => void removeWorktree(project, worktree)}>Cleanup</Button>
-                      </div>
-                    </li>
+                    <WorktreeCard
+                      key={worktree.id}
+                      broker={broker}
+                      project={project}
+                      worktree={worktree}
+                      busy={busyWorktreeId === worktree.id}
+                      actions={{
+                        onOpen: () => (onSelectProject ? onSelectProject(project, worktree) : onOpenProject(project, "diff", worktree)),
+                        onOpenFiles: () => onOpenProject(project, "files", worktree),
+                        onOpenDiff: () => onOpenProject(project, "diff", worktree),
+                        onOpenPullRequest: () => onOpenProject(project, "pull-request", worktree),
+                        onOpenEditor: () => void openWorktreeEditor(project, worktree),
+                        onRefresh: () => void load(),
+                        onCleanup: () => void removeWorktree(project, worktree),
+                      }}
+                    />
                   ))}
-                </ul>
+                </div>
               ) : null}
               <div className="button-row">
                 {onSelectProject ? (

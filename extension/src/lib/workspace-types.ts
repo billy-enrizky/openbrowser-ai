@@ -123,6 +123,15 @@ export interface Worktree {
   pushed: boolean;
   pr_url: string | null;
   created_at_ms: number;
+  available?: boolean;
+  detached?: boolean;
+  head?: string;
+  dirty?: boolean | null;
+  changed_files?: number | null;
+  has_upstream?: boolean;
+  ahead?: number;
+  behind?: number;
+  status_error?: string | null;
 }
 
 export interface Project {

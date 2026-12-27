@@ -1,5 +1,5 @@
 import { Command } from "cmdk";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { keybindingMatches } from "../lib/keybindings";
 
 export interface CommandAction {
@@ -22,6 +22,32 @@ export function CommandPalette({
   actions: CommandAction[];
   shortcut?: string;
 }) {
+  // cmdk's dialog has no Radix trigger, so its close auto-focus is a no-op.
+  // Remember the focused element while closed and return focus to it on close.
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (open) return;
+    const remember = () => {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && !active.closest(".command-dialog")) {
+        openerRef.current = active;
+      }
+    };
+    remember();
+    document.addEventListener("focusin", remember);
+    return () => document.removeEventListener("focusin", remember);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      const opener = openerRef.current;
+      openerRef.current = null;
+      if (opener && document.contains(opener)) opener.focus();
+    };
+  }, [open]);
+
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (keybindingMatches(event, shortcut)) {

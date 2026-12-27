@@ -417,4 +417,53 @@ describe("FilesPanel inline editor approval and recovery", () => {
     expect(toast.error).not.toHaveBeenCalled();
     expect(window.confirm).not.toHaveBeenCalled();
   });
+
+  it("scopes files, read, and write RPCs to the selected worktree and shows its context", async () => {
+    const worktreeProject: Project = {
+      ...project,
+      worktrees: [
+        {
+          id: "wt-files",
+          slug: "files-wt",
+          path: "/workspace/openbrowser/.worktrees/files-wt",
+          branch: "agent/files-wt",
+          owned: true,
+          pushed: false,
+          pr_url: null,
+          created_at_ms: 1,
+          available: true,
+          dirty: true,
+          changed_files: 1,
+        },
+      ],
+    };
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.files") return { path: "", entries: [readmeEntry], worktree_id: "wt-files" };
+      if (method === "project.read") return readPayload(initialContent, initialSha);
+      if (method === "project.write") {
+        return { sha256: "sha-wt", bytes: byteLength("worktree content"), state: "saved", worktree_id: "wt-files" };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(<FilesPanel broker={broker} project={worktreeProject} worktreeId="wt-files" />);
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=files-worktree-context]")?.textContent).toContain("files-wt");
+    await openReadme();
+    await startEditing("worktree content");
+    expect(await openSaveApproval()).not.toBeNull();
+    await approveSave();
+    expect(broker.request).toHaveBeenCalledWith("project.files", expect.objectContaining({ worktree_id: "wt-files" }));
+    expect(broker.request).toHaveBeenCalledWith("project.read", expect.objectContaining({ worktree_id: "wt-files" }));
+    expect(broker.request).toHaveBeenCalledWith("project.write", {
+      project_id: project.id,
+      root: project.path,
+      worktree_id: "wt-files",
+      path: "README.md",
+      content: "worktree content",
+      base_sha256: initialSha,
+      approved: true,
+    });
+  });
 });

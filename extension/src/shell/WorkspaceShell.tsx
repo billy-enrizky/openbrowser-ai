@@ -4,14 +4,16 @@ import { Toaster, toast } from "sonner";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
 import { Button } from "../components/ui";
-import { activeProfileForHarness, BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, openSidePanelForWindow, selectionForProfile, usageTotal, userErrorMessage, type Capabilities, type Selection } from "../lib/protocol";
-import { captureTab, focusTab, listTabsAndWindows, readTab } from "../lib/chrome";
+import { activeProfileForHarness, BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, openSidePanelForWindow, selectionForProfile, usageBreakdown, userErrorMessage, type Capabilities, type Selection, type UsageBreakdown } from "../lib/protocol";
+import { captureTab, focusTab, listTabsAndWindows, readTab, type BrowserTab } from "../lib/chrome";
 import { createAuditedTab } from "../lib/tab-actions";
-import { flushPendingTabAudits, subscribePendingTabAuditCount } from "../lib/tab-audit";
+import { flushPendingTabAudits, subscribePendingTabAuditCount, tabAuditOrigin } from "../lib/tab-audit";
+import { consumeUserBrowserRequestToken, safeActivityId } from "../lib/tab-activity";
+import { listDecoratedTabs } from "../lib/tab-aliases";
 import { formatKeybinding, keybindingMatches, resolveKeybindings } from "../lib/keybindings";
 import { initWasmCore } from "../lib/wasm-core";
 import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD_SIDEBAR_DEFAULT, useWorkspaceStore } from "../state/store";
-import { approvalPending, eventLabel, terminalOutputText, type Orchestrator, type Project, type Thread } from "../lib/workspace-types";
+import { approvalPending, eventLabel, terminalOutputText, type Orchestrator, type Project, type Thread, type Worktree } from "../lib/workspace-types";
 import { workerCountsByThread } from "./OrchestratorPanel";
 import { ActivityRail, type ViewId } from "./ActivityRail";
 import { ArtifactsView } from "./ArtifactsView";
@@ -29,13 +31,21 @@ import { INSPECTOR_TABS, RightInspector, type InspectorTab } from "./RightInspec
 import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SettingsView, SkillsView, ThreadsView } from "./Views";
 
 class ViewErrorBoundary extends Component<
-  { label: string; children: ReactNode },
-  { error: Error | null }
+  { label: string; children: ReactNode; resetKey?: string },
+  { error: Error | null; resetKey?: string }
 > {
-  state: { error: Error | null } = { error: null };
+  state: { error: Error | null; resetKey?: string } = { error: null };
 
   static getDerivedStateFromError(error: Error): { error: Error } {
     return { error };
+  }
+
+  static getDerivedStateFromProps(
+    props: { resetKey?: string },
+    state: { error: Error | null; resetKey?: string },
+  ) {
+    if (props.resetKey !== state.resetKey) return { error: null, resetKey: props.resetKey };
+    return null;
   }
 
   componentDidCatch(_error: Error, _info: ErrorInfo) {
@@ -72,6 +82,40 @@ async function sha256DataUrl(dataUrl: string): Promise<string> {
   return Array.from(new Uint8Array(hash))
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
+}
+
+function browserActivityTitle(tab: BrowserTab | undefined, explicit?: unknown): string {
+  const candidate = typeof explicit === "string" && explicit.trim() ? explicit : tab?.alias || tab?.title || "Browser tab";
+  let clean = "";
+  for (const character of candidate) {
+    const code = character.codePointAt(0) ?? 0;
+    clean += code <= 0x1f || code === 0x7f ? " " : character;
+  }
+  return clean.trim().slice(0, 120) || "Browser tab";
+}
+
+function browserActivityBase(
+  action: string,
+  tab: BrowserTab | undefined,
+  params: Record<string, unknown>,
+  requestedBy: "user" | "agent",
+): Record<string, unknown> {
+  const tabId = Number(params.tab_id);
+  const windowId = Number(params.window_id);
+  return {
+    action,
+    tab_id: Number.isSafeInteger(tabId) && tabId > 0 ? tabId : tab?.tab_id ?? null,
+    window_id: Number.isSafeInteger(windowId) && windowId > 0 ? windowId : tab?.window_id ?? null,
+    tab_title: browserActivityTitle(tab),
+    alias: tab?.alias ?? null,
+    origin: tabAuditOrigin(tab?.scope_grant?.origin ?? tab?.url ?? null),
+    in_scope: tab ? tab.in_scope : false,
+    requested_by: requestedBy,
+    run_id: safeActivityId(params.run_id),
+    thread_id: safeActivityId(params.thread_id),
+    sent_to_model: false,
+    at: new Date().toISOString(),
+  };
 }
 
 const ORCHESTRATOR_REFRESH_EVENTS = new Set([
@@ -128,6 +172,24 @@ function writeWorkspaceUrl(updates: Record<string, string | null>, push = false)
   window.history[push ? "pushState" : "replaceState"](null, "", url);
 }
 
+export function runStateEventThreadMatches(payload: Record<string, unknown>, activeThreadId: string | null): boolean {
+  if (String(payload.surface ?? "") === "side") return false;
+  const runThreadId = typeof payload.thread_id === "string" ? payload.thread_id : "";
+  if (!activeThreadId || !runThreadId) return true;
+  return runThreadId === activeThreadId;
+}
+
+export function statusTokenLabel(usage: UsageBreakdown | undefined): string {
+  if (!usage) return "unavailable";
+  if (usage.input !== undefined && usage.output !== undefined) {
+    return `input ${usage.input.toLocaleString()}, output ${usage.output.toLocaleString()}`;
+  }
+  if (usage.total !== undefined) return `total ${usage.total.toLocaleString()} (input/output not reported)`;
+  if (usage.input !== undefined) return `input ${usage.input.toLocaleString()} (output not reported)`;
+  if (usage.output !== undefined) return `output ${usage.output.toLocaleString()} (input not reported)`;
+  return "unavailable";
+}
+
 export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { surface?: "workspace" | "sidepanel"; brokerNamespace?: string } = {}) {
   const brokerRef = useRef<BrokerClient | null>(null);
   if (!brokerRef.current) brokerRef.current = new BrokerClient(brokerNamespace ?? surface);
@@ -151,6 +213,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
   const [searchQuery, setSearchQuery] = useState(initialUrl.searchQuery);
   const [reviewApprovalId, setReviewApprovalId] = useState<string | null>(null);
   const [project, setProject] = useState<Project | null>(null);
+  const [inspectorWorktreeId, setInspectorWorktreeId] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsRevision, setProjectsRevision] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -160,7 +223,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
   const [wasmEngine, setWasmEngine] = useState<string>("loading");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [windowId, setWindowId] = useState<number | undefined>(undefined);
-  const [runState, setRunState] = useState<{ status: string; runId?: string; tokens?: number }>({ status: "idle" });
+  const [runState, setRunState] = useState<{ status: string; runId?: string; usage?: UsageBreakdown }>({ status: "idle" });
   const skillsPreinstalledRef = useRef(false);
   const prefsHydratedRef = useRef(false);
 
@@ -172,15 +235,22 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
   const density = preferences.density === "compact" ? "compact" : "comfortable";
   const toastLeft = 48 + (threadListOpen ? threadListWidth : 0) + 16;
 
-  const hydrateRunState = useCallback(async () => {
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
+
+  const hydrateRunState = useCallback(async (threadId: string | null = activeThreadIdRef.current) => {
     try {
-      const result = await broker.request("run.list", { limit: 1 });
+      const result = await broker.request("run.list", threadId ? { thread_id: threadId, limit: 1 } : { limit: 1 });
+      if (threadId !== activeThreadIdRef.current) return;
       const latest = (result.runs ?? [])[0] as Record<string, unknown> | undefined;
-      if (!latest) return;
+      if (!latest) {
+        setRunState({ status: "idle" });
+        return;
+      }
       setRunState({
         status: String(latest.status ?? "idle"),
         runId: typeof latest.run_id === "string" ? latest.run_id : undefined,
-        tokens: usageTotal(latest.usage as Record<string, unknown> | undefined),
+        usage: usageBreakdown(latest.usage as Record<string, unknown> | undefined),
       });
     } catch {
       // Keep the current status when run hydration is unavailable.
@@ -294,6 +364,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
 
   const navigate = useCallback((view: ViewId) => {
     setActiveView(view);
+    if (view === "projects") setProjectsRevision((n) => n + 1);
     writeWorkspaceUrl({ view }, true);
   }, []);
 
@@ -317,7 +388,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
     if (runState.runId && !["idle", "completed", "failed", "stopped"].includes(runState.status)) {
       try {
         const run = await broker.request("run.stop", { run_id: runState.runId });
-        setRunState((current) => ({ ...current, status: run.status, tokens: current.tokens }));
+        setRunState((current) => ({ ...current, status: run.status }));
         const receipt = run.receipt ?? {};
         if (receipt.process_group_alive || receipt.leader_alive) toast.error("Run process tree is still alive");
         else toast.success("Run stopped and the process group is gone");
@@ -384,26 +455,106 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
     }
   }, [broker]);
 
+  useEffect(() => {
+    if (broker.status !== "connected" || typeof chrome === "undefined" || !chrome.tabs?.query) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const refresh = async () => {
+      try {
+        const result = await listDecoratedTabs(useWorkspaceStore.getState().scope);
+        if (!cancelled) useWorkspaceStore.getState().setTabs(result.tabs, result.windows);
+      } catch {
+        // Keep the last live tab snapshot while Chrome is busy or reconnecting.
+      }
+    };
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => void refresh(), 160);
+    };
+    void refresh();
+    const registrations: Array<[chrome.events.Event<(...args: any[]) => void> | undefined, (...args: any[]) => void]> = [
+      [chrome.tabs.onCreated, schedule],
+      [chrome.tabs.onRemoved, schedule],
+      [chrome.tabs.onMoved, schedule],
+      [chrome.tabs.onActivated, schedule],
+      [chrome.tabs.onUpdated, schedule],
+      [chrome.tabs.onAttached, schedule],
+      [chrome.tabs.onDetached, schedule],
+      [chrome.windows?.onFocusChanged, schedule],
+      [chrome.windows?.onCreated, schedule],
+      [chrome.windows?.onRemoved, schedule],
+    ];
+    for (const [event, listener] of registrations) {
+      if (event && typeof event.addListener === "function") event.addListener(listener);
+    }
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      for (const [event, listener] of registrations) {
+        if (event && typeof event.removeListener === "function") event.removeListener(listener);
+      }
+    };
+  }, [broker.status]);
+
   const handleBrowserRequest = useCallback(async (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const requestedBy = consumeUserBrowserRequestToken(params) ? "user" : "agent";
     const scope = useWorkspaceStore.getState().scope;
     const fresh = await listTabsAndWindows(scope);
     useWorkspaceStore.getState().setTabs(fresh.tabs, fresh.windows);
     if (method === "tabs.list") return { tabs: fresh.tabs, windows: fresh.windows };
-    if (useWorkspaceStore.getState().preferences.agent_browser_access === false) {
-      throw new Error("Agent browser access is disabled in Settings.");
-    }
     const tabId = Number(params.tab_id);
     const tab = fresh.tabs.find((item) => item.tab_id === tabId);
-    if (!tab) throw new Error("The requested tab is not available.");
-    if (!tab.in_scope) throw new Error("The requested tab is outside the approved scope.");
+    if (useWorkspaceStore.getState().preferences.agent_browser_access === false) {
+      if (requestedBy === "agent") {
+        useWorkspaceStore.getState().appendBrowserAction({
+          ...browserActivityBase(method.replace(/^tab\./, ""), tab, params, requestedBy),
+          outcome: "rejected",
+          error_code: "permission_denied",
+          tab_title: browserActivityTitle(tab),
+        });
+      }
+      throw new Error("Agent browser access is disabled in Settings.");
+    }
+    if (!tab) {
+      if (requestedBy === "agent") {
+        useWorkspaceStore.getState().appendBrowserAction({
+          ...browserActivityBase(method.replace(/^tab\./, ""), undefined, params, requestedBy),
+          outcome: "rejected",
+          error_code: "tab_not_found",
+        });
+      }
+      throw new Error("The requested tab is not available.");
+    }
+    if (!tab.in_scope) {
+      if (requestedBy === "agent") {
+        useWorkspaceStore.getState().appendBrowserAction({
+          ...browserActivityBase(method.replace(/^tab\./, ""), tab, params, requestedBy),
+          outcome: "rejected",
+          error_code: "outside_scope",
+        });
+      }
+      throw new Error("The requested tab is outside the approved scope.");
+    }
     if (method === "tab.focus") {
       await focusTab(tab);
-      useWorkspaceStore.getState().appendBrowserAction({ action: "focus", tab_id: tab.tab_id, window_id: tab.window_id, requested_by: "agent", at: new Date().toISOString() });
+      if (requestedBy === "agent") {
+        useWorkspaceStore.getState().appendBrowserAction({
+          ...browserActivityBase("focus", tab, params, requestedBy),
+          outcome: "ok",
+        });
+      }
       return { tab_id: tab.tab_id, window_id: tab.window_id, focused: true };
     }
     if (method === "tab.read") {
       const result = await readTab(tab);
-      useWorkspaceStore.getState().appendBrowserAction({ action: "read", tab_id: tab.tab_id, window_id: tab.window_id, title: result.title, url: result.url, sent_to_model: false, requested_by: "agent", at: new Date().toISOString() });
+      if (requestedBy === "agent") {
+        useWorkspaceStore.getState().appendBrowserAction({
+          ...browserActivityBase("read", tab, params, requestedBy),
+          tab_title: browserActivityTitle(tab, result.title),
+          origin: tabAuditOrigin(result.url) ?? browserActivityBase("read", tab, params, requestedBy).origin,
+          outcome: "ok",
+        });
+      }
       return { ...result };
     }
     if (method === "tab.screenshot") {
@@ -411,7 +562,13 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
       try {
         const dataUrl = await captureTab(tab);
         const hash = await sha256DataUrl(dataUrl);
-        useWorkspaceStore.getState().appendBrowserAction({ action: "screenshot", tab_id: tab.tab_id, window_id: tab.window_id, sha256: hash, sent_to_model: false, requested_by: "agent", at: new Date().toISOString() });
+        if (requestedBy === "agent") {
+          useWorkspaceStore.getState().appendBrowserAction({
+            ...browserActivityBase("screenshot", tab, params, requestedBy),
+            sha256: hash,
+            outcome: "ok",
+          });
+        }
         return { mime: "image/png", base64: dataUrl.split(",")[1] ?? "", sha256: hash };
       } finally {
         useWorkspaceStore.getState().setDebuggerTabId(null);
@@ -438,14 +595,18 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
       useWorkspaceStore.getState().setStatus(next, detail);
       if (next === "connected") {
         void loadCapabilities();
-        void hydrateRunState();
         void refreshOrchestrators();
         void ensureSkillsPreinstalled();
         void flushPendingTabAudits(broker).catch(() => undefined);
       }
     });
     return unsubscribe;
-  }, [broker, ensureSkillsPreinstalled, hydrateRunState, loadCapabilities, refreshOrchestrators]);
+  }, [broker, ensureSkillsPreinstalled, loadCapabilities, refreshOrchestrators]);
+
+  useEffect(() => {
+    if (status !== "connected") return;
+    void hydrateRunState(activeThreadId);
+  }, [activeThreadId, hydrateRunState, status]);
 
   useEffect(() => {
     const unsubscribe = broker.onEvent((event) => {
@@ -477,19 +638,20 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
         void refreshOrchestrators();
         void refreshThreads();
       }
+      const runEventMatchesThread = runStateEventThreadMatches(event.payload as Record<string, unknown>, activeThreadIdRef.current);
       if (event.event === "run.requested" || event.event === "run.started" || event.event === "run.completed" || event.event === "run.failed" || event.event === "run.stopped") {
-        if (String(event.payload.surface ?? "") !== "side") {
+        if (runEventMatchesThread) {
           setRunState((current) => ({
             status: String(event.payload.status ?? current.status),
             runId: typeof event.payload.run_id === "string" ? event.payload.run_id : current.runId,
-            tokens: usageTotal(event.payload.usage as Record<string, unknown> | undefined),
+            usage: usageBreakdown(event.payload.usage as Record<string, unknown> | undefined),
           }));
         }
       } else if (event.event === "run.usage") {
-        if (String(event.payload.surface ?? "") !== "side") {
+        if (runEventMatchesThread) {
           setRunState((current) => ({
             ...current,
-            tokens: usageTotal(event.payload.usage as Record<string, unknown> | undefined),
+            usage: usageBreakdown(event.payload.usage as Record<string, unknown> | undefined),
           }));
         }
       } else if (event.event === "terminal.started") {
@@ -501,8 +663,8 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
             pgid: Number(event.payload.pgid),
             started_at_ms: Number(event.ts),
           });
+          setRunState({ status: "terminal-running" });
         }
-        setRunState({ status: "terminal-running" });
       } else if (event.event === "terminal.stopped" || event.event === "terminal.exited") {
         setRunState((current) => current.status.startsWith("terminal") ? { status: "idle" } : current);
       }
@@ -633,18 +795,21 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
     };
   }, []);
 
-  const createThread = async (targetProject?: Project | null) => {
+  const createThread = async (targetProject?: Project | null, targetWorktree?: Worktree | null) => {
     if (broker.status !== "connected") {
       toast.error("Connect the runtime first");
       return;
     }
     const chosen = targetProject ?? project;
+    const worktree = targetWorktree ?? null;
     const selection = useWorkspaceStore.getState().selection;
     const thread = await broker.request("thread.create", {
-      title: chosen?.name ? `${chosen.name} thread` : "New thread",
+      title: chosen?.name
+        ? `${worktree ? `${worktree.slug} · ` : ""}${chosen.name} thread`
+        : "New thread",
       project: chosen?.path ?? "",
-      branch: chosen?.branch ?? "",
-      worktree: chosen && !chosen.id && !chosen.is_default ? chosen.path : "",
+      branch: worktree?.branch ?? chosen?.branch ?? "",
+      worktree: worktree?.path ?? (chosen && !chosen.id && !chosen.is_default ? chosen.path : ""),
       harness_id: selection?.harness_id ?? "",
       ...(selection?.profile_id ? { profile_id: selection.profile_id } : {}),
       model_id: selection?.model_id ?? "",
@@ -658,9 +823,13 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
     await refreshThreads();
   };
 
-  const openProjectWorkspace = async (chosen: Project) => {
+  const openProjectWorkspace = async (chosen: Project, worktree?: Worktree | null) => {
     setProject(chosen);
-    const existing = threads.find((item) => item.project === chosen.path || (chosen.name && item.project === chosen.name));
+    setInspectorWorktreeId(worktree ? worktree.id : "");
+    const existing = threads.find((item) => {
+      if (worktree) return item.worktree === worktree.path;
+      return item.project === chosen.path || (chosen.name && item.project === chosen.name);
+    });
     if (existing) {
       setActiveThreadId(existing.thread_id);
       navigate("threads");
@@ -668,7 +837,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
       writeWorkspaceUrl({ thread: existing.thread_id });
       return;
     }
-    await createThread(chosen);
+    await createThread(chosen, worktree ?? null);
   };
 
   const dismissStar = useCallback(async () => {
@@ -864,6 +1033,8 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
           {!threadListOpen && (
             <EnvironmentPopover
               broker={broker}
+              projectId={project ? project.id || project.path : undefined}
+              worktreeId={inspectorWorktreeId || undefined}
               onAddProjectScript={() => setSettingsModalOpen(true)}
             />
           )}
@@ -936,11 +1107,15 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
               <ProjectsView
                 broker={broker}
                 revision={projectsRevision}
-                onSelectProject={(chosen) => void openProjectWorkspace(chosen)}
-                onOpenProject={(nextProject, tab) => { setProject(nextProject); openInspector(tab === "files" ? "Files" : "Diff"); }}
+                onSelectProject={(chosen, worktree) => void openProjectWorkspace(chosen, worktree ?? null)}
+                onOpenProject={(nextProject, tab, worktree) => {
+                  setProject(nextProject);
+                  setInspectorWorktreeId(worktree?.id ?? "");
+                  openInspector(tab === "files" ? "Files" : tab === "diff" ? "Diff" : "Pull Request");
+                }}
               />
             ) : null}
-            {activeView === "threads" ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Subagents")} orchestratedWorkers={activeThreadWorkers} /> : null}
+            {activeView === "threads" ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Subagents")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} orchestratedWorkers={activeThreadWorkers} /> : null}
             {activeView === "bots" ? <BotsView broker={broker} project={project} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onOpenView={navigate} onOpenExplorer={() => openInspector("Files")} /> : null}
             {activeView === "automations" ? <AutomationsView broker={broker} /> : null}
             {activeView === "connectors" ? <ConnectorsView broker={broker} /> : null}
@@ -960,8 +1135,8 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
             ) : null}
           </ViewErrorBoundary>
         </main>
-        <ViewErrorBoundary key={`inspector-${inspectorTab}`} label="inspector">
-          <RightInspector broker={broker} tab={inspectorTab} onTabChange={openInspector} onClose={closeInspector} project={project} thread={activeThread} focusRequestId={reviewApprovalId} width={inspectorWidth} onWidthChange={setInspectorWidth} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onProjectChanged={refreshProject} hidden={!inspectorOpen} />
+        <ViewErrorBoundary label="inspector" resetKey={inspectorTab}>
+          <RightInspector broker={broker} tab={inspectorTab} onTabChange={openInspector} onClose={closeInspector} project={project} worktreeId={inspectorWorktreeId || undefined} thread={activeThread} focusRequestId={reviewApprovalId} width={inspectorWidth} onWidthChange={setInspectorWidth} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onProjectChanged={refreshProject} hidden={!inspectorOpen} />
         </ViewErrorBoundary>
       </div>
       <footer className="statusbar" aria-label="Workspace status">
@@ -973,7 +1148,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
         <span className="statusbar-optional">Effort: {store.selection?.effort_id ?? "default"}</span>
         <span className="statusbar-optional">Mode: {store.selection?.permission_mode ?? "none"}</span>
         <span className="statusbar-run" data-testid="run-status">Run: {store.terminal ? (store.stop ? "stopped" : "terminal-running") : runState.status}</span>
-        <span className="statusbar-usage" data-testid="token-usage">Tokens: {runState.tokens !== undefined ? runState.tokens : "unavailable"}</span>
+        <span className="statusbar-usage" data-testid="token-usage">Tokens: {statusTokenLabel(runState.usage)}</span>
         <span className="statusbar-optional">Memory: {store.host ? `${Math.round(store.host.broker_rss_bytes / 1024 / 1024)} MiB` : "unavailable"}</span>
         <span className="statusbar-spacer" aria-hidden="true" />
         <Button variant="ghost" size="sm" onClick={() => void stopActiveTerminal()} disabled={!store.terminal && (!runState.runId || ["idle", "completed", "failed", "stopped"].includes(runState.status))}>Stop</Button>

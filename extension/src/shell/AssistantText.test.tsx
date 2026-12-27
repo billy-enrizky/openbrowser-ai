@@ -81,4 +81,27 @@ describe("AssistantText long-token rendering", () => {
     expect(nodes.slice(breakIndexes[1] + 1).map((node) => node.textContent).join("")).toBe("y".repeat(200) + " tail");
     expect(assistantTextChildren("short words only").some((child) => typeof child === "object" && child !== null)).toBe(false);
   });
+
+  it("renders rich Markdown through the declarative renderer while keeping safe link handling", async () => {
+    const text = "## Results\n\n- **first** item\n- second item\n\n[safe](https://example.com) and [bad](javascript:alert(1))";
+    await act(async () => {
+      root.render(<AssistantText text={text} />);
+    });
+    expect(container.querySelector("[data-testid=rich-text]")).not.toBeNull();
+    expect(container.querySelector(".rich-heading-2")?.textContent).toBe("Results");
+    expect(container.querySelectorAll("[data-testid=rich-list] li")).toHaveLength(2);
+    expect(container.querySelector(".rich-strong")?.textContent).toBe("first");
+    expect(container.querySelector("a.rich-link")?.getAttribute("href")).toBe("https://example.com/");
+    expect(container.querySelector("a[href^='javascript']")).toBeNull();
+    expect(container.querySelector(".assistant-text")?.textContent).toContain("bad");
+  });
+
+  it("does not execute raw HTML embedded in assistant output", async () => {
+    await act(async () => {
+      root.render(<AssistantText text={"# Output\n\n<img src=x onerror='window.__assistantPwned=true'>"} />);
+    });
+    expect(container.querySelector("img")).toBeNull();
+    expect((window as unknown as { __assistantPwned?: boolean }).__assistantPwned).toBeUndefined();
+    expect(container.querySelector(".assistant-text")?.textContent).toContain("<img");
+  });
 });

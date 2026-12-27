@@ -2,17 +2,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   captureTab,
   closeTab,
+  closeUserTab,
+  closeUserTabs,
   createTabScopeGrant,
   discardTab,
+  discardUserTab,
   duplicateTab,
+  duplicateUserTab,
   focusTab,
+  focusUserTab,
   groupTabs,
+  isWorkspaceTabUrl,
   listTabsAndWindows,
   moveTab,
+  moveUserTab,
   muteTab,
+  muteUserTab,
+  navigateUserTab,
   pinTab,
+  pinUserTab,
   readTab,
+  readUserTab,
   reloadTab,
+  reloadUserTab,
   tabMatchesScopeGrant,
   type BrowserScopeGrant,
   type BrowserTab,
@@ -45,6 +57,13 @@ function approvedTab(grant: BrowserScopeGrant): BrowserTab {
     url: grant.url,
     active: true,
     in_scope: true,
+    index: 0,
+    pinned: false,
+    muted: false,
+    audible: false,
+    discarded: false,
+    group_id: -1,
+    status: "complete",
     document_id: grant.document_id,
     scope_grant: grant,
   };
@@ -54,10 +73,14 @@ function installTabApi(current: chrome.tabs.Tab) {
   const get = vi.fn().mockResolvedValue(current);
   const update = vi.fn().mockResolvedValue(current);
   const remove = vi.fn().mockResolvedValue(undefined);
+  const move = vi.fn().mockResolvedValue(undefined);
+  const reload = vi.fn().mockResolvedValue(undefined);
+  const discard = vi.fn().mockResolvedValue(undefined);
+  const duplicate = vi.fn().mockResolvedValue({ ...current, id: 99 });
   const windowsUpdate = vi.fn().mockResolvedValue(undefined);
   const sendMessage = vi.fn();
   vi.stubGlobal("chrome", {
-    tabs: { get, update, remove, query: vi.fn().mockResolvedValue([current]) },
+    tabs: { get, update, remove, move, reload, discard, duplicate, query: vi.fn().mockResolvedValue([current]) },
     windows: { getAll: vi.fn().mockResolvedValue([{ id: current.windowId, focused: true, type: "normal" }]), update: windowsUpdate },
     runtime: { sendMessage },
     permissions: {
@@ -66,7 +89,7 @@ function installTabApi(current: chrome.tabs.Tab) {
       request: vi.fn().mockResolvedValue(true),
     },
   });
-  return { get, update, remove, windowsUpdate, sendMessage };
+  return { get, update, remove, move, reload, discard, duplicate, windowsUpdate, sendMessage };
 }
 
 afterEach(() => {
@@ -537,5 +560,132 @@ describe("local tab mutation primitives", () => {
     vi.stubGlobal("chrome", { tabs: { get: vi.fn().mockResolvedValue(current), move } });
     await expect(moveTab(approvedTab(grant), -1)).rejects.toThrow(/index/i);
     expect(move).not.toHaveBeenCalled();
+  });
+});
+
+describe("all-tab listing and user tab control", () => {
+  function fullTab(overrides: Record<string, unknown> = {}): chrome.tabs.Tab {
+    return chromeTab({
+      id: 10,
+      windowId: 2,
+      index: 3,
+      title: "Out of scope",
+      url: "https://other.example/private",
+      active: false,
+      pinned: true,
+      mutedInfo: { muted: true },
+      audible: true,
+      discarded: true,
+      status: "unloaded",
+      groupId: 4,
+      ...overrides,
+    });
+  }
+
+  it("lists every tab with metadata sorted by window and index without requiring a scope grant", async () => {
+    vi.stubGlobal("chrome", {
+      tabs: {
+        query: vi.fn().mockResolvedValue([
+          fullTab({ id: 12, windowId: 3, index: 1 }),
+          fullTab({ id: 11, windowId: 2, index: 5 }),
+          fullTab({ id: 10, windowId: 2, index: 2, pinned: false, mutedInfo: { muted: false }, audible: false, discarded: false, groupId: -1, status: "complete" }),
+        ]),
+      },
+      windows: {
+        getAll: vi.fn().mockResolvedValue([
+          { id: 2, focused: false, type: "normal" },
+          { id: 3, focused: true, type: "popup" },
+        ]),
+      },
+    });
+    const result = await listTabsAndWindows(new Map());
+    expect(result.tabs.map((item) => item.tab_id)).toEqual([10, 11, 12]);
+    expect(result.tabs[0]).toMatchObject({
+      tab_id: 10,
+      window_id: 2,
+      index: 2,
+      pinned: false,
+      muted: false,
+      audible: false,
+      discarded: false,
+      group_id: -1,
+      status: "complete",
+      in_scope: false,
+      alias: null,
+    });
+    expect(result.tabs[1]).toMatchObject({
+      tab_id: 11,
+      pinned: true,
+      muted: true,
+      audible: true,
+      discarded: true,
+      group_id: 4,
+      status: "unloaded",
+      in_scope: false,
+    });
+    expect(result.windows).toEqual([
+      { window_id: 2, focused: false, type: "normal" },
+      { window_id: 3, focused: true, type: "popup" },
+    ]);
+  });
+
+  it("recognizes only the extension's own workspace page", () => {
+    vi.stubGlobal("chrome", { runtime: { getURL: (path: string) => `chrome-extension://cbanpfbkhhnjaphpknfloohodngpplip/${path}` } });
+    expect(isWorkspaceTabUrl("chrome-extension://cbanpfbkhhnjaphpknfloohodngpplip/workspace.html")).toBe(true);
+    expect(isWorkspaceTabUrl("chrome-extension://cbanpfbkhhnjaphpknfloohodngpplip/workspace.html?thread=1")).toBe(true);
+    expect(isWorkspaceTabUrl("chrome-extension://other/workspace.html")).toBe(false);
+    expect(isWorkspaceTabUrl("https://example.com/workspace.html")).toBe(false);
+    expect(isWorkspaceTabUrl("not a url")).toBe(false);
+  });
+
+  it("lets the user control tabs outside the agent scope", async () => {
+    const current = fullTab();
+    const updated = { ...current, url: "https://docs.example.com/next" };
+    const api = installTabApi(current);
+    const update = api.update.mockResolvedValue(updated);
+    const userTab = approvedTab(createTabScopeGrant(chromeTab({ documentId: "document-a" }) as any)!);
+    userTab.in_scope = false;
+    userTab.scope_grant = null;
+    userTab.tab_id = 10;
+    userTab.window_id = 2;
+    userTab.pinned = true;
+    userTab.muted = true;
+    userTab.discarded = true;
+    userTab.group_id = 4;
+    userTab.index = 3;
+
+    await expect(readUserTab(userTab)).resolves.toEqual({
+      tab_id: 10,
+      window_id: 2,
+      title: "Out of scope",
+      url: "https://other.example/private",
+    });
+    await focusUserTab(userTab);
+    expect(api.windowsUpdate).toHaveBeenCalledWith(2, { focused: true });
+    expect(update).toHaveBeenCalledWith(10, { active: true });
+    await navigateUserTab(userTab, "https://docs.example.com/next");
+    expect(update).toHaveBeenCalledWith(10, { url: "https://docs.example.com/next" });
+    await pinUserTab(userTab, false);
+    expect(update).toHaveBeenCalledWith(10, { pinned: false });
+    await muteUserTab(userTab, false);
+    expect(update).toHaveBeenCalledWith(10, { muted: false });
+    await reloadUserTab(userTab, true);
+    await discardUserTab(userTab);
+    await duplicateUserTab(userTab);
+    await closeUserTabs([10, 10, 11, 0]);
+    expect(api.remove).toHaveBeenCalledWith([10, 11]);
+    await closeUserTab(userTab);
+    expect(api.remove).toHaveBeenLastCalledWith([10]);
+  });
+
+  it("rejects non-web navigation and missing tabs for user actions", async () => {
+    const current = fullTab();
+    installTabApi(current);
+    const userTab = { ...approvedTab(createTabScopeGrant(chromeTab({ documentId: "document-a" }) as any)!), tab_id: 10, window_id: 2, in_scope: false, scope_grant: null };
+    await expect(navigateUserTab(userTab, "about:blank")).rejects.toThrow(/HTTP and HTTPS/);
+    await expect(navigateUserTab(userTab, "javascript:alert(1)")).rejects.toThrow(/HTTP and HTTPS/);
+    await expect(moveUserTab(userTab, -1)).rejects.toThrow(/non-negative/);
+    (globalThis.chrome.tabs.get as any).mockRejectedValueOnce(new Error("Tab 10 not found"));
+    await expect(readUserTab(userTab)).rejects.toThrow(/not found/);
   });
 });
