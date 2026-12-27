@@ -1014,7 +1014,7 @@ impl SkillInstaller {
                 let _ = fs::remove_file(&tmp);
             }
             platform::link_dir(&source_canon, &tmp).map_err(|e| e.to_string())?;
-            fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+            platform::replace_link(&tmp, &target).map_err(|e| e.to_string())?;
             results.push(json!({
                 "root": root.to_string_lossy(),
                 "target": target.to_string_lossy(),

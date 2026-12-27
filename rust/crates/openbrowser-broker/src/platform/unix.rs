@@ -269,6 +269,11 @@ pub fn link_dir(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Puts a new folder link in place of an older one.
+pub fn replace_link(new: &Path, target: &Path) -> io::Result<()> {
+    fs::rename(new, target)
+}
+
 /// Recreates a symbolic link inside an archive.
 pub fn copy_link(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)

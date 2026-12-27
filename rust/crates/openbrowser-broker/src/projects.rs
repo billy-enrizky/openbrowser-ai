@@ -3353,10 +3353,7 @@ mod tests {
 
         let outside = root.join("outside");
         fs::create_dir_all(&outside).unwrap();
-        let link = repo.join("link");
-        #[cfg(unix)]
-        platform::copy_link(&outside, &link).unwrap();
-        #[cfg(unix)]
+        platform::link_dir(&outside, &repo.join("link")).unwrap();
         {
             let mut escape_files = BTreeMap::new();
             escape_files.insert("link/escape.txt".to_string(), "bad\n".to_string());

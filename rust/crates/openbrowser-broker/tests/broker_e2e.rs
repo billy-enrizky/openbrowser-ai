@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 mod support;
 
 use async_tungstenite::tokio::connect_async;

@@ -627,7 +627,8 @@ pub fn ensure_mcp_installed(
     })
 }
 
-#[cfg(test)]
+// These tests stand in for installers with shell scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
