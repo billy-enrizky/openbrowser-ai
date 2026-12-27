@@ -30,11 +30,20 @@ from mcp.server import Server as SDKServer
 
 # Add the src directory to the path so tests can import using openbrowser
 # This allows consistent import paths across all test modules
-src_path = Path(__file__).parent.parent / "src"
-if str(src_path) not in sys.path:
-    # Put the package root on the path so a stale installed distribution cannot
-    # shadow the worktree under test.
-    sys.path.insert(0, str(src_path))
+src_path = (Path(__file__).parent.parent / "src").resolve()
+_src_path_entry = str(src_path)
+# Put the package root first so a stale installed distribution cannot shadow
+# the worktree under test, even when PYTHONPATH already contains the same path.
+sys.path[:] = [entry for entry in sys.path if entry != _src_path_entry]
+sys.path.insert(0, _src_path_entry)
+
+# Child processes spawned by tests inherit a shared virtualenv. Keep the
+# checkout under test first on PYTHONPATH so its package cannot be shadowed by
+# another checkout reached through an editable install.
+_pythonpath_entries = [
+    entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry and entry != _src_path_entry
+]
+os.environ["PYTHONPATH"] = os.pathsep.join([_src_path_entry, *_pythonpath_entries])
 
 # Import the action service before any test patches openbrowser.browser.
 # The service binds BrowserSession annotations at import time; a mock loaded
