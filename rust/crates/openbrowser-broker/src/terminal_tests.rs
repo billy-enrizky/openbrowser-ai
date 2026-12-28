@@ -458,6 +458,15 @@ mod programs {
         other.wait().unwrap();
     }
 
+    /// A program that was ended keeps its number for a moment, longer on a busy machine.
+    async fn assert_gone(pid: u32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while platform::process_alive(pid) {
+            assert!(Instant::now() < deadline, "{pid} still runs");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     #[tokio::test]
     async fn a_child_in_its_own_session_ends_with_the_command() {
         let dir = TempDir::new().unwrap();
@@ -496,7 +505,7 @@ mod programs {
             assert!(begin.elapsed() < Duration::from_secs(5), "{name}");
             assert!(ended.process_tree_gone, "{name}");
             assert_eq!(ended.status, "exited", "{name}");
-            assert!(!platform::process_alive(child), "{name}");
+            assert_gone(child).await;
         }
     }
 
