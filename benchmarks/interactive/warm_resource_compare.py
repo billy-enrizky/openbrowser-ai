@@ -54,7 +54,7 @@ from .resource_compare import (
     cleanup_owned,
     source_manifest,
 )
-from .arms import keychain_gate_passes
+from .arms import engine_process_rule, keychain_gate_passes
 from .resource_provenance import _launcher_interpreter
 from .run_benchmark import make_arm
 from .tasks import ORACLES
@@ -74,7 +74,8 @@ FINISH_WAIT_SECONDS = 5.0
 WORKER_GATE_TIMEOUT_SECONDS = 120.0
 HERE = Path(__file__).resolve().parent
 _MCP_ARMS = frozenset({"openbrowser-mcp-fast", "playwright-mcp", "chrome-devtools-mcp"})
-_POPEN_ARMS = _MCP_ARMS | {"ego-lite"}
+_NATIVE_POPEN_ARMS = frozenset({"blood-browser", "bareweb"})
+_POPEN_ARMS = _MCP_ARMS | _NATIVE_POPEN_ARMS | {"ego-lite"}
 _FILE_SERVICE_ARMS = frozenset({"openbrowser-fast", "agent-browser", "browser-use"})
 _OPENBROWSER_ARMS = frozenset({"openbrowser-fast", "openbrowser-mcp-fast"})
 _NODE_ARMS = frozenset({"playwright-mcp", "playwright-cli", "chrome-devtools-mcp"})
@@ -378,6 +379,38 @@ def _worker_native_source(arm_name: str, arm: Any) -> dict:
         return {
             "kind": "popen",
             "binary": "/Applications/ego lite.app/Contents/MacOS/ego lite",
+            "pid": pid,
+            "created_at": created_at,
+            "service": "native",
+        }
+    if arm_name == "blood-browser":
+        client = getattr(arm, "_client", None)
+        process = getattr(client, "process", None)
+        pid = getattr(process, "pid", None)
+        if type(pid) is not int or pid <= 0:
+            raise ValueError("native_service_pid")
+        created_at = psutil.Process(pid).create_time()
+        if not _valid_service_time(created_at):
+            raise ValueError("native_service_create_time")
+        return {
+            "kind": "popen",
+            "binary": binary,
+            "pid": pid,
+            "created_at": created_at,
+            "service": "native",
+        }
+    if arm_name == "bareweb":
+        session = getattr(arm, "_session", None)
+        process = getattr(session, "process", None)
+        pid = getattr(process, "pid", None)
+        if type(pid) is not int or pid <= 0:
+            raise ValueError("native_service_pid")
+        created_at = psutil.Process(pid).create_time()
+        if not _valid_service_time(created_at):
+            raise ValueError("native_service_create_time")
+        return {
+            "kind": "popen",
+            "binary": binary,
             "pid": pid,
             "created_at": created_at,
             "service": "native",
@@ -941,10 +974,14 @@ def _default_sampler(
     marker: str,
     *,
     controller_identity: ServiceIdentity | None = None,
+    engine_rule: Callable[[object, object], bool] | None = None,
 ) -> ProcessTreeSampler:
-    if controller_identity is None:
-        return ProcessTreeSampler(pid, ownership_marker=marker)
-    return ProcessTreeSampler(pid, ownership_marker=marker, controller_identity=controller_identity)
+    kwargs: dict[str, Any] = {}
+    if controller_identity is not None:
+        kwargs["controller_identity"] = controller_identity
+    if engine_rule is not None:
+        kwargs["engine_rule"] = engine_rule
+    return ProcessTreeSampler(pid, ownership_marker=marker, **kwargs)
 
 
 def _make_owned_sampler(
@@ -952,15 +989,25 @@ def _make_owned_sampler(
     marker: str,
     factory: Callable[[int, str], Any],
     controller_identity: ServiceIdentity | None = None,
+    engine_rule: Callable[[object, object], bool] | None = None,
 ):
     def build():
-        if controller_identity is not None and factory is _default_sampler:
-            return _default_sampler(pid, marker, controller_identity=controller_identity)
+        if factory is _default_sampler and (controller_identity is not None or engine_rule is not None):
+            kwargs: dict[str, Any] = {}
+            if controller_identity is not None:
+                kwargs["controller_identity"] = controller_identity
+            if engine_rule is not None:
+                kwargs["engine_rule"] = engine_rule
+            return _default_sampler(pid, marker, **kwargs)
         sampler = factory(pid, marker)
         if controller_identity is not None:
             setter = getattr(sampler, "set_native_controller", None)
             if callable(setter):
                 setter(controller_identity)
+        if engine_rule is not None:
+            setter = getattr(sampler, "set_engine_rule", None)
+            if callable(setter):
+                setter(engine_rule)
         return sampler
 
     try:
@@ -1189,6 +1236,7 @@ def run_warm_lane(
                         str(owned),
                         sampler_factory,
                         controller,
+                        engine_process_rule(arm),
                     )
                     _sample_tree(lane_samplers[arm])
                     try:
@@ -1290,6 +1338,7 @@ def run_warm_lane(
                                     warmups[entry.arm]["marker"],
                                     sampler_factory,
                                     controller,
+                                    engine_process_rule(entry.arm),
                                 )
                             )
                             capture = _ResourceCapture(sampler)

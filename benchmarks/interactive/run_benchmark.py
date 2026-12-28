@@ -103,6 +103,14 @@ def make_arm(name: str, *, openbrowser_extensions: bool = False):
         from .adapters.ego_lite import EgoLiteArm
 
         return EgoLiteArm()
+    if name == "blood-browser":
+        from .adapters.blood_browser import BloodBrowserArm
+
+        return BloodBrowserArm()
+    if name == "bareweb":
+        from .adapters.bareweb import BarewebArm
+
+        return BarewebArm()
     raise ValueError(f"unknown arm {name}")
 
 

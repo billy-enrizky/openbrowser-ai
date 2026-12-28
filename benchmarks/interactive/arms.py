@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -27,6 +29,8 @@ _SPECS = (
     ArmSpec("playwright-cli", "Playwright CLI", "playwright", "#6c7787"),
     ArmSpec("playwright-mcp", "Playwright MCP", "playwright", "#b25f48"),
     ArmSpec("ego-lite", "ego lite", "ego-lite", "#d97706"),
+    ArmSpec("blood-browser", "Blood Browser", "blood-browser", "#9f1d2c"),
+    ArmSpec("bareweb", "bareweb", "bareweb", "#3b6ea5"),
     ArmSpec("openbrowser", "OpenBrowser CLI (indexed)", "openbrowser", "#58a69f", canonical=False),
     ArmSpec("openbrowser-mcp", "OpenBrowser MCP (indexed)", "openbrowser", "#0f6270", canonical=False),
 )
@@ -42,10 +46,66 @@ SUPPORTED_ARMS = tuple(ARM_SPECS)
 # explicitly not applicable; every headless Chrome arm still requires the
 # positive mock-keychain proof.
 KEYCHAIN_NOT_APPLICABLE = "ego-lite:visible-app"
+# Blood Browser and bareweb ship their own engines. They never start Chrome and
+# never touch the OS keychain, so their check is explicitly not applicable.
+KEYCHAIN_NOT_APPLICABLE_NON_CHROMIUM = MappingProxyType(
+    {
+        "blood-browser": "blood-browser:no-chromium-engine",
+        "bareweb": "bareweb:no-chromium-engine",
+    }
+)
+_KEYCHAIN_NOT_APPLICABLE: dict[str, str] = {
+    "ego-lite": KEYCHAIN_NOT_APPLICABLE,
+    **KEYCHAIN_NOT_APPLICABLE_NON_CHROMIUM,
+}
 
 
 def keychain_gate_passes(arm: str, verified: object, status: object) -> bool:
-    """Return true only for a verified mock keychain or the declared ego lite exception."""
+    """Return true only for a verified mock keychain or a declared non-Chromium exception."""
     if verified is True:
         return True
-    return arm == "ego-lite" and status == KEYCHAIN_NOT_APPLICABLE
+    expected = _KEYCHAIN_NOT_APPLICABLE.get(arm)
+    return expected is not None and status == expected
+
+
+@dataclass(frozen=True)
+class EngineProcessSpec:
+    """Recognize an arm's own browser engine process inside a sampled worker tree.
+
+    Only arms that ship their own engine declare a spec. Chrome-family arms keep
+    the process-name recognizer, which never needs an arm-specific rule.
+    """
+
+    executable: str
+    argv_tokens: tuple[str, ...]
+
+    def matches(self, name: object, cmdline: object) -> bool:
+        if not isinstance(name, str) or os.path.basename(name).lower() != self.executable:
+            return False
+        if not isinstance(cmdline, Sequence) or isinstance(cmdline, (str, bytes)) or len(cmdline) < 2:
+            return False
+        if not all(isinstance(argument, str) for argument in cmdline):
+            return False
+        arguments = list(cmdline[1:])
+        return all(token in arguments for token in self.argv_tokens)
+
+
+# blood-browser runs one driver (``run`` or ``mcp``) that forks a ``__cdp-page``
+# engine child; bareweb runs the engine in its single ``--agent`` session process.
+ENGINE_PROCESS_SPECS = MappingProxyType(
+    {
+        "blood-browser": EngineProcessSpec("blood-browser", ("__cdp-page",)),
+        "bareweb": EngineProcessSpec("bareweb", ("--agent",)),
+    }
+)
+
+
+def engine_process_spec(arm: str) -> EngineProcessSpec | None:
+    """Return the declared engine-process spec for an arm, if it has one."""
+    return ENGINE_PROCESS_SPECS.get(arm)
+
+
+def engine_process_rule(arm: str):
+    """Return the callable sampler rule for an arm, or None for Chrome-family arms."""
+    spec = ENGINE_PROCESS_SPECS.get(arm)
+    return spec.matches if spec is not None else None

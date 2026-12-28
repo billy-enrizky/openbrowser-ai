@@ -54,6 +54,8 @@ def request(arm):
         readers.NativeArm.PLAYWRIGHT_CLI,
         readers.NativeArm.CHROME_DEVTOOLS,
         readers.NativeArm.EGO_LITE,
+        readers.NativeArm.BLOOD_BROWSER,
+        readers.NativeArm.BAREWEB,
     }
     return readers.NativeServiceRequest(
         arm=arm,
@@ -73,6 +75,7 @@ class FakeProcess:
         self.state = "sleeping"
         s = target.scope
         self.environment = {
+            "HOME": str(s.home),
             "OPENBROWSER_CONFIG_DIR": str(s.config),
             "OPENBROWSER_SOCKET": str(s.home / ".openbrowser/daemon.sock"),
             "AGENT_BROWSER_SOCKET_DIR": "/tmp/abib-" + s.session,
@@ -98,6 +101,25 @@ class FakeProcess:
                 self.argv += ["--userDataDir", str(s.profile)]
             case readers.NativeArm.BROWSER_USE:
                 self.argv += ["-m", "browser_harness.daemon"]
+            case readers.NativeArm.BLOOD_BROWSER:
+                self.argv += [
+                    "mcp",
+                    "--allow-private-networks",
+                    "--window-size",
+                    "1280x800",
+                    "--download-dir",
+                    str(s.root / "downloads"),
+                ]
+            case readers.NativeArm.BAREWEB:
+                self.argv += [
+                    "--headless",
+                    "--agent",
+                    "--profile",
+                    "compat",
+                    "--js",
+                    "--viewport",
+                    "1280x800",
+                ]
 
     def create_time(self):
         return self.created
@@ -173,6 +195,33 @@ def test_only_exact_native_pid_file_is_read(arm):
         readers.NativeArm.BROWSER_USE: target.scope.root / "bu-runtime/bu-default.pid",
     }[arm]
     assert seen == [(expected, 4096), (expected, 4096)]
+
+
+@pytest.mark.parametrize("arm", [readers.NativeArm.BLOOD_BROWSER, readers.NativeArm.BAREWEB])
+def test_engine_arms_scope_requires_the_owned_home(arm):
+    target = request(arm)
+    host, process, _ = fake_readers(target)
+    process.environment["HOME"] = "/private/tmp/foreign"
+    result = capture(target, host)
+    assert not result.eligible
+    assert result.failure is readers.ReadFailure.SCOPE_MISMATCH
+
+
+def test_blood_browser_scope_requires_mcp_and_owned_download_dir():
+    target = request(readers.NativeArm.BLOOD_BROWSER)
+    host, process, _ = fake_readers(target)
+    process.argv = ["blood-browser", "run", "/private/tmp/owned/blood-browser-wizard.js"]
+    assert capture(target, host).failure is readers.ReadFailure.SCOPE_MISMATCH
+    host, process, _ = fake_readers(target)
+    process.argv = ["blood-browser", "mcp", "--download-dir", "/private/tmp/foreign/downloads"]
+    assert capture(target, host).failure is readers.ReadFailure.SCOPE_MISMATCH
+
+
+def test_bareweb_scope_requires_the_agent_session_flags():
+    target = request(readers.NativeArm.BAREWEB)
+    host, process, _ = fake_readers(target)
+    process.argv = ["bareweb", "--headless", "--profile", "compat", "--js", "--viewport", "1280x800"]
+    assert capture(target, host).failure is readers.ReadFailure.SCOPE_MISMATCH
 
 
 @pytest.mark.parametrize("arm", list(readers.NativeArm))

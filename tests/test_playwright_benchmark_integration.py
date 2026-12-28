@@ -17,17 +17,27 @@ EXPECTED_CANONICAL = (
     "playwright-cli",
     "playwright-mcp",
     "ego-lite",
+    "blood-browser",
+    "bareweb",
 )
 
 
-def test_canonical_registry_has_eight_paths_and_five_other_frameworks():
+def test_canonical_registry_has_ten_paths_and_seven_other_frameworks():
     registry = importlib.import_module("benchmarks.interactive.arms")
     assert registry.CANONICAL_ARMS == EXPECTED_CANONICAL
     assert set(registry.ARM_SPECS) == set(EXPECTED_CANONICAL) | {"openbrowser", "openbrowser-mcp"}
     families = {registry.ARM_SPECS[name].family for name in registry.CANONICAL_ARMS}
-    assert families - {"openbrowser"} == {"chrome-devtools", "agent-browser", "browser-use", "playwright", "ego-lite"}
+    assert families - {"openbrowser"} == {
+        "chrome-devtools",
+        "agent-browser",
+        "browser-use",
+        "playwright",
+        "ego-lite",
+        "blood-browser",
+        "bareweb",
+    }
     assert registry.ARM_SPECS["playwright-cli"].family == registry.ARM_SPECS["playwright-mcp"].family
-    assert len({registry.ARM_SPECS[name].label for name in registry.CANONICAL_ARMS}) == 8
+    assert len({registry.ARM_SPECS[name].label for name in registry.CANONICAL_ARMS}) == 10
 
 
 @pytest.mark.parametrize(
@@ -50,7 +60,7 @@ def test_factory_uses_the_official_native_adapter(monkeypatch, arm, module_name,
     assert isinstance(make_arm(arm), NativeAdapter)
 
 
-def test_default_resource_and_warm_cohorts_cover_all_seven_default_native_paths():
+def test_default_resource_and_warm_cohorts_cover_all_nine_default_native_paths():
     from benchmarks.interactive import resource_compare, warm_benchmark
 
     expected_default = tuple(name for name in EXPECTED_CANONICAL if name != "ego-lite")

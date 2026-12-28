@@ -51,6 +51,8 @@ class NativeArm(StrEnum):
     AGENT_BROWSER = "agent-browser"
     BROWSER_USE = "browser-use"
     EGO_LITE = "ego-lite"
+    BLOOD_BROWSER = "blood-browser"
+    BAREWEB = "bareweb"
 
 
 class ReadFailure(StrEnum):
@@ -520,6 +522,9 @@ def _scope_reader(target: NativeServiceRequest):
         expected_env = {"BH_RUNTIME_DIR": expected_scope, "BH_TMP_DIR": s.root / "bu-tmp"}
     elif arm is NativeArm.EGO_LITE:
         expected_scope = Path.home() / "Library" / "Application Support" / "Citro Labs" / "ego lite"
+    elif arm in {NativeArm.BLOOD_BROWSER, NativeArm.BAREWEB}:
+        expected_scope = s.profile
+        expected_env = {"HOME": s.home}
     else:
         expected_scope = s.profile
 
@@ -575,6 +580,12 @@ def _scope_reader(target: NativeServiceRequest):
                 raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
             if not argv or Path(argv[0]).name != "ego lite":
                 raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
+        if arm is NativeArm.BLOOD_BROWSER:
+            if len(argv) < 2 or argv[1] != "mcp":
+                raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
+            _flag(argv, "--download-dir", s.root / "downloads")
+        if arm is NativeArm.BAREWEB and ("--headless" not in argv or "--agent" not in argv):
+            raise ServiceReaderError(ServiceFailure.SCOPE_MISMATCH)
         return str(expected_scope)
 
     return str(expected_scope), read

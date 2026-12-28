@@ -34,6 +34,7 @@ from .adapters.base import openbrowser_pid_path
 from .adapters.native_service_readers import ServiceRead, read_bounded_pid_file
 from .adapters.service_roots import NativeServiceProof, ServiceIdentity, ServiceSource
 from .arms import DEFAULT_ARMS as DEFAULT_EXECUTION_ARMS
+from .arms import engine_process_rule
 from .engine_preflight import configured_engine_pin
 from .measurement import MEASUREMENT_METHOD
 
@@ -868,9 +869,13 @@ class ProcessTreeSampler:
         footprint_supported: bool | None = None,
         ownership_marker: str | None = None,
         controller_identity: ServiceIdentity | None = None,
+        engine_rule: Callable[[object, object], bool] | None = None,
     ):
         if ownership_marker is not None and (len(ownership_marker) < 12 or not Path(ownership_marker).is_absolute()):
             raise ValueError("The ownership marker must be a private absolute run path")
+        if engine_rule is not None and not callable(engine_rule):
+            raise ValueError("The engine rule must be callable")
+        self._engine_rule = engine_rule
         self._ownership_marker = ownership_marker
         self._marker_unverified: set[int] = set()
         self._child_identity_unverified: set[tuple[int | None, float]] = set()
@@ -923,6 +928,12 @@ class ProcessTreeSampler:
         self._excluded_identities: set[tuple[int, int | float]] = set()
         if controller_identity is not None:
             self._set_native_controller(controller_identity)
+
+    def set_engine_rule(self, rule: Callable[[object, object], bool] | None) -> None:
+        """Install the arm-scoped engine recognizer before any sample is taken."""
+        if rule is not None and not callable(rule):
+            raise ValueError("engine_rule_not_callable")
+        self._engine_rule = rule
 
     def _set_native_controller(self, identity: ServiceIdentity) -> None:
         if (
@@ -2736,6 +2747,11 @@ class ProcessTreeSampler:
                             command = process.cmdline()
                             role = not any(argument.startswith("--type=") for argument in command)
                             self._browser_roles[identity] = role
+                    elif self._engine_rule is not None:
+                        operation = "cmdline"
+                        command = process.cmdline()
+                        role = bool(self._engine_rule(name, command))
+                        self._browser_roles[identity] = role
                     else:
                         role = False
                 browser_main = role is True
@@ -3212,7 +3228,11 @@ def run_sample(
                 worker = subprocess.Popen(
                     command, cwd=ROOT, env=env, stdout=stdout, stderr=stderr, start_new_session=os.name != "nt"
                 )
-                sampler = ProcessTreeSampler(worker.pid, ownership_marker=str(root))
+                engine_rule = engine_process_rule(arm)
+                if engine_rule is None:
+                    sampler = ProcessTreeSampler(worker.pid, ownership_marker=str(root))
+                else:
+                    sampler = ProcessTreeSampler(worker.pid, ownership_marker=str(root), engine_rule=engine_rule)
                 sampler.sample()
                 while worker.poll() is None:
                     remaining = worker_timeout - (time.monotonic() - started)

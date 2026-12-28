@@ -37,6 +37,8 @@ CANONICAL_INTERACTIVE_ARMS = (
     "playwright-cli",
     "playwright-mcp",
     "ego-lite",
+    "blood-browser",
+    "bareweb",
 )
 
 SCRAPING_ARM_STYLES = {
@@ -48,6 +50,8 @@ SCRAPING_ARM_STYLES = {
     "ego-lite": ("ego lite", "#d97706"),
     "playwright-cli": ("Playwright CLI", "#6c7787"),
     "playwright-mcp": ("Playwright MCP", "#b25f48"),
+    "blood-browser": ("Blood Browser", "#9f1d2c"),
+    "bareweb": ("bareweb", "#3b6ea5"),
 }
 SCRAPING_ARMS = tuple(SCRAPING_ARM_STYLES)
 
