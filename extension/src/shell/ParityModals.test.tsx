@@ -1648,6 +1648,39 @@ describe("Parity modals and workbench surfaces", () => {
     expect(container.querySelector("[data-testid=thread-draft-status]")).toBeNull();
   });
 
+  it.each([
+    { start: "succeeds", typed: "Next question", kept: "Next question" },
+    { start: "fails", typed: "", kept: "First question" },
+    { start: "fails", typed: "Next question", kept: "Next question" },
+  ])("keeps the right text in the message box when a send $start and '$typed' was typed", async ({ start, typed, kept }) => {
+    useWorkspaceStore.setState({ status: "connected", capabilities: testCapabilities, selection: testSelection, host: testCapabilities.host });
+    let release: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => { release = resolve; });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "run.start") {
+        await answered;
+        if (start === "fails") throw new Error("Codex is not installed");
+        return { run_id: "run-1", thread_id: "t-1", status: "running" };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    await act(async () => { setNativeValue(textarea, "First question"); });
+    await act(async () => { (container.querySelector("[data-testid=send-message]") as HTMLButtonElement).click(); });
+    expect(textarea.value).toBe("");
+    if (typed) await act(async () => { setNativeValue(textarea, typed); });
+    await act(async () => { release(); });
+    await settle();
+    expect(textarea.value).toBe(kept);
+  });
+
   it("saves a draft typed before the initial thread load resolves (T3-SB-04 race)", async () => {
     useWorkspaceStore.setState({
       status: "connected",

@@ -616,17 +616,20 @@ export function ThreadsView({
     }
   }, [broker, thread?.thread_id]);
 
-  const clearServerDraft = useCallback(async () => {
-    if (!thread) return;
+  /** Empties the message box at once, so that text typed during the send stays. */
+  const takeDraft = () => {
     setDraft("");
     lastSavedDraftRef.current = "";
     setDraftStatus("idle");
-    try {
-      await broker.request("thread.draft.discard", { thread_id: thread.thread_id });
-    } catch {
-      // Draft discard is best-effort when the broker does not implement drafts.
-    }
-  }, [broker, thread?.thread_id]);
+    // Drafts are optional, so a broker without them is fine.
+    void broker.request("thread.draft.discard", { thread_id: thread?.thread_id }).catch(() => undefined);
+    return draft.trim();
+  };
+
+  /** Puts text back that could not be sent, unless something new was typed. */
+  const returnDraft = (text: string) => {
+    if (openThreadRef.current === thread?.thread_id) setDraft((current) => (current.trim() ? current : text));
+  };
 
   const cancelQueued = async (queueId: string) => {
     if (!thread || queueBusy) return;
@@ -998,7 +1001,7 @@ export function ThreadsView({
   const submit = async () => {
     if (!thread || !draft.trim() || sending || activeRun || queuePausedWithPending) return;
     closeMentionPicker();
-    const prompt = draft.trim();
+    const prompt = takeDraft();
     setSending(true);
     try {
       if (canRun && selection) {
@@ -1017,15 +1020,14 @@ export function ThreadsView({
         setLastRun(run);
         setRunDraft(draftFromRun(run));
         onRunChange?.(run);
-        await clearServerDraft();
         await load();
       } else {
         await broker.request("thread.message", { thread_id: thread.thread_id, role: "user", kind: "chat", content: prompt });
-        await clearServerDraft();
         await load();
       }
       onRefresh();
     } catch (error) {
+      returnDraft(prompt);
       toast.error(userErrorMessage(error, "Could not start the run"));
     } finally {
       setSending(false);
@@ -1035,7 +1037,7 @@ export function ThreadsView({
   const followUp = async (mode: FollowupMode) => {
     if (!thread || !draft.trim() || queuePausedWithPending) return;
     closeMentionPicker();
-    const prompt = draft.trim();
+    const prompt = takeDraft();
     try {
       if (mode === "queue") {
         await broker.request("thread.queue.add", {
@@ -1046,7 +1048,6 @@ export function ThreadsView({
           effort_id: selection?.effort_id,
           permission_mode: selection?.permission_mode ?? "supervised",
         });
-        await clearServerDraft();
         await refreshQueue();
         onRefresh();
         toast.success("Follow-up queued (FIFO)");
@@ -1056,12 +1057,12 @@ export function ThreadsView({
           instruction: prompt,
           permission_mode: selection?.permission_mode ?? "supervised",
         });
-        await clearServerDraft();
         await refreshQueue();
         onRefresh();
         toast.success("Steer sent to active run");
       }
     } catch (err) {
+      returnDraft(prompt);
       toast.error(userErrorMessage(err, mode === "queue" ? "Could not queue follow-up" : "Could not steer run"));
     }
   };
