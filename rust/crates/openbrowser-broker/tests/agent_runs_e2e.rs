@@ -30,24 +30,68 @@ impl Home {
             bin.join(if cfg!(windows) { "agent.exe" } else { "agent" }),
         )
         .unwrap();
-        if cfg!(windows) {
-            let codex = "@\"%~dp0agent.exe\" --echo-stdin \"%~dp0prompt.txt\" --echo-env \"%~dp0env.json\" --play \"%~dp0script.txt\" -- %*\r\n";
-            fs::write(bin.join("codex.cmd"), codex).unwrap();
-        } else {
-            let codex = "#!/bin/sh\nhere=$(dirname \"$0\")\n\
-                exec \"$here/agent\" --echo-args \"$here/args.json\" --echo-env \"$here/env.json\" --play \"$here/script.txt\" -- \"$@\"\n";
-            fs::write(bin.join("codex"), codex).unwrap();
-            let status = std::process::Command::new("chmod")
-                .arg("+x")
-                .arg(bin.join("codex"))
-                .status();
-            assert!(status.unwrap().success());
-        }
+        home.install("codex");
         home.play(script);
         home
     }
 
+    /// Writes the wrapper for one agent command. `codex` keeps the plain file names.
+    fn install(&self, name: &str) {
+        let bin = self.bin();
+        let suffix = if name == "codex" {
+            String::new()
+        } else {
+            format!("-{name}")
+        };
+        if cfg!(windows) {
+            let wrapper = format!(
+                "@\"%~dp0agent.exe\" --echo-stdin \"%~dp0prompt{suffix}.txt\" --echo-args \"%~dp0args{suffix}.json\" --echo-env \"%~dp0env{suffix}.json\" --play \"%~dp0script{suffix}.txt\" {extra}-- %*\r\n",
+                extra = self.extra_flags()
+            );
+            fs::write(bin.join(format!("{name}.cmd")), wrapper).unwrap();
+        } else {
+            let wrapper = format!(
+                "#!/bin/sh\nhere=$(dirname \"$0\")\n\
+                exec \"$here/agent\" --echo-args \"$here/args{suffix}.json\" --echo-env \"$here/env{suffix}.json\" --play \"$here/script{suffix}.txt\" {extra}-- \"$@\"\n",
+                extra = self.extra_flags()
+            );
+            fs::write(bin.join(name), wrapper).unwrap();
+            let status = std::process::Command::new("chmod")
+                .arg("+x")
+                .arg(bin.join(name))
+                .status();
+            assert!(status.unwrap().success());
+        }
+    }
+
+    fn extra_flags(&self) -> &'static str {
+        if self.fails_on_resume() {
+            "--fail-on-resume "
+        } else {
+            ""
+        }
+    }
+
+    fn fails_on_resume(&self) -> bool {
+        self.path().join("fail-on-resume").exists()
+    }
+
+    /// The agent rejects every resume, the way a lost session does.
+    fn fail_on_resume(&self) {
+        fs::write(self.path().join("fail-on-resume"), "").unwrap();
+        self.install("codex");
+    }
+
     fn play(&self, script: &[Value]) {
+        self.play_for("codex", script);
+    }
+
+    fn play_for(&self, name: &str, script: &[Value]) {
+        let suffix = if name == "codex" {
+            String::new()
+        } else {
+            format!("-{name}")
+        };
         let lines: Vec<String> = script
             .iter()
             .map(|line| {
@@ -55,7 +99,36 @@ impl Home {
                     .map_or_else(|| line.to_string(), str::to_string)
             })
             .collect();
-        fs::write(self.bin().join("script.txt"), lines.join("\n")).unwrap();
+        fs::write(
+            self.bin().join(format!("script{suffix}.txt")),
+            lines.join("\n"),
+        )
+        .unwrap();
+    }
+
+    fn args_for(&self, name: &str) -> Vec<String> {
+        let suffix = if name == "codex" {
+            String::new()
+        } else {
+            format!("-{name}")
+        };
+        let text =
+            fs::read_to_string(self.bin().join(format!("args{suffix}.json"))).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    /// The prompt the agent received: last argument on Unix, standard input on Windows.
+    fn prompt_for(&self, name: &str) -> String {
+        let suffix = if name == "codex" {
+            String::new()
+        } else {
+            format!("-{name}")
+        };
+        match cfg!(windows) {
+            true => fs::read_to_string(self.bin().join(format!("prompt{suffix}.txt")))
+                .unwrap_or_default(),
+            false => self.args_for(name).last().cloned().unwrap_or_default(),
+        }
     }
 
     fn path(&self) -> &Path {
@@ -94,6 +167,21 @@ async fn request(ws: &mut Ws, thread_id: &Value, prompt: &str) -> Value {
     let model = &codex["models"][0];
     json!({
         "thread_id": thread_id, "prompt": prompt, "harness_id": "codex", "model_id": model["id"],
+        "effort_id": model["efforts"][0]["id"], "permission_mode": "supervised",
+    })
+}
+
+/// The request a thread page sends when another agent is chosen.
+async fn request_for(ws: &mut Ws, thread_id: &Value, prompt: &str, harness_id: &str) -> Value {
+    let caps = ok(ws, "capabilities.get", json!({})).await;
+    let harnesses = caps["harnesses"].as_array().unwrap();
+    let harness = harnesses
+        .iter()
+        .find(|item| item["id"] == harness_id)
+        .unwrap_or_else(|| panic!("{harness_id} is not installed: {caps}"));
+    let model = &harness["models"][0];
+    json!({
+        "thread_id": thread_id, "prompt": prompt, "harness_id": harness_id, "model_id": model["id"],
         "effort_id": model["efforts"][0]["id"], "permission_mode": "supervised",
     })
 }
@@ -872,4 +960,229 @@ async fn two_hundred_and_one_runs_leave_two_hundred_files() {
     assert_eq!(fs::read_dir(&runs_dir).unwrap().count(), 200);
     let missing = rpc(&mut ws, "run.get", json!({"run_id": "run-000"})).await;
     assert_eq!(missing["type"], "run.get.error", "{missing}");
+}
+
+#[tokio::test]
+async fn the_second_message_continues_the_session() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "session-one"}),
+        says("First answer."),
+        json!({"type": "turn.completed"}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+
+    let first = start(&mut ws, &thread, "first message").await;
+    let first_run = end(&mut ws, &first).await;
+    assert_eq!(first_run["status"], "completed", "{first_run}");
+    assert_eq!(first_run["harness_session_id"], "session-one");
+    let first_args = home.args_for("codex");
+    assert!(
+        !first_args.iter().any(|part| part == "--ephemeral"),
+        "a thread message keeps its session: {first_args:?}"
+    );
+
+    let second = start(&mut ws, &thread, "second message").await;
+    let second_run = end(&mut ws, &second).await;
+    assert_eq!(second_run["status"], "completed", "{second_run}");
+    assert_eq!(second_run["harness_session_id"], "session-one");
+    let args = home.args_for("codex");
+    let resumed = args
+        .windows(2)
+        .any(|pair| pair[0] == "resume" && pair[1] == "session-one");
+    assert!(resumed, "{args:?}");
+    assert!(!args.iter().any(|part| part == "--ephemeral"), "{args:?}");
+    assert!(
+        !args.iter().any(|part| part == "--no-subagents"),
+        "{args:?}"
+    );
+    let prompt = home.prompt_for("codex");
+    assert!(prompt.starts_with("second message"), "{prompt}");
+    assert!(!prompt.contains("First answer."), "{prompt}");
+}
+
+#[tokio::test]
+async fn another_agent_in_the_same_thread_starts_fresh_with_the_earlier_messages() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "codex-session"}),
+        says("Codex remembers the word alpha."),
+        json!({"type": "turn.completed"}),
+    ]);
+    home.install("claude");
+    home.play_for(
+        "claude",
+        &[
+            json!({"type": "system", "subtype": "init", "session_id": "claude-session"}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Claude saw it."}]}}),
+            json!({"type": "result", "subtype": "success", "result": "Claude saw it.", "session_id": "claude-session"}),
+        ],
+    );
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+
+    let first = start(&mut ws, &thread, "Remember the word alpha.").await;
+    let first_run = end(&mut ws, &first).await;
+    assert_eq!(first_run["status"], "completed", "{first_run}");
+    assert_eq!(first_run["harness_session_id"], "codex-session");
+
+    let request = request_for(&mut ws, &thread, "What was the word?", "claude-code").await;
+    let second = ok(&mut ws, "run.start", request).await["run_id"].clone();
+    let second_run = end(&mut ws, &second).await;
+    assert_eq!(second_run["status"], "completed", "{second_run}");
+    assert_eq!(second_run["harness_session_id"], "claude-session");
+
+    let args = home.args_for("claude");
+    assert!(
+        !args
+            .iter()
+            .any(|part| part == "--resume" || part == "resume" || part == "--session"),
+        "{args:?}"
+    );
+    let prompt = home.prompt_for("claude");
+    assert!(prompt.contains("Remember the word alpha."), "{prompt}");
+    assert!(
+        prompt.contains("Codex remembers the word alpha."),
+        "{prompt}"
+    );
+    let earlier = prompt.find("Remember the word alpha.").unwrap();
+    let answer = prompt.find("Codex remembers the word alpha.").unwrap();
+    let fresh = prompt.find("What was the word?").unwrap();
+    assert!(earlier < answer && answer < fresh, "{prompt}");
+    assert!(
+        prompt.contains("New message from the user:\nWhat was the word?"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn a_lost_session_starts_fresh_and_the_answer_still_arrives() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "session-one"}),
+        says("Answer after a fresh start."),
+        json!({"type": "turn.completed"}),
+    ]);
+    home.fail_on_resume();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+
+    let first = start(&mut ws, &thread, "first message").await;
+    let first_run = end(&mut ws, &first).await;
+    assert_eq!(first_run["status"], "completed", "{first_run}");
+    assert_eq!(first_run["harness_session_id"], "session-one");
+
+    let failed = start(&mut ws, &thread, "second message").await;
+    // The resumed attempt fails, so the same message starts again without the session.
+    let answer = wait_until(20, "the answer arrives", async || {
+        let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+        detail["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|message| {
+                message["role"] == "assistant"
+                    && message["content"] == "Answer after a fresh start."
+                    && message["metadata"]["run_id"] != first_run["run_id"]
+            })
+            .cloned()
+    })
+    .await;
+    let second = answer["metadata"]["run_id"].clone();
+    assert!(second.is_string(), "{answer}");
+    assert_ne!(second, failed, "{answer}");
+
+    let retry_run = end(&mut ws, &second).await;
+    assert_eq!(retry_run["status"], "completed", "{retry_run}");
+    assert_eq!(retry_run["session_retry"], true);
+    assert_eq!(retry_run["retry_of_run_id"], failed, "{retry_run}");
+    let args = home.args_for("codex");
+    assert!(
+        !args
+            .iter()
+            .any(|part| part == "resume" || part == "--resume" || part == "--session"),
+        "{args:?}"
+    );
+    let prompt = home.prompt_for("codex");
+    assert!(prompt.contains("first message"), "{prompt}");
+    assert!(prompt.contains("Answer after a fresh start."), "{prompt}");
+    assert!(
+        prompt.contains("New message from the user:\nsecond message"),
+        "{prompt}"
+    );
+
+    // The user message is not stored twice, and the failed try is marked.
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    let second_messages = detail["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "user" && message["content"] == "second message")
+        .count();
+    assert_eq!(second_messages, 1, "{detail}");
+    let listed = ok(&mut ws, "run.list", json!({"thread_id": thread})).await;
+    let superseded = listed["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|run| run["superseded_by_retry"] == true)
+        .count();
+    assert_eq!(superseded, 1, "{listed}");
+}
+
+#[tokio::test]
+async fn helpers_and_side_chats_do_not_continue_the_main_session() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "main-session"}),
+        says("Main answer."),
+        json!({"type": "turn.completed"}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+
+    let first = start(&mut ws, &thread, "main question").await;
+    let first_run = end(&mut ws, &first).await;
+    assert_eq!(first_run["harness_session_id"], "main-session");
+
+    // A side chat in the same thread starts fresh.
+    home.play(&[
+        json!({"type": "thread.started", "thread_id": "side-session"}),
+        says("Side answer."),
+        json!({"type": "turn.completed"}),
+    ]);
+    let side = ok(
+        &mut ws,
+        "thread.side.start",
+        json!({"thread_id": thread, "prompt": "a quick side question"}),
+    )
+    .await["run_id"]
+        .clone();
+    let side_run = end(&mut ws, &side).await;
+    assert_eq!(side_run["status"], "completed", "{side_run}");
+    assert_eq!(side_run["harness_session_id"], "side-session");
+    let side_args = home.args_for("codex");
+    assert!(
+        !side_args
+            .iter()
+            .any(|part| part == "resume" || part == "--resume"),
+        "{side_args:?}"
+    );
+
+    // The next main message still continues the main session, never the side chat's.
+    home.play(&[
+        json!({"type": "thread.started", "thread_id": "main-session"}),
+        says("Main answer two."),
+        json!({"type": "turn.completed"}),
+    ]);
+    let third = start(&mut ws, &thread, "second main question").await;
+    let third_run = end(&mut ws, &third).await;
+    assert_eq!(third_run["status"], "completed", "{third_run}");
+    let args = home.args_for("codex");
+    let resumed = args
+        .windows(2)
+        .any(|pair| pair[0] == "resume" && pair[1] == "main-session");
+    assert!(resumed, "{args:?}");
 }

@@ -1070,7 +1070,7 @@ async fn the_vertex_key_file_exists_only_while_a_run_uses_it() {
     let home = TempDir::new().unwrap();
     install_fake_agent(home.path(), "codex");
     install_fake_agent(home.path(), "gcloud");
-    let broker = start_run_broker(home.path(), &[("OPENBROWSER_STAND_IN_HOLD_MS", "1200")]).await;
+    let broker = start_run_broker(home.path(), &[("OPENBROWSER_STAND_IN_HOLD_MS", "3000")]).await;
     let mut ws = pair(&broker).await;
     let key_content = "{\"type\":\"service_account\",\"project_id\":\"proj-1\"}";
     let reply = save_account(
@@ -1095,26 +1095,21 @@ async fn the_vertex_key_file_exists_only_while_a_run_uses_it() {
 
     let thread = create_thread(&mut ws).await;
     let run_id = start_run(&mut ws, &thread, "Hi").await;
-    let profile = fs::read_to_string(home.path().join(".codex/openbrowser.config.toml")).unwrap();
-    let credential_line = profile
-        .lines()
-        .find(|line| line.starts_with("credential_file = "))
-        .expect("credential_file in profile");
-    let path_text = credential_line
-        .trim_start_matches("credential_file = ")
-        .trim()
-        .trim_matches('"');
-    let credential = PathBuf::from(path_text);
-    assert!(
-        credential.exists(),
-        "the key file must exist while the run uses it: {}",
-        credential.display()
-    );
+    let credential = wait_until(10, "the key file appears while the run uses it", || async {
+        let profile =
+            fs::read_to_string(home.path().join(".codex/openbrowser.config.toml")).ok()?;
+        let credential_line = profile
+            .lines()
+            .find(|line| line.starts_with("credential_file = "))?;
+        let path_text = credential_line
+            .trim_start_matches("credential_file = ")
+            .trim()
+            .trim_matches('"');
+        let credential = PathBuf::from(path_text);
+        (credential.exists() && has_runtime_file(&runtime)).then_some(credential)
+    })
+    .await;
     assert_eq!(fs::read_to_string(&credential).unwrap(), key_content);
-    assert!(
-        has_runtime_file(&runtime),
-        "a runtime key file should be present during the run"
-    );
 
     let run = wait_run_end(&mut ws, &run_id).await;
     assert_eq!(run["status"], "completed", "{run}");

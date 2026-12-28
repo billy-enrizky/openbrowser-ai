@@ -28,7 +28,7 @@ use base64::Engine;
 use futures_util::StreamExt;
 use openbrowser_broker_core::capabilities::{
     atomic_switch_harness, atomic_switch_harness_with_profile, default_selection_for_harness,
-    intersect_permission_mode, resolve_selection, Selection,
+    intersect_permission_mode, resolve_selection, Selection, MAX_RUN_PROMPT_BYTES,
 };
 use openbrowser_broker_core::output::Format;
 use openbrowser_broker_core::protocol::{
@@ -67,6 +67,13 @@ use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::Message;
+
+/// The broker's own home counts as the person's real home only when nobody named a home
+/// folder for it. A check or another sandbox names one with `OPENBROWSER_BROKER_HOME`, and
+/// the native host then sets `HOME` to that same folder for the broker and its programs.
+pub fn home_is_real(os_home: Option<PathBuf>, harness_home: &Path, named_home: bool) -> bool {
+    !named_home && os_home.is_some_and(|home| home == harness_home)
+}
 
 pub const PAIRING_RENEWAL_FILENAME: &str = "pairing-renew.json";
 pub const MAX_PAIRING_TTL_MS: i64 = 15 * 60 * 1000;
@@ -208,9 +215,11 @@ impl BrokerState {
         let secrets = default_secret_store(&config.data_dir)?;
         let accounts = accounts::load_accounts(&config.data_dir);
         accounts::reconcile_runtime(&config.data_dir);
-        let is_real_home = dirs::home_dir()
-            .map(|h| h == config.harness_home)
-            .unwrap_or(false);
+        let is_real_home = home_is_real(
+            dirs::home_dir(),
+            &config.harness_home,
+            std::env::var_os("OPENBROWSER_BROKER_HOME").is_some(),
+        );
         let auto_prepare = std::env::var("OPENBROWSER_BROKER_AUTO_PREPARE")
             .map(|value| {
                 !matches!(
@@ -2190,6 +2199,9 @@ struct RunStartSpec {
     worker_id: Option<String>,
     surface: Option<String>,
     provenance: Option<Value>,
+    /// Set when a resumed run ended without an answer: the same message starts again
+    /// without a session, so the earlier messages go before the new text.
+    retry_of_run_id: Option<String>,
 }
 
 /// The agents named in a request, or nothing for all of them. A wrong list must not mean all.
@@ -3207,6 +3219,105 @@ fn finalize_run_record(
     out
 }
 
+/// The newest session of this thread with this agent, so the next message continues the
+/// same conversation. Side chats and helper runs never join the main session.
+fn thread_session_to_continue(
+    runs: &BTreeMap<String, Value>,
+    thread_id: &str,
+    harness_id: &str,
+) -> Option<String> {
+    runs.values()
+        .filter(|run| run.get("thread_id").and_then(Value::as_str) == Some(thread_id))
+        .filter(|run| run.get("harness_id").and_then(Value::as_str) == Some(harness_id))
+        .filter(|run| run.get("surface").and_then(Value::as_str) != Some("side"))
+        .filter(|run| run.get("worker_id").is_none_or(Value::is_null))
+        .filter(|run| run.get("orchestrator_id").is_none_or(Value::is_null))
+        .filter_map(|run| {
+            let session = run.get("harness_session_id").and_then(Value::as_str)?;
+            if session.is_empty() {
+                return None;
+            }
+            let created = run
+                .get("created_at_ms")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            Some((created, session.to_string()))
+        })
+        .max_by_key(|(created, _)| *created)
+        .map(|(_, session)| session)
+}
+
+/// The most of the earlier conversation a fresh start carries.
+const MAX_REMEMBERED_CHARS: usize = 16_384;
+
+/// Puts the newest earlier chat messages, at most 16,384 characters, before the new text,
+/// so an agent that has no session to continue can still pick up the conversation.
+fn prompt_with_earlier_messages(
+    messages: &[crate::state_stores::ThreadMessage],
+    prompt: &str,
+    skip_run_id: Option<&str>,
+) -> String {
+    let wrapper = "Earlier messages in this conversation:\n\n\n\nNew message from the user:\n";
+    let room_bytes = MAX_RUN_PROMPT_BYTES
+        .saturating_sub(prompt.len())
+        .saturating_sub(wrapper.len());
+    let mut lines: Vec<String> = Vec::new();
+    let mut chars_used = 0usize;
+    let mut bytes_used = 0usize;
+    for message in messages.iter().rev() {
+        if message.kind != "chat" {
+            continue;
+        }
+        if let Some(run_id) = skip_run_id {
+            if message.metadata.get("run_id").and_then(Value::as_str) == Some(run_id) {
+                continue;
+            }
+        }
+        let text = message.content.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let speaker = if message.role == "assistant" {
+            "Assistant"
+        } else {
+            "User"
+        };
+        let line = format!("{speaker}: {text}");
+        let count = line.chars().count();
+        let bytes = line.len();
+        if chars_used + count > MAX_REMEMBERED_CHARS || bytes_used + bytes > room_bytes {
+            if lines.is_empty() {
+                let head = format!("{speaker}: ");
+                let max_chars = MAX_REMEMBERED_CHARS.saturating_sub(head.chars().count());
+                let max_bytes = room_bytes.saturating_sub(head.len());
+                let mut clipped = String::new();
+                let mut used_bytes = 0usize;
+                for (used_chars, ch) in text.chars().enumerate() {
+                    let size = ch.len_utf8();
+                    if used_chars + 1 > max_chars || used_bytes + size > max_bytes {
+                        break;
+                    }
+                    clipped.push(ch);
+                    used_bytes += size;
+                }
+                lines.push(format!("{head}{clipped}"));
+            }
+            break;
+        }
+        chars_used += count;
+        bytes_used += bytes + 2;
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return prompt.to_string();
+    }
+    lines.reverse();
+    format!(
+        "Earlier messages in this conversation:\n\n{}\n\nNew message from the user:\n{prompt}",
+        lines.join("\n\n")
+    )
+}
+
 fn spawn_thread_run(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
@@ -3223,6 +3334,8 @@ fn spawn_thread_run(
         let timeout_seconds = normalize_timeout_seconds(spec.timeout_seconds)
             .map_err(|message| ("invalid_request".to_string(), message))?;
         let side = spec.surface.as_deref() == Some("side");
+        let retry = spec.retry_of_run_id.is_some();
+        let retry_of_run_id = spec.retry_of_run_id.clone();
         let run_provenance = if side {
             json!({"kind": "side-chat-run"})
         } else {
@@ -3240,6 +3353,7 @@ fn spawn_thread_run(
             saved_account,
             account_home,
             account_data_dir,
+            continue_session,
         ) = {
             let s = state.lock().await;
             if !s.threads.threads.contains_key(&tid) {
@@ -3259,13 +3373,13 @@ fn spawn_thread_run(
                         "thread already has an active run".into(),
                     ));
                 }
-                if spec.queued_queue_id.is_none() && q.state == "draining" {
+                if !retry && spec.queued_queue_id.is_none() && q.state == "draining" {
                     return Err((
                         "invalid_request".into(),
                         "thread queue is draining; wait for the next queued run".into(),
                     ));
                 }
-                if spec.queued_queue_id.is_none() && q.paused {
+                if !retry && spec.queued_queue_id.is_none() && q.paused {
                     return Err((
                         "invalid_request".into(),
                         "thread queue is paused after stop; resume or cancel queued messages before starting a new run".into(),
@@ -3297,6 +3411,29 @@ fn spawn_thread_run(
             .map_err(map_err)?;
             let profile_env_key = switched.profile.as_ref().and_then(|p| p.env_key.clone());
             let sel = switched.selection;
+            // A thread message continues the agent's own session of this thread, so the
+            // agent remembers the earlier messages. A side chat or a helper never joins it.
+            let continue_session = if side || retry {
+                None
+            } else {
+                thread_session_to_continue(&s.domain.runs, &tid, &sel.harness_id)
+            };
+            let turn_prompt = if continue_session.is_some() || side {
+                prompt.clone()
+            } else {
+                let messages = s
+                    .threads
+                    .threads
+                    .get(&tid)
+                    .map(|thread| thread.messages.as_slice())
+                    .unwrap_or(&[]);
+                let skip = if retry {
+                    retry_of_run_id.as_deref()
+                } else {
+                    None
+                };
+                prompt_with_earlier_messages(messages, &prompt, skip)
+            };
             let invocation = s
                 .registry
                 .build_run_argv_with_profile(
@@ -3305,7 +3442,8 @@ fn spawn_thread_run(
                     &sel.model_id,
                     &sel.effort_id,
                     &sel.permission_mode,
-                    &prompt,
+                    &turn_prompt,
+                    continue_session.as_deref(),
                 )
                 .map_err(map_err)?;
             let cwd = run_folder(&s, &tid, spec.cwd.clone())?;
@@ -3319,6 +3457,7 @@ fn spawn_thread_run(
                 s.accounts.get(&harness_id).cloned(),
                 s.registry.home.clone(),
                 s.config.data_dir.clone(),
+                continue_session,
             )
         };
 
@@ -3421,13 +3560,13 @@ fn spawn_thread_run(
                 if let Some(queue_id) = spec.queued_queue_id.as_deref() {
                     Some(q.start_drained(queue_id, run_id.clone()).map_err(map_err)?)
                 } else {
-                    if q.state == "draining" {
+                    if !retry && q.state == "draining" {
                         return Err((
                             "invalid_request".into(),
                             "thread queue is draining; wait for the next queued run".into(),
                         ));
                     }
-                    if q.paused {
+                    if !retry && q.paused {
                         return Err((
                             "invalid_request".into(),
                             "thread queue is paused after stop; resume or cancel queued messages before starting a new run".into(),
@@ -3440,7 +3579,7 @@ fn spawn_thread_run(
                 }
             };
             let now = now_ms();
-            let run_rec = json!({
+            let mut run_rec = json!({
                 "run_id": run_id,
                 "thread_id": tid,
                 "harness_id": sel_harness,
@@ -3482,6 +3621,12 @@ fn spawn_thread_run(
                 "orchestrator_id": worker_orchestrator.clone(),
                 "worker_id": worker_id.clone(),
             });
+            // Outside the json! literal, whose breadth is already at the macro limit.
+            if let Some(obj) = run_rec.as_object_mut() {
+                obj.insert("resumed_session_id".into(), json!(continue_session));
+                obj.insert("session_retry".into(), json!(retry));
+                obj.insert("retry_of_run_id".into(), json!(retry_of_run_id));
+            }
             s.domain.runs.insert(run_id.clone(), run_rec.clone());
             let forgotten = forget_old_runs(&mut s.domain.runs);
             let redactor = s.redactor.clone();
@@ -3494,23 +3639,27 @@ fn spawn_thread_run(
                 "permission_mode": sel_permission,
                 "provenance": run_provenance.clone(),
             });
-            match s.threads.append_message(
-                &tid,
-                "user",
-                if side { "side" } else { "chat" },
-                &prompt,
-                metadata,
-                &redactor,
-            ) {
-                Ok(msg) => {
-                    let _ =
-                        s.emit_event("thread.message", json!({"thread_id": tid, "message": msg}));
-                }
-                Err(err) => {
-                    let _ = s.emit_event(
-                        "run.error",
-                        json!({"run_id": run_id, "thread_id": tid, "message": err, "surface": if side { json!("side") } else { Value::Null }}),
-                    );
+            if !retry {
+                match s.threads.append_message(
+                    &tid,
+                    "user",
+                    if side { "side" } else { "chat" },
+                    &prompt,
+                    metadata,
+                    &redactor,
+                ) {
+                    Ok(msg) => {
+                        let _ = s.emit_event(
+                            "thread.message",
+                            json!({"thread_id": tid, "message": msg}),
+                        );
+                    }
+                    Err(err) => {
+                        let _ = s.emit_event(
+                            "run.error",
+                            json!({"run_id": run_id, "thread_id": tid, "message": err, "surface": if side { json!("side") } else { Value::Null }}),
+                        );
+                    }
                 }
             }
             if !side {
@@ -3651,8 +3800,11 @@ fn spawn_thread_run(
         let orch_e = worker_orchestrator.clone();
         let wid_e = worker_id.clone();
         let key_cleanup = Arc::new(std::sync::Mutex::new(runtime_key_file.take()));
+        let retry_prompt = prompt.clone();
+        let retry_timeout = timeout_seconds;
         let on_exit: OnExit = {
             let cleanup = key_cleanup.clone();
+            let retry_prompt_x = retry_prompt.clone();
             Arc::new(move |rec| {
                 let st2 = st_e.clone();
                 let tm2 = tm_e.clone();
@@ -3665,6 +3817,7 @@ fn spawn_thread_run(
                 let orch_x = orch_e.clone();
                 let wid_x = wid_e.clone();
                 let cleanup_x = cleanup.clone();
+                let retry_prompt = retry_prompt_x.clone();
                 tokio::spawn(async move {
                     if let Ok(mut guard) = cleanup_x.lock() {
                         drop(guard.take());
@@ -3678,7 +3831,7 @@ fn spawn_thread_run(
                         Ok(mut guard) => guard.flush(),
                         Err(_) => Vec::new(),
                     };
-                    let next = {
+                    let (next, retry_next) = {
                         let mut s = st2.lock().await;
                         let flush_out = apply_parser_events(&mut s.domain.runs, &r2, &flush_events);
                         for (event_type, payload) in flush_out {
@@ -3696,7 +3849,7 @@ fn spawn_thread_run(
                                 .unwrap_or(false);
                         let stop_path = was_stopping || was_stopped || rec.stopped || timed_out;
                         let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
-                        let next = if side_run {
+                        let mut next = if side_run {
                             None
                         } else if let Some(q) = s.threads.queues.get_mut(&t2) {
                             if stop_path {
@@ -3795,6 +3948,59 @@ fn spawn_thread_run(
                                 thread.updated_at_ms = now_ms();
                             }
                         }
+                        // A session can be gone (cleared disk, another machine). The message
+                        // then starts once more without the session, with the earlier messages.
+                        let retry_this = !side_run
+                            && status == "failed"
+                            && !stop_path
+                            && orch_e.is_none()
+                            && prior
+                                .get("resumed_session_id")
+                                .and_then(Value::as_str)
+                                .is_some()
+                            && prior.get("session_retry").and_then(Value::as_bool) != Some(true)
+                            && prior
+                                .get("assistant_text")
+                                .and_then(Value::as_str)
+                                .is_none_or(|text| text.trim().is_empty());
+                        let mut retry_next: Option<RunStartSpec> = None;
+                        if retry_this {
+                            next = None;
+                            final_rec["superseded_by_retry"] = json!(true);
+                            retry_next = Some(RunStartSpec {
+                                thread_id: t2.clone(),
+                                prompt: retry_prompt.clone(),
+                                harness_id: prior
+                                    .get("harness_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                profile_id: prior
+                                    .get("profile_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                model_id: prior
+                                    .get("model_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                effort_id: prior
+                                    .get("effort_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                permission_mode: prior
+                                    .get("permission_mode")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                cwd: prior.get("cwd").and_then(Value::as_str).map(str::to_string),
+                                timeout_seconds: retry_timeout,
+                                client_id: None,
+                                queued_queue_id: None,
+                                orchestrator_id: None,
+                                worker_id: None,
+                                surface: None,
+                                provenance: prior.get("provenance").cloned(),
+                                retry_of_run_id: Some(r2.clone()),
+                            });
+                        }
                         s.domain.runs.insert(r2.clone(), final_rec.clone());
                         let _ = s.threads.save();
                         let _ = s.domain.save_run(&r2);
@@ -3850,7 +4056,7 @@ fn spawn_thread_run(
                             "terminal.exited",
                             serde_json::to_value(&rec).unwrap_or(Value::Null),
                         );
-                        if !was_stopped {
+                        if !was_stopped && !retry_this {
                             let event = if status == "stopped" {
                                 "run.stopped"
                             } else if status == "completed" {
@@ -3866,9 +4072,41 @@ fn spawn_thread_run(
                         if let Some(orch) = orchestrator_event {
                             let _ = s.emit_event("orchestrator.updated", orch);
                         }
-                        next
+                        (next, retry_next)
                     };
-                    if let Some(item) = next {
+                    if let Some(spec) = retry_next {
+                        if let Err((_, message)) =
+                            spawn_thread_run(st2.clone(), tm2.clone(), spec).await
+                        {
+                            let mut s = st2.lock().await;
+                            if let Some(rec) = s.domain.runs.get_mut(&r2) {
+                                rec["status"] = json!("failed");
+                                rec["error"] = json!(message.clone());
+                            }
+                            let rec = s.domain.runs.get(&r2).cloned().unwrap_or(Value::Null);
+                            let _ = s.domain.save_run(&r2);
+                            if let Some(thread) = s.threads.threads.get_mut(&t2) {
+                                thread.status = "active".into();
+                                thread.updated_at_ms = now_ms();
+                            }
+                            if let Some(q) = s.threads.queues.get_mut(&t2) {
+                                if q.state == "draining" {
+                                    if let Some(front) = q.queue.front() {
+                                        let queue_id = front.queue_id.clone();
+                                        q.drain_failed(&queue_id);
+                                    }
+                                } else if q.state == "running" {
+                                    q.fail_active(None);
+                                }
+                            }
+                            let _ = s.threads.save();
+                            let _ = s.emit_event("run.failed", rec);
+                            let _ = s.emit_event(
+                                "thread.queue.failed",
+                                json!({"thread_id": t2, "message": message}),
+                            );
+                        }
+                    } else if let Some(item) = next {
                         let (harness_id, profile_id, model_id, effort_id) = {
                             let s = st2.lock().await;
                             match s.threads.threads.get(&t2) {
@@ -3900,6 +4138,7 @@ fn spawn_thread_run(
                                 worker_id: None,
                                 surface: None,
                                 provenance: None,
+                                retry_of_run_id: None,
                             },
                         )
                         .await;
@@ -4701,6 +4940,7 @@ async fn start_orchestrator(
                 worker_id: Some(launch.worker_id.clone()),
                 surface: None,
                 provenance: None,
+                retry_of_run_id: None,
             },
         )
         .await;
@@ -5101,6 +5341,7 @@ async fn check_saved_account(
             &sel.effort_id,
             &sel.permission_mode,
             "Reply with OK.",
+            None,
         )
         .map_err(|_| format!("{name} cannot start a run."))?;
 
@@ -6289,6 +6530,7 @@ async fn dispatch_rpc(
                     worker_id: None,
                     surface: None,
                     provenance: None,
+                    retry_of_run_id: None,
                 },
             )
             .await?;
@@ -6359,6 +6601,7 @@ async fn dispatch_rpc(
                     worker_id: None,
                     surface: Some("side".to_string()),
                     provenance: None,
+                    retry_of_run_id: None,
                 },
             )
             .await
@@ -6383,6 +6626,7 @@ async fn dispatch_rpc(
                     worker_id: None,
                     surface: None,
                     provenance: payload.get("provenance").cloned(),
+                    retry_of_run_id: None,
                 },
             )
             .await
@@ -9034,5 +9278,23 @@ mod run_finalize_tests {
         assert_eq!(out["receipt"]["timed_out"], true);
         assert!(out["error"].is_null());
         assert!(!out.to_string().contains("Some(-1)"));
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    #[test]
+    fn a_named_home_folder_is_never_the_real_home() {
+        let home = PathBuf::from("/Users/test/.openbrowser/check/home");
+        assert!(home_is_real(Some(home.clone()), &home, false));
+        assert!(!home_is_real(Some(home.clone()), &home, true));
+        assert!(!home_is_real(
+            Some(PathBuf::from("/Users/test")),
+            &home,
+            false
+        ));
+        assert!(!home_is_real(None, &home, false));
     }
 }

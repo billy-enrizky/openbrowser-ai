@@ -36,19 +36,37 @@ impl Home {
 }
 
 fn argv(registry: &HarnessRegistry, choice: [&str; 4]) -> Vec<String> {
+    argv_continuing(registry, choice, None)
+}
+
+fn argv_continuing(
+    registry: &HarnessRegistry,
+    choice: [&str; 4],
+    continue_session: Option<&str>,
+) -> Vec<String> {
     let [agent, model, effort, permission] = choice;
-    let built =
-        registry.build_run_argv_with_profile(agent, None, model, effort, permission, PROMPT);
+    let built = registry.build_run_argv_with_profile(
+        agent,
+        None,
+        model,
+        effort,
+        permission,
+        PROMPT,
+        continue_session,
+    );
     let built = built.unwrap_or_else(|error| panic!("{choice:?}: {error}"));
     assert!(!built.display_argv.concat().contains(PROMPT));
     built.argv
 }
 
-/// The arguments between the program and the prompt.
-fn options(registry: &HarnessRegistry, choice: [&str; 4]) -> String {
-    let argv = argv(registry, choice);
+fn options_of(argv: &[String]) -> String {
     let end = argv.iter().position(|part| part == "--" || part == "-");
     argv[1..end.unwrap_or(argv.len())].join(" ")
+}
+
+/// The arguments between the program and the prompt.
+fn options(registry: &HarnessRegistry, choice: [&str; 4]) -> String {
+    options_of(&argv(registry, choice))
 }
 
 #[test]
@@ -139,8 +157,8 @@ fn a_choice_that_an_agent_does_not_offer_is_refused() {
         ),
     ] {
         let [agent, model, effort, permission] = choice;
-        let built =
-            registry.build_run_argv_with_profile(agent, None, model, effort, permission, PROMPT);
+        let built = registry
+            .build_run_argv_with_profile(agent, None, model, effort, permission, PROMPT, None);
         let error = built.err().unwrap();
         assert!(error.contains(reason), "{error}");
     }
@@ -150,8 +168,8 @@ fn a_choice_that_an_agent_does_not_offer_is_refused() {
 fn each_agent_gets_its_own_options_and_the_prompt_as_one_argument() {
     let home = Home::new();
     let registry = home.registry();
-    let claude = "-p --output-format stream-json --verbose --include-partial-messages --no-session-persistence --model opus --effort xhigh";
-    let codex = "exec --json --color never --ephemeral --skip-git-repo-check";
+    let claude = "-p --output-format stream-json --verbose --include-partial-messages --model opus --effort xhigh";
+    let codex = "exec --json --color never --skip-git-repo-check";
     let cursor = "-p --output-format stream-json --stream-partial-output --model";
     for (choice, wanted) in [
         (
@@ -190,6 +208,64 @@ fn each_agent_gets_its_own_options_and_the_prompt_as_one_argument() {
             let last = argv(&registry, choice).pop().unwrap();
             assert!(last.starts_with(PROMPT), "{choice:?}");
         }
+    }
+}
+
+#[test]
+fn the_second_message_continues_the_session() {
+    let home = Home::new();
+    let registry = home.registry();
+    for (choice, wanted) in [
+        (
+            ["codex", "gpt-5.6-luna", "max", "supervised"],
+            "exec -s read-only resume session-1 --json --color never --skip-git-repo-check -m gpt-5.6-luna -c model_reasoning_effort=max",
+        ),
+        (
+            ["codex", "gpt-5.6-luna", "max", "auto"],
+            "exec --approve-for-me resume session-1 --json --color never --skip-git-repo-check -m gpt-5.6-luna -c model_reasoning_effort=max",
+        ),
+        (
+            ["codex", "gpt-5.6-luna", "max", "full-access"],
+            "exec --dangerously-bypass-approvals-and-sandbox resume session-1 --json --color never --skip-git-repo-check -m gpt-5.6-luna -c model_reasoning_effort=max",
+        ),
+        (
+            ["claude-code", "opus", "xhigh", "auto-accept-edits"],
+            "-p --output-format stream-json --verbose --include-partial-messages --resume session-1 --model opus --effort xhigh --permission-mode acceptEdits --permission-prompts none",
+        ),
+        (
+            ["opencode", "default", "default", "full-access"],
+            "run --format json --session session-1 --auto",
+        ),
+        (
+            ["cursor", "claude-opus-4-8", "high", "auto"],
+            "-p --output-format stream-json --stream-partial-output --resume session-1 --model claude-opus-4-8-thinking-high --auto-review",
+        ),
+    ] {
+        let argv = argv_continuing(&registry, choice, Some("session-1"));
+        assert_eq!(options_of(&argv), wanted, "{choice:?}");
+        assert!(!argv.iter().any(|part| part == "--ephemeral"), "{choice:?}");
+        assert!(
+            !argv
+                .iter()
+                .any(|part| part == "--no-session-persistence"),
+            "{choice:?}"
+        );
+        if !cfg!(windows) {
+            let last = argv.last().unwrap();
+            assert!(last.starts_with(PROMPT), "{choice:?}");
+        }
+    }
+    // A fresh thread message keeps its session too: the next message needs it.
+    for choice in [
+        ["codex", "gpt-5.6-luna", "max", "supervised"],
+        ["claude-code", "opus", "xhigh", "supervised"],
+    ] {
+        let argv = argv_continuing(&registry, choice, None);
+        assert!(!argv.iter().any(|part| part == "--ephemeral"), "{choice:?}");
+        assert!(
+            !argv.iter().any(|part| part == "--no-session-persistence"),
+            "{choice:?}"
+        );
     }
 }
 
@@ -254,6 +330,7 @@ fn a_profile_brings_its_provider_key_and_models() {
             "max",
             "supervised",
             "say ok",
+            None,
         )
         .unwrap();
     assert_eq!(built.argv[1..4], ["exec", "-p", "team"]);
@@ -300,6 +377,7 @@ fn a_prompt_has_a_size_limit_and_must_have_text() {
             "high",
             "supervised",
             prompt,
+            None,
         )
     };
     let largest = "a".repeat(MAX_RUN_PROMPT_BYTES);
@@ -331,6 +409,25 @@ fn opencode_reads_the_providers_table_of_version_two() {
         profiles.iter().any(|p| p.id == "acme"),
         "{:?}",
         profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_broker_without_local_discovery_still_finds_an_agent_in_its_own_home() {
+    let home = Home::new();
+    let registry = HarnessRegistry::new(None, home.0.path().to_path_buf(), false);
+    let (harnesses, binaries) = registry.discover();
+    assert!(
+        harnesses.iter().any(|item| item.id == "codex"),
+        "an agent installed in the broker's own home is found"
+    );
+    let codex = home
+        .0
+        .path()
+        .join(format!(".local/bin/codex{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(
+        binaries.get("codex").map(String::as_str),
+        Some(codex.to_string_lossy().as_ref())
     );
 }
 

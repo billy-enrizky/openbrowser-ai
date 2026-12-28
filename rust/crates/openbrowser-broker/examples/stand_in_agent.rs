@@ -6,6 +6,7 @@
 //! `--echo-stdin <path>` writes the bytes received on standard input
 //! `--echo-args <path>`  writes the arguments after `--` as JSON
 //! `--echo-env <path>`   writes the variables it received as JSON
+//! `--fail-on-resume`    exits 1 with an error when asked to resume a session
 //! `--play <path>`       prints the lines of a file. Lines that start with `@` are orders:
 //!                       `@sleep <ms>`, `@touch <file>`, `@wait <file>`, `@stderr <text>` and
 //!                       `@exit <code>`. Files are in the folder of the script.
@@ -33,10 +34,12 @@ fn main() {
         own.get(at + 1).cloned()
     };
 
-    if let Some(code) = answer_probe(own) {
+    // A wrapper passes the agent's own words after `--`; a direct call has no `--`.
+    let invocation = split.map(|at| &args[at + 1..]).unwrap_or(&args[..]);
+    if let Some(code) = answer_probe(invocation) {
         std::process::exit(code);
     }
-    if let Some(code) = answer_sign_in(own) {
+    if let Some(code) = answer_sign_in(invocation) {
         std::process::exit(code);
     }
     if let Ok(path) = std::env::var("OPENBROWSER_STAND_IN_ENV_FILE") {
@@ -48,6 +51,16 @@ fn main() {
     if let Ok(path) = std::env::var("OPENBROWSER_STAND_IN_ARGS_FILE") {
         if !path.trim().is_empty() {
             let _ = fs::write(path.trim(), serde_json::to_string(&args).unwrap());
+        }
+    }
+    if flag("--fail-on-resume") {
+        let invocation = split.map(|at| &args[at + 1..]).unwrap_or(&args[..]);
+        let resumed = invocation
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "resume" | "--resume" | "--session"));
+        if resumed {
+            eprintln!("Error: no conversation found with that session id");
+            std::process::exit(1);
         }
     }
     let account_failure = std::env::var("OPENBROWSER_STAND_IN_ACCOUNT_FAIL_FILE")

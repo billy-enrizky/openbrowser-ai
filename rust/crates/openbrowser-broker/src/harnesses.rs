@@ -1047,9 +1047,6 @@ impl HarnessRegistry {
     }
 
     pub fn discover(&self) -> (Vec<HarnessCapability>, BTreeMap<String, String>) {
-        if !self.discover_local {
-            return (Vec::new(), BTreeMap::new());
-        }
         let mut harnesses = Vec::new();
         let mut binaries = BTreeMap::new();
         for (id, name, cmd) in [
@@ -1231,6 +1228,7 @@ impl HarnessRegistry {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn build_run_argv_with_profile(
         &self,
         harness_id: &str,
@@ -1239,6 +1237,7 @@ impl HarnessRegistry {
         effort_id: &str,
         permission_mode: &str,
         prompt: &str,
+        continue_session: Option<&str>,
     ) -> Result<HarnessInvocation, String> {
         validate_run_prompt(prompt)?;
         let harness_prompt = compose_harness_prompt(prompt)?;
@@ -1271,11 +1270,14 @@ impl HarnessRegistry {
             permission_mode,
             resolved.selection.profile_id.as_deref(),
             &harness_prompt,
+            continue_session,
+            false,
         )
     }
 
     /// Builds the run arguments for a harness the caller already found, so the setup account
     /// check can reach an agent even when local discovery is off.
+    #[allow(clippy::too_many_arguments)]
     pub fn build_run_argv_with_exe(
         &self,
         capability: &HarnessCapability,
@@ -1284,6 +1286,7 @@ impl HarnessRegistry {
         effort_id: &str,
         permission_mode: &str,
         prompt: &str,
+        continue_session: Option<&str>,
     ) -> Result<HarnessInvocation, String> {
         validate_run_prompt(prompt)?;
         let harness_prompt = compose_harness_prompt(prompt)?;
@@ -1314,6 +1317,8 @@ impl HarnessRegistry {
             permission_mode,
             resolved.selection.profile_id.as_deref(),
             &harness_prompt,
+            continue_session,
+            true,
         )
     }
 
@@ -1327,6 +1332,8 @@ impl HarnessRegistry {
         permission_mode: &str,
         profile_id: Option<&str>,
         harness_prompt: &str,
+        continue_session: Option<&str>,
+        ephemeral: bool,
     ) -> Result<HarnessInvocation, String> {
         let active_profile =
             profile_id.filter(|p| !p.is_empty() && *p != "default" && profile_id_re().is_match(p));
@@ -1336,14 +1343,26 @@ impl HarnessRegistry {
                 if let Some(prof) = active_profile {
                     v.extend(["-p".into(), prof.into()]);
                 }
-                v.extend([
-                    "--json".into(),
-                    "--color".into(),
-                    "never".into(),
-                    "--ephemeral".into(),
-                    "--skip-git-repo-check".into(),
-                ]);
-                if permission_mode != "full-access" {
+                if let Some(session) = continue_session {
+                    // `codex exec resume` has no --sandbox or --approve-for-me flag of its
+                    // own; the exec-level choice is inherited by the resumed thread.
+                    match permission_mode {
+                        "supervised" => v.extend(["-s".into(), "read-only".into()]),
+                        "auto-accept-edits" => v.extend(["-s".into(), "workspace-write".into()]),
+                        "auto" => v.push("--approve-for-me".into()),
+                        "full-access" => {
+                            v.push("--dangerously-bypass-approvals-and-sandbox".into())
+                        }
+                        _ => {}
+                    }
+                    v.extend(["resume".into(), session.to_string()]);
+                }
+                v.extend(["--json".into(), "--color".into(), "never".into()]);
+                if ephemeral {
+                    v.push("--ephemeral".into());
+                }
+                v.push("--skip-git-repo-check".into());
+                if continue_session.is_none() && permission_mode != "full-access" {
                     v.push("--no-subagents".into());
                 }
                 if model_id != "default" {
@@ -1352,12 +1371,16 @@ impl HarnessRegistry {
                 if !matches!(effort_id, "default" | "provider-default") {
                     v.extend(["-c".into(), format!("model_reasoning_effort={effort_id}")]);
                 }
-                match permission_mode {
-                    "supervised" => v.extend(["-s".into(), "read-only".into()]),
-                    "auto-accept-edits" => v.extend(["-s".into(), "workspace-write".into()]),
-                    "auto" => v.push("--approve-for-me".into()),
-                    "full-access" => v.push("--dangerously-bypass-approvals-and-sandbox".into()),
-                    _ => {}
+                if continue_session.is_none() {
+                    match permission_mode {
+                        "supervised" => v.extend(["-s".into(), "read-only".into()]),
+                        "auto-accept-edits" => v.extend(["-s".into(), "workspace-write".into()]),
+                        "auto" => v.push("--approve-for-me".into()),
+                        "full-access" => {
+                            v.push("--dangerously-bypass-approvals-and-sandbox".into())
+                        }
+                        _ => {}
+                    }
                 }
                 v.extend(["--".to_string(), harness_prompt.to_string()]);
                 v
@@ -1370,10 +1393,14 @@ impl HarnessRegistry {
                     "stream-json".into(),
                     "--verbose".into(),
                     "--include-partial-messages".into(),
-                    "--no-session-persistence".into(),
-                    "--model".into(),
-                    model_id.into(),
                 ];
+                if ephemeral {
+                    v.push("--no-session-persistence".into());
+                }
+                if let Some(session) = continue_session {
+                    v.extend(["--resume".into(), session.to_string()]);
+                }
+                v.extend(["--model".into(), model_id.into()]);
                 if !matches!(effort_id, "default" | "provider-default") {
                     v.extend(["--effort".into(), effort_id.into()]);
                 }
@@ -1404,6 +1431,9 @@ impl HarnessRegistry {
             }
             "opencode" => {
                 let mut v = vec![exe, "run".into(), "--format".into(), "json".into()];
+                if let Some(session) = continue_session {
+                    v.extend(["--session".into(), session.to_string()]);
+                }
                 if model_id != "default" {
                     v.extend(["-m".into(), model_id.into()]);
                 }
@@ -1423,9 +1453,11 @@ impl HarnessRegistry {
                     "--output-format".into(),
                     "stream-json".into(),
                     "--stream-partial-output".into(),
-                    "--model".into(),
-                    cursor_model(model_id, effort_id),
                 ];
+                if let Some(session) = continue_session {
+                    v.extend(["--resume".into(), session.to_string()]);
+                }
+                v.extend(["--model".into(), cursor_model(model_id, effort_id)]);
                 match permission_mode {
                     "supervised" => v.extend(["--sandbox".into(), "enabled".into()]),
                     "auto" => v.push("--auto-review".into()),
@@ -1483,6 +1515,7 @@ mod tests {
                     effort_id,
                     permission_mode,
                     raw,
+                    None,
                 )
                 .expect(harness_id);
             let delivered = stdin.as_ref().unwrap_or(argv.last().unwrap());
