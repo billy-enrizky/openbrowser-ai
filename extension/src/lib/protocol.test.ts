@@ -723,6 +723,28 @@ describe("manual pairing failure", () => {
   });
 });
 
+describe("first connection", () => {
+  it("starts at the current event, so the first new event does not drop the connection", async () => {
+    const storage = installStorage();
+    installScriptedSockets((message) => ({
+      v: 1,
+      type: "pair.ok",
+      id: message.id,
+      payload: { protocol: 1, host_id: "host-test", client_id: "client-1", resume_token: "token-1", next_seq: 40 },
+    }));
+    const client = new BrokerClient("workspace");
+    const seen: number[] = [];
+    const statuses: string[] = [];
+    client.onEvent((event) => { seen.push(event.seq); });
+    client.onStatus((status) => { statuses.push(status); });
+    await client.connect("ws://127.0.0.1:8765", "code");
+    expect(storage.session.get("openbrowser.broker.lastSeq.workspace")).toEqual({ host_id: "host-test", seq: 40 });
+    (client as any).handleMessage(JSON.stringify(brokerEvent(41)));
+    await vi.waitFor(() => expect(seen).toEqual([41]));
+    expect(statuses).toEqual(["connecting", "connected"]);
+  });
+});
+
 describe("projection durability", () => {
   it("does not advance the cursor when a listener fails", async () => {
     const storage = installStorage();

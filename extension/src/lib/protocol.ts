@@ -602,6 +602,8 @@ export class BrokerClient {
       this.hostId = payload.host_id;
       this.clientId = payload.client_id;
       this.resumeToken = payload.resume_token;
+      // The page loads the current state itself, so only later events count.
+      if (Number.isSafeInteger(payload.next_seq) && payload.next_seq > this.lastSeq) this.lastSeq = payload.next_seq;
       await chrome.storage.session.set({
         [this.sessionKey(SESSION_CLIENT)]: this.clientId,
         [this.sessionKey(SESSION_RESUME)]: this.resumeToken,
