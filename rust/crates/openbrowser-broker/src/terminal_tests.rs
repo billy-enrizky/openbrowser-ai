@@ -111,8 +111,12 @@ fn with_full_access_a_command_can_be_answered_or_started_at_once() {
     let mut ask = || request(&mut manager, &["x"], &[]).unwrap().request_id;
     let (approved, declined, unanswered) = (ask(), ask(), ask());
     assert_eq!(manager.approvals[&approved].status, "pending");
-    manager.decide_approval(&approved, "approved", None).unwrap();
-    manager.decide_approval(&declined, "declined", None).unwrap();
+    manager
+        .decide_approval(&approved, "approved", None)
+        .unwrap();
+    manager
+        .decide_approval(&declined, "declined", None)
+        .unwrap();
     assert!(manager.consume_approved(&approved, None).is_ok());
     assert!(manager.consume_approved(&declined, None).is_err());
     assert!(manager.consume_approved(&unanswered, None).is_ok());
