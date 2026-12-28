@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write as _};
+use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -33,8 +33,10 @@ pub const MAX_NOTE_TITLE_CHARS: usize = 200;
 pub const MAX_NOTE_BODY_CHARS: usize = 200_000;
 pub const MAX_SNAPSHOT_LABEL_CHARS: usize = 200;
 
-const GIT_SAFE_GLOBAL_ARGS: [&str; 9] = [
+const GIT_SAFE_GLOBAL_ARGS: [&str; 11] = [
     "--no-pager",
+    "-c",
+    "core.quotePath=false",
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
@@ -44,6 +46,8 @@ const GIT_SAFE_GLOBAL_ARGS: [&str; 9] = [
     "-c",
     "submodule.recurse=false",
 ];
+
+const STAGED_NAMES: [&str; 5] = ["diff", "--cached", "--name-only", "-z", "--no-renames"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectRecord {
@@ -172,7 +176,34 @@ fn askpass_false_path() -> &'static str {
 
 /// Read-only git invocation with bounded timeout. Mirrors the Python broker's safe env and never prompts.
 fn git_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    git_read(cwd, args, outside_autocrlf())
+    git_read(cwd, args, outside_autocrlf()).map(git_text)
+}
+
+fn git_text(bytes: Vec<u8>) -> String {
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Splits a list that git wrote with `-z`. Without it git puts quotes around some names.
+fn git_names(cwd: &Path, args: &[&str]) -> Result<Vec<String>, String> {
+    let listed = git_cmd(cwd, args)?;
+    let names = listed.split('\0').filter(|name| !name.is_empty());
+    Ok(names.map(str::to_string).collect())
+}
+
+/// Each changed file with its two-letter status. A renamed file is listed by its new name.
+fn git_changes(cwd: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut fields = git_names(cwd, &["status", "--porcelain=v1", "-z"])?.into_iter();
+    let mut changes = Vec::new();
+    while let Some(field) = fields.next() {
+        let (Some(code), Some(path)) = (field.get(..2), field.get(3..)) else {
+            continue;
+        };
+        if code.contains(['R', 'C']) {
+            fields.next();
+        }
+        changes.push((code.to_string(), path.to_string()));
+    }
+    Ok(changes)
 }
 
 /// The line-ending setting of this computer, which Git for Windows turns on by default.
@@ -191,7 +222,7 @@ fn outside_autocrlf() -> Option<&'static str> {
 
 /// Reads with this computer's git settings switched off, except for line endings. Checkouts
 /// use them, so without them every converted file would look modified.
-fn git_read(cwd: &Path, args: &[&str], autocrlf: Option<&str>) -> Result<String, String> {
+fn git_read(cwd: &Path, args: &[&str], autocrlf: Option<&str>) -> Result<Vec<u8>, String> {
     let mut line_endings = Vec::new();
     if let Some(value) = autocrlf {
         // `-c` would win over a setting of the repository itself.
@@ -221,7 +252,7 @@ fn git_read(cwd: &Path, args: &[&str], autocrlf: Option<&str>) -> Result<String,
     if !out.status.success() {
         return Err(git_failure(args, &out));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    Ok(out.stdout)
 }
 
 /// Write git invocation. Disables repository hooks while keeping the user's local identity and
@@ -297,6 +328,24 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies one file or link of a worktree into its archive.
+fn archive_file(source: &Path, destination: &Path, name: &str) -> Result<(), String> {
+    let copy = || -> Result<(), String> {
+        let kind = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
+        if kind.is_symlink() {
+            ensure_private_dir(destination.parent().unwrap_or(destination))?;
+            let link = fs::read_link(source).map_err(|e| e.to_string())?;
+            platform::copy_link(&link, destination).map_err(|e| e.to_string())
+        } else if kind.is_file() {
+            let bytes = fs::read(source).map_err(|e| e.to_string())?;
+            write_private_file(destination, &bytes)
+        } else {
+            Err("it is a repository of its own; move it away first".into())
+        }
+    };
+    copy().map_err(|e| format!("{name} cannot be archived, so nothing was removed: {e}"))
+}
+
 fn validate_branch_name(branch: &str) -> Result<(), String> {
     if branch.is_empty()
         || branch.len() > 120
@@ -317,36 +366,51 @@ fn validate_branch_name(branch: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Tells whether git has a worktree of this branch at this place.
+fn has_worktree(root: &Path, target: &Path, branch: &str) -> bool {
+    let listed = git_cmd(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+    let branch = format!("branch refs/heads/{branch}");
+    listed.split("\n\n").any(|entry| {
+        let path = entry
+            .lines()
+            .find_map(|line| line.strip_prefix("worktree "));
+        path.is_some_and(|path| Path::new(path).real_path().ok() == target.real_path().ok())
+            && entry.lines().any(|line| line == branch)
+    })
+}
+
+/// Git keeps the entry of a worktree whose folder was deleted, and refuses to make it again.
+fn forget_missing_worktree(root: &Path, target: &str) {
+    let _ = git_write_cmd(root, &["worktree", "remove", "--force", target]);
+}
+
 /// Ensures `.worktrees/` is ignored before creating a managed worktree, using the repository's
 /// shared `info/exclude` file so the working copy stays clean for every worktree.
 fn ensure_worktrees_ignored(root: &Path) -> Result<(), String> {
-    if git_cmd(root, &["check-ignore", "-q", ".worktrees/"]).is_ok() {
+    let ignored = || git_cmd(root, &["check-ignore", "-q", ".worktrees/"]).is_ok();
+    if ignored() {
         return Ok(());
     }
-    let common = git_cmd(root, &["rev-parse", "--git-common-dir"])
-        .map_err(|e| format!(".worktrees/ cannot be ignored: {e}"))?;
-    let mut dir = PathBuf::from(common.trim());
-    if !dir.is_absolute() {
-        dir = root.join(dir);
-    }
-    let exclude = dir.join("info").join("exclude");
-    if let Some(parent) = exclude.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let content = fs::read_to_string(&exclude).unwrap_or_default();
-    if !content.lines().any(|line| line.trim() == ".worktrees/") {
-        let prefix = if content.is_empty() || content.ends_with('\n') {
-            ""
-        } else {
-            "\n"
+    let add = || -> Result<(), String> {
+        let common = git_cmd(root, &["rev-parse", "--git-common-dir"])?;
+        let info = root.join(common.trim()).join("info");
+        fs::create_dir_all(&info).map_err(|e| e.to_string())?;
+        let exclude = info.join("exclude");
+        let mut content = match fs::read(&exclude) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.to_string()),
+            read => read.unwrap_or_default(),
         };
-        let next = format!("{content}{prefix}.worktrees/\n");
-        fs::write(&exclude, next).map_err(|e| format!(".worktrees/ cannot be ignored: {e}"))?;
+        if !content.is_empty() && !content.ends_with(b"\n") {
+            content.push(b'\n');
+        }
+        content.extend(b".worktrees/\n");
+        fs::write(&exclude, content).map_err(|e| e.to_string())
+    };
+    add().map_err(|e| format!(".worktrees/ cannot be ignored: {e}"))?;
+    match ignored() {
+        true => Ok(()),
+        false => Err(".worktrees/ cannot be ignored: another ignore rule includes it".into()),
     }
-    if git_cmd(root, &["check-ignore", "-q", ".worktrees/"]).is_err() {
-        return Err(".worktrees/ is not ignored; refusing to create a worktree".into());
-    }
-    Ok(())
 }
 
 fn checks_from_rollup(pull_request: &Value) -> Vec<Value> {
@@ -1669,13 +1733,9 @@ impl ProjectManager {
     ) -> Result<Vec<String>, String> {
         let project = self.resolve_project(project_id)?;
         let root = Path::new(&project.path);
-        let out = git_cmd(root, &["ls-files"]).unwrap_or_default();
-        let files: Vec<String> = out
-            .lines()
-            .filter(|l| !l.trim().is_empty() && !is_secret_filename(l))
-            .take(limit.clamp(1, 2000))
-            .map(str::to_string)
-            .collect();
+        let mut files = git_names(root, &["ls-files", "-z"]).unwrap_or_default();
+        files.retain(|name| !is_secret_filename(name));
+        files.truncate(limit.clamp(1, 2000));
         Ok(files)
     }
 
@@ -1886,9 +1946,14 @@ impl ProjectManager {
         ];
         args.extend(secret_exclude_pathspecs());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let raw = git_cmd(&cwd, &refs).unwrap_or_default();
+        // Status comes first: outside a repository, diff only explains its own options.
+        let read = git_cmd(&cwd, &["status", "--porcelain=v1"])
+            .and_then(|status| Ok((status, git_cmd(&cwd, &refs)?)));
+        let ((status, raw), error) = match read {
+            Ok(texts) => (texts, None),
+            Err(error) => (Default::default(), Some(error)),
+        };
         let truncated: String = raw.chars().take(128 * 1024).collect();
-        let status = git_cmd(&cwd, &["status", "--porcelain=v1"]).unwrap_or_default();
         Ok(json!({
             "project_id": project.id,
             "worktree_id": wt_id,
@@ -1896,6 +1961,7 @@ impl ProjectManager {
             "status": status,
             "diff": truncated,
             "truncated": raw.len() > truncated.len(),
+            "error": error,
         }))
     }
 
@@ -1919,17 +1985,14 @@ impl ProjectManager {
         let branch = git_cmd(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
             .map(|s| s.trim().to_string())
             .unwrap_or(fallback_branch);
-        let porcelain = git_cmd(&cwd, &["status", "--porcelain=v1"]).unwrap_or_default();
-        let entries: Vec<Value> = porcelain
-            .lines()
-            .filter(|l| l.len() >= 4)
-            .map(|l| {
-                let code = l[..2].to_string();
-                let path = l[3..].trim().to_string();
+        let entries: Vec<Value> = git_changes(&cwd)
+            .unwrap_or_default()
+            .iter()
+            .map(|(code, path)| {
                 json!({
                     "code": code,
                     "path": path,
-                    "secret_excluded": is_secret_filename(&path),
+                    "secret_excluded": is_secret_filename(path),
                 })
             })
             .collect();
@@ -1975,8 +2038,8 @@ impl ProjectManager {
         if git_cmd(&root, &["rev-parse", "--verify", base_ref]).is_err() {
             return Err(format!("base ref is invalid: {base_ref}"));
         }
-        fs::create_dir_all(&wt_dir).map_err(|e| e.to_string())?;
         ensure_worktrees_ignored(&root)?;
+        fs::create_dir_all(&wt_dir).map_err(|e| e.to_string())?;
         let target = wt_dir.join(&slug);
         let target_text = target.to_string_lossy().to_string();
         if let Some(existing) = project
@@ -1988,26 +2051,20 @@ impl ProjectManager {
                 return Ok(existing.clone());
             }
         }
-        if target.exists() || target.is_symlink() {
+        // A request that was cut off after git made the worktree is simply finished here.
+        let made_before = target.is_dir() && has_worktree(&root, &target, &wt_branch);
+        if !made_before && (target.exists() || target.is_symlink()) {
             return Err("worktree path already exists and is not the requested worktree".into());
         }
-        let branch_exists = git_cmd(
-            &root,
-            &[
-                "show-ref",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{wt_branch}"),
-            ],
-        )
-        .is_ok();
-        if branch_exists {
-            git_write_cmd(&root, &["worktree", "add", &target_text, &wt_branch])?;
-        } else {
-            git_write_cmd(
-                &root,
-                &["worktree", "add", "-b", &wt_branch, &target_text, base_ref],
-            )?;
+        if !made_before {
+            forget_missing_worktree(&root, &target_text);
+            let head = format!("refs/heads/{wt_branch}");
+            let exists = git_cmd(&root, &["show-ref", "--verify", "--quiet", &head]).is_ok();
+            let add = match exists {
+                true => vec!["worktree", "add", &target_text, &wt_branch],
+                false => vec!["worktree", "add", "-b", &wt_branch, &target_text, base_ref],
+            };
+            git_write_cmd(&root, &add)?;
         }
         if !target.is_dir()
             || target
@@ -2030,6 +2087,7 @@ impl ProjectManager {
             created_at_ms: now_ms(),
         };
         if let Some(p) = self.projects.get_mut(&project.id) {
+            p.worktrees.retain(|other| other.path != rec.path);
             p.worktrees.push(rec.clone());
         }
         self.save_projects()?;
@@ -2105,6 +2163,7 @@ impl ProjectManager {
                 "permission_denied: cleanup target is not a registered owned worktree".to_string()
             })?;
         if !target.exists() {
+            forget_missing_worktree(&root, &target.to_string_lossy());
             if let Some(p) = self.projects.get_mut(&project.id) {
                 if record_idx < p.worktrees.len() {
                     p.worktrees.remove(record_idx);
@@ -2121,30 +2180,24 @@ impl ProjectManager {
 
         let status = git_cmd(&target, &["status", "--porcelain=v1"])
             .map_err(|e| format!("worktree status failed: {e}"))?;
-        let untracked = git_cmd(&target, &["ls-files", "--others", "--exclude-standard"])
-            .map_err(|e| format!("git ls-files failed while archiving worktree: {e}"))?;
-        let untracked_paths: Vec<String> = untracked
-            .lines()
-            .map(str::trim_end)
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect();
-        let mut include_args: Vec<String> = vec![
-            "ls-files".into(),
-            "--others".into(),
-            "--ignored".into(),
-            "--exclude-standard".into(),
-            "--".into(),
+        let listing = |e: String| format!("git ls-files failed while archiving worktree: {e}");
+        let untracked_paths = git_names(
+            &target,
+            &["ls-files", "-z", "--others", "--exclude-standard"],
+        )
+        .map_err(listing)?;
+        let secret_specs = secret_include_pathspecs();
+        let mut include_args = vec![
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
         ];
-        include_args.extend(secret_include_pathspecs());
-        let include_refs: Vec<&str> = include_args.iter().map(String::as_str).collect();
-        let ignored_secret_raw = git_cmd(&target, &include_refs).unwrap_or_default();
-        let ignored_secret_paths: Vec<String> = ignored_secret_raw
-            .lines()
-            .map(str::trim_end)
-            .filter(|p| !p.is_empty() && is_secret_filename(p))
-            .map(str::to_string)
-            .collect();
+        include_args.extend(secret_specs.iter().map(String::as_str));
+        let mut ignored_secret_paths = git_names(&target, &include_args).map_err(listing)?;
+        ignored_secret_paths.retain(|path| is_secret_filename(path));
         let dirty = !status.trim().is_empty() || !ignored_secret_paths.is_empty();
 
         let mut archive_out: Option<String> = None;
@@ -2178,35 +2231,24 @@ impl ProjectManager {
             ];
             patch_args.extend(secret_exclude_pathspecs());
             let patch_refs: Vec<&str> = patch_args.iter().map(String::as_str).collect();
-            let patch = match git_cmd(&target, &patch_refs) {
-                Ok(text) => text,
-                Err(_) => {
-                    let mut fallback: Vec<String> = vec![
-                        "diff".into(),
-                        "--binary".into(),
-                        "--no-ext-diff".into(),
-                        "--no-textconv".into(),
-                        "--".into(),
-                        ".".into(),
-                    ];
-                    fallback.extend(secret_exclude_pathspecs());
-                    let refs: Vec<&str> = fallback.iter().map(String::as_str).collect();
-                    git_cmd(&target, &refs)
-                        .map_err(|e| format!("git diff failed while archiving worktree: {e}"))?
-                }
-            };
-            write_private_file(&archive_path.join("changes.patch"), patch.as_bytes())?;
+            let outside = outside_autocrlf();
+            // A repository without a first commit has no HEAD to compare with.
+            let has_commit = git_cmd(&target, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
+            let patch_refs: Vec<&str> = patch_refs
+                .into_iter()
+                .filter(|arg| has_commit || *arg != "HEAD")
+                .collect();
+            let patch = git_read(&target, &patch_refs, outside)
+                .map_err(|e| format!("git diff failed while archiving worktree: {e}"))?;
+            write_private_file(&archive_path.join("changes.patch"), &patch)?;
             write_private_file(&archive_path.join("status.txt"), status.as_bytes())?;
             let mut archived_files: Vec<String> =
                 vec!["changes.patch".to_string(), "status.txt".to_string()];
 
-            let changed = git_cmd(&target, &["diff", "--name-only", "HEAD"]).unwrap_or_default();
-            let changed_paths: Vec<String> = changed
-                .lines()
-                .map(str::trim_end)
-                .filter(|line| !line.is_empty())
-                .map(str::to_string)
-                .collect();
+            let mut changed_args = vec!["diff", "--name-only", "-z", "--no-renames"];
+            changed_args.extend(has_commit.then_some("HEAD"));
+            let changed_paths = git_names(&target, &changed_args)
+                .map_err(|e| format!("git diff failed while archiving worktree: {e}"))?;
             let mut excluded: Vec<String> = Vec::new();
             for path in changed_paths
                 .iter()
@@ -2219,55 +2261,33 @@ impl ProjectManager {
             }
             excluded.sort();
 
-            for rel in &excluded {
-                let Ok(clean) = validate_contained_relative_path(rel) else {
-                    continue;
-                };
-                let source = target.join(&clean);
-                let Ok(meta) = fs::symlink_metadata(&source) else {
-                    continue;
-                };
-                let destination = archive_path.join("secrets").join(&clean);
-                if meta.file_type().is_symlink() {
-                    if let Ok(link_target) = fs::read_link(&source) {
-                        if let Some(parent) = destination.parent() {
-                            let _ = ensure_private_dir(parent);
-                        }
-                        let written = platform::copy_link(&link_target, &destination).is_ok();
-                        if written {
-                            quarantined_secrets.push(format!("secrets/{clean}"));
-                        }
-                    }
-                } else if meta.is_file() {
-                    if let Ok(bytes) = fs::read(&source) {
-                        if write_private_file(&destination, &bytes).is_ok() {
-                            quarantined_secrets.push(format!("secrets/{clean}"));
-                        }
-                    }
+            for rel in &changed_paths {
+                if target.join(rel).is_dir() {
+                    return Err(format!(
+                        "{rel} is a repository of its own; move it away first"
+                    ));
                 }
             }
+            // One file that cannot be saved stops the cleanup, so nothing is lost.
+            for rel in &excluded {
+                let clean = validate_contained_relative_path(rel)?;
+                let deleted = fs::symlink_metadata(target.join(&clean)).is_err();
+                if deleted && changed_paths.contains(rel) {
+                    continue;
+                }
+                let place = format!("secrets/{clean}");
+                archive_file(&target.join(&clean), &archive_path.join(&place), rel)?;
+                quarantined_secrets.push(place);
+            }
             quarantined_secrets.sort();
-
-            for rel in &untracked_paths {
-                if is_secret_filename(rel) {
-                    continue;
-                }
-                let Ok(clean) = validate_contained_relative_path(rel) else {
-                    continue;
-                };
-                let source = target.join(&clean);
-                let Ok(meta) = fs::symlink_metadata(&source) else {
-                    continue;
-                };
-                if !meta.is_file() || meta.file_type().is_symlink() {
-                    continue;
-                }
-                if let Ok(bytes) = fs::read(&source) {
-                    let destination = archive_path.join("untracked").join(&clean);
-                    if write_private_file(&destination, &bytes).is_ok() {
-                        archived_files.push(format!("untracked/{clean}"));
-                    }
-                }
+            for rel in untracked_paths
+                .iter()
+                .filter(|rel| !is_secret_filename(rel))
+            {
+                let clean = validate_contained_relative_path(rel)?;
+                let place = format!("untracked/{clean}");
+                archive_file(&target.join(&clean), &archive_path.join(&place), rel)?;
+                archived_files.push(place);
             }
             archived_files.sort();
 
@@ -2368,14 +2388,7 @@ impl ProjectManager {
                 args.extend(secret_exclude_pathspecs());
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 git_write_cmd(&wt_path, &refs)?;
-                let staged =
-                    git_cmd(&wt_path, &["diff", "--cached", "--name-only"]).unwrap_or_default();
-                let staged_paths: Vec<String> = staged
-                    .lines()
-                    .map(str::trim_end)
-                    .filter(|line| !line.is_empty())
-                    .map(str::to_string)
-                    .collect();
+                let staged_paths = git_names(&wt_path, &STAGED_NAMES)?;
                 let secret_staged: Vec<String> = staged_paths
                     .iter()
                     .filter(|p| is_secret_filename(p))
@@ -2405,9 +2418,8 @@ impl ProjectManager {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "commit_message is required".to_string())?;
-                let staged =
-                    git_cmd(&wt_path, &["diff", "--cached", "--name-only"]).unwrap_or_default();
-                if let Some(secret) = staged.lines().find(|line| is_secret_filename(line)) {
+                let staged = git_names(&wt_path, &STAGED_NAMES)?;
+                if let Some(secret) = staged.iter().find(|name| is_secret_filename(name)) {
                     return Err(format!(
                         "stage_secret_file: refusing to commit secret file '{secret}'"
                     ));
@@ -3067,6 +3079,10 @@ impl ProjectManager {
 }
 
 #[cfg(test)]
+#[path = "worktree_tests.rs"]
+mod worktree_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3104,6 +3120,7 @@ mod tests {
             let handle = fs::OpenOptions::new().write(true).open(&file).unwrap();
             handle.set_modified(time).unwrap();
             git_read(repo.path(), &["status", "--porcelain"], outside)
+                .map(git_text)
                 .unwrap()
                 .trim()
                 .to_string()
