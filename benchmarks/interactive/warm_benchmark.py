@@ -400,7 +400,10 @@ def main() -> int:
     print()
     print(f"jsonl: {args.output}")
     print(f"summary: {summary_path}")
-    return 0 if len(prepared) == len(args.arms) and rows and all(row["ok"] == row["runs"] for row in rows) else 1
+    requested = {(task, arm) for task in args.tasks for arm in args.arms}
+    seen = {(row["task"], row["arm"]): row["runs"] for row in rows}
+    complete = bool(rows) and len(prepared) == len(args.arms) and all(seen.get(cell) == args.samples for cell in requested)
+    return 0 if complete else 1
 
 
 if __name__ == "__main__":
