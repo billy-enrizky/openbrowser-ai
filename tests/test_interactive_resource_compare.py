@@ -948,7 +948,7 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
-    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 16
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 17
     assert first["configuration_digest"] == second["configuration_digest"]
     assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
@@ -2883,7 +2883,7 @@ def test_sampler_skips_cmdline_for_non_browser_processes():
     result = sampler.result()
     assert calls == []
     assert result["fatal_read_errors"] == 0
-    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 16
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 17
 
 
 def test_sampler_skips_cmdline_for_helper_and_crashpad():
@@ -3190,6 +3190,112 @@ def test_sampler_child_identity_failure_keeps_sentinel_unknown():
     assert detail["resolution_error_type"] == "ValueError"
 
 
+def test_child_identity_value_error_with_gone_child_is_an_expected_exit_race():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+
+    def vanished():
+        processes.pop(20, None)
+        raise ValueError("could not convert string to float: b''")
+
+    child.create_time = vanished
+    sampler = fake_sampler(module, processes)
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    assert result["unverified_processes"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["pid"] == 20
+    assert detail["resolution"] == "gone"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["resolution_probe"]["stage"] == "identity"
+    assert detail["resolution_probe"]["running"] is False
+    assert (20, -1.0) not in sampler._child_identity_unverified
+    assert (20, 2.0) not in sampler._known
+
+
+def test_child_identity_value_error_with_zombie_child_resolves_zombie():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.state = "zombie"
+    root.descendants = [child]
+    calls = {"count": 0}
+
+    def first_read_fails():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise ValueError("partial /proc stat read")
+        return 2.0
+
+    child.create_time = first_read_fails
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["resolution"] == "zombie"
+    assert (20, -1.0) not in sampler._child_identity_unverified
+
+
+def test_child_identity_value_error_with_live_child_probe_latches():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    calls = {"count": 0}
+
+    def first_read_fails():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise ValueError("partial /proc stat read")
+        return 2.0
+
+    child.create_time = first_read_fails
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["resolution"] == "unknown"
+    assert (20, -1.0) in sampler._child_identity_unverified
+
+
+def test_child_identity_value_error_with_inconclusive_probe_latches():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    child.create_time = lambda: (_ for _ in ()).throw(ValueError("partial /proc stat read"))
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["resolution"] == "unknown"
+    assert (20, -1.0) in sampler._child_identity_unverified
+
+
 def test_browser_cmdline_failure_is_fatal_and_unverified():
     module = resource_module()
     root = FakeProcess(10, 1.0)
@@ -3363,7 +3469,7 @@ def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
     raw = [json.loads(line) for line in output.read_text().splitlines()]
 
     assert raw[0]["expected_observations"] == 4
-    assert raw[-1]["sampler_method_version"] == 16
+    assert raw[-1]["sampler_method_version"] == 17
     assert raw[-1]["expected_observations"] == 4
     assert raw[-1]["observations"] == 4
     assert raw[-1]["valid"] is True
@@ -4013,8 +4119,8 @@ def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
     sampler.record_discovery_end_fences()
 
     result = sampler.result()
-    assert module.SAMPLER_METHOD_VERSION == 16
-    assert result["sampler_method_version"] == 16
+    assert module.SAMPLER_METHOD_VERSION == 17
+    assert result["sampler_method_version"] == 17
     assert result["raw_fatal_read_errors"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["fatal_read_identities"] == []
