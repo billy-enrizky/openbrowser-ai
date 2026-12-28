@@ -948,7 +948,7 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
-    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 18
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 19
     assert first["configuration_digest"] == second["configuration_digest"]
     assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
@@ -2883,7 +2883,7 @@ def test_sampler_skips_cmdline_for_non_browser_processes():
     result = sampler.result()
     assert calls == []
     assert result["fatal_read_errors"] == 0
-    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 18
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 19
 
 
 def test_sampler_skips_cmdline_for_helper_and_crashpad():
@@ -3595,7 +3595,7 @@ def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
     raw = [json.loads(line) for line in output.read_text().splitlines()]
 
     assert raw[0]["expected_observations"] == 4
-    assert raw[-1]["sampler_method_version"] == 18
+    assert raw[-1]["sampler_method_version"] == 19
     assert raw[-1]["expected_observations"] == 4
     assert raw[-1]["observations"] == 4
     assert raw[-1]["valid"] is True
@@ -4245,8 +4245,8 @@ def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
     sampler.record_discovery_end_fences()
 
     result = sampler.result()
-    assert module.SAMPLER_METHOD_VERSION == 18
-    assert result["sampler_method_version"] == 18
+    assert module.SAMPLER_METHOD_VERSION == 19
+    assert result["sampler_method_version"] == 19
     assert result["raw_fatal_read_errors"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["fatal_read_identities"] == []
@@ -6289,10 +6289,56 @@ def test_child_initial_ppid_malformed_latches(initial_ppid):
     assert (20, 2.0) not in sampler._known
 
 
-def test_child_ppid_change_alone_is_not_adopted_or_signaled():
+def test_child_reparent_with_unchanged_identity_is_adopted():
     module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
     ppid_values = iter([10, 1])
-    _assert_child_change_not_adopted(module, lambda: next(ppid_values, 1), lambda: 2.0)
+    child.ppid = lambda: next(ppid_values, 1)
+    child.create_time = lambda: 2.0
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert (20, 2.0) in sampler._known
+    assert (20, -1.0) not in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+
+
+def test_child_ppid_change_with_changed_create_time_latches():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    old = FakeProcess(20, 2.0)
+    replacement = FakeProcess(20, 99.0)
+    root.descendants = [old]
+    processes = {10: root, 20: old}
+    sampler = fake_sampler(module, processes)
+    ppid_values = iter([10, 1])
+    ctime_values = iter([2.0, 99.0])
+    old.ppid = lambda: next(ppid_values, 1)
+    old.create_time = lambda: next(ctime_values, 99.0)
+
+    sampler.sample()
+
+    assert (20, 2.0) not in sampler._known
+    assert (20, 99.0) not in sampler._known
+    processes.pop(10)
+    processes[20] = replacement
+    replacement.terminate = lambda: pytest.fail("replacement must not be terminated")
+    replacement.kill = lambda: pytest.fail("replacement must not be killed")
+    cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
+    result = sampler.result()
+    assert cleanup["verified"] is False
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] >= 1
+    assert result["read_error_details"][0]["error_stage"] in {
+        "child_recheck_create_time_changed",
+        "child_recheck_create_time_invalid",
+    }
 
 
 def test_child_create_time_change_alone_is_not_adopted_or_signaled():
@@ -7957,8 +8003,49 @@ def test_observation_ok_requires_current_typed_method_and_reconciliation():
     )
 
 
-@pytest.mark.parametrize("closing_ppid", [None, "1", True, -1, 99])
-def test_child_closing_ppid_mismatch_or_malformed_latches(closing_ppid):
+def test_child_identity_exit_fence_retries_ambiguous_probe_until_gone(monkeypatch):
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 10
+    child.create_time = lambda: (_ for _ in ()).throw(ValueError("partial /proc stat read"))
+    root.children = lambda recursive=True: [child]
+    calls = {"n": 0}
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid == 20:
+            calls["n"] += 1
+            if calls["n"] <= 3:
+                return child
+            raise module.psutil.NoSuchProcess(20)
+        raise module.psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(module, "_raw_proc_exit_state", lambda pid: None)
+    monkeypatch.setattr(module, "_CHILD_IDENTITY_EXIT_PROBE_DELAY_SECONDS", 0.0001)
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+    )
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert set(live) == {(10, 1.0)}
+    assert calls["n"] == 4
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    assert (20, -1.0) not in sampler._child_identity_unverified
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "gone"
+    assert detail["resolution_probe"]["running"] is False
+
+
+@pytest.mark.parametrize("closing_ppid", [None, "1", True, -1])
+def test_child_closing_ppid_malformed_latches(closing_ppid):
     module = resource_module()
     root = FakeProcess(10, 1.0)
     child = FakeProcess(20, 2.0)
@@ -7973,11 +8060,29 @@ def test_child_closing_ppid_mismatch_or_malformed_latches(closing_ppid):
     result = sampler.result()
     assert result["fatal_read_errors"] >= 1
     assert result["read_error_details"][0]["operation"] == "child_identity"
+    assert result["read_error_details"][0]["error_stage"] == "child_recheck_ppid_invalid"
     assert (20, -1.0) in sampler._child_identity_unverified
     assert (20, 2.0) not in sampler._known
     processes.clear()
     cleanup = module.cleanup_owned(sampler, interval=0.01, timeout=0.0)
     assert cleanup["verified"] is False
+
+
+def test_child_closing_ppid_reparent_with_same_identity_adopts():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    values = iter([10, 99])
+    child.ppid = lambda: next(values, 99)
+    root.descendants = [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert (20, 2.0) in sampler._known
+    assert (20, -1.0) not in sampler._child_identity_unverified
 
 
 @pytest.mark.parametrize("closing_ctime", [None, math.inf, math.nan, True, -1, 99.0])
@@ -8571,7 +8676,7 @@ def test_child_adoption_fresh_probe_detects_reused_create_time():
     assert result["fatal_read_errors"] >= 1
 
 
-def test_child_adoption_fresh_probe_detects_changed_parent():
+def test_child_adoption_fresh_probe_reparent_with_same_identity_adopts():
     module = resource_module()
     root = FakeProcess(10, 1.0)
     child = FakeProcess(20, 2.0)
@@ -8584,10 +8689,33 @@ def test_child_adoption_fresh_probe_detects_changed_parent():
     live = sampler.live_processes()
     result = sampler.result()
 
+    assert set(live) == {(10, 1.0), (20, 2.0)}
+    assert (20, 2.0) in sampler._known
+    assert (20, -1.0) not in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 0
+
+
+def test_child_adoption_fresh_probe_changed_parent_and_create_time_latches():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child._ppid = 10
+    fresh = FakeProcess(20, 99.0)
+    fresh._ppid = 1
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: fresh})
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
     assert set(live) == {(10, 1.0)}
     assert (20, 2.0) not in sampler._known
     assert (20, -1.0) in sampler._child_identity_unverified
     assert result["fatal_read_errors"] >= 1
+    assert result["read_error_details"][0]["error_stage"] in {
+        "child_recheck_create_time_changed",
+        "child_recheck_create_time_invalid",
+    }
 
 
 def test_child_adoption_fresh_probe_unchanged_identity_adopts():
