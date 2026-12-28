@@ -948,7 +948,7 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
-    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 17
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 18
     assert first["configuration_digest"] == second["configuration_digest"]
     assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
@@ -2883,7 +2883,7 @@ def test_sampler_skips_cmdline_for_non_browser_processes():
     result = sampler.result()
     assert calls == []
     assert result["fatal_read_errors"] == 0
-    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 17
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 18
 
 
 def test_sampler_skips_cmdline_for_helper_and_crashpad():
@@ -3296,6 +3296,132 @@ def test_child_identity_value_error_with_inconclusive_probe_latches():
     assert (20, -1.0) in sampler._child_identity_unverified
 
 
+def _write_proc_stat(root: Path, pid: int, state: bytes, *, comm: bytes = b"chrome") -> None:
+    directory = root / str(pid)
+    directory.mkdir(parents=True, exist_ok=True)
+    remainder = b"1 " * 30
+    (directory / "stat").write_bytes(str(pid).encode() + b" (" + comm + b") " + state + b" " + remainder + b"\n")
+
+
+def _proc_value_error_factory(module, root):
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid == 20:
+            raise ValueError("could not convert string to float: b''")
+        raise module.psutil.NoSuchProcess(pid)
+
+    return factory
+
+
+def _proc_value_error_sampler(module, monkeypatch, procfs_root: Path, child_state: bytes | None):
+    monkeypatch.setattr(module.psutil, "PROCFS_PATH", str(procfs_root), raising=False)
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.create_time = lambda: (_ for _ in ()).throw(ValueError("could not convert string to float: b''"))
+    root.descendants = [child]
+    if child_state is not None:
+        _write_proc_stat(procfs_root, 20, child_state)
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=_proc_value_error_factory(module, root),
+        footprint_reader=None,
+        footprint_supported=False,
+    )
+    return sampler
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [(b"Z", "zombie"), (b"X", "gone"), (b"x", "gone"), (b"R", "alive"), (b"S", "alive")],
+)
+def test_raw_proc_exit_state_only_proves_exit_states(tmp_path, state, expected):
+    module = resource_module()
+    _write_proc_stat(tmp_path, 20, state, comm=b"chrome ) helper")
+
+    assert module._raw_proc_exit_state(20, procfs_path=str(tmp_path)) == expected
+
+
+def test_raw_proc_exit_state_fails_closed_on_missing_procfs_malformed_and_oversized(tmp_path):
+    module = resource_module()
+    missing = tmp_path / "missing"
+    malformed = tmp_path / "malformed"
+    (malformed / "20").mkdir(parents=True)
+    (malformed / "20" / "stat").write_bytes(b"20 (chrome) S")
+    wrong_pid = tmp_path / "wrong"
+    (wrong_pid / "20").mkdir(parents=True)
+    (wrong_pid / "20" / "stat").write_bytes(b"21 (chrome) Z " + b"1 " * 30)
+    oversized = tmp_path / "oversized"
+    (oversized / "20").mkdir(parents=True)
+    (oversized / "20" / "stat").write_bytes(b"20 (chrome) Z " + b"1 " * 5000)
+
+    assert module._raw_proc_exit_state(20, procfs_path=str(missing)) is None
+    assert module._raw_proc_exit_state(20, procfs_path=str(malformed)) is None
+    assert module._raw_proc_exit_state(20, procfs_path=str(wrong_pid)) is None
+    assert module._raw_proc_exit_state(20, procfs_path=str(oversized)) is None
+
+
+def test_child_identity_factory_value_error_with_raw_proc_gone_reconciles(monkeypatch, tmp_path):
+    module = resource_module()
+    sampler = _proc_value_error_sampler(module, monkeypatch, tmp_path, None)
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    assert result["unverified_processes"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["resolution"] == "gone"
+    assert detail["resolution_probe"]["running"] is False
+    assert detail["resolution_probe"]["error_type"] == "ValueError"
+    assert (20, -1.0) not in sampler._child_identity_unverified
+
+
+def test_child_identity_factory_value_error_with_raw_proc_zombie_reconciles(monkeypatch, tmp_path):
+    module = resource_module()
+    sampler = _proc_value_error_sampler(module, monkeypatch, tmp_path, b"Z")
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["resolution"] == "zombie"
+    assert detail["resolution_probe"]["status"] == "zombie"
+    assert detail["resolution_probe"]["running"] is False
+    assert (20, -1.0) not in sampler._child_identity_unverified
+
+
+def test_child_identity_factory_value_error_with_live_raw_proc_latches(monkeypatch, tmp_path):
+    module = resource_module()
+    sampler = _proc_value_error_sampler(module, monkeypatch, tmp_path, b"S")
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["resolution"] == "unknown"
+    assert (20, -1.0) in sampler._child_identity_unverified
+
+
+def test_identity_resolution_factory_value_error_uses_raw_proc_exit(monkeypatch, tmp_path):
+    module = resource_module()
+    sampler = _proc_value_error_sampler(module, monkeypatch, tmp_path, b"Z")
+
+    resolution, error = sampler._identity_resolution((20, 2.0))
+
+    assert resolution == "zombie"
+    assert error is not None
+    assert isinstance(error, ValueError)
+
+
 def test_browser_cmdline_failure_is_fatal_and_unverified():
     module = resource_module()
     root = FakeProcess(10, 1.0)
@@ -3469,7 +3595,7 @@ def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
     raw = [json.loads(line) for line in output.read_text().splitlines()]
 
     assert raw[0]["expected_observations"] == 4
-    assert raw[-1]["sampler_method_version"] == 17
+    assert raw[-1]["sampler_method_version"] == 18
     assert raw[-1]["expected_observations"] == 4
     assert raw[-1]["observations"] == 4
     assert raw[-1]["valid"] is True
@@ -4119,8 +4245,8 @@ def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
     sampler.record_discovery_end_fences()
 
     result = sampler.result()
-    assert module.SAMPLER_METHOD_VERSION == 17
-    assert result["sampler_method_version"] == 17
+    assert module.SAMPLER_METHOD_VERSION == 18
+    assert result["sampler_method_version"] == 18
     assert result["raw_fatal_read_errors"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["fatal_read_identities"] == []
