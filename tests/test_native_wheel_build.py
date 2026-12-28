@@ -170,6 +170,22 @@ def test_native_build_pins_artifacts_sources_and_platform(hooks, crate, monkeypa
     assert all(not source.exists() for source in [*scripts.values(), *extra.values()])
 
 
+def test_native_build_maps_build_paths_out_of_c_and_rust(hooks, crate, monkeypatch):
+    root, _rust = crate
+    monkeypatch.setenv("OPENBROWSER_BUILD_NATIVE", "1")
+    monkeypatch.setenv("CARGO_HOME", str(root / "cargo-home"))
+    calls = fake_cargo(hooks, monkeypatch)
+    hooks.CustomBuildHook(root).initialize("standard", {"pure_python": True, "shared_scripts": {}})
+    env = next(kwargs["env"] for command, kwargs in calls if command[0] == "cargo")
+    scratch = str(Path(env["CARGO_TARGET_DIR"]).parent)
+    rustflags = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+    assert f"--remap-path-prefix={root.resolve()}=/openbrowser-source" in rustflags
+    assert f"--remap-path-prefix={scratch}=/openbrowser-build" in rustflags
+    assert f"--remap-path-prefix={root.resolve() / 'cargo-home'}=/cargo-registry" in rustflags
+    assert f"-ffile-prefix-map={scratch}=/openbrowser-build" in env["CFLAGS"]
+    assert f"-ffile-prefix-map={scratch}=/openbrowser-build" in env["CFLAGS_aarch64_apple_darwin"]
+
+
 @pytest.mark.parametrize("fail,binary", [(True, True), (False, False)])
 def test_native_build_failure_never_silently_becomes_pure(hooks, crate, monkeypatch, fail, binary):
     root, _ = crate

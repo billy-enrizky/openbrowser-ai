@@ -5,9 +5,10 @@
 //! real rendering engine, module scripts, unsupported selectors, HTTPS, or a
 //! browser-only API falls back to the existing CDP browser path.
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use rquickjs::{Context, Function, Runtime};
+use rquickjs::{qjs, Context, Ctx, Function, Runtime};
 use serde_json::{json, Value};
 
 use crate::scrape_worker::{fetch_url, parse_html, resolve_location};
@@ -16,6 +17,82 @@ const BOOTSTRAP: &str = include_str!("lightweight_dom.js");
 const ENGINE_NAME: &str = "quickjs";
 const MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FRAGMENT_BYTES: usize = 4 * 1024 * 1024;
+
+thread_local! {
+    /// QuickJS bytecode for the lightweight DOM bootstrap, compiled once per
+    /// worker thread. Every scrape still runs in a fresh context so pages stay
+    /// isolated; only the parse and compile work is reused.
+    static BOOTSTRAP_BYTECODE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+fn exception_text(ctx: &Ctx<'_>) -> String {
+    let caught = ctx.catch();
+    match ctx.json_stringify(caught) {
+        Ok(Some(text)) => text.to_string().unwrap_or_else(|_| "exception".to_string()),
+        _ => "exception".to_string(),
+    }
+}
+
+fn compile_bootstrap(ctx: &Ctx<'_>) -> Result<Vec<u8>, String> {
+    unsafe {
+        let raw = ctx.as_raw().as_ptr();
+        let mut source = BOOTSTRAP.as_bytes().to_vec();
+        source.push(0);
+        let value = qjs::JS_Eval(
+            raw,
+            source.as_ptr().cast(),
+            (source.len() - 1) as qjs::size_t,
+            c"<lightweight_dom>".as_ptr(),
+            (qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY) as i32,
+        );
+        if qjs::JS_VALUE_GET_TAG(value) == qjs::JS_TAG_EXCEPTION {
+            let detail = exception_text(ctx);
+            return Err(format!("quickjs bootstrap compile failed: {detail}"));
+        }
+        let mut size: qjs::size_t = 0;
+        let buffer = qjs::JS_WriteObject(raw, &mut size, value, qjs::JS_WRITE_OBJ_BYTECODE as i32);
+        qjs::JS_FreeValue(raw, value);
+        if buffer.is_null() {
+            let _ = ctx.catch();
+            return Err("quickjs bootstrap bytecode write failed".to_string());
+        }
+        let bytes = std::slice::from_raw_parts(buffer, size as usize).to_vec();
+        qjs::js_free(raw, buffer.cast());
+        Ok(bytes)
+    }
+}
+
+fn bootstrap_bytecode(ctx: &Ctx<'_>) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = BOOTSTRAP_BYTECODE.with(|slot| slot.borrow().clone()) {
+        return Ok(bytes);
+    }
+    let bytes = compile_bootstrap(ctx)?;
+    BOOTSTRAP_BYTECODE.with(|slot| *slot.borrow_mut() = Some(bytes.clone()));
+    Ok(bytes)
+}
+
+fn run_bootstrap(ctx: &Ctx<'_>, bytecode: &[u8]) -> Result<(), String> {
+    unsafe {
+        let raw = ctx.as_raw().as_ptr();
+        let value = qjs::JS_ReadObject(
+            raw,
+            bytecode.as_ptr(),
+            bytecode.len() as qjs::size_t,
+            qjs::JS_READ_OBJ_BYTECODE as i32,
+        );
+        if qjs::JS_VALUE_GET_TAG(value) == qjs::JS_TAG_EXCEPTION {
+            let detail = exception_text(ctx);
+            return Err(format!("quickjs bootstrap bytecode load failed: {detail}"));
+        }
+        let result = qjs::JS_EvalFunction(raw, value);
+        if qjs::JS_VALUE_GET_TAG(result) == qjs::JS_TAG_EXCEPTION {
+            let detail = exception_text(ctx);
+            return Err(format!("quickjs bootstrap execution failed: {detail}"));
+        }
+        qjs::JS_FreeValue(raw, result);
+        Ok(())
+    }
+}
 
 fn json_error(error: impl Into<String>) -> String {
     json!({"__error": error.into()}).to_string()
@@ -75,11 +152,12 @@ pub(crate) fn scrape(
     if fetched.status >= 400 {
         return Err(format!("HTTP {} for {url}", fetched.status));
     }
-    let document_json = tree_for_document(&fetched.body);
-    if document_json.contains("\"__error\"") {
-        return Err(document_json);
-    }
-    let title = parse_html(&fetched.body).title();
+    let document = parse_html(&fetched.body);
+    let title = document.title();
+    let document_json = match serde_json::to_string(&document.tree_json(0)) {
+        Ok(value) => value,
+        Err(error) => return Err(format!("serialize document: {error}")),
+    };
 
     let runtime = Runtime::new().map_err(|error| format!("quickjs runtime: {error}"))?;
     runtime.set_memory_limit(MAX_MEMORY_BYTES);
@@ -109,9 +187,8 @@ pub(crate) fn scrape(
         ctx.globals()
             .set("__ob_fetch", fetch)
             .map_err(|error| format!("quickjs set fetch: {error}"))?;
-        let _: rquickjs::Value = ctx
-            .eval(BOOTSTRAP)
-            .map_err(|error| format!("quickjs bootstrap: {error}"))?;
+        let bytecode = bootstrap_bytecode(&ctx)?;
+        run_bootstrap(&ctx, &bytecode)?;
         let run: Function = ctx
             .eval("__ob_lightweight")
             .map_err(|error| format!("quickjs extract function: {error}"))?;
@@ -265,6 +342,39 @@ mod tests {
             content.contains("Headline 1\nHeadline 2\nHeadline 3"),
             "{content:?}"
         );
+    }
+
+    #[test]
+    fn repeated_scrapes_reuse_bytecode_without_sharing_context() {
+        const BODY: &str = "<!doctype html><html><body><div id=\"ready\"></div><script>globalThis.__leak = (typeof globalThis.__leak === 'undefined') ? 1 : globalThis.__leak + 1; document.getElementById('ready').textContent = 'count:' + globalThis.__leak;</script></body></html>";
+        let base = fixture(vec![("/a", BODY), ("/b", BODY), ("/c", BODY), ("/d", BODY)]);
+        for path in ["/a", "/b", "/c", "/d"] {
+            let result = scrape(
+                &format!("{base}{path}"),
+                "text",
+                Some("#ready"),
+                "#ready",
+                2_000,
+            )
+            .expect("lightweight scrape");
+            let content = result["content"].as_str().unwrap_or("");
+            assert_eq!(content.trim(), "count:1", "{content:?}");
+        }
+        assert!(BOOTSTRAP_BYTECODE.with(|slot| slot.borrow().is_some()));
+    }
+
+    #[test]
+    fn bootstrap_bytecode_is_compiled_once_per_thread() {
+        let runtime = Runtime::new().expect("runtime");
+        let context = Context::full(&runtime).expect("context");
+        let first = context
+            .with(|ctx| bootstrap_bytecode(&ctx))
+            .expect("first compile");
+        let second = context
+            .with(|ctx| bootstrap_bytecode(&ctx))
+            .expect("cached read");
+        assert!(!first.is_empty());
+        assert_eq!(first, second);
     }
 
     #[test]

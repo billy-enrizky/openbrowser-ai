@@ -1822,6 +1822,34 @@ def scrape(
 			if engine == 'http':
 				raise RuntimeError(f'HTTP scrape failed for {url}')
 
+		if (
+			engine == 'auto'
+			and wait_for
+			and output_format in {'text', 'json', 'html'}
+			and wait_until == 'domcontentloaded'
+			and not extract_links
+			and not only_main_content
+			and not include_tags
+			and not exclude_tags
+		):
+			from openbrowser.scrape.lightweight_js import lightweight_js_scrape
+
+			lightweight_result = await lightweight_js_scrape(
+				url=url,
+				format=output_format,
+				selector=selector,
+				wait_for=wait_for,
+				timeout_ms=timeout_ms,
+			)
+			if lightweight_result is not None:
+				if max_chars is not None and isinstance(lightweight_result.get('content'), str):
+					content = lightweight_result['content']
+					if len(content) > max_chars:
+						lightweight_result['content'] = content[:max_chars]
+						lightweight_result['truncated'] = True
+						lightweight_result['total_chars'] = len(content)
+				return lightweight_result
+
 		from openbrowser.browser import BrowserProfile, BrowserSession
 		from openbrowser.code_use.namespace import create_namespace
 		from openbrowser.tools.service import CodeAgentTools
