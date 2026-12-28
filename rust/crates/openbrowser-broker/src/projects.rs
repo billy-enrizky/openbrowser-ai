@@ -103,13 +103,11 @@ pub struct ProjectManager {
     notes_path: PathBuf,
     snapshots_path: PathBuf,
     links_path: PathBuf,
-    effects_path: PathBuf,
     pub archives_dir: PathBuf,
     pub projects: BTreeMap<String, ProjectRecord>,
     pub notes: BTreeMap<String, NoteRecord>,
     pub snapshots: BTreeMap<String, SnapshotRecord>,
     pub links_caches: LinksCaches,
-    pub effects: BTreeMap<String, Value>,
 }
 
 fn git_failure(args: &[&str], out: &std::process::Output) -> String {
@@ -564,7 +562,6 @@ impl ProjectManager {
         let notes_path = data_dir.join("notes.json");
         let snapshots_path = data_dir.join("snapshots.json");
         let links_path = data_dir.join("links.json");
-        let effects_path = data_dir.join("effects.json");
         let archives_dir = data_dir.join("archives");
 
         let (_, raw_projects) = read_versioned(&projects_path)?;
@@ -619,11 +616,6 @@ impl ProjectManager {
                     })
             })
             .unwrap_or_default();
-        let effects = read_versioned(&effects_path)
-            .ok()
-            .and_then(|(_, v)| v)
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
 
         Ok(Self {
             default_root,
@@ -631,13 +623,11 @@ impl ProjectManager {
             notes_path,
             snapshots_path,
             links_path,
-            effects_path,
             archives_dir,
             projects,
             notes,
             snapshots,
             links_caches,
-            effects,
         })
     }
 
@@ -665,13 +655,6 @@ impl ProjectManager {
             &serde_json::to_value(&self.links_caches).map_err(|e| e.to_string())?,
         )
     }
-    fn save_effects(&self) -> Result<(), String> {
-        write_versioned(
-            &self.effects_path,
-            &serde_json::to_value(&self.effects).map_err(|e| e.to_string())?,
-        )
-    }
-
     /// Accepts a registered project id (preferred) or a registered canonical project path.
     pub fn resolve_project(&self, project_id: Option<&str>) -> Result<&ProjectRecord, String> {
         match project_id {
@@ -2708,28 +2691,6 @@ impl ProjectManager {
         envelope
     }
 
-    /// Caller-stable operation ids let retried effects return the recorded receipt instead of repeating.
-    pub fn effect_lookup(&self, operation_id: &str) -> Option<Value> {
-        if operation_id.is_empty() {
-            return None;
-        }
-        self.effects.get(operation_id).cloned()
-    }
-
-    pub fn effect_record(&mut self, operation_id: &str, result: &Value) -> Result<(), String> {
-        if operation_id.is_empty() {
-            return Ok(());
-        }
-        if !self.effects.contains_key(operation_id) && self.effects.len() >= 500 {
-            if let Some(first) = self.effects.keys().next().cloned() {
-                self.effects.remove(&first);
-            }
-        }
-        self.effects
-            .insert(operation_id.to_string(), result.clone());
-        self.save_effects()
-    }
-
     // --- EX33 Notes & Snapshots ---
 
     pub fn list_notes(&self, project_id: Option<&str>) -> Result<Vec<NoteRecord>, String> {
@@ -3252,22 +3213,6 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.contains("outside the managed worktrees directory"));
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn effect_ledger_replays_recorded_receipts() {
-        let root = std::env::temp_dir().join(format!("ob-project-effects-{}", new_id()));
-        let project = root.join("repo");
-        fs::create_dir_all(&project).unwrap();
-        let mut manager = ProjectManager::open(project, &root.join("data")).unwrap();
-        assert!(manager.effect_lookup("op-1").is_none());
-        manager
-            .effect_record("op-1", &json!({"action": "push", "pushed": true}))
-            .unwrap();
-        assert_eq!(manager.effect_lookup("op-1").unwrap()["action"], "push");
-        let reloaded = ProjectManager::open(root.join("repo"), &root.join("data")).unwrap();
-        assert_eq!(reloaded.effect_lookup("op-1").unwrap()["pushed"], true);
         let _ = fs::remove_dir_all(&root);
     }
 

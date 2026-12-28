@@ -295,3 +295,70 @@ async fn starting_a_command_twice_starts_it_once() {
     let first = |name: &str| order.iter().position(|n| *n == name).unwrap();
     assert!(first("effect.started") < first("terminal.started"));
 }
+
+#[tokio::test]
+async fn a_worktree_is_cleaned_once_and_never_while_a_program_runs_in_it() {
+    let home = TempDir::new().unwrap();
+    let repo = TempDir::new().unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["config", "user.name", "Test"],
+        vec!["config", "user.email", "test@openbrowser.invalid"],
+        vec!["commit", "-q", "--allow-empty", "-m", "seed"],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let source = json!({"source_kind": "local_folder", "target": repo.path(), "confirmed": true});
+    let project = ok(&mut ws, "project.add_source.commit", source).await;
+    let id = project["project"]["id"].clone();
+    let create = json!({"project_id": id, "name": "busy"});
+    let made = ok(&mut ws, "worktree.create", create).await["worktree"].clone();
+    let folder = PathBuf::from(made["path"].as_str().unwrap());
+
+    let command = json!({"argv": [stand_in_agent(), "--child"], "cwd": folder, "env_keys": [], "permission_mode": "supervised"});
+    let request = ok(&mut ws, "terminal.request", command).await;
+    let decision = json!({
+        "request_id": request["request_id"], "command_hash": request["command_hash"],
+        "decision": "approved",
+    });
+    ok(&mut ws, "approval.decide", decision).await;
+    let start = json!({"request_id": request["request_id"]});
+    let running = ok(&mut ws, "terminal.start", start).await;
+
+    let nameless = json!({"project_id": id, "path": folder});
+    let reason = refused(&mut ws, "worktree.cleanup", nameless).await;
+    assert!(reason.contains("operation_id"), "{reason}");
+    for path in [folder.clone(), PathBuf::from(".worktrees/busy")] {
+        let cleanup = json!({"project_id": id, "path": path, "operation_id": "cleanup-1"});
+        let reason = refused(&mut ws, "worktree.cleanup", cleanup).await;
+        assert!(reason.contains("active terminal"), "{reason}");
+        assert!(folder.is_dir());
+    }
+    let stop = json!({"terminal_id": running["terminal_id"]});
+    ok(&mut ws, "terminal.stop", stop).await;
+
+    // The refusal does not use up the id, and a repeated request changes nothing.
+    let cleanup = json!({"project_id": id, "path": folder, "operation_id": "cleanup-1"});
+    let first = ok(&mut ws, "worktree.cleanup", cleanup.clone()).await;
+    assert_eq!(first["removed"], true);
+    assert!(!folder.exists());
+    let again = json!({"project_id": id, "name": "busy"});
+    ok(&mut ws, "worktree.create", again).await;
+    assert_eq!(ok(&mut ws, "worktree.cleanup", cleanup).await, first);
+    assert!(folder.is_dir(), "a repeated request must not clean again");
+    let effects = ok(&mut ws, "outbox.list", json!({})).await["effects"].clone();
+    let effects = effects.as_array().unwrap().iter();
+    let mut cleanups = effects.filter(|effect| effect["effect_type"] == "worktree.cleanup");
+    let entry = cleanups.next().unwrap();
+    assert_eq!(entry["payload"]["operation_id"], "cleanup-1");
+    assert_eq!(
+        (&entry["status"], cleanups.count()),
+        (&json!("succeeded"), 0)
+    );
+}

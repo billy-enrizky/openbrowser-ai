@@ -1106,19 +1106,8 @@ async fn handle_connection<S>(
                     error_response(&msg_type, req_id.as_deref(), &err_msg, &code, None)
                 }
             };
-            let encoded = canonical_json(&outgoing);
-            if encoded.len() > MAX_MESSAGE_BYTES {
-                let err = error_response(
-                    &msg_type,
-                    req_id.as_deref(),
-                    "response exceeds the 1 MiB budget; narrow the request",
-                    "invalid_request",
-                    None,
-                );
-                let _ = tx_c.send(Message::Text(canonical_json(&err).into()));
-            } else {
-                let _ = tx_c.send(Message::Text(encoded.into()));
-            }
+            let encoded = encode_reply(&msg_type, req_id.as_deref(), &outgoing);
+            let _ = tx_c.send(Message::Text(encoded.into()));
         });
     }
 
@@ -6096,44 +6085,30 @@ async fn dispatch_rpc(
                     "worktree cleanup path is required".into(),
                 ));
             }
-            {
-                let s = state.lock().await;
-                if let Some(hit) = s.projects.effect_lookup(&operation_id) {
-                    return Ok(hit);
-                }
-            }
-            let active_terminal = terminals
-                .lock()
-                .await
-                .has_active_in_path(Path::new(&target_raw));
-            let _ = {
-                let mut s = state.lock().await;
-                s.emit_event(
-                    "worktree.cleanup_requested",
-                    json!({"operation_id": operation_id, "path": target_raw}),
-                )
-            };
+            let key = format!("worktree.cleanup:{operation_id}");
+            let intent = json!({"operation_id": operation_id, "path": target_raw});
             let mut s = state.lock().await;
-            match s
-                .projects
-                .cleanup_worktree(project_ref(&payload), &target_raw, active_terminal)
-            {
-                Ok(res) => {
-                    let _ = s.projects.effect_record(&operation_id, &res);
-                    let _ = s.emit_event(
-                        "worktree.cleaned",
-                        json!({"operation_id": operation_id, "result": res}),
-                    );
-                    Ok(res)
-                }
-                Err(err) => {
-                    let _ = s.emit_event(
-                        "worktree.cleanup_failed",
-                        json!({"operation_id": operation_id, "error": err}),
-                    );
-                    Err(map_err(err))
-                }
+            let project = s.projects.resolve_project(project_ref(&payload));
+            let target = Path::new(&project.map_err(map_err)?.path).join(target_raw.trim());
+            let active_terminal = terminals.lock().await.has_active_in_path(&target);
+            if let Some(earlier) = s.begin_effect("worktree.cleanup", &key, intent)? {
+                return Ok(earlier);
             }
+            let result =
+                s.projects
+                    .cleanup_worktree(project_ref(&payload), &target_raw, active_terminal);
+            let (name, event) = match &result {
+                Ok(res) => (
+                    "worktree.cleaned",
+                    json!({"operation_id": operation_id, "result": res}),
+                ),
+                Err(err) => (
+                    "worktree.cleanup_failed",
+                    json!({"operation_id": operation_id, "error": err}),
+                ),
+            };
+            let _ = s.emit_event(name, event);
+            s.end_effect(&key, result.map_err(map_err))
         }
         "git.status" => {
             let s = state.lock().await;
@@ -6154,12 +6129,6 @@ async fn dispatch_rpc(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            if !operation_id.is_empty() {
-                let s = state.lock().await;
-                if let Some(hit) = s.projects.effect_lookup(&operation_id) {
-                    return Ok(hit);
-                }
-            }
             let active_terminal = {
                 let s = state.lock().await;
                 if let Some((_, wt)) = s.projects.find_worktree(wt_id) {
@@ -6182,16 +6151,22 @@ async fn dispatch_rpc(
                 })
                 .unwrap_or_default();
             let mut s = state.lock().await;
-            let _ = s.emit_event(
-                "git.action_requested",
-                json!({
-                    "action": action,
-                    "worktree_id": wt_id,
-                    "operation_id": operation_id,
-                    "paths": paths,
-                }),
-            );
-            match s.projects.execute_git_write(
+            // Without an id every request is a new action.
+            let key = match operation_id.as_str() {
+                "" => format!("git.{action}:{}", new_id()),
+                id => format!("git.{action}:{id}"),
+            };
+            let intent = json!({
+                "action": action,
+                "worktree_id": wt_id,
+                "operation_id": operation_id,
+                "paths": paths,
+            });
+            if let Some(earlier) = s.begin_effect(&format!("git.{action}"), &key, intent.clone())? {
+                return Ok(earlier);
+            }
+            let _ = s.emit_event("git.action_requested", intent);
+            let result = s.projects.execute_git_write(
                 wt_id,
                 action,
                 payload
@@ -6207,20 +6182,16 @@ async fn dispatch_rpc(
                 payload.get("message").and_then(Value::as_str),
                 payload.get("title").and_then(Value::as_str),
                 payload.get("body").and_then(Value::as_str),
-            ) {
-                Ok(res) => {
-                    let _ = s.projects.effect_record(&operation_id, &res);
-                    let _ = s.emit_event("git.action_completed", res.clone());
-                    Ok(res)
-                }
-                Err(err) => {
-                    let _ = s.emit_event(
-                        "git.action_failed",
-                        json!({"action": action, "worktree_id": wt_id, "error": err}),
-                    );
-                    Err(map_err(err))
-                }
-            }
+            );
+            let (name, event) = match &result {
+                Ok(res) => ("git.action_completed", res.clone()),
+                Err(err) => (
+                    "git.action_failed",
+                    json!({"action": action, "worktree_id": wt_id, "error": err}),
+                ),
+            };
+            let _ = s.emit_event(name, event);
+            s.end_effect(&key, result.map_err(map_err))
         }
         "links.list" => {
             let mut s = state.lock().await;
