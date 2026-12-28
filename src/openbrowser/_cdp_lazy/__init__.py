@@ -83,6 +83,11 @@ class _Loader(SourceFileLoader):
 
 class _Finder(PathFinder):
     @classmethod
+    def find_distributions(cls, *args: Any, **kwargs: Any) -> Any:
+        """Return no distributions; the PathFinder that follows owns that scan."""
+        return iter(())
+
+    @classmethod
     def find_spec(cls, fullname: str, path: Any = None, target: ModuleType | None = None) -> ModuleSpec | None:
         filename = _FILES.get(fullname)
         if filename is None:
