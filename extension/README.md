@@ -49,37 +49,36 @@ flowchart LR
   B --> S[Secrets and audit]
 ```
 
-The extension owns browser grants, page context, and the workspace. Extension-side policy validation, atomic harness switching, tab audit origin sanitization, board layout reduction, MCP diff preview, and secret redaction execute locally inside the compiled Rust WebAssembly module (`assets/openbrowser_core.wasm`, built from `rust/crates/openbrowser-wasm`) under MV3 CSP (`script-src 'self' 'wasm-unsafe-eval'; object-src 'none';`) with no `'unsafe-eval'` and no remote executable code. The broker (implemented in Rust at `rust/crates/openbrowser-broker`, alongside the legacy Python broker migration input in `src/openbrowser/broker/` and the Rust Chrome Native Messaging host at `rust/crates/openbrowser-native-host`) owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets. The MV3 service worker only opens the workspace and handles short browser-capability requests.
+The extension owns browser grants, page context, and the workspace. Extension-side policy validation, atomic harness switching, tab audit origin sanitization, board layout reduction, MCP diff preview, and secret redaction execute locally inside the compiled Rust WebAssembly module (`assets/openbrowser_core.wasm`, built from `rust/crates/openbrowser-wasm`) under MV3 CSP (`script-src 'self' 'wasm-unsafe-eval'; object-src 'none';`) with no `'unsafe-eval'` and no remote executable code. The broker (`rust/crates/openbrowser-broker`, started by the Chrome Native Messaging host in `rust/crates/openbrowser-native-host`) owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets. The MV3 service worker only opens the workspace and handles short browser-capability requests.
 
 ## 3. Install
 
-1. Build the extension:
+1. Install [Bun](https://bun.sh) and [Rust](https://rustup.rs) 1.89 or newer. Build the policy module, the broker, the native host, and the extension from the repository root. The extension build copies the policy module, so build that first:
 
    ```sh
-   cd extension
+   rustup target add wasm32-unknown-unknown
+   cd rust
+   cargo build --locked --release --target wasm32-unknown-unknown -p openbrowser-wasm
+   cargo build --locked --release -p openbrowser-native-host -p openbrowser-broker
+   cd ../extension
    bun install --frozen-lockfile
    bun run build
+   cd ..
    ```
 
 2. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `extension/dist`. Copy the 32-character extension ID shown on the card.
 3. Register the origin-pinned native messaging host once for zero-click auto-connect when clicking the extension icon (supports macOS, Linux, and Windows):
 
    ```sh
-   # Rust native host (target stack; build via `cargo build --release -p openbrowser-native-host -p openbrowser-broker` in `rust/`)
    ./rust/target/release/openbrowser-native-host --install-user --extension-id <chrome-extension-id>
-
-   # Or Python CLI installer (works anywhere `openbrowser-ai` is installed)
-   uv run python -m openbrowser.broker.cli --install-native-host --extension-id <chrome-extension-id>
    ```
+
+   On Windows the two programs end in `.exe`. Keep them in the same folder, because the native host starts the broker that sits beside it.
 
    Clicking the OpenBrowser extension action now connects automatically and starts the local broker with your shell/OS environment if it is stopped. You can also launch the broker manually with `--print-pairing-code`:
 
    ```sh
-   # Rust broker (target stack; build via `cargo build --release -p openbrowser-broker` in `rust/`)
    ./rust/target/release/openbrowser-broker --extension-id <chrome-extension-id> --print-pairing-code
-
-   # Python broker (migration input)
-   uv run python -m openbrowser.broker.cli --extension-id <chrome-extension-id> --print-pairing-code
    ```
 
    The command prints the loopback URL, host ID, and pairing code. The default data directory is `~/.openbrowser/broker`. The ID binds the broker to this installation's `chrome-extension://` Origin.
@@ -88,7 +87,7 @@ The extension owns browser grants, page context, and the workspace. Extension-si
 The bootstrap code is valid for 15 minutes. To pair a new surface after that window, or after revoking a session, run this local command and enter the new code before its printed expiry:
 
 ```sh
-uv run python -m openbrowser.broker.cli --data-dir ~/.openbrowser/broker --renew-pairing-code
+./rust/target/release/openbrowser-broker --renew-pairing-code
 ```
 
 The command writes a mode-0600 renewal file for the running broker and exits. It does not restart the broker or restore a revoked session.
@@ -132,7 +131,7 @@ See [permission-justifications.md](permission-justifications.md) for the per-per
 
 ## 7. Verification
 
-Run the extension unit/lint/build checks, Rust workspace tests, and Python broker test suite from the repository root:
+Run the extension unit/lint/build checks, Rust workspace tests, and the checks that keep the manifest, package, and docs in agreement from the repository root:
 
 ```sh
 cd extension
@@ -141,9 +140,9 @@ bun run test
 bun run build
 bun run package
 cd ../rust
-cargo test --workspace
+cargo test --locked --workspace
 cd ..
-uv run --locked pytest -q tests/test_broker_*.py tests/test_extension_*.py
+uv run --locked pytest -q tests/test_extension_*.py
 ```
 
 ## 8. Current limits

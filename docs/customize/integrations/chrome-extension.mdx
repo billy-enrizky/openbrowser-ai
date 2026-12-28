@@ -23,30 +23,31 @@ OpenBrowser Agent Workspace 0.2.0 is a full-tab Chrome extension and optional si
 
 ## 1. Install
 
+You need [Bun](https://bun.sh) and [Rust](https://rustup.rs) 1.89 or newer. Build the policy module, the broker, the native host, and the extension from the repository root. The extension build copies the policy module, so build that first:
+
 ```bash
-cd extension
+rustup target add wasm32-unknown-unknown
+cd rust
+cargo build --locked --release --target wasm32-unknown-unknown -p openbrowser-wasm
+cargo build --locked --release -p openbrowser-native-host -p openbrowser-broker
+cd ../extension
 bun install --frozen-lockfile
 bun run build
+cd ..
 ```
 
 Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `extension/dist`. Copy the 32-character extension ID shown on the card. Register the origin-pinned native messaging host once for automatic one-click connection across macOS, Linux, and Windows:
 
 ```bash
-# Rust native host (target stack; build in `rust/` with `cargo build --release -p openbrowser-native-host -p openbrowser-broker`)
 ./rust/target/release/openbrowser-native-host --install-user --extension-id <chrome-extension-id>
-
-# Or Python CLI installer
-uv run python -m openbrowser.broker.cli --install-native-host --extension-id <chrome-extension-id>
 ```
+
+On Windows the two programs end in `.exe`. Keep them in the same folder, because the native host starts the broker that sits beside it.
 
 Click the OpenBrowser action to connect automatically. The native host discovers a running broker or launches one detached with your resolved shell and OS environment (`~/.zshrc` on macOS, Linux shell and `environment.d` configs, and Windows Registry and PowerShell profiles). Manual loopback startup also remains supported:
 
 ```bash
-# Rust broker (target stack; build in `rust/` with `cargo build --release -p openbrowser-broker`)
 ./rust/target/release/openbrowser-broker --extension-id <chrome-extension-id> --print-pairing-code
-
-# Python broker (migration input)
-uv run python -m openbrowser.broker.cli --extension-id <chrome-extension-id> --print-pairing-code
 ```
 
 The broker accepts only the matching `chrome-extension://` Origin.
@@ -79,7 +80,7 @@ Links and session files with credential-like names are skipped. Titles and messa
 
 The extension never places a bearer token in a WebSocket URL. Pairing uses a 144-bit bootstrap code with a 15-minute TTL, attempt throttling, and first-message authentication. Resume tokens live in `chrome.storage.session`. Provider tokens and API keys stay in the broker's memory, and are saved in the macOS Keychain, in a file encrypted for your Windows account, or on Linux in a file only your account can read.
 
-To pair again after the bootstrap window or a revocation, run `uv run python -m openbrowser.broker.cli --data-dir ~/.openbrowser/broker --renew-pairing-code`. The command prints a new short-lived code and writes a mode-0600 renewal file for the running broker. It does not restore a revoked session.
+To pair again after the bootstrap window or a revocation, run `./rust/target/release/openbrowser-broker --renew-pairing-code`. The command prints a new short-lived code and writes a mode-0600 renewal file for the running broker. It does not restore a revoked session.
 
 The broker journal is hash-chained, strictly parsed, and protected by a one-time legacy migration marker. `OPENBROWSER_BROKER_MAX_JOURNAL_BYTES` sets a hard write quota, default 1 GiB. There is no silent truncation. Pending approvals are cancelled on broker restart and the workspace clears stale approval UI.
 
@@ -97,12 +98,12 @@ See `extension/privacy.html`. The extension does not sell data, run advertising,
 
 ## 7. Verification
 
-Run the extension lint, unit tests, production build, Rust workspace tests, and Python broker test suite:
+Run the extension lint, unit tests, production build, Rust workspace tests, and the checks that keep the manifest, package, and docs in agreement:
 
 ```bash
 cd extension && bun run lint && bun run test && bun run build
-cd ../rust && cargo test --workspace
-cd .. && uv run --locked pytest -q tests/test_broker_*.py tests/test_extension_*.py
+cd ../rust && cargo test --locked --workspace
+cd .. && uv run --locked pytest -q tests/test_extension_*.py
 ```
 
 Browser integration is verified against pinned Chrome for Testing over CDP with isolated profiles, covering automatic native-host connection, terminal approval, browser scope, worktrees, skills, reconnect, responsive layouts, contrast, and clean teardown.
