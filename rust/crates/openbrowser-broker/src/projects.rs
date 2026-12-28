@@ -1,5 +1,7 @@
 use crate::platform::{self, RealPath};
-use crate::store::{ensure_private_dir, new_id, now_ms, read_versioned, write_versioned};
+use crate::store::{
+    ensure_private_dir, new_id, now_ms, read_state, read_versioned, write_versioned,
+};
 use openbrowser_broker_core::git_policy::{
     is_protected_branch, is_secret_filename, secret_exclude_pathspecs, secret_include_pathspecs,
     validate_git_write_action, BoundedLinksCache, GitWriteGuardInput, MAX_LINKS_ITEMS,
@@ -628,10 +630,7 @@ impl ProjectManager {
         let links_path = data_dir.join("links.json");
         let archives_dir = data_dir.join("archives");
 
-        let (_, raw_projects) = read_versioned(&projects_path)?;
-        let mut projects: BTreeMap<String, ProjectRecord> = raw_projects
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut projects: BTreeMap<String, ProjectRecord> = read_state(&projects_path)?;
 
         if projects.is_empty() && default_root.is_dir() {
             let branch = git_cmd(&default_root, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -656,14 +655,8 @@ impl ProjectManager {
             );
         }
 
-        let notes = read_versioned(&notes_path)?
-            .1
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
-        let snapshots = read_versioned(&snapshots_path)?
-            .1
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let notes = read_state(&notes_path)?;
+        let snapshots = read_state(&snapshots_path)?;
         let links_caches = read_versioned(&links_path)
             .ok()
             .and_then(|(_, v)| v)

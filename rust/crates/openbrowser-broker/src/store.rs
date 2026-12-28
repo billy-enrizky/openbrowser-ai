@@ -6,6 +6,7 @@ use openbrowser_broker_core::protocol::{
 };
 use openbrowser_broker_core::remote_policy::{ResumeGraceState, SESSION_ROTATION_GRACE_MS};
 use rand::RngCore;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -112,6 +113,17 @@ pub fn set_aside(path: &Path) -> Result<(), String> {
     damaged.push(".damaged");
     eprintln!("{} is damaged and was set aside", path.display());
     fs::rename(path, PathBuf::from(damaged)).map_err(|e| format!("set aside damaged file: {e}"))
+}
+
+/// Reads a state file. One whose content does not fit is kept aside, so no save replaces it.
+pub fn read_state<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    let Some(data) = read_versioned(path)?.1 else {
+        return Ok(T::default());
+    };
+    serde_json::from_value(data).or_else(|_| {
+        set_aside(path)?;
+        Ok(T::default())
+    })
 }
 
 pub fn write_versioned(path: &Path, data: &Value) -> Result<(), String> {
@@ -565,10 +577,7 @@ pub struct SessionStore {
 
 impl SessionStore {
     pub fn open(path: PathBuf) -> Result<Self, String> {
-        let (_, data) = read_versioned(&path)?;
-        let sessions: BTreeMap<String, SessionRecord> = data
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let sessions = read_state(&path)?;
         Ok(Self { path, sessions })
     }
 

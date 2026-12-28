@@ -1,7 +1,7 @@
 use crate::platform;
 use crate::store::{
-    ensure_private_dir, new_id, now_ms, read_versioned, write_atomic_0600, write_versioned,
-    EventStore,
+    ensure_private_dir, new_id, now_ms, read_state, read_versioned, write_atomic_0600,
+    write_versioned, EventStore,
 };
 use base64::Engine as _;
 use openbrowser_broker_core::capabilities::intersect_permission_mode;
@@ -78,14 +78,8 @@ impl ThreadAndQueueStore {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         let threads_path = data_dir.join("threads.json");
         let queues_path = data_dir.join("queues.json");
-        let threads: BTreeMap<String, ThreadRecord> = read_versioned(&threads_path)?
-            .1
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
-        let mut queues: BTreeMap<String, ThreadQueueState> = read_versioned(&queues_path)?
-            .1
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let threads = read_state(&threads_path)?;
+        let mut queues: BTreeMap<String, ThreadQueueState> = read_state(&queues_path)?;
         for q in queues.values_mut() {
             let _ = q.reconcile_after_restart();
         }
@@ -488,10 +482,7 @@ pub struct SettingsAndMcpStore {
 impl SettingsAndMcpStore {
     pub fn open(data_dir: &Path, home: PathBuf) -> Result<Self, String> {
         let settings_path = data_dir.join("settings.json");
-        let (_, saved) = read_versioned(&settings_path)?;
-        let mut preferences: BrokerPreferences = saved
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut preferences: BrokerPreferences = read_state(&settings_path)?;
         let canonical_targets = mcp_target_allowlist();
         if preferences.mcp_target_allowlist != canonical_targets {
             preferences.mcp_target_allowlist = canonical_targets;
@@ -864,21 +855,13 @@ pub struct ParityDomainStore {
 impl ParityDomainStore {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         ensure_private_dir(data_dir)?;
-        let load = |name: &str| {
-            read_versioned(&data_dir.join(name))
-                .ok()
-                .and_then(|(_, d)| d)
-        };
-        let mut orchestrators: BTreeMap<String, OrchestratorRun> = load("orchestrators.json")
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut orchestrators: BTreeMap<String, OrchestratorRun> =
+            read_state(&data_dir.join("orchestrators.json"))?;
         let now = now_ms();
         for o in orchestrators.values_mut() {
             let _ = o.reconcile_after_restart(now);
         }
-        let mut boards: BTreeMap<String, BoardState> = load("boards.json")
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut boards: BTreeMap<String, BoardState> = read_state(&data_dir.join("boards.json"))?;
         for board in boards.values_mut() {
             if let Ok(normalized) = normalize_board_state(board.clone()) {
                 *board = normalized;
@@ -904,33 +887,19 @@ impl ParityDomainStore {
 
         let mut store = Self {
             data_dir: data_dir.to_path_buf(),
-            artifacts: load("artifacts.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            plugins: load("plugins.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            plugin_receipts: load("plugin_receipts.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            artifacts: read_state(&data_dir.join("artifacts.json"))?,
+            plugins: read_state(&data_dir.join("plugins.json"))?,
+            plugin_receipts: read_state(&data_dir.join("plugin_receipts.json"))?,
             boards,
-            remote_hosts: load("hosts.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            paired_devices: load("devices.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            remote_routes: load("routes.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            remote_peers: load("remote_peers.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            remote_hosts: read_state(&data_dir.join("hosts.json"))?,
+            paired_devices: read_state(&data_dir.join("devices.json"))?,
+            remote_routes: read_state(&data_dir.join("routes.json"))?,
+            remote_peers: read_state(&data_dir.join("remote_peers.json"))?,
             orchestrators,
-            automations: crate::automations::load(load("automations.json")),
-            runs: load("runs.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            automations: crate::automations::load(
+                read_versioned(&data_dir.join("automations.json"))?.1,
+            ),
+            runs: read_state(&data_dir.join("runs.json"))?,
         };
         store.normalize_remote_records();
         Ok(store)
