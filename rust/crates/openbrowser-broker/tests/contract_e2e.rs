@@ -758,6 +758,83 @@ async fn automation_restart_runs_past_due_automation_once() {
 }
 
 #[tokio::test]
+async fn automation_waits_for_its_pending_approval_before_running_again() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let created = rpc(
+        &mut ws,
+        "automation.create",
+        json!({
+            "name": "Frequent",
+            "prompt": "Say hello",
+            "argv": ["echo", "hello"],
+            "cwd": home.path(),
+            "interval_seconds": 5,
+        }),
+    )
+    .await;
+    let id = created["payload"]["automation"]["automation_id"].clone();
+    assert!(id.is_string(), "{created}");
+
+    let first = wait_until(15, "the automation asks once", async || {
+        events_named(&mut ws, "automation.fired").await.pop()
+    })
+    .await;
+    assert_eq!(first["automation_id"], id, "{first}");
+    assert_eq!(first["requires_approval"], true, "{first}");
+    let listed = rpc(&mut ws, "automation.list", json!({})).await;
+    let first_next = listed["payload"]["automations"][0]["next_run_at_ms"]
+        .as_i64()
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let fires = events_named(&mut ws, "automation.fired").await;
+        assert_eq!(
+            fires.len(),
+            1,
+            "another run started while the approval was pending: {fires:?}"
+        );
+        let listed = rpc(&mut ws, "automation.list", json!({})).await;
+        let next = listed["payload"]["automations"][0]["next_run_at_ms"]
+            .as_i64()
+            .unwrap();
+        if next > first_next {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the automation did not move to a later slot: {listed}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let waiting = rpc(&mut ws, "approval.list", json!({})).await;
+    let approvals = waiting["payload"]["approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 1, "{waiting}");
+    assert_eq!(approvals[0]["status"], "pending", "{waiting}");
+    let request_id = approvals[0]["request_id"].as_str().unwrap();
+    let decided = rpc(
+        &mut ws,
+        "approval.decide",
+        json!({"request_id": request_id, "decision": "declined"}),
+    )
+    .await;
+    assert_eq!(decided["payload"]["status"], "declined", "{decided}");
+
+    let second = wait_until(15, "the automation runs after its approval", async || {
+        events_named(&mut ws, "automation.fired")
+            .await
+            .into_iter()
+            .nth(1)
+    })
+    .await;
+    assert_eq!(second["automation_id"], id, "{second}");
+    assert_ne!(second["thread_id"], first["thread_id"], "{second}");
+}
+
+#[tokio::test]
 async fn paused_automation_does_not_run() {
     let home = TempDir::new().unwrap();
     let mut broker = start_broker(home.path()).await;
