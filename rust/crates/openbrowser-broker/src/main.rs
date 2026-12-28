@@ -1,13 +1,17 @@
 mod auth;
+mod automations;
 mod connectors;
 mod harnesses;
+mod history;
 mod imports;
 mod platform;
 mod preinstall;
 mod projects;
+mod python_data;
 mod remote_transport;
 mod secrets;
 mod server;
+mod skills;
 mod state_stores;
 mod store;
 mod terminal;
@@ -94,6 +98,15 @@ fn load_or_create_secret(path: &Path) -> Result<String, String> {
     let val = token_urlsafe(18);
     write_atomic_0600(path, format!("{val}\n"))?;
     Ok(val)
+}
+
+/// The start option wins over the variable. Without both, the saved choice of the user counts.
+fn auto_import_choice(turned_off: bool, variable: Option<&str>) -> Option<bool> {
+    if turned_off {
+        return Some(false);
+    }
+    let value = variable?.trim().to_ascii_lowercase();
+    Some(!matches!(value.as_str(), "0" | "false" | "no" | "off"))
 }
 
 #[tokio::main]
@@ -203,7 +216,7 @@ async fn main() {
                 }
             }
         }
-        let staged = home.join(".openbrowser").join("skills-source");
+        let staged = harness_home.join(".openbrowser").join("skills-source");
         if staged.is_dir() {
             return staged;
         }
@@ -213,11 +226,9 @@ async fn main() {
             .join("skills")
     });
     let skill_target_roots = if args.skill_target_root.is_empty() {
-        vec![
-            home.join(".codex/skills"),
-            home.join(".agents/skills"),
-            home.join(".claude/skills"),
-        ]
+        [".codex", ".agents", ".claude"]
+            .map(|agent| harness_home.join(agent).join("skills"))
+            .to_vec()
     } else {
         args.skill_target_root
     };
@@ -234,7 +245,12 @@ async fn main() {
         skill_source_root,
         skill_target_roots,
         pairing_ttl_seconds: args.pairing_ttl_seconds,
-        auto_import: !args.no_auto_import,
+        auto_import: auto_import_choice(
+            args.no_auto_import,
+            std::env::var("OPENBROWSER_BROKER_AUTO_IMPORT")
+                .ok()
+                .as_deref(),
+        ),
         tls,
     };
 
@@ -244,7 +260,8 @@ async fn main() {
     });
 
     if args.print_pairing_code {
-        let s = state.lock().await;
+        let mut s = state.lock().await;
+        s.refresh_pairing_renewal();
         println!(
             "{}",
             json!({
@@ -261,5 +278,19 @@ async fn main() {
     if let Err(err) = run_server(state, terminals, args.ready_file).await {
         eprintln!("broker error: {err}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::auto_import_choice;
+
+    #[test]
+    fn start_option_wins_over_the_variable() {
+        assert_eq!(auto_import_choice(false, None), None);
+        assert_eq!(auto_import_choice(false, Some("0")), Some(false));
+        assert_eq!(auto_import_choice(false, Some(" Off ")), Some(false));
+        assert_eq!(auto_import_choice(false, Some("1")), Some(true));
+        assert_eq!(auto_import_choice(true, Some("1")), Some(false));
     }
 }

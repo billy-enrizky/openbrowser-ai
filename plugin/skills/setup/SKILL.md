@@ -388,26 +388,31 @@ Do not print secrets. Do not claim a page is ready beyond the document milestone
 
 OpenBrowser Agent Workspace 0.2.0 is the full-tab Chrome extension and optional side panel. It is a client of the local loopback OpenBrowser broker in this build, which owns execution. Installed Codex, Claude Code, OpenCode, and Cursor CLIs can run as streaming harnesses, and the broker owns one active run per thread, their process groups, model and effort mapping, stop, and receipts. Codex is fixture-run verified; Claude Code, OpenCode, and Cursor are marked experimental until authenticated end-to-end runs are verified. Local harness runs accept user prompts only and reject page and attachment provenance until confinement is verified. The Imports view discovers local Codex, Claude Code, Antigravity, Cursor, and OpenCode configuration, MCP servers, skills, and settings, and imports session history from all five automatically by default. Antigravity chunk-only transcripts and Cursor ACP store databases are not imported. OpenCode sessions come from the local SQLite store; projection-only sessions can contain user prompts without assistant text.
 
-Build and load it:
+Build and load it from a source checkout. This needs Bun and Rust 1.89 or newer:
 
 ```bash
-cd extension
+rustup target add wasm32-unknown-unknown
+cd rust
+cargo build --locked --release --target wasm32-unknown-unknown -p openbrowser-wasm
+cargo build --locked --release -p openbrowser-native-host -p openbrowser-broker
+cd ../extension
 bun install --frozen-lockfile
 bun run build
+cd ..
 ```
 
 Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `extension/dist` (which bundles the compiled Rust WebAssembly policy core `assets/openbrowser_core.wasm`). Copy the 32-character extension ID shown on the card. Register the origin-pinned Chrome Native Messaging host (`com.openbrowser.broker`) once for automatic one-click connection across macOS, Linux, and Windows:
 
 ```bash
-uv run python -m openbrowser.broker.cli --install-native-host --extension-id <chrome-extension-id>
+./rust/target/release/openbrowser-native-host --install-user --extension-id <chrome-extension-id>
 ```
 
 Click the OpenBrowser action to connect automatically (the native host attaches to a running broker or starts one detached with your resolved `~/.zshrc` / Linux / Windows environment). You can also launch the broker manually and pair with a code:
 
 ```bash
-uv run python -m openbrowser.broker.cli --extension-id <chrome-extension-id> --print-pairing-code
+./rust/target/release/openbrowser-broker --extension-id <chrome-extension-id> --print-pairing-code
 ```
 
-The extension owns browser capability grants, tab and window control, page context, and the workspace. The broker owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets. Provider tokens and API keys stay in the broker's memory or OS-backed secret store, never in `chrome.storage.local`. The extension lists and manages every tab in the current browser profile, including focus, metadata read, local workspace-label rename, navigate, pin, mute, reload, discard, duplicate, move, create, close, and confirmed bulk close, and supports `@tab:` composer and thread-list mentions with origin and scope provenance only. Page content, screenshots, debugger attachment, and agent browser RPC require an explicit per-tab scope. Agent runs default to no automatic timeout, an explicit positive timeout clamps to 0.1 to 3600 seconds, and token usage is labeled as input, output, or total without estimated splits.
+The extension owns browser capability grants, tab and window control, page context, and the workspace. The broker owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets. Provider tokens and API keys stay in the broker's memory or OS-backed secret store, never in `chrome.storage.local`. The extension lists and manages every tab in the current browser profile, including focus, metadata read, local workspace-label rename, navigate, pin, mute, reload, discard, duplicate, move, create, close, and confirmed bulk close, and supports `@tab:` mentions in the message box with origin and scope provenance only. Page content, screenshots, debugger attachment, and agent browser RPC require an explicit per-tab scope. Agent runs default to no automatic timeout, an explicit positive timeout clamps to 0.1 to 3600 seconds, and token usage is labeled as input, output, or total without estimated splits.
 
 See `extension/README.md`, `extension/privacy.html`, and `extension/permission-justifications.md` for full permissions, privacy, and build verification details.

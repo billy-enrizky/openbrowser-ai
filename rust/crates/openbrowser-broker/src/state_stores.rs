@@ -1,7 +1,7 @@
-use crate::platform::{self, RealPath};
+use crate::platform;
 use crate::store::{
-    ensure_private_dir, new_id, now_ms, read_versioned, write_atomic_0600, write_versioned,
-    EventStore,
+    ensure_private_dir, new_id, now_ms, read_state, read_versioned, write_atomic_0600,
+    write_versioned, EventStore,
 };
 use base64::Engine as _;
 use openbrowser_broker_core::capabilities::intersect_permission_mode;
@@ -66,6 +66,39 @@ pub struct ThreadRecord {
     pub updated_at_ms: i64,
 }
 
+/// The largest text of one message: 256 KiB plus the names of attached files.
+pub const MAX_MESSAGE_CONTENT_BYTES: usize = 256 * 1024 + 4096;
+/// The largest message with its details, in the form that is sent to the page.
+const MAX_MESSAGE_JSON_BYTES: usize = 384 * 1024;
+const MAX_THREAD_TITLE_CHARS: usize = 200;
+const MAX_THREAD_FIELD_CHARS: usize = 1024;
+const THREAD_STATES: [&str; 5] = ["active", "working", "settled", "snoozed", "archived"];
+/// Chrome accepts 1 MiB, and a reply holds more than the page itself.
+const MAX_PAGE_BYTES: usize = 512 * 1024;
+
+fn json_size(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+fn text_field(payload: &Value, name: &str) -> Option<String> {
+    let text = payload[name].as_str()?;
+    Some(text.chars().take(MAX_THREAD_FIELD_CHARS).collect())
+}
+
+fn title_field(payload: &Value) -> Option<String> {
+    let title = payload["title"].as_str()?.trim();
+    (!title.is_empty()).then(|| title.chars().take(MAX_THREAD_TITLE_CHARS).collect())
+}
+
+fn status_field(payload: &Value) -> Result<Option<String>, String> {
+    match payload["status"].as_str() {
+        Some(status) if !THREAD_STATES.contains(&status) => {
+            Err(format!("unknown thread status: {status}"))
+        }
+        status => Ok(status.map(str::to_string)),
+    }
+}
+
 /// Thread store + EX29 draft/queue/steer projection.
 pub struct ThreadAndQueueStore {
     threads_path: PathBuf,
@@ -78,14 +111,8 @@ impl ThreadAndQueueStore {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         let threads_path = data_dir.join("threads.json");
         let queues_path = data_dir.join("queues.json");
-        let threads: BTreeMap<String, ThreadRecord> = read_versioned(&threads_path)?
-            .1
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
-        let mut queues: BTreeMap<String, ThreadQueueState> = read_versioned(&queues_path)?
-            .1
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let threads = read_state(&threads_path)?;
+        let mut queues: BTreeMap<String, ThreadQueueState> = read_state(&queues_path)?;
         for q in queues.values_mut() {
             let _ = q.reconcile_after_restart();
         }
@@ -129,60 +156,19 @@ impl ThreadAndQueueStore {
         let now = now_ms();
         let rec = ThreadRecord {
             thread_id: id.clone(),
-            title: payload
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("New thread")
-                .to_string(),
-            status: payload
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("active")
-                .to_string(),
-            pinned: payload
-                .get("pinned")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            draft: payload
-                .get("draft")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            project: payload
-                .get("project")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            branch: payload
-                .get("branch")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            worktree: payload
-                .get("worktree")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            harness_id: payload
-                .get("harness_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            profile_id: payload
-                .get("profile_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            model_id: payload
-                .get("model_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            effort_id: payload
-                .get("effort_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            permission_mode: payload
-                .get("permission_mode")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            pr_url: payload
-                .get("pr_url")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            title: title_field(payload).unwrap_or_else(|| "New thread".into()),
+            status: status_field(payload)?.unwrap_or_else(|| "active".into()),
+            pinned: payload["pinned"].as_bool().unwrap_or(false),
+            draft: payload["draft"].as_bool().unwrap_or(false),
+            project: text_field(payload, "project"),
+            branch: text_field(payload, "branch"),
+            worktree: text_field(payload, "worktree"),
+            harness_id: text_field(payload, "harness_id"),
+            profile_id: text_field(payload, "profile_id"),
+            model_id: text_field(payload, "model_id"),
+            effort_id: text_field(payload, "effort_id"),
+            permission_mode: text_field(payload, "permission_mode"),
+            pr_url: text_field(payload, "pr_url"),
             messages: Vec::new(),
             created_at_ms: now,
             updated_at_ms: now,
@@ -222,34 +208,92 @@ impl ThreadAndQueueStore {
         })
     }
 
-    pub fn list_rows(&self) -> Vec<Value> {
-        let mut items: Vec<&ThreadRecord> = self.threads.values().collect();
-        items.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
-        items.into_iter().map(|t| self.row_for(t)).collect()
+    /// What the journal and the page need to know about a thread, without its messages.
+    pub fn row(&self, thread_id: &str) -> Value {
+        let thread = self.threads.get(thread_id);
+        thread.map_or(Value::Null, |thread| self.row_for(thread))
     }
 
-    /// EX40: Bounded thread detail for the Session Vault with recent messages and exact counts.
-    pub fn detail(&self, thread_id: &str, limit: usize) -> Result<Value, String> {
-        let thread = self
+    /// Threads that contain the words, pinned and recent ones first. An empty query finds all.
+    pub fn list(&self, query: &str, limit: usize, offset: usize) -> Value {
+        let query = query.trim().to_lowercase();
+        let has = |text: &str| text.to_lowercase().contains(&query);
+        let mut found: Vec<&ThreadRecord> = self
             .threads
-            .get(thread_id)
-            .ok_or_else(|| "unknown_thread".to_string())?;
-        let limit = limit.clamp(1, 200);
-        let total = thread.messages.len();
-        let start = total.saturating_sub(limit);
-        let messages: Vec<ThreadMessage> = thread.messages[start..].to_vec();
-        let mut row = self.row_for(thread);
-        if let Some(obj) = row.as_object_mut() {
-            obj.insert(
-                "messages".into(),
-                serde_json::to_value(&messages).map_err(|e| e.to_string())?,
-            );
-            obj.insert("message_count".into(), json!(total));
-            obj.insert("messages_offset".into(), json!(start));
-            obj.insert("messages_truncated".into(), json!(start > 0));
-            obj.insert("detail_limit".into(), json!(limit));
+            .values()
+            .filter(|thread| {
+                let fields = [
+                    &thread.branch,
+                    &thread.worktree,
+                    &thread.pr_url,
+                    &thread.project,
+                ];
+                query.is_empty()
+                    || has(&thread.title)
+                    || fields.into_iter().flatten().any(|text| has(text))
+                    || thread.messages.iter().any(|message| has(&message.content))
+            })
+            .collect();
+        found.sort_by_key(|thread| std::cmp::Reverse((thread.pinned, thread.updated_at_ms)));
+        let mut room = MAX_PAGE_BYTES;
+        let page: Vec<Value> = found
+            .iter()
+            .skip(offset)
+            .take(limit.clamp(1, 500))
+            .map(|thread| self.row_for(thread))
+            .take_while(|row| take_room(&mut room, json_size(row)))
+            .collect();
+        let next = offset.min(found.len()) + page.len();
+        json!({"threads": page, "next_offset": next, "has_more": next < found.len()})
+    }
+
+    /// The newest messages of a thread, or those before `before`. `side` picks the side chat
+    /// or the conversation; without it both are returned.
+    pub fn page(
+        &self,
+        thread_id: &str,
+        limit: usize,
+        before: Option<usize>,
+        side: Option<bool>,
+    ) -> Result<Value, String> {
+        let thread = self.threads.get(thread_id).ok_or("unknown thread")?;
+        let mut room = MAX_PAGE_BYTES;
+        let mut earlier = thread
+            .messages
+            .iter()
+            .enumerate()
+            .take(before.unwrap_or(usize::MAX))
+            .filter(|(_, message)| side.is_none_or(|side| side == (message.kind == "side")))
+            .rev()
+            .peekable();
+        let mut page = Vec::new();
+        let mut start = 0;
+        while page.len() < limit.clamp(1, 500) {
+            // One message always comes, so a reader never gets stuck in front of a large one.
+            let first = page.is_empty();
+            let Some((index, message)) =
+                earlier.next_if(|(_, message)| take_room(&mut room, json_size(message)) || first)
+            else {
+                break;
+            };
+            page.push(message);
+            start = index;
         }
-        Ok(row)
+        page.reverse();
+        let more = earlier.peek().is_some();
+        let mut reply = self.row_for(thread);
+        reply["messages"] = json!(page);
+        reply["has_more"] = json!(more);
+        reply["next_before_index"] = json!(more.then_some(start));
+        Ok(reply)
+    }
+
+    /// EX40: Thread detail for the Session Vault with recent messages and exact counts.
+    pub fn detail(&self, thread_id: &str, limit: usize) -> Result<Value, String> {
+        let mut reply = self.page(thread_id, limit, None, None)?;
+        reply["messages_truncated"] = reply["has_more"].clone();
+        reply["detail_limit"] = json!(limit);
+        Ok(reply)
     }
 
     pub fn update(&mut self, thread_id: &str, patch: &Value) -> Result<ThreadRecord, String> {
@@ -257,38 +301,32 @@ impl ThreadAndQueueStore {
             .threads
             .get_mut(thread_id)
             .ok_or_else(|| "unknown thread".to_string())?;
-        if let Some(v) = patch.get("title").and_then(Value::as_str) {
-            t.title = v.to_string();
+        if let Some(status) = status_field(patch)? {
+            t.status = status;
         }
-        if let Some(v) = patch.get("status").and_then(Value::as_str) {
-            t.status = v.to_string();
+        if let Some(title) = title_field(patch) {
+            t.title = title;
         }
-        if let Some(v) = patch.get("pinned").and_then(Value::as_bool) {
-            t.pinned = v;
+        if let Some(pinned) = patch["pinned"].as_bool() {
+            t.pinned = pinned;
         }
-        if let Some(v) = patch.get("draft").and_then(Value::as_bool) {
-            t.draft = v;
+        if let Some(draft) = patch["draft"].as_bool() {
+            t.draft = draft;
         }
-        if let Some(v) = patch.get("harness_id").and_then(Value::as_str) {
-            t.harness_id = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("profile_id").and_then(Value::as_str) {
-            t.profile_id = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("model_id").and_then(Value::as_str) {
-            t.model_id = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("effort_id").and_then(Value::as_str) {
-            t.effort_id = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("permission_mode").and_then(Value::as_str) {
-            t.permission_mode = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("branch").and_then(Value::as_str) {
-            t.branch = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("worktree").and_then(Value::as_str) {
-            t.worktree = Some(v.to_string());
+        for (name, field) in [
+            ("project", &mut t.project),
+            ("branch", &mut t.branch),
+            ("worktree", &mut t.worktree),
+            ("pr_url", &mut t.pr_url),
+            ("harness_id", &mut t.harness_id),
+            ("profile_id", &mut t.profile_id),
+            ("model_id", &mut t.model_id),
+            ("effort_id", &mut t.effort_id),
+            ("permission_mode", &mut t.permission_mode),
+        ] {
+            if let Some(text) = text_field(patch, name) {
+                *field = Some(text);
+            }
         }
         t.updated_at_ms = now_ms();
         let cloned = t.clone();
@@ -317,48 +355,15 @@ impl ThreadAndQueueStore {
             created_at_ms: now_ms(),
             metadata: redactor.redact_value(&metadata),
         };
+        if msg.content.len() > MAX_MESSAGE_CONTENT_BYTES || json_size(&msg) > MAX_MESSAGE_JSON_BYTES
+        {
+            return Err("the message is too large: the limit is 256 KiB of text".into());
+        }
         t.messages.push(msg.clone());
         t.draft = false;
         t.updated_at_ms = now_ms();
         self.save()?;
         Ok(msg)
-    }
-
-    pub fn search(&self, query: &str) -> Vec<Value> {
-        let q = query.trim().to_ascii_lowercase();
-        let mut items: Vec<&ThreadRecord> = self
-            .threads
-            .values()
-            .filter(|t| {
-                q.is_empty()
-                    || t.title.to_ascii_lowercase().contains(&q)
-                    || t.branch
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
-                    || t.worktree
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
-                    || t.pr_url
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
-                    || t.project
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
-                    || t.messages
-                        .iter()
-                        .any(|m| m.content.to_ascii_lowercase().contains(&q))
-            })
-            .collect();
-        items.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
-        items.into_iter().map(|t| self.row_for(t)).collect()
     }
 
     pub fn save_draft(
@@ -399,6 +404,17 @@ impl ThreadAndQueueStore {
         Ok(had)
     }
 }
+
+/// Tells whether an item still fits and takes its size off the room that is left.
+fn take_room(room: &mut usize, size: usize) -> bool {
+    let left = room.checked_sub(size);
+    *room = left.unwrap_or(0);
+    left.is_some()
+}
+
+#[cfg(test)]
+#[path = "threads_tests.rs"]
+mod threads_tests;
 
 /// EX28: Durable idempotent tab-action audit ledger backed by the event journal.
 #[derive(Default)]
@@ -488,10 +504,7 @@ pub struct SettingsAndMcpStore {
 impl SettingsAndMcpStore {
     pub fn open(data_dir: &Path, home: PathBuf) -> Result<Self, String> {
         let settings_path = data_dir.join("settings.json");
-        let (_, saved) = read_versioned(&settings_path)?;
-        let mut preferences: BrokerPreferences = saved
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut preferences: BrokerPreferences = read_state(&settings_path)?;
         let canonical_targets = mcp_target_allowlist();
         if preferences.mcp_target_allowlist != canonical_targets {
             preferences.mcp_target_allowlist = canonical_targets;
@@ -845,232 +858,6 @@ impl SettingsAndMcpStore {
     }
 }
 
-/// EX12: Canonical OpenBrowser skill installer with frontmatter/version/hash verification
-/// and owned symlink tracking.
-pub struct SkillInstaller {
-    source_root: PathBuf,
-    receipts_dir: PathBuf,
-    target_roots: Vec<PathBuf>,
-}
-
-impl SkillInstaller {
-    pub fn new(source_root: PathBuf, receipts_dir: PathBuf, target_roots: Vec<PathBuf>) -> Self {
-        Self {
-            source_root,
-            receipts_dir,
-            target_roots,
-        }
-    }
-
-    pub fn inventory(&self) -> Value {
-        let mut skills = Vec::new();
-        let mut digest_parts = Vec::new();
-        if let Ok(entries) = fs::read_dir(&self.source_root) {
-            let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-            dirs.sort();
-            for p in dirs {
-                let skill_md = p.join("SKILL.md");
-                if p.is_dir() && skill_md.is_file() {
-                    if let Ok(bytes) = fs::read(&skill_md) {
-                        let name = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let text = String::from_utf8_lossy(&bytes);
-                        let has_frontmatter =
-                            text.starts_with("---\n") && text[4..].contains("\n---");
-                        let has_description = has_frontmatter && text.contains("description:");
-                        let file_sha = sha256_hex(&bytes);
-                        let rel_path = format!("{name}/SKILL.md");
-                        digest_parts.push(format!("{rel_path}:{file_sha}"));
-                        skills.push(json!({
-                            "path": rel_path,
-                            "name": name,
-                            "source_path": p.to_string_lossy(),
-                            "sha256": file_sha,
-                            "has_description": has_description,
-                            "valid": has_frontmatter,
-                            "frontmatter_valid": has_frontmatter,
-                            "version": "0.2.0",
-                        }));
-                    }
-                }
-            }
-        }
-        let aggregate_sha = sha256_hex(digest_parts.join("\n").as_bytes());
-        let all_valid = !skills.is_empty()
-            && skills
-                .iter()
-                .all(|item| item["valid"].as_bool().unwrap_or(false));
-        let source_canon = self.source_root.real_path().ok();
-        let targets: Vec<Value> = self
-            .target_roots
-            .iter()
-            .map(|root| {
-                let target = root.join("openbrowser");
-                let meta = fs::symlink_metadata(&target).ok();
-                let is_symlink = meta
-                    .as_ref()
-                    .map(|m| m.file_type().is_symlink())
-                    .unwrap_or(false);
-                let exists = meta.is_some();
-                let symlink = if is_symlink {
-                    fs::read_link(&target)
-                        .ok()
-                        .map(|p| p.to_string_lossy().into_owned())
-                } else {
-                    None
-                };
-                let current = if is_symlink {
-                    match (target.real_path().ok(), source_canon.as_ref()) {
-                        (Some(dest), Some(src)) => dest == *src,
-                        _ => false,
-                    }
-                } else {
-                    false
-                };
-                let conflict = if exists && !is_symlink {
-                    Some("target exists and is not a symlink")
-                } else {
-                    None
-                };
-                json!({
-                    "root": root.to_string_lossy(),
-                    "target": target.to_string_lossy(),
-                    "root_exists": root.is_dir(),
-                    "exists": exists,
-                    "symlink": symlink,
-                    "current": current,
-                    "conflict": conflict,
-                })
-            })
-            .collect();
-        json!({
-            "source": self.source_root.to_string_lossy(),
-            "source_root": self.source_root.to_string_lossy(),
-            "version": "0.2.0",
-            "sha256": aggregate_sha,
-            "valid": all_valid,
-            "targets": targets,
-            "target_roots": self.target_roots.iter().map(|r| r.to_string_lossy()).collect::<Vec<_>>(),
-            "skills": skills,
-        })
-    }
-
-    pub fn install(&self) -> Result<Value, String> {
-        ensure_private_dir(&self.receipts_dir)?;
-        let inv = self.inventory();
-        if !inv["valid"].as_bool().unwrap_or(false) {
-            return Err("canonical skill frontmatter is invalid or no skills found".into());
-        }
-        let source_canon = self
-            .source_root
-            .real_path()
-            .map_err(|e| format!("canonical skill source unavailable: {e}"))?;
-        let mut results = Vec::new();
-        for root in &self.target_roots {
-            let target = root.join("openbrowser");
-            if let Some(parent) = root.parent() {
-                if !parent.exists() {
-                    results.push(json!({
-                        "root": root.to_string_lossy(),
-                        "target": target.to_string_lossy(),
-                        "status": "skipped",
-                        "reason": "parent directory does not exist",
-                    }));
-                    continue;
-                }
-            }
-            fs::create_dir_all(root).map_err(|e| e.to_string())?;
-            let meta = fs::symlink_metadata(&target).ok();
-            if let Some(m) = meta {
-                if m.file_type().is_symlink() {
-                    let current = target
-                        .real_path()
-                        .map(|dest| dest == source_canon)
-                        .unwrap_or(false);
-                    if current {
-                        results.push(json!({
-                            "root": root.to_string_lossy(),
-                            "target": target.to_string_lossy(),
-                            "status": "current",
-                            "link": source_canon.to_string_lossy(),
-                        }));
-                        continue;
-                    }
-                    let _ = fs::remove_file(&target);
-                } else {
-                    results.push(json!({
-                        "root": root.to_string_lossy(),
-                        "target": target.to_string_lossy(),
-                        "status": "conflict",
-                        "reason": "target exists and is not a symlink",
-                    }));
-                    continue;
-                }
-            }
-            let tmp = root.join(format!(".openbrowser.tmp-{}", std::process::id()));
-            if fs::symlink_metadata(&tmp).is_ok() {
-                let _ = fs::remove_file(&tmp);
-            }
-            platform::link_dir(&source_canon, &tmp).map_err(|e| e.to_string())?;
-            platform::replace_link(&tmp, &target).map_err(|e| e.to_string())?;
-            results.push(json!({
-                "root": root.to_string_lossy(),
-                "target": target.to_string_lossy(),
-                "status": "linked",
-                "link": source_canon.to_string_lossy(),
-            }));
-        }
-        let generated_at_ms = now_ms();
-        let receipt_path = self
-            .receipts_dir
-            .join(format!("skills-install-{generated_at_ms}.json"));
-        let receipt = json!({
-            "generated_at_ms": generated_at_ms,
-            "installed_at_ms": generated_at_ms,
-            "source": source_canon.to_string_lossy(),
-            "version": inv["version"],
-            "sha256": inv["sha256"],
-            "skills": inv["skills"],
-            "targets": results,
-            "receipt_path": receipt_path.to_string_lossy(),
-        });
-        write_versioned(&receipt_path, &receipt)?;
-        Ok(receipt)
-    }
-
-    /// Best-effort idempotent pre-install used on broker startup / extension open.
-    /// Installs only when the canonical source is valid and at least one eligible
-    /// target is missing or stale (never overwrites non-symlink conflicts).
-    pub fn ensure_installed(&self) -> Option<Value> {
-        let inv = self.inventory();
-        if !inv["valid"].as_bool().unwrap_or(false) {
-            return None;
-        }
-        let needs_install = self.target_roots.iter().any(|root| {
-            let parent_ok = root.parent().map(Path::exists).unwrap_or(true);
-            if !parent_ok {
-                return false;
-            }
-            let target = root.join("openbrowser");
-            match fs::symlink_metadata(&target) {
-                Err(_) => true,
-                Ok(m) if m.file_type().is_symlink() => {
-                    let src = self.source_root.real_path().ok();
-                    let dst = target.real_path().ok();
-                    src.is_some() && dst != src
-                }
-                Ok(_) => false,
-            }
-        });
-        if !needs_install {
-            return None;
-        }
-        self.install().ok()
-    }
-}
-
 /// EX34 / EX35 / EX36 / EX13 / EX32 / EX20 / EX21 combined parity domain store.
 pub struct ParityDomainStore {
     data_dir: PathBuf,
@@ -1090,21 +877,13 @@ pub struct ParityDomainStore {
 impl ParityDomainStore {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         ensure_private_dir(data_dir)?;
-        let load = |name: &str| {
-            read_versioned(&data_dir.join(name))
-                .ok()
-                .and_then(|(_, d)| d)
-        };
-        let mut orchestrators: BTreeMap<String, OrchestratorRun> = load("orchestrators.json")
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut orchestrators: BTreeMap<String, OrchestratorRun> =
+            read_state(&data_dir.join("orchestrators.json"))?;
         let now = now_ms();
         for o in orchestrators.values_mut() {
             let _ = o.reconcile_after_restart(now);
         }
-        let mut boards: BTreeMap<String, BoardState> = load("boards.json")
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut boards: BTreeMap<String, BoardState> = read_state(&data_dir.join("boards.json"))?;
         for board in boards.values_mut() {
             if let Ok(normalized) = normalize_board_state(board.clone()) {
                 *board = normalized;
@@ -1130,35 +909,19 @@ impl ParityDomainStore {
 
         let mut store = Self {
             data_dir: data_dir.to_path_buf(),
-            artifacts: load("artifacts.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            plugins: load("plugins.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            plugin_receipts: load("plugin_receipts.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            artifacts: read_state(&data_dir.join("artifacts.json"))?,
+            plugins: read_state(&data_dir.join("plugins.json"))?,
+            plugin_receipts: read_state(&data_dir.join("plugin_receipts.json"))?,
             boards,
-            remote_hosts: load("hosts.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            paired_devices: load("devices.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            remote_routes: load("routes.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            remote_peers: load("remote_peers.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            remote_hosts: read_state(&data_dir.join("hosts.json"))?,
+            paired_devices: read_state(&data_dir.join("devices.json"))?,
+            remote_routes: read_state(&data_dir.join("routes.json"))?,
+            remote_peers: read_state(&data_dir.join("remote_peers.json"))?,
             orchestrators,
-            automations: load("automations.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-            runs: load("runs.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            automations: crate::automations::load(
+                read_versioned(&data_dir.join("automations.json"))?.1,
+            ),
+            runs: read_state(&data_dir.join("runs.json"))?,
         };
         store.normalize_remote_records();
         Ok(store)

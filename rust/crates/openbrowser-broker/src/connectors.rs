@@ -7,8 +7,7 @@ use crate::secrets::SecretStore;
 use crate::store::{now_ms, read_versioned, write_versioned};
 use openbrowser_broker_core::redaction::Redactor;
 use serde_json::{json, Map, Value};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 use url::Url;
 
@@ -73,7 +72,6 @@ impl ConnectorStore {
         secrets: &dyn SecretStore,
         redactor: &mut Redactor,
     ) -> Result<(Self, RepairReport), String> {
-        set_aside_if_damaged(&path)?;
         let (_, data) = read_versioned(&path)?;
         let mut store = Self {
             path,
@@ -239,19 +237,6 @@ fn save_key(
     secrets
         .set(&account(id), key)
         .map_err(|_| KEY_NOT_SAVED.to_string())
-}
-
-/// Keeps an unreadable file for inspection and lets the broker start without it.
-fn set_aside_if_damaged(path: &Path) -> Result<(), String> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Ok(());
-    };
-    if serde_json::from_str::<Value>(&text).is_ok() {
-        return Ok(());
-    }
-    let mut damaged = path.as_os_str().to_owned();
-    damaged.push(".damaged");
-    fs::rename(path, PathBuf::from(damaged)).map_err(|e| format!("set aside damaged file: {e}"))
 }
 
 pub fn parse_configure(payload: &Value) -> Result<ConfigureRequest, String> {

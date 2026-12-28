@@ -27,6 +27,7 @@ import { ProjectSourceSheet } from "./ProjectSourceSheet";
 import { SessionVaultView } from "./SessionVaultView";
 import { SettingsModal } from "./SettingsModal";
 import { ThreadList } from "./ThreadList";
+import { useThreadList } from "./useThreadList";
 import { INSPECTOR_TABS, RightInspector, type InspectorTab } from "./RightInspector";
 import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SettingsView, SkillsView, ThreadsView } from "./Views";
 
@@ -198,10 +199,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
   const [initialUrl] = useState(readWorkspaceUrl);
   const [status, setStatus] = useState(broker.status);
   const [activeView, setActiveView] = useState<ViewId>(initialUrl.view);
-  const [threads, setThreads] = useState<Thread[]>([]);
   const [orchestrators, setOrchestrators] = useState<Orchestrator[]>([]);
-  const [threadsLoading, setThreadsLoading] = useState(false);
-  const [threadsError, setThreadsError] = useState<string | null>(null);
   const [approvalThreadIds, setApprovalThreadIds] = useState<Set<string>>(new Set());
   const [activeThreadId, setActiveThreadId] = useState<string | null>(initialUrl.threadId);
   const [threadListOpen, setThreadListOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 900));
@@ -212,6 +210,18 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
   const [threadQuery, setThreadQuery] = useState(initialUrl.threadQuery);
   const [searchQuery, setSearchQuery] = useState(initialUrl.searchQuery);
   const [reviewApprovalId, setReviewApprovalId] = useState<string | null>(null);
+
+  const refreshApprovals = useCallback(async () => {
+    try {
+      const approvals = await broker.request("approval.list");
+      setApprovalThreadIds(new Set((approvals.approvals ?? []).filter((item: any) => approvalPending(item) && item.thread_id).map((item: any) => String(item.thread_id))));
+    } catch {
+      setApprovalThreadIds(new Set());
+    }
+  }, [broker]);
+
+  const { threads, loading: threadsLoading, error: threadsError, refresh: refreshThreads } = useThreadList(broker, threadQuery, refreshApprovals);
+
   const [project, setProject] = useState<Project | null>(null);
   const [inspectorWorktreeId, setInspectorWorktreeId] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
@@ -295,34 +305,6 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
       // A disconnect during refresh is handled by the reconnect status path.
     }
   }, [broker]);
-
-  const refreshApprovals = useCallback(async () => {
-    try {
-      const approvals = await broker.request("approval.list");
-      setApprovalThreadIds(new Set((approvals.approvals ?? []).filter((item: any) => approvalPending(item) && item.thread_id).map((item: any) => String(item.thread_id))));
-    } catch {
-      setApprovalThreadIds(new Set());
-    }
-  }, [broker]);
-
-  const loadThreads = useCallback(async (query: string) => {
-    if (broker.status !== "connected") return;
-    setThreadsLoading(true);
-    try {
-      const result = await broker.request(query.trim() ? "thread.search" : "thread.list", query.trim() ? { query } : {});
-      setThreads(Array.isArray(result.threads) ? result.threads : []);
-      setThreadsError(null);
-      await refreshApprovals();
-    } catch (error) {
-      setThreadsError(userErrorMessage(error, "Could not load threads"));
-    } finally {
-      setThreadsLoading(false);
-    }
-  }, [broker, refreshApprovals]);
-
-  const refreshThreads = useCallback(async () => {
-    await loadThreads(threadQuery);
-  }, [loadThreads, threadQuery]);
 
   const refreshOrchestrators = useCallback(async () => {
     if (broker.status !== "connected") return;
@@ -691,8 +673,8 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
   }, [activeThread?.thread_id, broker.status]);
 
   useEffect(() => {
-    if (status === "connected") void loadThreads(threadQuery);
-  }, [loadThreads, status, threadQuery]);
+    if (status === "connected") void refreshThreads();
+  }, [refreshThreads, status, threadQuery]);
 
   useEffect(() => {
     void (async () => {
@@ -1123,7 +1105,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
             {activeView === "skills" ? <SkillsView broker={broker} /> : null}
             {activeView === "plugins" ? <PluginsView broker={broker} shortcut={formatKeybinding(keybindings.openPlugins)} /> : null}
             {activeView === "boards" ? <BoardsView broker={broker} /> : null}
-            {activeView === "imports" ? <ImportsView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onRefreshThreads={refreshThreads} /> : null}
+            {activeView === "imports" ? <ImportsView broker={broker} /> : null}
             {activeView === "session-vault" ? <SessionVaultView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
             {activeView === "search" ? <SearchView broker={broker} query={searchQuery} onQueryChange={updateSearchQuery} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
             {activeView === "notes" ? <NotesView broker={broker} onOpenSettings={() => setSettingsModalOpen(true)} /> : null}

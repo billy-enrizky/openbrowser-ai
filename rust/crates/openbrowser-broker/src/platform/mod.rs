@@ -4,6 +4,8 @@
 //! provides the same functions, so a missing one fails to compile.
 
 #[cfg(unix)]
+mod processes;
+#[cfg(unix)]
 mod unix;
 #[cfg(unix)]
 pub use unix::*;
@@ -12,11 +14,31 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+
+/// A program and its start time. A later program can have the same number, never the same time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownProcess {
+    pub pid: u32,
+    pub started_at_ms: i64,
+}
+
+/// What a restarted broker needs to end the programs of an earlier one, and only those.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(windows, allow(dead_code))]
+pub struct RecordedTree {
+    pub pgid: Option<i32>,
+    /// When the command was started.
+    pub started_at_ms: i64,
+    /// When the operating system says the first program started. Older records do not have it.
+    pub leader_started_at_ms: Option<i64>,
+    pub escaped: Vec<KnownProcess>,
+}
 
 /// A started program together with everything it starts later.
 pub struct SpawnedTree {

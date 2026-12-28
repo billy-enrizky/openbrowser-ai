@@ -246,7 +246,7 @@ type BrokerEventListener = (event: BrokerEvent) => void | Promise<void>;
 export const MAX_BROKER_MESSAGE_BYTES = 1_048_576;
 export const MAX_ATTACHMENT_CONTENT_CHARS = 262_144 + 4_096;
 
-export type BrokerErrorCode = "permission_denied" | "invalid_request" | "retryable" | "internal_error";
+export type BrokerErrorCode = "permission_denied" | "invalid_request" | "folder_missing" | "retryable" | "internal_error";
 
 export interface BrokerErrorInit {
   message: string;
@@ -286,6 +286,10 @@ const BROKER_ERROR_GUIDANCE: Record<BrokerErrorCode, BrokerErrorGuidance> = {
     message: "The runtime rejected the request as invalid.",
     action: "Review the inputs and protocol version, then try again.",
   },
+  folder_missing: {
+    message: "OpenBrowser cannot find this folder.",
+    action: "Put it back, or add the project again.",
+  },
   retryable: {
     message: "The runtime could not complete the operation yet.",
     action: "Retry the same operation with the same idempotency key.",
@@ -316,6 +320,7 @@ const MAX_BROKER_DETAIL_CHARS = 240;
 export function brokerErrorDetail(message: string): string {
   const detail = message
     .replace(/\s+/g, " ")
+    .replace(/^ ?[a-z]+(?:_[a-z]+)+: /, "")
     .replace(/(bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]")
     .replace(/([?&](?:access_token|api_key|key|secret|token)=)[^&\s]+/gi, "$1[redacted]")
     .trim();
@@ -597,6 +602,8 @@ export class BrokerClient {
       this.hostId = payload.host_id;
       this.clientId = payload.client_id;
       this.resumeToken = payload.resume_token;
+      // The page loads the current state itself, so only later events count.
+      if (Number.isSafeInteger(payload.next_seq) && payload.next_seq > this.lastSeq) this.lastSeq = payload.next_seq;
       await chrome.storage.session.set({
         [this.sessionKey(SESSION_CLIENT)]: this.clientId,
         [this.sessionKey(SESSION_RESUME)]: this.resumeToken,

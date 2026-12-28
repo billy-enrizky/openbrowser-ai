@@ -323,9 +323,14 @@ describe("typed broker errors", () => {
     expect(message.length).toBeLessThan(420);
   });
 
-  it("maps the four broker codes to distinct UI-safe messages and actions", () => {
-    const guidance = ["permission_denied", "invalid_request", "retryable", "internal_error"].map((code) => brokerErrorGuidance(code));
-    expect(new Set(guidance.map((item) => `${item.message} ${item.action}`)).size).toBe(4);
+  it("maps the broker codes to distinct UI-safe messages and actions", () => {
+    const guidance = ["permission_denied", "invalid_request", "folder_missing", "retryable", "internal_error"].map((code) => brokerErrorGuidance(code));
+    expect(new Set(guidance.map((item) => `${item.message} ${item.action}`)).size).toBe(5);
+  });
+
+  it("says in plain words that a project folder is gone", () => {
+    const error = new BrokerError({ code: "folder_missing", message: "folder_missing: It was moved, renamed or deleted.", method: "project.files", request_id: "r3" });
+    expect(userErrorMessage(error)).toBe("OpenBrowser cannot find this folder. It was moved, renamed or deleted. Put it back, or add the project again.");
   });
 
   it("rejects a response envelope with an unsupported protocol version", async () => {
@@ -718,6 +723,28 @@ describe("manual pairing failure", () => {
   });
 });
 
+describe("first connection", () => {
+  it("starts at the current event, so the first new event does not drop the connection", async () => {
+    const storage = installStorage();
+    installScriptedSockets((message) => ({
+      v: 1,
+      type: "pair.ok",
+      id: message.id,
+      payload: { protocol: 1, host_id: "host-test", client_id: "client-1", resume_token: "token-1", next_seq: 40 },
+    }));
+    const client = new BrokerClient("workspace");
+    const seen: number[] = [];
+    const statuses: string[] = [];
+    client.onEvent((event) => { seen.push(event.seq); });
+    client.onStatus((status) => { statuses.push(status); });
+    await client.connect("ws://127.0.0.1:8765", "code");
+    expect(storage.session.get("openbrowser.broker.lastSeq.workspace")).toEqual({ host_id: "host-test", seq: 40 });
+    (client as any).handleMessage(JSON.stringify(brokerEvent(41)));
+    await vi.waitFor(() => expect(seen).toEqual([41]));
+    expect(statuses).toEqual(["connecting", "connected"]);
+  });
+});
+
 describe("projection durability", () => {
   it("does not advance the cursor when a listener fails", async () => {
     const storage = installStorage();
@@ -793,5 +820,18 @@ describe("live event dispatch", () => {
     await vi.waitFor(() => expect(seen).toHaveLength(6));
     expect(seen).toEqual(["first-1", "second-1", "first-2", "second-2", "first-3", "second-3"]);
     expect((client as any).lastSeq).toBe(3);
+  });
+});
+
+describe("broker error text", () => {
+  it("drops the internal code in front of the reason", () => {
+    const error = new BrokerError({ code: "invalid_request", message: "approve_then_change_argv: The command changed.", method: "terminal.start", request_id: "r1" });
+    expect(userErrorMessage(error)).toContain("The command changed.");
+    expect(userErrorMessage(error)).not.toContain("approve_then_change_argv");
+  });
+
+  it("keeps a normal sentence that has a colon", () => {
+    const error = new BrokerError({ code: "invalid_request", message: "unknown project: sample", method: "project.read", request_id: "r2" });
+    expect(userErrorMessage(error)).toContain("unknown project: sample");
   });
 });

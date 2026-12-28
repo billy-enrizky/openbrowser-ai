@@ -509,8 +509,8 @@ mod tests {
                 ProfileCapability {
                     id: "default".into(),
                     name: "Default".into(),
-                    model_provider: Some("ica".into()),
-                    env_key: Some("CODEX_ICA_API_KEY".into()),
+                    model_provider: Some("gateway".into()),
+                    env_key: Some("CODEX_GATEWAY_API_KEY".into()),
                     env_key_detected: true,
                     default_model: Some("gpt-5.6-luna".into()),
                     default_effort: Some("low".into()),
@@ -534,16 +534,16 @@ mod tests {
                     source: Some("~/.codex/config.toml".into()),
                 },
                 ProfileCapability {
-                    id: "litellm-ergo".into(),
-                    name: "litellm-ergo".into(),
+                    id: "litellm-team".into(),
+                    name: "litellm-team".into(),
                     model_provider: Some("litellm".into()),
                     env_key: Some("LITELLM_API_KEY".into()),
                     env_key_detected: true,
-                    default_model: Some("rits/Amazon-FMR/Ergo".into()),
+                    default_model: Some("team/example-large".into()),
                     default_effort: Some("max".into()),
                     models: vec![ModelCapability {
-                        id: "rits/Amazon-FMR/Ergo".into(),
-                        name: "Ergo".into(),
+                        id: "team/example-large".into(),
+                        name: "Example Large".into(),
                         provider: "codex".into(),
                         efforts: vec![
                             Effort {
@@ -558,7 +558,7 @@ mod tests {
                         image_support: false,
                     }],
                     is_default: false,
-                    source: Some("~/.codex/litellm-ergo.config.toml".into()),
+                    source: Some("~/.codex/litellm-team.config.toml".into()),
                 },
             ],
             models: vec![
@@ -579,8 +579,8 @@ mod tests {
                     image_support: false,
                 },
                 ModelCapability {
-                    id: "rits/Amazon-FMR/Ergo".into(),
-                    name: "Ergo".into(),
+                    id: "team/example-large".into(),
+                    name: "Example Large".into(),
                     provider: "codex".into(),
                     efforts: vec![
                         Effort {
@@ -714,7 +714,7 @@ mod tests {
             &providers,
             Some(&prev),
             "codex",
-            Some("litellm-ergo"),
+            Some("litellm-team"),
             None,
             None,
             None,
@@ -723,9 +723,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             switched.selection.profile_id.as_deref(),
-            Some("litellm-ergo")
+            Some("litellm-team")
         );
-        assert_eq!(switched.selection.model_id, "rits/Amazon-FMR/Ergo");
+        assert_eq!(switched.selection.model_id, "team/example-large");
         assert_eq!(switched.selection.effort_id, "max");
         assert!(switched
             .stale_fields_cleared
@@ -734,7 +734,7 @@ mod tests {
             &harnesses,
             &providers,
             "codex",
-            Some("litellm-ergo"),
+            Some("litellm-team"),
             "gpt-5.6-luna",
             "low",
             "supervised"

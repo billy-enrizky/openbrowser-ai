@@ -51,6 +51,17 @@ export function isMacPlatform(): boolean {
   return platform.includes("mac") || platform.includes("iphone") || platform.includes("ipad");
 }
 
+/**
+ * The key of an event. On a Mac, Option turns A into another character, so the physical key counts.
+ * In a text field that character is what the person wants to type.
+ */
+function pressedKey(event: KeyboardEvent): string {
+  const physical = /^(?:Key|Digit)(.)$/.exec(event.code);
+  if (!event.altKey || !physical || /^[a-z0-9]$/i.test(event.key)) return event.key;
+  const typing = event.target instanceof HTMLElement && event.target.matches("input, textarea, [contenteditable]");
+  return typing ? event.key : physical[1];
+}
+
 export function normalizeKeyToken(raw: string): string | null {
   const token = raw.trim();
   if (!token) return null;
@@ -119,7 +130,7 @@ export function resolveKeybindings(raw: unknown): Record<KeybindingAction, strin
 
 export function chordFromKeyboardEvent(event: KeyboardEvent): string | null {
   if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(event.key)) return null;
-  const key = normalizeKeyToken(event.key);
+  const key = normalizeKeyToken(pressedKey(event));
   if (!key) return null;
   const parts: string[] = [];
   if (event.metaKey && event.ctrlKey) {
@@ -157,7 +168,7 @@ export function keybindingMatches(event: KeyboardEvent, chord: string): boolean 
   if (hasShift !== event.shiftKey) return false;
 
   if (targetKey === "Space") return event.code === "Space" || event.key === " ";
-  const pressed = normalizeKeyToken(event.key);
+  const pressed = normalizeKeyToken(pressedKey(event));
   return pressed !== null && pressed.toLowerCase() === targetKey.toLowerCase();
 }
 

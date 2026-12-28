@@ -8,6 +8,7 @@ pub const MAX_RUN_TOOLS: usize = 200;
 pub const MAX_RUN_SUBAGENTS: usize = 64;
 pub const MAX_RUN_TOOLS_JSON_BYTES: usize = 128 * 1024;
 pub const MAX_RUN_SUBAGENTS_JSON_BYTES: usize = 32 * 1024;
+const MAX_ERROR_TEXT_BYTES: usize = 16 * 1024;
 pub const MAX_PARSER_BUFFER_CHARS: usize = 65_536;
 pub const MAX_PARSER_JSON_LINE_CHARS: usize = MAX_RUN_ASSISTANT_JSON_BYTES * 2;
 pub const MAX_PARSER_TRACKED_TOOLS: usize = 512;
@@ -259,6 +260,36 @@ pub fn is_harness_stderr_noise(harness_id: &str, line: &str) -> bool {
     is_timestamp_tracing_log(trimmed)
 }
 
+/// Collects what an agent writes to its error stream, without its log lines. It explains a failure.
+#[derive(Default)]
+pub struct ErrorText {
+    line: String,
+    kept: String,
+}
+
+impl ErrorText {
+    pub fn push(&mut self, harness_id: &str, text: &str) {
+        for piece in text.split_inclusive('\n') {
+            self.line += piece;
+            if piece.ends_with('\n') || self.line.len() > MAX_ERROR_TEXT_BYTES {
+                self.end_line(harness_id);
+            }
+        }
+    }
+
+    pub fn finish(&mut self, harness_id: &str) -> String {
+        self.end_line(harness_id);
+        std::mem::take(&mut self.kept)
+    }
+
+    fn end_line(&mut self, harness_id: &str) {
+        let line = std::mem::take(&mut self.line);
+        if self.kept.len() < MAX_ERROR_TEXT_BYTES && !is_harness_stderr_noise(harness_id, &line) {
+            self.kept += &line;
+        }
+    }
+}
+
 pub struct HarnessStreamParser {
     harness_id: String,
     buffer: String,
@@ -272,6 +303,8 @@ pub struct HarnessStreamParser {
     subagent_last_message: HashMap<String, String>,
     subagent_counter: usize,
     saw_text: bool,
+    /// True after an error that a completed turn has not answered yet.
+    saw_error: bool,
     saw_stream_delta: bool,
 }
 
@@ -290,6 +323,7 @@ impl HarnessStreamParser {
             subagent_last_message: HashMap::new(),
             subagent_counter: 0,
             saw_text: false,
+            saw_error: false,
             saw_stream_delta: false,
         }
     }
@@ -777,14 +811,19 @@ impl HarnessStreamParser {
             return Vec::new();
         }
         if kind == "turn.completed" {
-            return match obj.get("usage") {
-                Some(usage) if usage.is_object() => {
-                    vec![json!({"type": "usage", "usage": usage})]
-                }
-                _ => Vec::new(),
-            };
+            // Codex reports a lost connection as an error and then goes on with its answer.
+            let recovered = std::mem::take(&mut self.saw_error);
+            let mut events: Vec<Value> = recovered
+                .then(|| json!({"type": "recovered"}))
+                .into_iter()
+                .collect();
+            if let Some(usage) = obj.get("usage").filter(|usage| usage.is_object()) {
+                events.push(json!({"type": "usage", "usage": usage}));
+            }
+            return events;
         }
         if kind == "turn.failed" || kind == "error" {
+            self.saw_error = true;
             let message = obj
                 .get("error")
                 .and_then(Value::as_object)
@@ -1436,6 +1475,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_claude_task_becomes_a_worker() {
+        let mut parser = HarnessStreamParser::new("claude-code");
+        let started = json!({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "task-1", "name": "Task",
+            "input": {"description": "promo-tests", "prompt": "Add tests for EU promo codes"},
+        }]}});
+        let completed = json!({"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "task-1",
+            "content": [{"type": "text", "text": "Tests passed"}],
+        }]}});
+        let events = parser.feed(&format!("{started}\n{completed}\n"));
+        let workers: Vec<&Value> = events.iter().filter(|e| e["type"] == "subagent").collect();
+        assert_eq!(workers.len(), 2, "{events:?}");
+        assert_eq!(workers[0]["agent_id"], "task-1");
+        assert_eq!(workers[0]["name"], "promo-tests");
+        assert_eq!(workers[0]["status"], "starting");
+        assert_eq!(workers[0]["task"], "Add tests for EU promo codes");
+        assert_eq!(workers[1]["status"], "completed");
+        assert_eq!(workers[1]["summary"], "Tests passed");
+    }
+
+    #[test]
+    fn text_that_is_no_json_is_shown_as_it_is() {
+        let mut parser = HarnessStreamParser::new("codex");
+        let events = parser.feed("malformed output\n");
+        assert_eq!(
+            events,
+            [json!({"type": "delta", "text": "malformed output\n"})]
+        );
+        let long = "x".repeat(70_000);
+        assert_eq!(parser.feed(&long), [json!({"type": "delta", "text": long})]);
+    }
+
+    #[test]
+    fn error_text_keeps_messages_and_drops_log_lines_at_every_split() {
+        let text = "Reading additional input from stdin...\n2026-01-01T00:00:00.1Z  WARN log line\nError: no credit\nlast";
+        for cut in 0..=text.len() {
+            let mut error = ErrorText::default();
+            error.push("codex", &text[..cut]);
+            error.push("codex", &text[cut..]);
+            assert_eq!(error.finish("codex"), "Error: no credit\nlast", "{cut}");
+        }
+    }
+
+    #[test]
     fn codex_stream_emits_text_tools_usage_and_session() {
         let mut parser = HarnessStreamParser::new("codex");
         let events = parser.feed(concat!(
@@ -1546,6 +1630,120 @@ mod tests {
         assert_eq!(deltas, vec!["hel", "lo"]);
         assert!(events.iter().any(|event| event["type"] == "usage"));
         assert!(events.iter().any(|event| event["type"] == "session"));
+    }
+
+    fn read(agent: &str, lines: &[Value]) -> Vec<Value> {
+        let mut parser = HarnessStreamParser::new(agent);
+        let mut events = Vec::new();
+        for line in lines {
+            events.extend(parser.feed(&format!("{line}\n")));
+        }
+        events
+    }
+
+    fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+        events
+            .iter()
+            .filter(|event| event["type"] == kind)
+            .collect()
+    }
+
+    fn said(events: &[Value]) -> String {
+        let texts = of_type(events, "delta");
+        texts
+            .iter()
+            .map(|event| event["text"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_claude_tool_keeps_its_name_and_input_until_it_ends() {
+        let delta = |delta: Value| json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": delta}});
+        let tool = json!({"type": "tool_use", "id": "tool-1", "name": "Bash", "input": {}});
+        let start = json!({"type": "content_block_start", "index": 0, "content_block": tool});
+        let events = read(
+            "claude-code",
+            &[
+                json!({"type": "system", "subtype": "init", "session_id": "s-tool"}),
+                json!({"type": "stream_event", "event": start}),
+                delta(json!({"type": "input_json_delta", "partial_json": "{\"command\": \"echo"})),
+                delta(json!({"type": "input_json_delta", "partial_json": " hi\"}"})),
+                json!({"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "tool-1", "name": "Bash", "input": {"command": "echo hi"}},
+                ]}}),
+                json!({"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "tool-1", "content": [{"type": "text", "text": "hi"}]},
+                ]}}),
+            ],
+        );
+        let tools = of_type(&events, "tool");
+        assert!(tools.iter().all(|tool| tool["name"] == "Bash"), "{tools:?}");
+        let started = |tool: &&Value| {
+            tool["status"] == "started" && tool["summary"].as_str().unwrap().contains("echo hi")
+        };
+        assert!(tools.iter().any(started), "{tools:?}");
+        let last = tools.last().unwrap();
+        assert_eq!(
+            (&last["status"], &last["summary"]),
+            (&json!("completed"), &json!("hi"))
+        );
+    }
+
+    #[test]
+    fn claude_reports_the_cost_of_a_run() {
+        let result = json!({
+            "type": "result", "subtype": "success", "result": "Hi", "session_id": "s-1",
+            "usage": {"input_tokens": 3}, "total_cost_usd": 0.01,
+        });
+        let events = read("claude-code", &[result]);
+        let usage = of_type(&events, "usage")[0];
+        assert_eq!(
+            (&usage["usage"], &usage["cost_usd"]),
+            (&json!({"input_tokens": 3}), &json!(0.01))
+        );
+    }
+
+    #[test]
+    fn opencode_shows_its_text_tools_and_usage() {
+        let state = json!({"status": "running", "input": {"command": "pwd"}});
+        let events = read(
+            "opencode",
+            &[
+                json!({"type": "step_start"}),
+                json!({"type": "text", "part": {"id": "p1", "text": "Hel"}}),
+                json!({"type": "text", "part": {"id": "p1", "text": "Hello"}}),
+                json!({"type": "tool_use", "id": "call-1", "name": "bash", "state": state}),
+                json!({"type": "text", "part": {"id": "p2", "text": " world"}}),
+                json!({"type": "step_finish", "part": {"tokens": {"input": 4, "output": 2}}}),
+            ],
+        );
+        assert_eq!(said(&events), "Hello world");
+        let tool = of_type(&events, "tool")[0];
+        assert_eq!(
+            (&tool["name"], &tool["status"]),
+            (&json!("bash"), &json!("started"))
+        );
+        assert_eq!(tool["summary"], "pwd");
+        assert_eq!(of_type(&events, "usage").len(), 1);
+    }
+
+    #[test]
+    fn cursor_shows_its_text_once_with_its_tools() {
+        let text = |text: &str| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
+        let events = read(
+            "cursor",
+            &[
+                json!({"type": "system", "session_id": "c-1"}),
+                text("First "),
+                text("second"),
+                json!({"type": "tool_call", "id": "x1", "name": "read_file", "status": "completed", "input": {"path": "README.md"}}),
+                json!({"type": "result", "result": "First second", "usage": {"total_tokens": 9}}),
+            ],
+        );
+        assert_eq!(said(&events), "First second");
+        assert_eq!(of_type(&events, "tool")[0]["name"], "read_file");
+        assert_eq!(of_type(&events, "session")[0]["session_id"], "c-1");
+        assert_eq!(of_type(&events, "usage")[0]["usage"]["total_tokens"], 9);
     }
 
     #[test]

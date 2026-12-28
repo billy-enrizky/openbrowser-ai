@@ -52,6 +52,27 @@ describe("TerminalPanel command approval workbench", () => {
     container.remove();
   });
 
+  it("uses PowerShell for a typed command on Windows", async () => {
+    const host = useWorkspaceStore.getState().host!;
+    useWorkspaceStore.setState({ host: { ...host, platform: "windows" } });
+    const broker = makeMockBroker(async (method) => (method === "terminal.list" ? { terminals: [] } : {}));
+    await act(async () => {
+      root.render(<TerminalPanel broker={broker} thread={null} />);
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=request-terminal]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith(
+      "terminal.request",
+      expect.objectContaining({
+        argv: ["powershell.exe", "-NoProfile", "-Command", "echo openbrowser-broker-ok; sleep 30"],
+      }),
+    );
+    expect(container.textContent).not.toContain("/bin/sh");
+  });
+
   it("requests approval, starts on approval, stops with proof, and builds a local receipt", async () => {
     const broker = makeMockBroker(async (method) => {
       if (method === "terminal.list") return { terminals: [] };
@@ -59,7 +80,7 @@ describe("TerminalPanel command approval workbench", () => {
         return {
           request_id: "req-1",
           command_hash: "hash-1",
-          argv: ["/bin/sh", "-c", "printf openbrowser-broker-ok; sleep 30"],
+          argv: ["/bin/sh", "-c", "echo openbrowser-broker-ok; sleep 30"],
           cwd: "/tmp/project",
           env_keys: [],
           permission_mode: "supervised",
@@ -100,7 +121,7 @@ describe("TerminalPanel command approval workbench", () => {
     expect(broker.request).toHaveBeenCalledWith(
       "terminal.request",
       expect.objectContaining({
-        argv: ["/bin/sh", "-c", "printf openbrowser-broker-ok; sleep 30"],
+        argv: ["/bin/sh", "-c", "echo openbrowser-broker-ok; sleep 30"],
         cwd: "/tmp/project",
         provenance: { kind: "user", surface: "terminal-inspector" },
         timeout_seconds: 60,
@@ -155,7 +176,7 @@ describe("TerminalPanel command approval workbench", () => {
               pgid: 4242,
               status: "running",
               cwd: "/tmp/project",
-              argv: ["/bin/sh", "-c", "printf openbrowser-broker-ok; sleep 30"],
+              argv: ["/bin/sh", "-c", "echo openbrowser-broker-ok; sleep 30"],
             },
           ],
         };
@@ -244,7 +265,7 @@ describe("TerminalPanel command approval workbench", () => {
         return {
           request_id: "req-1",
           command_hash: "hash-1",
-          argv: ["/bin/sh", "-c", "printf openbrowser-broker-ok; sleep 30"],
+          argv: ["/bin/sh", "-c", "echo openbrowser-broker-ok; sleep 30"],
           cwd: "/tmp/project",
           env_keys: [],
           permission_mode: "supervised",
@@ -387,7 +408,7 @@ describe("TerminalPanel command approval workbench", () => {
         return {
           request_id: "req-1",
           command_hash: "hash-1",
-          argv: ["/bin/sh", "-c", "printf openbrowser-broker-ok; sleep 30"],
+          argv: ["/bin/sh", "-c", "echo openbrowser-broker-ok; sleep 30"],
           cwd: "/tmp/project",
           env_keys: [],
           permission_mode: "supervised",

@@ -1,28 +1,34 @@
-use crate::auth::AuthManager;
+use crate::auth::{self, AuthManager};
 use crate::connectors::{self, ConfigureRequest, ConnectorStore, KeyCheck};
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
 use crate::platform;
-use crate::projects::{ProjectManager, MAX_SNAPSHOTS_PER_PROJECT};
+use crate::projects::{ProjectManager, FOLDER_MISSING, MAX_SNAPSHOTS_PER_PROJECT};
 use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, RemoteRequestFailure};
 use crate::secrets::{default_secret_store, SecretStore};
+use crate::skills::{pinned_digest, SkillInstaller};
 use crate::state_stores::{
-    ParityDomainStore, SettingsAndMcpStore, SkillInstaller, TabActionAuditLedger,
-    ThreadAndQueueStore,
+    ParityDomainStore, SettingsAndMcpStore, TabActionAuditLedger, ThreadAndQueueStore,
 };
 use crate::store::{
     constant_time_eq, ensure_private_dir, load_or_create_host_id, new_id, now_ms, read_versioned,
     token_urlsafe, write_atomic_0600, write_versioned, BrokerLock, EventStore, OutboxStore,
     SessionStore,
 };
-use crate::terminal::{normalize_timeout_seconds, TerminalManager, SAFE_RUN_ENV_KEYS};
+use crate::terminal::{
+    check_program, normalize_timeout_seconds, Launch, OnExit, OnOutput, TerminalManager,
+    SAFE_RUN_ENV_KEYS,
+};
 use crate::tls::TlsServerMaterial;
 use async_tungstenite::tokio::accept_hdr_async;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use futures_util::StreamExt;
 use openbrowser_broker_core::capabilities::{
     atomic_switch_harness, atomic_switch_harness_with_profile, intersect_permission_mode,
     resolve_selection, Selection,
 };
+use openbrowser_broker_core::output::Format;
 use openbrowser_broker_core::protocol::{
     canonical_json, error_response, is_loopback_host, ok_response, sha256_hex, EVENT_PAGE_BYTES,
     MAX_MESSAGE_BYTES, PROTOCOL_VERSION, SCHEMA_VERSION,
@@ -35,12 +41,12 @@ use openbrowser_broker_core::remote_policy::{
 };
 use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
 use openbrowser_broker_core::stream_parser::{
-    bounded_json_text, json_char_bytes, json_string_bytes, normalise_subagent_status,
-    truncate_chars, HarnessStreamParser, MAX_RUN_ASSISTANT_BYTES, MAX_RUN_ASSISTANT_CHARS,
-    MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENTS, MAX_RUN_SUBAGENTS_JSON_BYTES,
-    MAX_RUN_SUBAGENT_STEPS_JSON_BYTES, MAX_RUN_TOOLS, MAX_RUN_TOOLS_JSON_BYTES, MAX_SUBAGENT_STEPS,
-    MAX_SUBAGENT_STEP_TEXT_CHARS, MAX_SUBAGENT_STEP_TOOL_CALLS, MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS,
-    MAX_TOOL_SUMMARY_CHARS,
+    bounded_json_text, json_char_bytes, json_string_bytes, normalise_subagent_status, tail_chars,
+    truncate_chars, ErrorText, HarnessStreamParser, MAX_RUN_ASSISTANT_BYTES,
+    MAX_RUN_ASSISTANT_CHARS, MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENTS,
+    MAX_RUN_SUBAGENTS_JSON_BYTES, MAX_RUN_SUBAGENT_STEPS_JSON_BYTES, MAX_RUN_TOOLS,
+    MAX_RUN_TOOLS_JSON_BYTES, MAX_SUBAGENT_STEPS, MAX_SUBAGENT_STEP_TEXT_CHARS,
+    MAX_SUBAGENT_STEP_TOOL_CALLS, MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS, MAX_TOOL_SUMMARY_CHARS,
 };
 use openbrowser_broker_core::tab_audit::TabAuditValidationError;
 use openbrowser_broker_core::workspace_stores::{BoardMoveCommand, BoardState, PluginManifest};
@@ -89,11 +95,13 @@ pub struct BrokerConfig {
     pub skill_source_root: PathBuf,
     pub skill_target_roots: Vec<PathBuf>,
     pub pairing_ttl_seconds: i64,
-    pub auto_import: bool,
+    pub auto_import: Option<bool>,
     pub tls: Option<TlsServerMaterial>,
 }
 
 struct ClientHandle {
+    /// Tells apart two connections of the same page.
+    connection: String,
     tx: mpsc::UnboundedSender<Message>,
 }
 
@@ -111,6 +119,12 @@ struct RemotePeerConnection {
 }
 
 type SharedState = Arc<Mutex<BrokerState>>;
+/// How many runs are remembered. Their answers stay in their threads.
+const MAX_RUNS: usize = 200;
+const MAX_LISTED_TOOLS_BYTES: usize = 512 * 1024;
+/// How much output of one command is sent while it runs.
+const MAX_LIVE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
 type SharedTerminals = Arc<Mutex<TerminalManager>>;
 type RpcFuture = Pin<Box<dyn Future<Output = Result<Value, (String, String)>> + Send>>;
 
@@ -170,7 +184,11 @@ impl BrokerState {
             .unwrap_or(1024 * 1024 * 1024);
 
         let mut events = EventStore::open(config.data_dir.join("events.jsonl"), max_journal_bytes)?;
-        let outbox = OutboxStore::rebuild(&events);
+        crate::python_data::upgrade(&config.data_dir, &events)?;
+        let mut outbox = OutboxStore::rebuild(&events);
+        if let Err(reason) = outbox.fail_interrupted(&mut events) {
+            eprintln!("interrupted actions stay marked as running: {reason}");
+        }
         let tab_audits = TabActionAuditLedger::rebuild(&events);
         let sessions = SessionStore::open(config.data_dir.join("sessions.json"))?;
         let secrets = default_secret_store(&config.data_dir)?;
@@ -228,8 +246,15 @@ impl BrokerState {
         }
 
         let mut terminals = TerminalManager::open(config.data_dir.join("terminals.json"))?;
-        let _ = terminals.reconcile()?;
-        cancel_unresolved_approvals(&mut events, &terminals)?;
+        for record in terminals.reconcile()? {
+            let record = redactor.redact_value(&json!(record));
+            if let Err(reason) = events.append("terminal.reconciled", record) {
+                eprintln!("an interrupted command was not recorded: {reason}");
+            }
+        }
+        if let Err(reason) = cancel_unresolved_approvals(&mut events, &terminals) {
+            eprintln!("old approval requests stay open: {reason}");
+        }
 
         let mut threads = ThreadAndQueueStore::open(&config.data_dir)?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -244,6 +269,7 @@ impl BrokerState {
             config.skill_source_root.clone(),
             config.data_dir.join("receipts"),
             config.skill_target_roots.clone(),
+            pinned_digest(|name| std::env::var(name).ok()),
         );
         if is_real_home {
             let _ = skills.ensure_installed();
@@ -294,6 +320,11 @@ impl BrokerState {
         }
         if reconciled_worker_runs > 0 || !domain.orchestrators.is_empty() {
             let _ = threads.save();
+        }
+
+        let interrupted = fail_interrupted_runs(&mut domain, &mut threads, &terminals, &mut events);
+        if let Err(reason) = interrupted {
+            eprintln!("interrupted agent runs were not all recorded: {reason}");
         }
 
         let pairing_ttl_ms = config.pairing_ttl_seconds.clamp(30, 900) * 1000;
@@ -460,6 +491,55 @@ impl BrokerState {
         Ok(ev)
     }
 
+    /// Records that an effect is about to happen. When this fails, it must not happen. Returns
+    /// the earlier result when the same effect already happened.
+    fn begin_effect(
+        &mut self,
+        effect_type: &str,
+        key: &str,
+        payload: Value,
+    ) -> Result<Option<Value>, (String, String)> {
+        let entry = self
+            .outbox
+            .next_start(effect_type, key, payload)
+            .map_err(|reason| ("retryable".to_string(), reason))?;
+        let Some(entry) = entry else {
+            return Ok(self.outbox.finished(key));
+        };
+        let event = self.emit_event("effect.started", entry).map_err(map_err)?;
+        self.outbox.apply(&event["payload"]);
+        Ok(None)
+    }
+
+    fn provider_settings(&self, provider: &str) -> Result<Value, (String, String)> {
+        let settings = self.capabilities_payload()["providers"][provider].take();
+        match settings.is_null() {
+            true => Err(("invalid_request".into(), "unknown provider".into())),
+            false => Ok(settings),
+        }
+    }
+
+    /// Records how an effect ended and passes its result on.
+    fn end_effect(
+        &mut self,
+        key: &str,
+        result: Result<Value, (String, String)>,
+    ) -> Result<Value, (String, String)> {
+        let (name, reason) = match &result {
+            Ok(_) => ("effect.succeeded", None),
+            Err((_, reason)) => ("effect.failed", Some(reason.as_str())),
+        };
+        let end = match (&result, reason) {
+            (Ok(value), _) => self.outbox.next_end(key, Ok(value)),
+            (Err(_), reason) => self.outbox.next_end(key, Err(reason.unwrap_or(""))),
+        };
+        if let Some(entry) = end {
+            let event = self.emit_event(name, entry).map_err(map_err)?;
+            self.outbox.apply(&event["payload"]);
+        }
+        result
+    }
+
     pub fn host_payload(&self) -> Value {
         let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| {
             std::process::Command::new("hostname")
@@ -608,15 +688,6 @@ pub async fn run_server(
         }),
     );
 
-    // Auto-import on startup if configured (local-only, secret-redacted).
-    {
-        let mut s = state.lock().await;
-        if s.config.auto_import {
-            let redactor = s.redactor.clone();
-            let _ = s.imports.run_import(None, &redactor);
-        }
-    }
-
     if let Some(rf) = ready_file {
         let body = serde_json::to_string(&json!({
             "url": actual_url,
@@ -638,6 +709,11 @@ pub async fn run_server(
             retry_pending_remote_revocations(st).await;
         });
     }
+    tokio::spawn(refresh_imports_regularly(state.clone()));
+    tokio::spawn(crate::automations::run_when_due(
+        state.clone(),
+        terminals.clone(),
+    ));
 
     loop {
         tokio::select! {
@@ -673,6 +749,40 @@ pub async fn run_server(
     }
     let _ = std::fs::remove_file(&runtime_path);
     Ok(())
+}
+
+const IMPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(900);
+
+async fn refresh_imports_regularly(state: Arc<Mutex<BrokerState>>) {
+    loop {
+        if state.lock().await.imports.auto_import() {
+            let _ = refresh_imports(&state, None, false).await;
+        }
+        tokio::time::sleep(IMPORT_EVERY).await;
+    }
+}
+
+/// Updates the list of agent sessions. The files are read while other requests continue.
+async fn refresh_imports(
+    state: &Arc<Mutex<BrokerState>>,
+    only: Option<&[String]>,
+    reimport: bool,
+) -> Result<Value, String> {
+    let (scan, redactor) = {
+        let mut s = state.lock().await;
+        (s.imports.scan(only, reimport), s.redactor.clone())
+    };
+    let scanned = tokio::task::spawn_blocking(move || scan.run(&redactor));
+    let scanned = scanned.await.map_err(|e| e.to_string())?;
+    let mut s = state.lock().await;
+    let result = s.imports.apply(scanned)?;
+    if result["newly_imported"] != 0 || result["changed"] != 0 {
+        let _ = s.emit_event(
+            "imports.completed",
+            json!({"newly_imported": result["newly_imported"], "total": result["total_imported"]}),
+        );
+    }
+    Ok(result)
 }
 
 async fn handle_connection<S>(
@@ -738,7 +848,7 @@ async fn handle_connection<S>(
 
     let (mut ws_sink, mut ws_read) = ws_stream.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-    let writer_task = tokio::spawn(async move {
+    tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             if ws_sink.send(msg).await.is_err() {
                 break;
@@ -783,6 +893,11 @@ async fn handle_connection<S>(
     }
 
     let payload = first.get("payload").cloned().unwrap_or_else(|| json!({}));
+    let connection = new_id();
+    let handle = || ClientHandle {
+        connection: connection.clone(),
+        tx: tx.clone(),
+    };
     let client_id = match first_type {
         "pair" => {
             let mut s = state.lock().await;
@@ -810,8 +925,7 @@ async fn handle_connection<S>(
                 return;
             };
             s.redactor.add_secret(&resume_token);
-            s.clients
-                .insert(cid.clone(), ClientHandle { tx: tx.clone() });
+            s.clients.insert(cid.clone(), handle());
             let resp = ok_response(
                 "pair",
                 req_id,
@@ -820,6 +934,7 @@ async fn handle_connection<S>(
                     "resume_token": resume_token,
                     "host_id": host_id,
                     "protocol": PROTOCOL_VERSION,
+                    "next_seq": s.events.sequence,
                 }),
             );
             let _ = tx.send(Message::Text(canonical_json(&resp).into()));
@@ -853,7 +968,6 @@ async fn handle_connection<S>(
                         code: CloseCode::Library(code),
                         reason: "resume denied".into(),
                     })));
-                    writer_task.abort();
                     return;
                 }
             };
@@ -874,10 +988,7 @@ async fn handle_connection<S>(
             }
             s.redactor.add_secret(tok);
             s.redactor.add_secret(&rotated);
-            if let Some(old) = s
-                .clients
-                .insert(cid.clone(), ClientHandle { tx: tx.clone() })
-            {
+            if let Some(old) = s.clients.insert(cid.clone(), handle()) {
                 let _ = old.tx.send(Message::Close(Some(CloseFrame {
                     code: CloseCode::Library(4000),
                     reason: "replaced by a newer connection".into(),
@@ -953,6 +1064,10 @@ async fn handle_connection<S>(
                 None,
             );
             let _ = tx.send(Message::Text(canonical_json(&err).into()));
+            let _ = tx.send(Message::Close(Some(CloseFrame {
+                code: CloseCode::Library(4400),
+                reason: "protocol version mismatch".into(),
+            })));
             break;
         }
         if msg_type == "browser.response" {
@@ -965,6 +1080,10 @@ async fn handle_connection<S>(
             continue;
         }
 
+        // A revoked or replaced connection may stay open, but it can do nothing any more.
+        if !is_current(&*state.lock().await, &client_id, &connection) {
+            break;
+        }
         let st = state.clone();
         let tm = terminals.clone();
         let tx_c = tx.clone();
@@ -997,25 +1116,36 @@ async fn handle_connection<S>(
                     error_response(&msg_type, req_id.as_deref(), &err_msg, &code, None)
                 }
             };
-            let encoded = canonical_json(&outgoing);
-            if encoded.len() > MAX_MESSAGE_BYTES {
-                let err = error_response(
-                    &msg_type,
-                    req_id.as_deref(),
-                    "response exceeds the 1 MiB budget; narrow the request",
-                    "invalid_request",
-                    None,
-                );
-                let _ = tx_c.send(Message::Text(canonical_json(&err).into()));
-            } else {
-                let _ = tx_c.send(Message::Text(encoded.into()));
-            }
+            let encoded = encode_reply(&msg_type, req_id.as_deref(), &outgoing);
+            let _ = tx_c.send(Message::Text(encoded.into()));
         });
     }
 
     let mut s = state.lock().await;
-    s.clients.remove(&client_id);
-    s.selections.remove(&client_id);
+    if is_current(&s, &client_id, &connection) {
+        s.clients.remove(&client_id);
+        s.selections.remove(&client_id);
+    }
+}
+
+/// Chrome cannot receive a larger message, so the page gets a reason in its place.
+fn encode_reply(msg_type: &str, req_id: Option<&str>, reply: &Value) -> String {
+    let encoded = canonical_json(reply);
+    if encoded.len() <= MAX_MESSAGE_BYTES {
+        return encoded;
+    }
+    canonical_json(&error_response(
+        msg_type,
+        req_id,
+        "response exceeds the 1 MiB budget; narrow the request",
+        "invalid_request",
+        None,
+    ))
+}
+
+fn is_current(state: &BrokerState, client_id: &str, connection: &str) -> bool {
+    let current = state.clients.get(client_id);
+    current.is_some_and(|handle| handle.connection == connection)
 }
 
 type AcceptedWs<S> = async_tungstenite::WebSocketStream<async_tungstenite::tokio::TokioAdapter<S>>;
@@ -1685,11 +1815,11 @@ async fn request_browser_rpc(
 }
 
 fn map_err(err: String) -> (String, String) {
-    if err.starts_with("permission_denied:") {
-        ("permission_denied".into(), err)
-    } else {
-        ("invalid_request".into(), err)
-    }
+    let code = ["permission_denied", "folder_missing"]
+        .into_iter()
+        .find(|code| err.starts_with(&format!("{code}:")))
+        .unwrap_or("invalid_request");
+    (code.into(), err)
 }
 
 /// EX40: A run is active while its terminal process may still exist or be stopping.
@@ -1698,6 +1828,122 @@ fn run_record_active(run: &Value) -> bool {
     let state = run.get("state").and_then(Value::as_str).unwrap_or("");
     matches!(status, "starting" | "running" | "streaming" | "stopping")
         || matches!(state, "planning" | "launching" | "running" | "stopping")
+}
+
+/// Lists runs, newest first, without their texts. `run.get` returns a whole run. The tools of the
+/// newest runs are included while they fit in one message.
+fn list_runs(
+    runs: &BTreeMap<String, Value>,
+    thread_id: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> Value {
+    let mut found: Vec<&Value> = runs
+        .values()
+        .filter(|run| thread_id.is_none_or(|id| run["thread_id"] == id))
+        .collect();
+    found.sort_by_key(|run| std::cmp::Reverse(run["created_at_ms"].as_i64().unwrap_or(0)));
+    let mut room = MAX_LISTED_TOOLS_BYTES;
+    let page: Vec<Value> = found
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|run| {
+            let mut summary = (*run).clone();
+            if let Some(fields) = summary.as_object_mut() {
+                for long in ["assistant_text", "raw_output", "subagents", "provenance"] {
+                    fields.remove(long);
+                }
+                let size = json_bytes(&run["tools"]);
+                match room.checked_sub(size) {
+                    Some(left) => room = left,
+                    None => _ = fields.remove("tools"),
+                }
+            }
+            summary
+        })
+        .collect();
+    let next = offset.min(found.len()) + page.len();
+    json!({"runs": page, "next_offset": next, "has_more": next < found.len()})
+}
+
+/// Keeps every active run and the newest ended ones.
+fn forget_old_runs(runs: &mut BTreeMap<String, Value>) {
+    let mut ended: Vec<(i64, String)> = runs
+        .iter()
+        .filter(|(_, run)| !run_record_active(run))
+        .map(|(id, run)| (run["created_at_ms"].as_i64().unwrap_or(0), id.clone()))
+        .collect();
+    ended.sort();
+    let excess = runs.len().saturating_sub(MAX_RUNS).min(ended.len());
+    for (_, id) in ended.drain(..excess) {
+        runs.remove(&id);
+    }
+}
+
+/// Marks runs that were active when the broker stopped, and frees their threads.
+fn fail_interrupted_runs(
+    domain: &mut ParityDomainStore,
+    threads: &mut ThreadAndQueueStore,
+    terminals: &TerminalManager,
+    events: &mut EventStore,
+) -> Result<(), String> {
+    let active = domain.runs.iter().filter(|(_, run)| run_record_active(run));
+    let active: Vec<String> = active.map(|(id, _)| id.clone()).collect();
+    if active.is_empty() {
+        return Ok(());
+    }
+    for id in &active {
+        let prior = domain.runs[id].clone();
+        let terminal = prior["terminal_id"].as_str();
+        let terminal = terminal.and_then(|id| terminals.records.get(id));
+        let mut run = finalize_run_record(&prior, terminal, "failed");
+        run["error"] = json!("OpenBrowser was restarted while this agent was working.");
+        if terminal.is_none() {
+            run["receipt"] = not_started_receipt("OpenBrowser was restarted");
+        }
+        let thread = prior["thread_id"].as_str();
+        if let Some(thread) = thread.and_then(|id| threads.threads.get_mut(id)) {
+            if thread.status == "working" {
+                thread.status = "active".into();
+                thread.updated_at_ms = now_ms();
+            }
+        }
+        domain.runs.insert(id.clone(), run);
+    }
+    threads.save()?;
+    domain.save_runs()?;
+    for id in &active {
+        events.append("run.failed", domain.runs[id].clone())?;
+    }
+    Ok(())
+}
+
+/// The receipt of a run whose program never ran.
+fn not_started_receipt(reason: &str) -> Value {
+    json!({
+        "terminal_status": "not_started",
+        "process_tree_gone": true,
+        "process_group_alive": false,
+        "leader_alive": false,
+        "exit_code": null,
+        "error": reason,
+    })
+}
+
+/// Waits until the end of a stopped program is recorded, so the reply holds its last words.
+async fn run_after_stop(state: &Arc<Mutex<BrokerState>>, run_id: &str) -> Option<Value> {
+    for _ in 0..500 {
+        {
+            let s = state.lock().await;
+            let run = s.domain.runs.get(run_id)?;
+            if !run_record_active(run) {
+                return Some(run.clone());
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    None
 }
 
 fn thread_has_active_run(runs: &BTreeMap<String, Value>, thread_id: &str) -> bool {
@@ -1885,26 +2131,131 @@ struct RunStartSpec {
     provenance: Option<Value>,
 }
 
-fn thread_payload(
-    rec: &crate::state_stores::ThreadRecord,
-    queue: Option<&openbrowser_broker_core::queue::ThreadQueueState>,
-) -> Result<Value, (String, String)> {
-    let rec_val =
-        serde_json::to_value(rec).map_err(|e| ("internal_error".into(), e.to_string()))?;
-    let mut out = rec_val.clone();
-    if let Some(obj) = out.as_object_mut() {
-        if let Some(q) = queue {
-            obj.insert(
-                "queue".into(),
-                serde_json::to_value(q).unwrap_or(Value::Null),
-            );
+/// The agents named in a request, or nothing for all of them. A wrong list must not mean all.
+fn chosen_agents(payload: &Value) -> Result<Option<Vec<String>>, (String, String)> {
+    let Some(list) = payload.get("harnesses") else {
+        return Ok(None);
+    };
+    let ids = serde_json::from_value::<Vec<String>>(list.clone()).unwrap_or_default();
+    if ids.is_empty() {
+        return Err(map_err(
+            "harnesses must be a non-empty list of strings".into(),
+        ));
+    }
+    if let Some(unknown) = ids.iter().find(|id| crate::history::agent(id).is_none()) {
+        return Err(map_err(format!("unknown harness: {unknown}")));
+    }
+    Ok(Some(ids))
+}
+
+fn optional_bool(payload: &Value, key: &str) -> Result<Option<bool>, (String, String)> {
+    match payload.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| map_err(format!("{key} must be a boolean"))),
+    }
+}
+
+fn required_bool(payload: &Value, key: &str) -> Result<bool, (String, String)> {
+    optional_bool(payload, key)?.ok_or_else(|| map_err(format!("{key} must be a boolean")))
+}
+
+/// An unknown value must not be ignored: the agent would then work with another setting than the
+/// one that was asked for.
+fn optional_text(payload: &Value, key: &str) -> Result<Option<String>, (String, String)> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
+        Some(_) => Err(map_err(format!("{key} must be a non-empty text"))),
+    }
+}
+
+/// The folder for a run: the requested one, the worktree of the thread, or its project. A run
+/// never starts in another folder because the project was moved or deleted.
+fn run_folder(
+    s: &BrokerState,
+    thread_id: &str,
+    requested: Option<String>,
+) -> Result<String, (String, String)> {
+    let exists = |path: &String| Path::new(path).is_dir();
+    let thread = s.threads.threads.get(thread_id);
+    let worktree = thread.and_then(|thread| thread.worktree.clone());
+    if let Some(folder) = requested.filter(exists).or(worktree.filter(exists)) {
+        return Ok(folder);
+    }
+    let named = thread.and_then(|thread| thread.project.as_deref());
+    let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
+        return Ok(s.projects.default_root.to_string_lossy().into_owned());
+    };
+    let folder = match s.projects.resolve_project(Some(named)) {
+        Ok(project) => project.path.clone(),
+        Err(_) if Path::new(named).is_absolute() => named.to_string(),
+        Err(_) => s.projects.default_root.to_string_lossy().into_owned(),
+    };
+    match exists(&folder) {
+        true => Ok(folder),
+        false => Err(map_err(FOLDER_MISSING.into())),
+    }
+}
+
+/// The folder an agent was asked to work in.
+fn requested_folder(payload: &Value) -> Result<Option<String>, (String, String)> {
+    let folder = optional_text(payload, "cwd")?;
+    match folder {
+        Some(path) if !Path::new(&path).is_dir() => {
+            Err(map_err(format!("cwd must be an existing folder: {path}")))
         }
-        obj.insert("thread".into(), rec_val);
+        folder => Ok(folder),
+    }
+}
+
+fn page_number(
+    payload: &Value,
+    key: &str,
+    default: usize,
+    allowed: std::ops::RangeInclusive<usize>,
+) -> Result<usize, (String, String)> {
+    let Some(value) = payload.get(key) else {
+        return Ok(default);
+    };
+    let number = value.as_u64().and_then(|n| usize::try_from(n).ok());
+    number
+        .filter(|n| allowed.contains(n))
+        .ok_or_else(|| map_err(format!("{key} is outside the allowed range")))
+}
+
+/// No timeout means no limit, so a value that is not a number must not count as none.
+fn requested_timeout(payload: &Value) -> Result<f64, (String, String)> {
+    match payload.get("timeout_seconds") {
+        None | Some(Value::Null) => Ok(0.0),
+        Some(value) => value
+            .as_f64()
+            .ok_or_else(|| map_err("timeout_seconds must be a finite number".into())),
+    }
+}
+
+/// A reply with the fields of `record` and a copy of it under `name`. The extension reads the
+/// fields, and remote callers read the copy.
+fn named_reply(name: &str, record: &impl serde::Serialize) -> Result<Value, (String, String)> {
+    let record =
+        serde_json::to_value(record).map_err(|e| ("internal_error".into(), e.to_string()))?;
+    let mut reply = record.clone();
+    reply[name] = record;
+    Ok(reply)
+}
+
+/// A thread without its messages, which have their own pages.
+fn thread_payload(threads: &ThreadAndQueueStore, id: &str) -> Result<Value, (String, String)> {
+    let mut out = named_reply("thread", &threads.row(id))?;
+    if let Some(queue) = threads.queues.get(id) {
+        out["queue"] = json!(queue);
     }
     Ok(out)
 }
 
-fn json_bytes(value: &Value) -> usize {
+fn json_bytes<T: serde::Serialize + ?Sized>(value: &T) -> usize {
     serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX)
@@ -2069,11 +2420,11 @@ fn apply_tool_event(run: &mut Value, item: &Value, now: i64) -> Value {
     if !replaced {
         tools.push(entry.clone());
     }
-    while tools.len() > 1 && json_bytes(&Value::Array(tools.clone())) > MAX_RUN_TOOLS_JSON_BYTES {
+    while tools.len() > 1 && json_bytes(&tools) > MAX_RUN_TOOLS_JSON_BYTES {
         tools.remove(0);
         run["tools_truncated"] = json!(true);
     }
-    if json_bytes(&Value::Array(tools.clone())) > MAX_RUN_TOOLS_JSON_BYTES {
+    if json_bytes(&tools) > MAX_RUN_TOOLS_JSON_BYTES {
         let summary = entry
             .get("summary")
             .and_then(Value::as_str)
@@ -2093,7 +2444,7 @@ fn apply_tool_event(run: &mut Value, item: &Value, now: i64) -> Value {
 }
 
 fn subagents_json_bytes(subagents: &[Value]) -> usize {
-    json_bytes(&Value::Array(subagents.to_vec()))
+    json_bytes(subagents)
 }
 
 fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
@@ -2681,6 +3032,7 @@ fn apply_parser_events(
                     }
                 }
             }
+            "recovered" => run["error"] = Value::Null,
             "error" => {
                 let message = truncate_chars(
                     item.get("message")
@@ -2758,7 +3110,7 @@ fn finalize_run_record(
         out["pgid"] = json!(t.pgid);
         out["exit_code"] = json!(t.exit_code);
         out["timed_out"] = json!(was_timed_out || t.timed_out);
-        out["raw_output"] = json!(t.output.chars().take(65_536).collect::<String>());
+        out["raw_output"] = json!(tail_chars(&t.output, 65_536));
         out["receipt"] = json!({
             "terminal_id": t.terminal_id,
             "terminal_status": t.status,
@@ -2871,34 +3223,7 @@ fn spawn_thread_run(
                     &prompt,
                 )
                 .map_err(map_err)?;
-            let cwd = spec
-                .cwd
-                .clone()
-                .filter(|path| std::path::Path::new(path).is_dir())
-                .or_else(|| {
-                    s.threads
-                        .threads
-                        .get(&tid)
-                        .and_then(|t| t.worktree.clone())
-                        .filter(|path| std::path::Path::new(path).is_dir())
-                })
-                .or_else(|| {
-                    s.threads.threads.get(&tid).and_then(|t| {
-                        let proj = t.project.as_deref()?.trim();
-                        if proj.is_empty() {
-                            return None;
-                        }
-                        if std::path::Path::new(proj).is_dir() {
-                            return Some(proj.to_string());
-                        }
-                        s.projects
-                            .resolve_project(Some(proj))
-                            .ok()
-                            .filter(|rec| std::path::Path::new(&rec.path).is_dir())
-                            .map(|rec| rec.path.clone())
-                    })
-                })
-                .unwrap_or_else(|| s.projects.default_root.to_string_lossy().into_owned());
+            let cwd = run_folder(&s, &tid, spec.cwd.clone())?;
             (invocation, sel, profile_env_key, cwd, new_id(), new_id())
         };
 
@@ -2922,6 +3247,7 @@ fn spawn_thread_run(
                 .map_err(map_err)?;
             r.display_argv = invocation.display_argv.clone();
             r.status = "consumed".into();
+            tm.approvals.remove(&r.request_id);
             r
         };
 
@@ -3014,6 +3340,7 @@ fn spawn_thread_run(
                 "worker_id": worker_id.clone(),
             });
             s.domain.runs.insert(run_id.clone(), run_rec.clone());
+            forget_old_runs(&mut s.domain.runs);
             let redactor = s.redactor.clone();
             let metadata = json!({
                 "run_id": run_id,
@@ -3115,8 +3442,12 @@ fn spawn_thread_run(
                         last_checkpoint_ms = now;
                         let _ = s.domain.save_runs();
                     }
+                    let mut lost = false;
                     for (event_type, payload) in outgoing {
-                        let _ = s.emit_event(&event_type, payload);
+                        lost |= s.emit_event(&event_type, payload).is_err();
+                    }
+                    if let Some(run) = s.domain.runs.get_mut(&r_w).filter(|_| lost) {
+                        run["error"] = json!("The activity journal could not record this run.");
                     }
                     drop(s);
                     pending_w.fetch_sub(1, Ordering::SeqCst);
@@ -3125,29 +3456,24 @@ fn spawn_thread_run(
         }
         let structured_jsonl_harness =
             matches!(sel_harness.as_str(), "codex" | "claude-code" | "opencode");
-        let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
-        let on_chunk = {
+        let stderr_text = Arc::new(std::sync::Mutex::new(ErrorText::default()));
+        let on_output: OnOutput = {
             let tx = chunk_tx;
             let pending_c = pending_chunks.clone();
-            let stderr_c = stderr_tail.clone();
+            let stderr_c = stderr_text.clone();
             let harness_c = sel_harness.clone();
-            Arc::new(move |_t: String, chunk: String, is_stderr: bool| {
+            Arc::new(move |text, is_stderr| {
                 if is_stderr && structured_jsonl_harness {
-                    if !openbrowser_broker_core::stream_parser::is_harness_stderr_noise(
-                        &harness_c, &chunk,
-                    ) {
-                        if let Ok(mut buf) = stderr_c.lock() {
-                            if buf.len() < 16 * 1024 {
-                                buf.push_str(&chunk);
-                            }
-                        }
+                    if let Ok(mut kept) = stderr_c.lock() {
+                        kept.push(&harness_c, &text);
                     }
-                    return;
+                } else {
+                    pending_c.fetch_add(1, Ordering::SeqCst);
+                    if tx.send(text).is_err() {
+                        pending_c.fetch_sub(1, Ordering::SeqCst);
+                    }
                 }
-                pending_c.fetch_add(1, Ordering::SeqCst);
-                if tx.send(chunk).is_err() {
-                    pending_c.fetch_sub(1, Ordering::SeqCst);
-                }
+                Box::pin(std::future::ready(Ok(())))
             })
         };
 
@@ -3156,10 +3482,11 @@ fn spawn_thread_run(
         let st_e = state.clone();
         let tm_e = terminals.clone();
         let parser_x = parser.clone();
-        let stderr_e = stderr_tail.clone();
+        let stderr_e = stderr_text.clone();
+        let harness_e = sel_harness.clone();
         let orch_e = worker_orchestrator.clone();
         let wid_e = worker_id.clone();
-        let on_exit = Arc::new(move |rec: crate::terminal::TerminalRecord| {
+        let on_exit: OnExit = Arc::new(move |rec| {
             let st2 = st_e.clone();
             let tm2 = tm_e.clone();
             let r2 = rid_e.clone();
@@ -3167,6 +3494,7 @@ fn spawn_thread_run(
             let pending_x = pending_chunks.clone();
             let parser_x = parser_x.clone();
             let stderr_x = stderr_e.clone();
+            let harness_x = harness_e.clone();
             let orch_x = orch_e.clone();
             let wid_x = wid_e.clone();
             tokio::spawn(async move {
@@ -3195,7 +3523,7 @@ fn spawn_thread_run(
                             .get("timed_out")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                    let stop_path = was_stopping || was_stopped || timed_out;
+                    let stop_path = was_stopping || was_stopped || rec.stopped || timed_out;
                     let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
                     let next = if side_run {
                         None
@@ -3209,9 +3537,14 @@ fn spawn_thread_run(
                     } else {
                         None
                     };
-                    let status = if stop_path {
+                    if prior["run_id"].is_string() && !run_record_active(&prior) {
+                        let _ = s.emit_event("terminal.exited", json!(rec));
+                        return;
+                    }
+                    // Agents can report an error and still end with exit code 0.
+                    let mut status = if stop_path {
                         "stopped"
-                    } else if rec.exit_code == Some(0) {
+                    } else if rec.exit_code == Some(0) && prior["error"].is_null() {
                         "completed"
                     } else {
                         "failed"
@@ -3220,8 +3553,9 @@ fn spawn_thread_run(
                     if status == "failed" {
                         let existing_err = prior.get("error").and_then(Value::as_str).unwrap_or("");
                         if existing_err.trim().is_empty() {
-                            if let Ok(guard) = stderr_x.lock() {
-                                let trimmed = guard.trim();
+                            if let Ok(mut kept) = stderr_x.lock() {
+                                let text = kept.finish(&harness_x);
+                                let trimmed = text.trim();
                                 if !trimmed.is_empty() {
                                     let summary: String = trimmed.chars().take(1_000).collect();
                                     final_rec["error"] = json!(summary);
@@ -3247,8 +3581,9 @@ fn spawn_thread_run(
                             "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
                             "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
                             "status": status,
+                            "partial": status == "stopped",
                         });
-                        if let Ok(msg) = s.threads.append_message(
+                        match s.threads.append_message(
                             &t2,
                             "assistant",
                             if side_run { "side" } else { "chat" },
@@ -3256,13 +3591,26 @@ fn spawn_thread_run(
                             metadata,
                             &redactor,
                         ) {
-                            if let Some(obj) = final_rec.as_object_mut() {
-                                obj.insert("assistant_message_id".into(), json!(msg.message_id));
+                            Ok(msg) => {
+                                if let Some(obj) = final_rec.as_object_mut() {
+                                    obj.insert(
+                                        "assistant_message_id".into(),
+                                        json!(msg.message_id),
+                                    );
+                                }
+                                let _ = s.emit_event(
+                                    "thread.message",
+                                    json!({"thread_id": t2, "message": msg}),
+                                );
                             }
-                            let _ = s.emit_event(
-                                "thread.message",
-                                json!({"thread_id": t2, "message": msg}),
-                            );
+                            Err(reason) => {
+                                if status == "completed" {
+                                    status = "failed";
+                                }
+                                final_rec["status"] = json!(status);
+                                final_rec["error"] =
+                                    json!(format!("the answer could not be saved: {reason}"));
+                            }
                         }
                     }
                     if !side_run {
@@ -3384,21 +3732,30 @@ fn spawn_thread_run(
                     .await;
                 }
             });
+            Box::pin(std::future::ready(Ok(())))
         });
 
-        match TerminalManager::spawn_terminal_with_streams(
-            terminals,
-            terminal_id.clone(),
-            req,
+        let launch = Launch {
+            terminal_id: terminal_id.clone(),
+            request: req,
             redactor,
-            Some(shell_env),
-            Some(extra_env),
-            invocation.stdin,
-            on_chunk,
-            on_exit,
-        )
-        .await
-        {
+            shell_env: Some(shell_env),
+            extra_env,
+            stdin: invocation.stdin,
+            format: if structured_jsonl_harness || sel_harness == "cursor" {
+                Format::JsonLines
+            } else {
+                Format::Text
+            },
+        };
+        let started = TerminalManager::start(terminals.clone(), launch, on_output, on_exit).await;
+        if let Ok(term) = &started {
+            let run = state.lock().await.domain.runs.get(&run_id).cloned();
+            if run.is_none_or(|run| run["status"] == "stopping" || !run_record_active(&run)) {
+                let _ = TerminalManager::stop(&terminals, &term.terminal_id).await;
+            }
+        }
+        match started {
             Ok(term) => {
                 let mut s = state.lock().await;
                 let mut started_rec = Value::Null;
@@ -3478,6 +3835,7 @@ fn spawn_thread_run(
                 if let Some(rec) = s.domain.runs.get_mut(&run_id) {
                     rec["status"] = json!("failed");
                     rec["error"] = json!(err);
+                    rec["receipt"] = not_started_receipt(&err);
                     rec["finished_at_ms"] = json!(now);
                     rec["updated_at_ms"] = json!(now);
                 }
@@ -3597,7 +3955,6 @@ async fn stop_orchestrator_targets(
     let mut stopped_terminals: HashMap<String, crate::terminal::TerminalRecord> = HashMap::new();
     let mut terminal_errors: HashMap<String, String> = HashMap::new();
     {
-        let mut tm = terminals.lock().await;
         for (_, _, targets) in &plans {
             for t in targets {
                 let Some(tid) = t.terminal_id.as_deref() else {
@@ -3606,7 +3963,7 @@ async fn stop_orchestrator_targets(
                 if stopped_terminals.contains_key(tid) || terminal_errors.contains_key(tid) {
                     continue;
                 }
-                match tm.stop_terminal(tid) {
+                match TerminalManager::stop(terminals, tid).await {
                     Ok(rec) => {
                         stopped_terminals.insert(tid.to_string(), rec);
                     }
@@ -4340,6 +4697,181 @@ async fn run_environment_prepare(
     Ok(receipt)
 }
 
+/// Starts an approved command and sends its output to the extension.
+async fn start_command(
+    state: &Arc<Mutex<BrokerState>>,
+    terminals: Arc<Mutex<TerminalManager>>,
+    request_id: &str,
+    hash: Option<&str>,
+) -> Result<Value, (String, String)> {
+    let approved = {
+        let mut tm = terminals.lock().await;
+        tm.consume_approved(request_id, hash).map_err(map_err)?
+    };
+    let terminal_id = new_id();
+    let launch = {
+        let s = state.lock().await;
+        Launch {
+            terminal_id: terminal_id.clone(),
+            request: approved,
+            redactor: s.redactor.clone(),
+            shell_env: Some(s.shell_env.clone()),
+            extra_env: BTreeMap::new(),
+            stdin: None,
+            format: Format::Text,
+        }
+    };
+    let on_output: OnOutput = {
+        let state = state.clone();
+        let sent = Arc::new(AtomicUsize::new(0));
+        Arc::new(move |chunk, _| {
+            // One endless command must not fill the journal, which would stop every
+            // later action. The end of the output is in the record of the command.
+            if sent.fetch_add(chunk.len(), Ordering::Relaxed) > MAX_LIVE_OUTPUT_BYTES {
+                return Box::pin(std::future::ready(Ok(())));
+            }
+            let state = state.clone();
+            let event = json!({"terminal_id": terminal_id, "chunk": chunk});
+            Box::pin(async move {
+                let mut s = state.lock().await;
+                s.emit_event("terminal.output", event).map(|_| ())
+            })
+        })
+    };
+    let on_exit: OnExit = {
+        let state = state.clone();
+        Arc::new(move |record| {
+            let state = state.clone();
+            Box::pin(async move {
+                let mut s = state.lock().await;
+                s.emit_event("terminal.exited", json!(record)).map(|_| ())
+            })
+        })
+    };
+    let rec = TerminalManager::start(terminals, launch, on_output, on_exit)
+        .await
+        .map_err(map_err)?;
+    let mut s = state.lock().await;
+    let _ = s.emit_event("terminal.started", serde_json::to_value(&rec).unwrap());
+    named_reply("terminal", &rec)
+}
+
+/// Asks the extension for a browser action. The journal knows about it before and after.
+async fn browser_action(
+    state: Arc<Mutex<BrokerState>>,
+    client_id: &str,
+    method: &str,
+    payload: Value,
+) -> Result<Value, (String, String)> {
+    let mut audit = json!({"method": method.strip_prefix("tab.").unwrap_or(method)});
+    for key in ["tab_id", "window_id"] {
+        if let Some(value) = payload.get(key) {
+            audit[key] = value.clone();
+        }
+    }
+    let mut requested = audit.clone();
+    requested["operation_id"] = json!(new_id());
+    state
+        .lock()
+        .await
+        .emit_event("browser.action.requested", requested)
+        .map_err(map_err)?;
+    let result = request_browser_rpc(state.clone(), client_id, method, payload).await?;
+    let mut name = "browser.action";
+    match method {
+        "tabs.list" => {
+            let count = |key: &str| result[key].as_array().map_or(0, Vec::len);
+            name = "browser.tabs.listed";
+            audit = json!({"count": count("tabs"), "window_count": count("windows")});
+        }
+        "tab.read" => {
+            audit["title"] = result["title"].clone();
+            audit["url"] = result["url"].clone();
+        }
+        "tab.screenshot" => {
+            let encoded = result["base64"].as_str().unwrap_or("");
+            let picture = STANDARD.decode(encoded).unwrap_or_default();
+            audit["mime"] = result["mime"].clone();
+            audit["bytes"] = json!(picture.len());
+            audit["sha256"] = json!((!picture.is_empty()).then(|| sha256_hex(&picture)));
+        }
+        _ => {}
+    }
+    let mut s = state.lock().await;
+    s.emit_event(name, audit).map_err(map_err)?;
+    Ok(result)
+}
+
+/// Requests that only read, or that stop something. Every other request changes something, so it
+/// is refused while the journal cannot record it.
+const WORKS_WITHOUT_JOURNAL: &[&str] = &[
+    "ping",
+    "terminal.stop",
+    "run.stop",
+    "orchestrator.stop",
+    "sessions.revoke",
+    "capabilities.get",
+    "env.get",
+    "env.refresh",
+    "selection.resolve",
+    "auth.status",
+    "approval.list",
+    "terminal.list",
+    "events.since",
+    "audit.list",
+    "outbox.list",
+    "receipt.get",
+    "thread.list",
+    "thread.get",
+    "thread.search",
+    "thread.queue.list",
+    "run.get",
+    "run.list",
+    "project.list",
+    "project.environment",
+    "project.pick_folder",
+    "project.add_source.preview",
+    "project.files",
+    "project.read",
+    "project.diff",
+    "project.pull_request",
+    "git.status",
+    "git.pr.checks",
+    "links.list",
+    "issues.list",
+    "workflow_runs.list",
+    "checks.list",
+    "ports.list",
+    "notes.list",
+    "snapshots.list",
+    "artifacts.list",
+    "artifacts.inspect",
+    "artifacts.read",
+    "plugins.list",
+    "plugins.receipts",
+    "plugins.manifest_digest",
+    "boards.get",
+    "agent_sessions.list",
+    "agent_sessions.open",
+    "agent_sessions.get",
+    "agent_sessions.retention.get",
+    "settings.get",
+    "mcp.inspect",
+    "mcp.diff",
+    "remote.hosts.list",
+    "orchestrator.get",
+    "orchestrator.list",
+    "worker.list",
+    "skills.inventory",
+    "imports.discover",
+    "imports.status",
+    "imports.sessions",
+    "sessions.list",
+    "automation.list",
+    "connector.list",
+    "search.query",
+];
+
 async fn dispatch_rpc(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
@@ -4348,6 +4880,13 @@ async fn dispatch_rpc(
     msg_type: &str,
     payload: Value,
 ) -> Result<Value, (String, String)> {
+    if !payload.is_object() {
+        return Err(map_err("payload must be an object".into()));
+    }
+    if !WORKS_WITHOUT_JOURNAL.contains(&msg_type) {
+        let s = state.lock().await;
+        s.events.ensure_writable().map_err(map_err)?;
+    }
     match msg_type {
         "ping" => Ok(json!({"pong": true, "ts": now_ms(), "engine": "openbrowser-broker-rust"})),
 
@@ -4453,42 +4992,38 @@ async fn dispatch_rpc(
         "auth.status" => {
             let s = state.lock().await;
             let provider = payload["provider"].as_str().unwrap_or("");
+            let secrets = s.secrets.as_ref();
             Ok(json!({
-                "oauth": s.auth.oauth_status(provider, s.secrets.as_ref()),
-                "api_key": s.auth.api_key_status(provider, s.secrets.as_ref(), Some(&s.shell_env)),
+                "oauth": auth::oauth_status(provider, secrets),
+                "api_key": auth::api_key_status(provider, secrets, Some(&s.shell_env)),
             }))
         }
         "auth.api_key.validate" => {
-            let provider = payload["provider"].as_str().unwrap_or("").to_string();
-            let api_key = payload["api_key"].as_str().unwrap_or("").to_string();
-            let mut s = state.lock().await;
-            let caps = s.capabilities_payload();
-            let desc = caps["providers"]
-                .get(&provider)
-                .cloned()
-                .ok_or_else(|| ("invalid_request".into(), "unknown provider".into()))?;
-            let _ = s.emit_event(
-                "auth.api_key.validation_requested",
-                json!({"provider": provider}),
-            );
-            let mut redactor = s.redactor.clone();
-            let res = s
-                .auth
-                .api_key_validate(
-                    &provider,
-                    &api_key,
-                    &desc,
-                    s.secrets.as_ref(),
-                    &mut redactor,
-                )
+            let provider = payload["provider"].as_str().unwrap_or("");
+            let key = payload["api_key"].as_str().unwrap_or("").trim();
+            let settings = {
+                let mut s = state.lock().await;
+                let settings = s.provider_settings(provider)?;
+                if key.is_empty() {
+                    return Err(("invalid_request".into(), "API key is required".into()));
+                }
+                s.redactor.add_secret(key);
+                let asked = json!({"provider": provider});
+                let _ = s.emit_event("auth.api_key.validation_requested", asked);
+                settings
+            };
+            let mut answer = auth::check_api_key(provider, key, &settings)
                 .await
                 .map_err(map_err)?;
-            s.redactor = redactor;
-            let _ = s.emit_event(
-                "auth.api_key.validated",
-                json!({"provider": provider, "valid": res["valid"], "stored": res.get("stored").and_then(Value::as_bool).unwrap_or(false)}),
-            );
-            Ok(res)
+            let mut s = state.lock().await;
+            let valid = answer["valid"] == true;
+            if valid {
+                auth::save_api_key(provider, key, s.secrets.as_ref()).map_err(map_err)?;
+                answer["stored"] = json!(true);
+            }
+            let result = json!({"provider": provider, "valid": valid, "stored": valid});
+            let _ = s.emit_event("auth.api_key.validated", result);
+            Ok(answer)
         }
         "auth.api_key.clear" => {
             let mut s = state.lock().await;
@@ -4497,82 +5032,66 @@ async fn dispatch_rpc(
                 "auth.api_key.clear_requested",
                 json!({"provider": provider}),
             );
-            Ok(s.auth.api_key_clear(provider, s.secrets.as_ref()))
+            auth::clear_api_key(provider, s.secrets.as_ref()).map_err(map_err)
         }
         "auth.oauth.start" => {
             let mut s = state.lock().await;
-            let provider = payload["provider"].as_str().unwrap_or("").to_string();
-            let caps = s.capabilities_payload();
-            let desc = caps["providers"]
-                .get(&provider)
-                .cloned()
-                .ok_or_else(|| ("invalid_request".into(), "unknown provider".into()))?;
-            s.auth.oauth_start(&provider, &desc).map_err(map_err)
+            let provider = payload["provider"].as_str().unwrap_or("");
+            let settings = s.provider_settings(provider)?;
+            s.auth.oauth_start(provider, &settings).map_err(map_err)
         }
         "auth.oauth.complete" => {
-            let provider = payload["provider"].as_str().unwrap_or("").to_string();
-            let callback_url = payload["callback_url"].as_str().unwrap_or("").to_string();
-            let mut s = state.lock().await;
-            let caps = s.capabilities_payload();
-            let desc = caps["providers"]
-                .get(&provider)
-                .cloned()
-                .ok_or_else(|| ("invalid_request".into(), "unknown provider".into()))?;
-            let _ = s.emit_event(
-                "auth.oauth.complete_requested",
-                json!({"provider": provider}),
-            );
-            let res = {
-                let BrokerState {
-                    auth,
-                    secrets,
-                    redactor,
-                    ..
-                } = &mut *s;
-                auth.oauth_complete(&provider, &callback_url, &desc, secrets.as_ref(), redactor)
-                    .await
+            let provider = payload["provider"].as_str().unwrap_or("");
+            let callback_url = payload["callback_url"].as_str().unwrap_or("");
+            let exchange = {
+                let mut s = state.lock().await;
+                let settings = s.provider_settings(provider)?;
+                let asked = json!({"provider": provider});
+                let _ = s.emit_event("auth.oauth.complete_requested", asked);
+                s.auth
+                    .take_exchange(provider, callback_url, &settings)
                     .map_err(map_err)?
             };
-            Ok(res)
+            let tokens = exchange.run().await.map_err(map_err)?;
+            let s = &mut *state.lock().await;
+            auth::save_tokens(provider, tokens, s.secrets.as_ref(), &mut s.redactor)
+                .map_err(map_err)
         }
         "auth.oauth.refresh" => {
-            let provider = payload["provider"].as_str().unwrap_or("").to_string();
-            let mut s = state.lock().await;
-            let caps = s.capabilities_payload();
-            let desc = caps["providers"]
-                .get(&provider)
-                .cloned()
-                .ok_or_else(|| ("invalid_request".into(), "unknown provider".into()))?;
-            let _ = s.emit_event(
-                "auth.oauth.refresh_requested",
-                json!({"provider": provider}),
-            );
-            let res = {
-                let BrokerState {
-                    auth,
-                    secrets,
-                    redactor,
-                    ..
-                } = &mut *s;
-                auth.oauth_refresh(&provider, &desc, secrets.as_ref(), redactor)
-                    .await
-                    .map_err(map_err)?
+            let provider = payload["provider"].as_str().unwrap_or("");
+            let (settings, renewal) = {
+                let mut s = state.lock().await;
+                let settings = s.provider_settings(provider)?;
+                let asked = json!({"provider": provider});
+                let _ = s.emit_event("auth.oauth.refresh_requested", asked);
+                (settings, s.auth.renewal(provider))
             };
-            Ok(res)
+            let _one_at_a_time = renewal.lock().await;
+            let saved = {
+                let s = state.lock().await;
+                auth::saved_tokens(provider, s.secrets.as_ref()).map_err(map_err)?
+            };
+            let tokens = auth::renew_tokens(&settings, saved)
+                .await
+                .map_err(map_err)?;
+            let s = &mut *state.lock().await;
+            auth::save_tokens(provider, tokens, s.secrets.as_ref(), &mut s.redactor)
+                .map_err(map_err)
         }
         "auth.oauth.revoke" => {
-            let provider = payload["provider"].as_str().unwrap_or("").to_string();
-            let mut s = state.lock().await;
-            let caps = s.capabilities_payload();
-            let desc = caps["providers"]
-                .get(&provider)
-                .cloned()
-                .ok_or_else(|| ("invalid_request".into(), "unknown provider".into()))?;
-            let _ = s.emit_event("auth.oauth.revoke_requested", json!({"provider": provider}));
-            s.auth
-                .oauth_revoke(&provider, &desc, s.secrets.as_ref())
-                .await
-                .map_err(map_err)
+            let provider = payload["provider"].as_str().unwrap_or("");
+            let (settings, saved) = {
+                let mut s = state.lock().await;
+                let settings = s.provider_settings(provider)?;
+                let asked = json!({"provider": provider});
+                let _ = s.emit_event("auth.oauth.revoke_requested", asked);
+                (settings, auth::saved_tokens(provider, s.secrets.as_ref()))
+            };
+            if let Ok(saved) = saved {
+                auth::revoke_tokens(&settings, &saved).await;
+            }
+            let s = state.lock().await;
+            auth::clear_tokens(provider, s.secrets.as_ref()).map_err(map_err)
         }
 
         // --- Terminal & Approvals (EX09 / EX10 / EX18) ---
@@ -4608,6 +5127,8 @@ async fn dispatch_rpc(
                 .unwrap_or_else(|| SAFE_RUN_ENV_KEYS.iter().map(|s| (*s).to_string()).collect());
             let permission_mode = {
                 let s = state.lock().await;
+                let program = argv.first().map_or("", String::as_str);
+                check_program(program, &s.shell_env.resolved_path()).map_err(map_err)?;
                 payload
                     .get("permission_mode")
                     .and_then(Value::as_str)
@@ -4647,7 +5168,7 @@ async fn dispatch_rpc(
             };
             let mut s = state.lock().await;
             let _ = s.emit_event("approval.requested", serde_json::to_value(&req).unwrap());
-            Ok(json!({"request": req}))
+            named_reply("request", &req)
         }
         "approval.decide" => {
             let request_id = payload["request_id"].as_str().unwrap_or("");
@@ -4660,63 +5181,34 @@ async fn dispatch_rpc(
             };
             let mut s = state.lock().await;
             let _ = s.emit_event("approval.decided", serde_json::to_value(&req).unwrap());
-            Ok(json!({"request": req}))
+            named_reply("request", &req)
         }
         "terminal.start" => {
             let request_id = payload["request_id"].as_str().unwrap_or("");
             let hash = payload.get("command_hash").and_then(Value::as_str);
-            let approved = {
-                let mut tm = terminals.lock().await;
-                tm.consume_approved(request_id, hash).map_err(map_err)?
-            };
-            let (redactor, shell_env) = {
-                let s = state.lock().await;
-                (s.redactor.clone(), s.shell_env.clone())
-            };
-            let st_chunk = state.clone();
-            let st_exit = state.clone();
-            let on_chunk = Arc::new(move |terminal_id: String, chunk: String| {
-                let st_c = st_chunk.clone();
-                tokio::spawn(async move {
-                    let mut s = st_c.lock().await;
-                    let _ = s.emit_event(
-                        "terminal.output",
-                        json!({"terminal_id": terminal_id, "chunk": chunk}),
-                    );
-                });
-            });
-            let on_exit = Arc::new(move |rec: crate::terminal::TerminalRecord| {
-                let st_e = st_exit.clone();
-                tokio::spawn(async move {
-                    let mut s = st_e.lock().await;
-                    let _ = s.emit_event("terminal.exited", serde_json::to_value(&rec).unwrap());
-                });
-            });
-            let rec = TerminalManager::spawn_terminal(
-                terminals,
-                new_id(),
-                approved,
-                redactor,
-                Some(shell_env),
-                None,
-                on_chunk,
-                on_exit,
-            )
-            .await
-            .map_err(map_err)?;
-            let mut s = state.lock().await;
-            let _ = s.emit_event("terminal.started", serde_json::to_value(&rec).unwrap());
-            Ok(json!({"terminal": rec}))
+            let key = format!("terminal.start:{request_id}");
+            let intent = json!({"request_id": request_id});
+            let earlier = state
+                .lock()
+                .await
+                .begin_effect("terminal.start", &key, intent)?;
+            if let Some(earlier) = earlier {
+                return Ok(earlier);
+            }
+            let started = start_command(&state, terminals, request_id, hash).await;
+            state.lock().await.end_effect(&key, started)
         }
         "terminal.stop" => {
             let terminal_id = payload["terminal_id"].as_str().unwrap_or("");
-            let rec = {
-                let mut tm = terminals.lock().await;
-                tm.stop_terminal(terminal_id).map_err(map_err)?
-            };
+            let rec = TerminalManager::stop(&terminals, terminal_id)
+                .await
+                .map_err(map_err)?;
             let mut s = state.lock().await;
             let _ = s.emit_event("terminal.stopped", serde_json::to_value(&rec).unwrap());
-            Ok(json!({"terminal": rec}))
+            let mut reply = named_reply("terminal", &rec)?;
+            reply["process_group_alive"] = json!(!rec.process_tree_gone);
+            reply["leader_alive"] = json!(!rec.process_tree_gone);
+            Ok(reply)
         }
         "approval.list" => {
             let tm = terminals.lock().await;
@@ -4742,19 +5234,25 @@ async fn dispatch_rpc(
                 let _ = s.emit_event(&ev_type, serde_json::to_value(&row).unwrap());
                 s.tab_audits.remember(row.clone());
             }
-            Ok(json!({"record": row, "duplicate": duplicate}))
+            Ok(json!({"row": row, "duplicate": duplicate}))
         }
-        "browser.tabs.list" => request_browser_rpc(state, client_id, "tabs.list", json!({})).await,
-        "browser.tab.focus" => request_browser_rpc(state, client_id, "tab.focus", payload).await,
-        "browser.tab.read" => request_browser_rpc(state, client_id, "tab.read", payload).await,
+        "browser.tabs.list" => browser_action(state, client_id, "tabs.list", json!({})).await,
+        "browser.tab.focus" => browser_action(state, client_id, "tab.focus", payload).await,
+        "browser.tab.read" => browser_action(state, client_id, "tab.read", payload).await,
         "browser.tab.screenshot" => {
-            request_browser_rpc(state, client_id, "tab.screenshot", payload).await
+            browser_action(state, client_id, "tab.screenshot", payload).await
         }
 
         // --- Events / Audit / Outbox / Receipt ---
         "events.since" => {
             let s = state.lock().await;
-            let since = payload.get("since").and_then(Value::as_u64).unwrap_or(0);
+            // An empty page for a later number would hide every new event from the caller.
+            let since = match payload.get("since") {
+                None => Some(0),
+                Some(value) => value.as_u64().filter(|since| *since <= s.events.sequence),
+            };
+            let since =
+                since.ok_or_else(|| map_err("since is outside the broker event log".into()))?;
             let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
             let (events, next_since, has_more) =
                 s.events.page(since, limit.clamp(1, 500), EVENT_PAGE_BYTES);
@@ -4813,6 +5311,8 @@ async fn dispatch_rpc(
                 "chain_hash": s.events.chain_hash,
                 "outbox_sha256": s.outbox.sha256(),
                 "domain_sha256": s.domain.canonical_summary_sha(),
+                "journal_bytes": s.events.current_bytes,
+                "journal_quota_bytes": s.events.max_bytes,
                 "generated_at_ms": now_ms(),
             }))
         }
@@ -4820,26 +5320,36 @@ async fn dispatch_rpc(
         // --- Threads, Drafts, Queue & Steer (EX29) ---
         "thread.create" => {
             let mut s = state.lock().await;
-            let rec = s.threads.create(&payload).map_err(map_err)?;
-            let queue = s.threads.queues.get(&rec.thread_id);
-            let out = thread_payload(&rec, queue)?;
-            let _ = s.emit_event("thread.created", serde_json::to_value(&rec).unwrap());
+            let fields = s.redactor.redact_value(&payload);
+            let rec = s.threads.create(&fields).map_err(map_err)?;
+            let out = thread_payload(&s.threads, &rec.thread_id)?;
+            let _ = s.emit_event("thread.created", out["thread"].clone());
             Ok(out)
         }
-        "thread.list" => {
+        "thread.list" | "thread.search" => {
             let s = state.lock().await;
-            Ok(json!({"threads": s.threads.list_rows()}))
+            let number = |name: &str| payload[name].as_u64().map(|value| value as usize);
+            let (limit, offset) = (number("limit"), number("offset"));
+            let query = match msg_type {
+                "thread.search" => payload["query"].as_str().unwrap_or(""),
+                _ => "",
+            };
+            Ok(s.threads
+                .list(query, limit.unwrap_or(500), offset.unwrap_or(0)))
         }
         "thread.get" => {
             let s = state.lock().await;
             let tid = payload["thread_id"].as_str().unwrap_or("");
-            let rec = s
-                .threads
-                .threads
-                .get(tid)
-                .ok_or_else(|| ("invalid_request".into(), "unknown thread".into()))?;
-            let queue = s.threads.queues.get(tid);
-            thread_payload(rec, queue)
+            let number = |name: &str| payload[name].as_u64().map(|value| value as usize);
+            let limit = number("message_limit").unwrap_or(500);
+            let before = number("before_index");
+            let side = payload["side"].as_bool();
+            let mut reply = thread_payload(&s.threads, tid)?;
+            let page = s.threads.page(tid, limit, before, side).map_err(map_err)?;
+            for name in ["messages", "has_more", "next_before_index"] {
+                reply[name] = page[name].clone();
+            }
+            Ok(reply)
         }
         "thread.update" => {
             let mut s = state.lock().await;
@@ -4900,10 +5410,10 @@ async fn dispatch_rpc(
                     obj.insert("permission_mode".into(), json!(sel.permission_mode));
                 }
             }
+            let patch = s.redactor.redact_value(&patch);
             let rec = s.threads.update(&tid, &patch).map_err(map_err)?;
-            let queue = s.threads.queues.get(&rec.thread_id);
-            let out = thread_payload(&rec, queue)?;
-            let _ = s.emit_event("thread.updated", serde_json::to_value(&rec).unwrap());
+            let out = thread_payload(&s.threads, &rec.thread_id)?;
+            let _ = s.emit_event("thread.updated", out["thread"].clone());
             Ok(out)
         }
         "thread.message" => {
@@ -4918,6 +5428,9 @@ async fn dispatch_rpc(
                 .and_then(Value::as_str)
                 .unwrap_or("chat");
             let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+            if content.trim().is_empty() {
+                return Err(map_err("message content is required".into()));
+            }
             let meta = payload
                 .get("metadata")
                 .cloned()
@@ -4929,11 +5442,6 @@ async fn dispatch_rpc(
                 .map_err(map_err)?;
             let _ = s.emit_event("thread.message", json!({"thread_id": tid, "message": msg}));
             Ok(json!({"message": msg}))
-        }
-        "thread.search" => {
-            let s = state.lock().await;
-            let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
-            Ok(json!({"threads": s.threads.search(q)}))
         }
         "thread.draft.save" => {
             let mut s = state.lock().await;
@@ -5179,10 +5687,7 @@ async fn dispatch_rpc(
                         .get("cwd")
                         .and_then(Value::as_str)
                         .map(str::to_string),
-                    timeout_seconds: payload
-                        .get("timeout_seconds")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0),
+                    timeout_seconds: requested_timeout(&payload)?,
                     client_id: Some(client_id.to_string()),
                     queued_queue_id: None,
                     orchestrator_id: None,
@@ -5200,34 +5705,13 @@ async fn dispatch_rpc(
                 RunStartSpec {
                     thread_id: payload["thread_id"].as_str().unwrap_or("").to_string(),
                     prompt: payload["prompt"].as_str().unwrap_or("").to_string(),
-                    harness_id: payload
-                        .get("harness_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    profile_id: payload
-                        .get("profile_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    model_id: payload
-                        .get("model_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    effort_id: payload
-                        .get("effort_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    permission_mode: payload
-                        .get("permission_mode")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    cwd: payload
-                        .get("cwd")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    timeout_seconds: payload
-                        .get("timeout_seconds")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0),
+                    harness_id: optional_text(&payload, "harness_id")?,
+                    profile_id: optional_text(&payload, "profile_id")?,
+                    model_id: optional_text(&payload, "model_id")?,
+                    effort_id: optional_text(&payload, "effort_id")?,
+                    permission_mode: optional_text(&payload, "permission_mode")?,
+                    cwd: requested_folder(&payload)?,
+                    timeout_seconds: requested_timeout(&payload)?,
                     client_id: Some(client_id.to_string()),
                     queued_queue_id: None,
                     orchestrator_id: None,
@@ -5277,8 +5761,7 @@ async fn dispatch_rpc(
                 (tid, terminal_id)
             };
             let stop_result = if let Some(terminal_id) = terminal_id.as_deref() {
-                let mut tm = terminals.lock().await;
-                Some(tm.stop_terminal(terminal_id))
+                Some(TerminalManager::stop(&terminals, terminal_id).await)
             } else {
                 None
             };
@@ -5317,6 +5800,14 @@ async fn dispatch_rpc(
             if !stop_requests.is_empty() {
                 let _ = stop_orchestrator_targets(&state, &terminals, stop_requests).await;
             }
+            if let Some(Ok(rec)) = &stop_result {
+                let ended = run_after_stop(&state, &run_id).await;
+                let mut s = state.lock().await;
+                let _ = s.emit_event("terminal.stopped", json!(rec));
+                if let Some(run) = ended {
+                    return Ok(run);
+                }
+            }
             let mut s = state.lock().await;
             let prior = s
                 .domain
@@ -5335,14 +5826,9 @@ async fn dispatch_rpc(
                 _ => None,
             };
             let mut final_rec = finalize_run_record(&prior, terminal_snapshot, "stopped");
-            if let Some(Err(err)) = &stop_result {
-                final_rec["error"] = json!(err);
-                final_rec["receipt"] = json!({
-                    "process_tree_gone": false,
-                    "process_group_alive": Value::Null,
-                    "leader_alive": Value::Null,
-                    "error": err,
-                });
+            if !matches!(stop_result, Some(Ok(_))) {
+                // The program is not started yet. It is ended as soon as it is attached.
+                final_rec["receipt"] = not_started_receipt("stopped before the agent started");
             }
             let assistant_text = prior
                 .get("assistant_text")
@@ -5362,6 +5848,7 @@ async fn dispatch_rpc(
                     "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
                     "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
                     "status": "stopped",
+                    "partial": true,
                 });
                 if let Some(tid) = tid_opt.as_deref() {
                     if let Ok(msg) = s.threads.append_message(
@@ -5391,12 +5878,6 @@ async fn dispatch_rpc(
             s.domain.runs.insert(run_id.clone(), final_rec.clone());
             let _ = s.threads.save();
             let _ = s.domain.save_runs();
-            if let Some(Ok(rec)) = &stop_result {
-                let _ = s.emit_event(
-                    "terminal.stopped",
-                    serde_json::to_value(rec).unwrap_or(Value::Null),
-                );
-            }
             let _ = s.emit_event("run.stopped", final_rec.clone());
             Ok(final_rec)
         }
@@ -5411,34 +5892,16 @@ async fn dispatch_rpc(
                 .ok_or_else(|| ("invalid_request".into(), "unknown run_id".into()))
         }
         "run.list" => {
+            let thread_id = optional_text(&payload, "thread_id")?;
+            let limit = page_number(&payload, "limit", 200, 1..=500)?;
+            let offset = page_number(&payload, "offset", 0, 0..=usize::MAX)?;
             let s = state.lock().await;
-            let thread_id = payload.get("thread_id").and_then(Value::as_str);
-            let limit = payload
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(200)
-                .clamp(1, 500) as usize;
-            let mut runs: Vec<Value> = s
-                .domain
-                .runs
-                .values()
-                .filter(|run| {
-                    thread_id
-                        .map(|tid| run.get("thread_id").and_then(Value::as_str) == Some(tid))
-                        .unwrap_or(true)
-                })
-                .cloned()
-                .collect();
-            runs.sort_by_key(|run| {
-                std::cmp::Reverse(
-                    run.get("started_at_ms")
-                        .and_then(Value::as_i64)
-                        .or_else(|| run.get("created_at_ms").and_then(Value::as_i64))
-                        .unwrap_or(0),
-                )
-            });
-            runs.truncate(limit);
-            Ok(json!({"runs": runs}))
+            Ok(list_runs(
+                &s.domain.runs,
+                thread_id.as_deref(),
+                offset,
+                limit,
+            ))
         }
 
         // --- Projects, Environment, Source Sheet, Worktrees, Git Writes, Checks, Ports, Editor, Notes, Snapshots ---
@@ -5616,44 +6079,30 @@ async fn dispatch_rpc(
                     "worktree cleanup path is required".into(),
                 ));
             }
-            {
-                let s = state.lock().await;
-                if let Some(hit) = s.projects.effect_lookup(&operation_id) {
-                    return Ok(hit);
-                }
-            }
-            let active_terminal = terminals
-                .lock()
-                .await
-                .has_active_in_path(Path::new(&target_raw));
-            let _ = {
-                let mut s = state.lock().await;
-                s.emit_event(
-                    "worktree.cleanup_requested",
-                    json!({"operation_id": operation_id, "path": target_raw}),
-                )
-            };
+            let key = format!("worktree.cleanup:{operation_id}");
+            let intent = json!({"operation_id": operation_id, "path": target_raw});
             let mut s = state.lock().await;
-            match s
-                .projects
-                .cleanup_worktree(project_ref(&payload), &target_raw, active_terminal)
-            {
-                Ok(res) => {
-                    let _ = s.projects.effect_record(&operation_id, &res);
-                    let _ = s.emit_event(
-                        "worktree.cleaned",
-                        json!({"operation_id": operation_id, "result": res}),
-                    );
-                    Ok(res)
-                }
-                Err(err) => {
-                    let _ = s.emit_event(
-                        "worktree.cleanup_failed",
-                        json!({"operation_id": operation_id, "error": err}),
-                    );
-                    Err(map_err(err))
-                }
+            let project = s.projects.resolve_project(project_ref(&payload));
+            let target = Path::new(&project.map_err(map_err)?.path).join(target_raw.trim());
+            let active_terminal = terminals.lock().await.has_active_in_path(&target);
+            if let Some(earlier) = s.begin_effect("worktree.cleanup", &key, intent)? {
+                return Ok(earlier);
             }
+            let result =
+                s.projects
+                    .cleanup_worktree(project_ref(&payload), &target_raw, active_terminal);
+            let (name, event) = match &result {
+                Ok(res) => (
+                    "worktree.cleaned",
+                    json!({"operation_id": operation_id, "result": res}),
+                ),
+                Err(err) => (
+                    "worktree.cleanup_failed",
+                    json!({"operation_id": operation_id, "error": err}),
+                ),
+            };
+            let _ = s.emit_event(name, event);
+            s.end_effect(&key, result.map_err(map_err))
         }
         "git.status" => {
             let s = state.lock().await;
@@ -5674,12 +6123,6 @@ async fn dispatch_rpc(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            if !operation_id.is_empty() {
-                let s = state.lock().await;
-                if let Some(hit) = s.projects.effect_lookup(&operation_id) {
-                    return Ok(hit);
-                }
-            }
             let active_terminal = {
                 let s = state.lock().await;
                 if let Some((_, wt)) = s.projects.find_worktree(wt_id) {
@@ -5702,16 +6145,22 @@ async fn dispatch_rpc(
                 })
                 .unwrap_or_default();
             let mut s = state.lock().await;
-            let _ = s.emit_event(
-                "git.action_requested",
-                json!({
-                    "action": action,
-                    "worktree_id": wt_id,
-                    "operation_id": operation_id,
-                    "paths": paths,
-                }),
-            );
-            match s.projects.execute_git_write(
+            // Without an id every request is a new action.
+            let key = match operation_id.as_str() {
+                "" => format!("git.{action}:{}", new_id()),
+                id => format!("git.{action}:{id}"),
+            };
+            let intent = json!({
+                "action": action,
+                "worktree_id": wt_id,
+                "operation_id": operation_id,
+                "paths": paths,
+            });
+            if let Some(earlier) = s.begin_effect(&format!("git.{action}"), &key, intent.clone())? {
+                return Ok(earlier);
+            }
+            let _ = s.emit_event("git.action_requested", intent);
+            let result = s.projects.execute_git_write(
                 wt_id,
                 action,
                 payload
@@ -5727,20 +6176,16 @@ async fn dispatch_rpc(
                 payload.get("message").and_then(Value::as_str),
                 payload.get("title").and_then(Value::as_str),
                 payload.get("body").and_then(Value::as_str),
-            ) {
-                Ok(res) => {
-                    let _ = s.projects.effect_record(&operation_id, &res);
-                    let _ = s.emit_event("git.action_completed", res.clone());
-                    Ok(res)
-                }
-                Err(err) => {
-                    let _ = s.emit_event(
-                        "git.action_failed",
-                        json!({"action": action, "worktree_id": wt_id, "error": err}),
-                    );
-                    Err(map_err(err))
-                }
-            }
+            );
+            let (name, event) = match &result {
+                Ok(res) => ("git.action_completed", res.clone()),
+                Err(err) => (
+                    "git.action_failed",
+                    json!({"action": action, "worktree_id": wt_id, "error": err}),
+                ),
+            };
+            let _ = s.emit_event(name, event);
+            s.end_effect(&key, result.map_err(map_err))
         }
         "links.list" => {
             let mut s = state.lock().await;
@@ -6188,9 +6633,12 @@ async fn dispatch_rpc(
                 .clamp(1, 500) as usize;
             let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
             let vault = s.imports.list_sessions(query, source, limit, offset);
-            let runs: Vec<Value> = s.domain.runs.values().cloned().collect();
+            let mut runs = list_runs(&s.domain.runs, None, 0, 200)["runs"].take();
+            for run in runs.as_array_mut().into_iter().flatten() {
+                run.as_object_mut().map(|fields| fields.remove("tools"));
+            }
             Ok(json!({
-                "threads": s.threads.list_rows(),
+                "threads": s.threads.list("", 500, 0)["threads"],
                 "imported_sessions": vault.get("sessions").cloned().unwrap_or_else(|| json!([])),
                 "runs": runs,
                 "vault": vault,
@@ -6200,17 +6648,24 @@ async fn dispatch_rpc(
             }))
         }
         "agent_sessions.open" | "agent_sessions.get" => {
-            let s = state.lock().await;
             let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
             let session_id = payload
                 .get("session_id")
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if !source.is_empty() || !session_id.is_empty() {
-                s.imports
-                    .session_detail(source, session_id)
-                    .map_err(map_err)
+                let (read, redactor) = {
+                    let s = state.lock().await;
+                    let read = s.imports.session_reader(source, session_id);
+                    (read.map_err(map_err)?, s.redactor.clone())
+                };
+                let read = tokio::task::spawn_blocking(move || read(&redactor));
+                let detail = read
+                    .await
+                    .map_err(|e| ("internal_error".into(), e.to_string()))?;
+                detail.map_err(map_err)
             } else {
+                let s = state.lock().await;
                 let thread_id = payload
                     .get("thread_id")
                     .and_then(Value::as_str)
@@ -6245,12 +6700,7 @@ async fn dispatch_rpc(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let linked_active = s
-                        .imports
-                        .session_thread_id(&source, &session_id)
-                        .map(|thread_id| thread_has_active_run(&s.domain.runs, &thread_id))
-                        .unwrap_or(false);
-                    if linked_active || active_run_references_session(&s.domain.runs, &session_id) {
+                    if active_run_references_session(&s.domain.runs, &session_id) {
                         return Err((
                             "session_has_active_run".into(),
                             "stop the active run before removing this session from the vault"
@@ -7134,71 +7584,58 @@ async fn dispatch_rpc(
             let _ = s.emit_event("skills.installed", res.clone());
             Ok(res)
         }
-        "imports.discover" => Ok(state.lock().await.imports.discover()),
+        "imports.discover" => {
+            let s = state.lock().await;
+            Ok(s.imports.discover(&s.redactor))
+        }
         "imports.status" => Ok(state.lock().await.imports.status()),
         "imports.run" => {
-            let harnesses: Option<Vec<String>> =
-                payload.get("harnesses").and_then(Value::as_array).map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                });
-            let mut s = state.lock().await;
-            let redactor = s.redactor.clone();
-            let res = s
-                .imports
-                .run_import(harnesses.as_deref(), &redactor)
-                .map_err(map_err)?;
-            let _ = s.emit_event(
-                "imports.completed",
-                json!({"newly_imported": res["newly_imported"], "total": res["total_imported"]}),
-            );
-            Ok(res)
+            let only = chosen_agents(&payload)?;
+            let reimport = optional_bool(&payload, "reimport")?.unwrap_or(false);
+            let result = refresh_imports(&state, only.as_deref(), reimport).await;
+            result.map_err(map_err)
         }
         "imports.sessions" => {
-            let s = state.lock().await;
-            Ok(json!({"sessions": s.imports.state.sessions}))
+            let limit = page_number(&payload, "limit", 100, 1..=500)?;
+            let offset = page_number(&payload, "offset", 0, 0..=usize::MAX)?;
+            Ok(state
+                .lock()
+                .await
+                .imports
+                .list_sessions("", None, limit, offset))
         }
         "imports.purge" => {
+            let only = chosen_agents(&payload)?;
             let mut s = state.lock().await;
-            let res = s
-                .imports
-                .purge(payload.get("harness_id").and_then(Value::as_str))
-                .map_err(map_err)?;
+            let res = s.imports.purge(only.as_deref()).map_err(map_err)?;
             let _ = s.emit_event("imports.purged", res.clone());
             Ok(res)
         }
         "imports.auto.set" => {
+            let enabled = required_bool(&payload, "enabled")?;
             let mut s = state.lock().await;
-            s.imports
-                .set_auto(
-                    payload
-                        .get("enabled")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
-                )
-                .map_err(map_err)
+            s.imports.set_auto(enabled).map_err(map_err)
         }
         "imports.harness.set" => {
+            let enabled = required_bool(&payload, "enabled")?;
+            let id = payload["harness_id"].as_str().unwrap_or("");
             let mut s = state.lock().await;
-            s.imports
-                .set_harness_enabled(
-                    payload["harness_id"].as_str().unwrap_or(""),
-                    payload
-                        .get("enabled")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
-                )
-                .map_err(map_err)
+            s.imports.set_harness_enabled(id, enabled).map_err(map_err)
         }
         "sessions.list" => {
             let s = state.lock().await;
-            Ok(json!({"sessions": s.sessions.list_public()}))
+            let mut sessions = s.sessions.list_public();
+            for session in &mut sessions {
+                let id = session["client_id"].as_str().unwrap_or("");
+                session["connected"] = json!(s.clients.contains_key(id));
+            }
+            Ok(json!({"sessions": sessions}))
         }
         "sessions.revoke" => {
             let mut s = state.lock().await;
             let target = payload["client_id"].as_str().unwrap_or("");
+            // Shutting a page out must also work while the journal cannot be written.
+            let _ = s.emit_event("session.revoke_requested", json!({"client_id": target}));
             let revoked = s.sessions.revoke(target).map_err(map_err)?;
             if let Some(handle) = s.clients.remove(target) {
                 let _ = handle.tx.send(Message::Close(Some(CloseFrame {
@@ -7210,7 +7647,7 @@ async fn dispatch_rpc(
                 "session.revoked",
                 json!({"client_id": target, "revoked": revoked}),
             );
-            Ok(json!({"revoked": revoked}))
+            Ok(json!({"client_id": target, "revoked": revoked}))
         }
         "automation.list" => {
             let s = state.lock().await;
@@ -7349,41 +7786,52 @@ async fn dispatch_rpc(
             let s = state.lock().await;
             Ok(json!({"connectors": s.connectors.list(s.secrets.as_ref())}))
         }
-        "connector.configure" => match connectors::parse_configure(&payload).map_err(map_err)? {
-            ConfigureRequest::Webhook { url, secret } => {
-                let mut guard = state.lock().await;
-                let s = &mut *guard;
-                s.connectors
-                    .save_webhook(&url, secret.as_deref(), s.secrets.as_ref(), &mut s.redactor)
-                    .map_err(map_err)
+        "connector.configure" => {
+            let request = connectors::parse_configure(&payload).map_err(map_err)?;
+            let named = json!({"connector_id": payload["connector_id"]});
+            state
+                .lock()
+                .await
+                .emit_event("connector.configure_requested", named)
+                .map_err(map_err)?;
+            match request {
+                ConfigureRequest::Webhook { url, secret } => {
+                    let mut guard = state.lock().await;
+                    let s = &mut *guard;
+                    s.connectors
+                        .save_webhook(&url, secret.as_deref(), s.secrets.as_ref(), &mut s.redactor)
+                        .map_err(map_err)
+                }
+                ConfigureRequest::Key { id, key } => {
+                    let github_api = {
+                        let mut s = state.lock().await;
+                        s.redactor.add_secret(&key);
+                        s.connectors.github_api()
+                    };
+                    let verified = match connectors::check_key(&id, &key, &github_api)
+                        .await
+                        .map_err(map_err)?
+                    {
+                        KeyCheck::Verified => true,
+                        KeyCheck::NotChecked => false,
+                        KeyCheck::TryAgain(reason) => {
+                            return Ok(connectors::try_again_reply(&id, &reason));
+                        }
+                    };
+                    let mut guard = state.lock().await;
+                    let s = &mut *guard;
+                    s.connectors
+                        .save_api_key(&id, &key, verified, s.secrets.as_ref(), &mut s.redactor)
+                        .map_err(map_err)
+                }
             }
-            ConfigureRequest::Key { id, key } => {
-                let github_api = {
-                    let mut s = state.lock().await;
-                    s.redactor.add_secret(&key);
-                    s.connectors.github_api()
-                };
-                let verified = match connectors::check_key(&id, &key, &github_api)
-                    .await
-                    .map_err(map_err)?
-                {
-                    KeyCheck::Verified => true,
-                    KeyCheck::NotChecked => false,
-                    KeyCheck::TryAgain(reason) => {
-                        return Ok(connectors::try_again_reply(&id, &reason));
-                    }
-                };
-                let mut guard = state.lock().await;
-                let s = &mut *guard;
-                s.connectors
-                    .save_api_key(&id, &key, verified, s.secrets.as_ref(), &mut s.redactor)
-                    .map_err(map_err)
-            }
-        },
+        }
         "connector.clear" => {
             let id = payload["connector_id"].as_str().unwrap_or("").to_string();
             let mut guard = state.lock().await;
             let s = &mut *guard;
+            s.emit_event("connector.clear_requested", json!({"connector_id": id}))
+                .map_err(map_err)?;
             s.connectors.clear(&id, s.secrets.as_ref()).map_err(map_err)
         }
         "connector.test_webhook" => {
@@ -7394,22 +7842,22 @@ async fn dispatch_rpc(
                     "connector.test_webhook requires a caller-stable operation_id".into(),
                 ));
             }
-            let effect = format!("connector.test_webhook:{operation_id}");
+            let key = format!("connector.test_webhook:{operation_id}");
             let delivery = {
-                let s = state.lock().await;
-                if let Some(done) = s.projects.effect_lookup(&effect) {
-                    return Ok(done);
+                let mut s = state.lock().await;
+                let intent = json!({"connector_id": "webhooks", "operation_id": operation_id});
+                if let Some(earlier) = s.begin_effect("connector.test_webhook", &key, intent)? {
+                    return Ok(earlier);
                 }
-                s.connectors
-                    .webhook_delivery(s.secrets.as_ref())
-                    .map_err(map_err)?
+                s.connectors.webhook_delivery(s.secrets.as_ref())
             };
-            let result = connectors::deliver(delivery)
-                .await
-                .map_err(|message| ("retryable".to_string(), message))?;
-            let mut s = state.lock().await;
-            let _ = s.projects.effect_record(&effect, &result);
-            Ok(result)
+            let result = match delivery {
+                Ok(delivery) => connectors::deliver(delivery)
+                    .await
+                    .map_err(|message| ("retryable".to_string(), message)),
+                Err(message) => Err(map_err(message)),
+            };
+            state.lock().await.end_effect(&key, result)
         }
         "search.query" => {
             let s = state.lock().await;
@@ -7456,10 +7904,9 @@ async fn dispatch_rpc(
                 })
                 .collect();
             Ok(json!({
-                "threads": s.threads.search(q),
+                "threads": s.threads.list(q, 100, 0)["threads"],
                 "projects": projects,
                 "skills": skills,
-                "notes": s.projects.list_notes(None).unwrap_or_default().into_iter().filter(|n| n.title.to_ascii_lowercase().contains(&q_lower) || n.body.to_ascii_lowercase().contains(&q_lower)).collect::<Vec<_>>(),
             }))
         }
         _ => Err((
@@ -7468,6 +7915,31 @@ async fn dispatch_rpc(
         )),
     }
 }
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_too_large_for_chrome_becomes_a_reason() {
+        let small = ok_response("test", Some("1"), json!({"text": "ok"}));
+        assert_eq!(
+            encode_reply("test", Some("1"), &small),
+            canonical_json(&small)
+        );
+        let large = ok_response("test", Some("1"), json!({"text": "x".repeat(1_100_000)}));
+        let reply: Value = serde_json::from_str(&encode_reply("test", Some("1"), &large)).unwrap();
+        assert_eq!(
+            (&reply["type"], &reply["id"]),
+            (&json!("test.error"), &json!("1"))
+        );
+        assert_eq!(reply["code"], "invalid_request");
+    }
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod run_tests;
 
 #[cfg(test)]
 mod subagent_step_tests {

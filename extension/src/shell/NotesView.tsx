@@ -691,7 +691,7 @@ export function NotesView({
               />
               <Button
                 type="button"
-                variant="primary"
+                variant="secondary"
                 size="sm"
                 data-testid="snapshot-create"
                 disabled={!snapshotsEnabled || !projectId || busyAction === "snapshot-create"}

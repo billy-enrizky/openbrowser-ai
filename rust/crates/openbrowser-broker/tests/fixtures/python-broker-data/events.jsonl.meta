@@ -1,0 +1,12 @@
+{
+ "data": {
+  "append": {
+   "bytes": 9233,
+   "chain_hash": "503750788b4e15e5b3bfba3c058eda8e7a3324258b01272a20f8fcb4f4eb7ce4",
+   "event_bytes": 9232,
+   "sequence": 17
+  },
+  "migration": null
+ },
+ "schema_version": 1
+}

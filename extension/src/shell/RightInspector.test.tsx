@@ -32,6 +32,14 @@ async function settle(ms = 15) {
   });
 }
 
+/** Waits for an element, since a busy machine needs longer than any fixed pause. */
+async function shown<T extends Element = HTMLElement>(selector: string): Promise<T> {
+  for (let tries = 0; tries < 200 && !document.querySelector(selector); tries += 1) await settle(10);
+  const element = document.querySelector<T>(selector);
+  expect(element, selector).not.toBeNull();
+  return element!;
+}
+
 describe("RightInspector icon tab bar", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -589,6 +597,37 @@ describe("RightInspector side chat panel states", () => {
     expect(document.querySelector("[data-testid=side-chat-streaming]")).toBeNull();
     expect(document.querySelector("[data-testid=side-chat-list]")?.textContent ?? "").toContain("The diff adds one test.");
     expect(document.querySelector('[data-testid=side-chat-list] [data-role="assistant"]')).not.toBeNull();
+  });
+
+  it("is ready for the next message when the reply ended before the start was confirmed", async () => {
+    const captured: { listener: ((event: any) => void) | null } = { listener: null };
+    let runs = 0;
+    const broker = makeBroker(async (method) => {
+      if (method !== "thread.side.start") return { messages: [] };
+      runs += 1;
+      const payload = { run_id: `quick-${runs}`, thread_id: sideThread.thread_id, surface: "side" };
+      captured.listener?.({ v: 1, schema: 1, type: "event", event: "run.started", seq: runs * 10, ts: 1, payload });
+      if (runs === 1) captured.listener?.({ v: 1, schema: 1, type: "event", event: "run.completed", seq: 11, ts: 2, payload });
+      else captured.listener?.({ v: 1, schema: 1, type: "event", event: "run.delta", seq: 21, ts: 2, payload: { ...payload, text: "Early words", offset: 0 } });
+      return { run_id: payload.run_id, status: "running", surface: "side" };
+    });
+    (broker.onEvent as unknown as ReturnType<typeof vi.fn>).mockImplementation((fn: (event: any) => void) => {
+      captured.listener = fn;
+      return () => { captured.listener = null; };
+    });
+    render(broker);
+    await settle();
+    const ask = async (text: string) => {
+      setNativeValue(document.querySelector("#side-chat") as HTMLTextAreaElement, text);
+      await settle(5);
+      await act(async () => { document.querySelector<HTMLButtonElement>("[data-testid=side-chat-send]")?.click(); });
+      await settle();
+    };
+    await ask("Quick question");
+    expect(document.querySelector("[data-testid=side-chat-streaming]")).toBeNull();
+    await ask("Second question");
+    expect(runs).toBe(2);
+    expect(document.querySelector("[data-testid=side-chat-streaming]")?.textContent).toContain("Early words");
   });
 
   it("stops a streaming side chat run through run.stop", async () => {
@@ -1413,42 +1452,27 @@ describe("RightInspector all-tab browser controls", () => {
     render(broker);
     await settle(40);
 
-    await act(async () => {
-      (container.querySelector("[data-testid=inspector-menu-11]") as HTMLButtonElement).click();
-    });
-    await settle(30);
-    expect(document.querySelector("[data-testid=inspector-menu-popup-11]")).not.toBeNull();
-    await act(async () => {
-      (document.querySelector("[data-testid=inspector-rename-11]") as HTMLElement).click();
-    });
-    await settle(30);
-    const renameInput = container.querySelector<HTMLInputElement>("[data-testid=inspector-rename-input-11]");
-    expect(renameInput).not.toBeNull();
-    await act(async () => {
-      setNativeValue(renameInput!, "Runbook");
-    });
+    const menu = await shown("[data-testid=inspector-menu-11]");
+    await act(async () => menu.click());
+    const rename = await shown("[data-testid=inspector-rename-11]");
+    await act(async () => rename.click());
+    const renameInput = await shown<HTMLInputElement>("[data-testid=inspector-rename-input-11]");
+    await act(async () => setNativeValue(renameInput, "Runbook"));
     await act(async () => {
       container.querySelector<HTMLFormElement>("[data-testid=inspector-rename-form-11]")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     await settle(40);
 
-    await act(async () => {
-      (container.querySelector("[data-testid=inspector-menu-11]") as HTMLButtonElement).click();
-    });
-    await settle(30);
-    await act(async () => {
-      (document.querySelector("[data-testid=inspector-navigate-11]") as HTMLElement).click();
-    });
-    await settle(30);
-    const navigateInput = container.querySelector<HTMLInputElement>("[data-testid=inspector-navigate-input-11]");
-    expect(navigateInput).not.toBeNull();
-    await act(async () => {
-      setNativeValue(navigateInput!, "https://docs.example.com/runbook");
-    });
+    const menuAgain = await shown("[data-testid=inspector-menu-11]:not(:disabled)");
+    await act(async () => menuAgain.click());
+    const navigate = await shown("[data-testid=inspector-navigate-11]");
+    await act(async () => navigate.click());
+    const navigateInput = await shown<HTMLInputElement>("[data-testid=inspector-navigate-input-11]");
+    await act(async () => setNativeValue(navigateInput, "https://docs.example.com/runbook"));
     await act(async () => {
       container.querySelector<HTMLFormElement>("[data-testid=inspector-navigate-form-11]")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
-    await settle(40);
+    await shown("[data-testid=inspector-menu-11]:not(:disabled)");
 
     const actions = useWorkspaceStore.getState().browserActions;
     expect(actions.some((item) => item.action === "rename" && item.requested_by === "user" && item.tab_id === 11 && item.alias === "Runbook")).toBe(true);

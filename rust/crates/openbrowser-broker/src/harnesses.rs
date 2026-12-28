@@ -1,3 +1,4 @@
+use crate::history::without_comments;
 use crate::platform;
 use openbrowser_broker_core::capabilities::{
     resolve_selection_with_profile, validate_run_prompt, AtomicHarnessSwitchResult, Effort,
@@ -8,7 +9,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
@@ -123,6 +124,26 @@ pub struct HarnessRegistry {
     pub provider_config: Value,
     pub shell_path: Option<String>,
     pub env_keys_present: BTreeSet<String>,
+}
+
+/// Cursor has no option for the effort. It is a part of the model name.
+fn cursor_model(model_id: &str, effort_id: &str) -> String {
+    let suffix = format!("-{effort_id}");
+    let without = model_id == "auto" || matches!(effort_id, "" | "default" | "provider-default");
+    if without || model_id.ends_with(&suffix) {
+        model_id.into()
+    } else if model_id.starts_with("claude-") {
+        format!("{model_id}-thinking{suffix}")
+    } else {
+        format!("{model_id}{suffix}")
+    }
+}
+
+/// The program that a setting names. Only a full path counts.
+fn chosen_program(setting: &str) -> Option<String> {
+    let path = Path::new(setting.trim());
+    let usable = path.is_absolute() && platform::is_executable(path);
+    usable.then(|| path.to_string_lossy().into_owned())
 }
 
 impl HarnessRegistry {
@@ -499,7 +520,7 @@ impl HarnessRegistry {
                     is_default: true,
                     source: Some("~/.config/opencode/opencode.json".into()),
                 }];
-                if let Some(cfg) = self.read_config_file(".config/opencode/opencode.json") {
+                if let Some(cfg) = self.opencode_config() {
                     if let Some(providers) = cfg.get("provider").and_then(Value::as_object) {
                         for (prov_id, _) in providers {
                             if prov_id == "default" || !profile_id_re().is_match(prov_id) {
@@ -643,8 +664,17 @@ impl HarnessRegistry {
             let parsed: toml::Value = toml::from_str(&text).ok()?;
             serde_json::to_value(parsed).ok()
         } else {
-            serde_json::from_str(&text).ok()
+            serde_json::from_str(&text)
+                .or_else(|_| serde_json::from_str(&without_comments(&text)))
+                .ok()
         }
+    }
+
+    /// The configuration of OpenCode, which may be a file with comments.
+    fn opencode_config(&self) -> Option<Value> {
+        ["opencode.json", "opencode.jsonc"]
+            .iter()
+            .find_map(|name| self.read_config_file(&format!(".config/opencode/{name}")))
     }
 
     fn configured_models(&self, harness_id: &str) -> Vec<String> {
@@ -688,8 +718,18 @@ impl HarnessRegistry {
                 }
             }
             "opencode" => {
-                if let Some(cfg) = self.read_config_file(".config/opencode/opencode.json") {
-                    add(cfg.get("model").and_then(Value::as_str));
+                let config = self.opencode_config().unwrap_or_default();
+                add(config["model"].as_str());
+                for (name, provider) in config["provider"].as_object().into_iter().flatten() {
+                    let listed = provider["models"].as_object().into_iter().flatten();
+                    let models = listed.map(|(id, _)| id.as_str());
+                    for id in provider["model"].as_str().into_iter().chain(models) {
+                        let prefix = format!("{name}/");
+                        match id.starts_with(&prefix) {
+                            true => add(Some(id)),
+                            false => add(Some(&(prefix + id))),
+                        }
+                    }
                 }
             }
             "cursor" => {
@@ -710,15 +750,7 @@ impl HarnessRegistry {
             harness_id.to_ascii_uppercase().replace('-', "_")
         );
         if let Ok(override_val) = std::env::var(&env_key) {
-            let trimmed = override_val.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let p = PathBuf::from(trimmed);
-            if p.is_absolute() && platform::is_executable(&p) {
-                return Some(p.to_string_lossy().to_string());
-            }
-            return None;
+            return chosen_program(&override_val);
         }
         let mut dirs = vec![
             self.home.join(".local/bin"),
@@ -1283,7 +1315,7 @@ impl HarnessRegistry {
                     "stream-json".into(),
                     "--stream-partial-output".into(),
                     "--model".into(),
-                    model_id.into(),
+                    cursor_model(model_id, effort_id),
                 ];
                 match permission_mode {
                     "supervised" => v.extend(["--sandbox".into(), "enabled".into()]),
@@ -1299,6 +1331,10 @@ impl HarnessRegistry {
         deliver_prompt(harness_id, argv, cfg!(windows))
     }
 }
+
+#[cfg(test)]
+#[path = "harnesses_tests.rs"]
+mod agent_tests;
 
 #[cfg(test)]
 mod tests {

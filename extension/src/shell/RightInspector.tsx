@@ -29,6 +29,7 @@ import { tabMentionLabel } from "../lib/tab-mentions";
 import { resolveBrowserAddress } from "../lib/browser-address";
 import { BrokerError, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
 import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type LocalReceipt, type RunSnapshot, type StopReceipt, type TerminalRequest } from "../state/store";
+import { shellArgv } from "../lib/shell-command";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel, subagentStepLabel, subagentStepStatusVisible } from "../lib/subagents";
 import { approvalOutcome, approvalPending, eventLabel, type ApprovalRequest, type HostSession, type Project, type RunSubagent, type Thread, type ThreadMessage, type Worktree } from "../lib/workspace-types";
 import { HostsSettings } from "./HostsSettings";
@@ -893,7 +894,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
   const [terminals, setTerminals] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [limit, setLimit] = useState(5);
-  const [command, setCommand] = useState("printf openbrowser-broker-ok; sleep 30");
+  const [command, setCommand] = useState("echo openbrowser-broker-ok; sleep 30");
   const [cwd, setCwd] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState(60);
   const [busy, setBusy] = useState<null | "request" | "approval" | "stop" | "receipt">(null);
@@ -1028,7 +1029,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
     setBusy("request");
     try {
       const request: TerminalRequest = await broker.request("terminal.request", {
-        argv: ["/bin/sh", "-c", trimmed],
+        argv: shellArgv(store.host?.platform, trimmed),
         cwd: effectiveCwd,
         env_keys: [],
         provenance: { kind: "user", surface: "terminal-inspector" },
@@ -1365,7 +1366,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
           />
         </Field>
         <div className="command-preview">
-          <code>/bin/sh -c {command}</code>
+          <code>{shellArgv(store.host?.platform, command).join(" ")}</code>
           <dl>
             <div><dt>Working directory</dt><dd>{effectiveCwd || "Connect to resolve"}</dd></div>
             <div><dt>Environment</dt><dd>PATH, TERM=xterm-256color, NO_COLOR=1. No provider secrets.</dd></div>
@@ -2899,7 +2900,6 @@ function DevicesPanel({ broker }: { broker: BrokerClient }) {
         <Card key={session.client_id}>
           <CardHeader title={session.client_id} />
           <InlineMeta>
-            <span>Owner {session.owner}</span>
             {session.connected ? <span className="status-text status-success">Connected</span> : <Badge tone="warning">Offline</Badge>}
           </InlineMeta>
           <Button size="sm" variant="danger" onClick={() => void revoke(session)} loading={revokingId === session.client_id}>Revoke</Button>
@@ -2940,6 +2940,8 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
   const activeThread = useRef<string | null>(threadId);
   activeThread.current = threadId;
   const loadedThread = useRef<string | null>(null);
+  // A quick reply can end before the broker confirms its start.
+  const endedRun = useRef<string | null>(null);
   const load = async () => {
     if (!threadId) {
       setLoading(false);
@@ -2947,7 +2949,7 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
     }
     setLoading(true);
     try {
-      const detail = await broker.request("thread.get", { thread_id: threadId });
+      const detail = await broker.request("thread.get", { thread_id: threadId, side: true });
       if (activeThread.current !== threadId) return;
       setMessages((detail.messages ?? []).filter((message: ThreadMessage) => message.kind === "side"));
       setError(null);
@@ -3001,12 +3003,14 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
         return;
       }
       if (["run.completed", "run.failed", "run.stopped"].includes(event.event)) {
+        endedRun.current = runId;
         setSideRun(null);
         setStopping(false);
         void load();
         return;
       }
       if (event.event === "run.error") {
+        endedRun.current = runId;
         setSideRun(null);
         setStopping(false);
         setError(String(payload.message ?? "Could not finish the side chat reply."));
@@ -3030,7 +3034,10 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
       if (activeThread.current !== threadId) return;
       setDraft("");
       setError(null);
-      if (runId) setSideRun({ run_id: runId, text: "", nextOffset: 0 });
+      const started = runId;
+      if (started && endedRun.current !== started) {
+        setSideRun((current) => (current?.run_id === started ? current : { run_id: started, text: "", nextOffset: 0 }));
+      }
       await load();
     } catch (caught) {
       if (activeThread.current === threadId) setError(userErrorMessage(caught, "Could not send side chat message."));
@@ -3073,9 +3080,10 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
       {!loading && !error && disconnected && messages.length === 0 ? (
         <div className="resource-empty" role="status" data-testid="side-chat-disconnected">Connect the runtime to load side chat.</div>
       ) : null}
+      {limit < messages.length ? <ShowMore label="Show earlier messages" onClick={() => setLimit((value) => value + 20)} /> : null}
       {messages.length > 0 ? (
         <div className="message-list" data-testid="side-chat-list">
-          {messages.slice(0, limit).map((message) => {
+          {messages.slice(-limit).map((message) => {
             const rich = isRichText(message.content);
             const className = `message${message.role === "assistant" ? " message-assistant" : ""}${rich ? " message-rich" : ""}`;
             return (
@@ -3100,7 +3108,6 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
       {sideRun ? (
         <Button variant="secondary" size="sm" data-testid="side-chat-stop" onClick={() => void stopSideRun()} loading={stopping}>Stop side chat</Button>
       ) : null}
-      {limit < messages.length ? <ShowMore onClick={() => setLimit((value) => value + 20)} /> : null}
       <label htmlFor="side-chat">Side chat message</label>
       <textarea id="side-chat" rows={3} value={draft} disabled={sending} onChange={(event) => setDraft(event.target.value)} />
       <Button data-testid="side-chat-send" variant="primary" onClick={() => void send()} disabled={!draft.trim() || Boolean(sideRun)} loading={sending}>Send side chat</Button>

@@ -101,10 +101,10 @@ export function Skeleton({ rows = 3, label = "Loading" }: { rows?: number; label
   );
 }
 
-export function ShowMore({ onClick }: { onClick: () => void }) {
+export function ShowMore({ onClick, label = "Show more", loading = false }: { onClick: () => void; label?: string; loading?: boolean }) {
   return (
     <div className="show-more">
-      <Button variant="ghost" size="sm" onClick={onClick}>Show more</Button>
+      <Button variant="ghost" size="sm" onClick={onClick} loading={loading}>{label}</Button>
     </div>
   );
 }

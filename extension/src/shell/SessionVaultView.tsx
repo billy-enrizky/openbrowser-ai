@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { Button } from "../components/ui";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
+import { SessionMessages } from "./SessionMessages";
 
 const ACTIVE_RUN_STATUSES = new Set(["starting", "running", "streaming", "stopping"]);
 const ACTIVE_RUN_STATES = new Set(["planning", "launching", "running", "stopping"]);
@@ -33,12 +34,10 @@ interface VaultSessionRow {
   project?: string;
   branch?: string;
   model?: string;
-  messages?: number;
+  messages?: number | null;
   size?: number;
   preview?: string;
   first_prompt?: string;
-  truncated?: boolean;
-  abandoned?: boolean;
   updated_at_ms?: number;
 }
 
@@ -438,7 +437,7 @@ export function SessionVaultView({
                   <span className="resource-section-meta">
                     {detail?.kind === "thread"
                       ? "Bounded recent messages from the broker thread store."
-                      : "Redacted preview from the broker vault projection. Source files are never sent."}
+                      : "The newest messages, with keys removed."}
                   </span>
                 </div>
                 <Button variant="ghost" size="sm" data-testid="vault-detail-close" onClick={() => setDetail(null)}>
@@ -458,12 +457,11 @@ export function SessionVaultView({
                     {[detailSession?.source, detailSession?.project, detailSession?.branch, detailSession?.model].filter(Boolean).join(" - ")}
                   </div>
                   <div className="resource-row-meta">
-                    {rowNumber(detailSession?.messages)} messages - {rowNumber(detailSession?.size)} bytes
+                    {typeof detailSession?.messages === "number" ? `${detailSession.messages} messages - ` : ""}{rowNumber(detailSession?.size)} bytes
                     {detail.data?.source_files_changed === false ? " - source files unchanged" : ""}
                   </div>
-                  {detail.data?.first_prompt ? <p>{String(detail.data.first_prompt)}</p> : null}
-                  {typeof detail.data?.preview === "string" && detail.data.preview ? (
-                    <p data-testid="vault-detail-preview">{detail.data.preview}</p>
+                  {Array.isArray(detail.data?.messages) ? (
+                    <SessionMessages messages={detail.data.messages} hasEarlier={detail.data.has_earlier === true} />
                   ) : null}
                 </div>
               ) : detail?.kind === "thread" ? (
@@ -577,12 +575,10 @@ export function SessionVaultView({
                           <strong>{session.title || session.session_id}</strong>
                           <span className="resource-row-meta">
                             {" "}
-                            [{session.source}] {rowNumber(session.messages)} messages
+                            [{session.source}]{typeof session.messages === "number" ? ` ${session.messages} messages` : ""}
                             {session.project ? ` ${session.project}` : ""}
                             {session.branch ? ` (${session.branch})` : ""}
                             {session.model ? ` - ${session.model}` : ""}
-                            {session.truncated ? " (truncated)" : ""}
-                            {session.abandoned ? " (abandoned source)" : ""}
                           </span>
                         </span>
                         <span className="resource-row-actions">

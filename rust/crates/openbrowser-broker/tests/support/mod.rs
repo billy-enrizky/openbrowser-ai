@@ -76,6 +76,10 @@ impl SpawnedBroker {
     }
 
     pub async fn start(&mut self) {
+        self.start_with(&[]).await;
+    }
+
+    pub async fn start_with(&mut self, extra_env: &[(&str, &str)]) {
         self.child = spawn_broker_child(
             &self.home,
             &self.data_dir(),
@@ -85,7 +89,7 @@ impl SpawnedBroker {
             None,
             self.tls_cert.as_deref(),
             self.tls_key.as_deref(),
-            &[],
+            extra_env,
         );
         let (host_id, _) = wait_for_ready(&mut self.child, &self.ready_file).await;
         self.host_id = host_id;
@@ -135,6 +139,11 @@ pub fn spawn_broker_child(
         .env_remove("OPENBROWSER_CLI_BIN")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    // A test that needs its own sign-in or key addresses puts this file into the home.
+    let providers = home.join("providers.json");
+    if providers.is_file() {
+        command.arg("--provider-config").arg(providers);
+    }
     if let (Some(cert), Some(key)) = (tls_cert, tls_key) {
         command
             .arg("--tls-cert")

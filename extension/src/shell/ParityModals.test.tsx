@@ -830,12 +830,12 @@ describe("Parity modals and workbench surfaces", () => {
           ],
         },
         {
-          id: "litellm-ergo",
-          name: "litellm-ergo",
-          default_model: "rits/Amazon-FMR/Ergo",
+          id: "litellm-team",
+          name: "litellm-team",
+          default_model: "team/example-large",
           default_effort: "max",
           models: [
-            { id: "rits/Amazon-FMR/Ergo", name: "Ergo", provider: "codex", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
+            { id: "team/example-large", name: "Example Large", provider: "codex", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
           ],
         },
       ],
@@ -901,28 +901,28 @@ describe("Parity modals and workbench surfaces", () => {
     const fallbackSelect = () => container.querySelector("[data-testid=threads-fallback-model-select]") as HTMLSelectElement;
 
     expect([...harnessSelect().options].map((item) => item.value)).toEqual(["codex", "claude-code"]);
-    expect([...profileSelect().options].map((item) => item.value)).toEqual(["", "default", "litellm-ergo"]);
+    expect([...profileSelect().options].map((item) => item.value)).toEqual(["", "default", "litellm-team"]);
     expect([...modelSelect().options].map((item) => item.value)).toEqual(["", "gpt-5-codex", "gpt-5-mini"]);
     expect([...effortSelect().options].map((item) => item.value)).toEqual(["", "high", "max"]);
     expect([...fallbackSelect().options].map((item) => item.value)).toEqual(["", "gpt-5-codex", "gpt-5-mini"]);
 
     await act(async () => {
-      setNativeValue(profileSelect(), "litellm-ergo");
+      setNativeValue(profileSelect(), "litellm-team");
     });
     await settle();
     expect(patchCalls[0]).toEqual({
-      default_profile: "litellm-ergo",
+      default_profile: "litellm-team",
       default_model: null,
       default_effort: null,
       fallback_model: null,
     });
-    expect([...modelSelect().options].map((item) => item.value)).toEqual(["", "rits/Amazon-FMR/Ergo"]);
+    expect([...modelSelect().options].map((item) => item.value)).toEqual(["", "team/example-large"]);
 
     await act(async () => {
-      setNativeValue(modelSelect(), "rits/Amazon-FMR/Ergo");
+      setNativeValue(modelSelect(), "team/example-large");
     });
     await settle();
-    expect(patchCalls[1]).toEqual({ default_model: "rits/Amazon-FMR/Ergo", default_effort: null });
+    expect(patchCalls[1]).toEqual({ default_model: "team/example-large", default_effort: null });
 
     await act(async () => {
       setNativeValue(effortSelect(), "high");
@@ -931,10 +931,10 @@ describe("Parity modals and workbench surfaces", () => {
     expect(patchCalls[2]).toEqual({ default_effort: "high" });
 
     await act(async () => {
-      setNativeValue(fallbackSelect(), "rits/Amazon-FMR/Ergo");
+      setNativeValue(fallbackSelect(), "team/example-large");
     });
     await settle();
-    expect(patchCalls[3]).toEqual({ fallback_model: "rits/Amazon-FMR/Ergo" });
+    expect(patchCalls[3]).toEqual({ fallback_model: "team/example-large" });
 
     await act(async () => {
       setNativeValue(harnessSelect(), "claude-code");
@@ -1646,6 +1646,39 @@ describe("Parity modals and workbench surfaces", () => {
     await settle(520);
     expect(broker.request).toHaveBeenCalledWith("thread.draft.discard", { thread_id: "t-1" });
     expect(container.querySelector("[data-testid=thread-draft-status]")).toBeNull();
+  });
+
+  it.each([
+    { start: "succeeds", typed: "Next question", kept: "Next question" },
+    { start: "fails", typed: "", kept: "First question" },
+    { start: "fails", typed: "Next question", kept: "Next question" },
+  ])("keeps the right text in the message box when a send $start and '$typed' was typed", async ({ start, typed, kept }) => {
+    useWorkspaceStore.setState({ status: "connected", capabilities: testCapabilities, selection: testSelection, host: testCapabilities.host });
+    let release: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => { release = resolve; });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "run.start") {
+        await answered;
+        if (start === "fails") throw new Error("Codex is not installed");
+        return { run_id: "run-1", thread_id: "t-1", status: "running" };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    await act(async () => { setNativeValue(textarea, "First question"); });
+    await act(async () => { (container.querySelector("[data-testid=send-message]") as HTMLButtonElement).click(); });
+    expect(textarea.value).toBe("");
+    if (typed) await act(async () => { setNativeValue(textarea, typed); });
+    await act(async () => { release(); });
+    await settle();
+    expect(textarea.value).toBe(kept);
   });
 
   it("saves a draft typed before the initial thread load resolves (T3-SB-04 race)", async () => {

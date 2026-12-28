@@ -348,80 +348,25 @@ export interface ImportedHarness {
   id: string;
   name: string;
   installed: boolean;
-  roots: string[];
-  sessions_supported: boolean;
-  session_note: string;
-  session_files: number;
-  session_files_truncated: boolean;
-  session_scan_truncated: boolean;
-  session_bytes: number;
-  session_store?: {
-    kind: string;
-    user_version?: number;
-    tables?: string[];
-    sha256?: string;
-    error?: string;
-  } | null;
   enabled: boolean;
   suppressed: boolean;
-  config_files: Array<{ path: string; exists: boolean; bytes?: number; sha256?: string; skipped?: string }>;
-  instruction_files: Array<{ path: string; bytes: number; sha256: string }>;
-  mcp_servers: Array<{ name: string; transport: string; command: string; args: string[]; url: string | null; env_keys: string[]; header_keys: string[]; disabled: boolean }>;
-  mcp_servers_truncated: boolean;
-  skills: Array<{ name: string; path: string; valid: boolean; sha256: string }>;
-  skills_truncated: boolean;
-  settings: Record<string, unknown>;
-  settings_truncated: boolean;
-  known_sessions: Array<{ workspace: string; conversation_id: string; source: string }>;
-  known_sessions_truncated: boolean;
-  last_import: { sessions: number; messages: number; updated_at_ms: number } | null;
+  session_files: number;
+  mcp_servers: { name: string }[];
+  skills: { name: string }[];
 }
 
 export interface ImportStatus {
   auto_import: boolean;
-  state: "idle" | "importing" | "checkpointed" | "completed" | "paused_budget" | "failed";
-  state_error: string | null;
-  enabled_harnesses: Record<string, boolean>;
-  suppressed_harnesses: Record<string, boolean>;
-  pending_tombstones: string[];
-  running: boolean;
   last_error: string | null;
-  pending_files: { path: string; error: string; retry_after_ms: number | null }[];
-  pending_files_total: number;
-  abandoned_files: { path: string; error: string; retry_after_ms: number | null }[];
-  abandoned_files_total: number;
-  next_retry_at_ms: number | null;
-  last_run: Record<string, unknown> | null;
-  files_tracked: number;
-  sessions_imported: number;
-  messages_imported: number;
-  journal_bytes: number;
-  journal_quota_bytes: number | null;
-  import_journal_budget_bytes: number;
-  has_more: boolean;
-  budget_blocked: boolean;
+  last_run?: { sessions?: { session_files_truncated?: boolean; session_scan_truncated?: boolean } };
 }
 
 export interface ImportedSession {
   source: string;
   session_id: string;
   group_id: string;
-  thread_id: string;
-  path: string;
-  project: string;
-  branch: string;
-  model: string;
   title: string;
-  messages: number;
-  parts: number;
-  skipped: number;
-  complete: boolean;
-  truncated: boolean;
-  offset: number;
-  incomplete_since_ms: number | null;
-  abandoned: boolean;
-  source_ts: number;
-  size: number;
-  mtime_ms: number;
-  updated_at_ms: number;
+  project: string;
+  /// Null when the file is too large to count its messages.
+  messages: number | null;
 }

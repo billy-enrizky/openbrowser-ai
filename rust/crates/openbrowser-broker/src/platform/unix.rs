@@ -1,17 +1,26 @@
 //! macOS and Linux: sessions and process groups, file modes, symbolic links.
 
+use super::{processes, KnownProcess, RecordedTree};
 use std::fs::{self, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
+
+/// How long a program may take to end by itself after it was asked to.
+const END_LIMIT: Duration = Duration::from_millis(500);
 
 /// A session whose leader is the started program. Its group id is the leader's pid.
 #[derive(Debug)]
 pub struct ProcessTree {
     pgid: i32,
+    leader_started_at_ms: Option<i64>,
+    /// Programs it started that left its group.
+    escaped: Mutex<Vec<KnownProcess>>,
 }
 
 impl ProcessTree {
@@ -30,12 +39,63 @@ impl ProcessTree {
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("the program ended before it could be tracked"))?;
-        Ok(Self { pgid: pid as i32 })
+        Ok(Self {
+            pgid: pid as i32,
+            leader_started_at_ms: processes::started_at_ms(pid),
+            escaped: Mutex::default(),
+        })
     }
 
-    /// Asks the group to end, then ends it. True only when no member is left.
+    /// Looks for programs that left the group. Call it while the program runs: once a parent
+    /// has ended, the system no longer tells who started its children. True when the list
+    /// changed.
+    pub fn observe(&self) -> bool {
+        let all = processes::all();
+        let mut known = self.escaped.lock().unwrap_or_else(|e| e.into_inner());
+        let mut escaped = known.clone();
+        escaped.retain(KnownProcess::is_running);
+        let mut family: Vec<u32> = all
+            .iter()
+            .filter(|process| process.group == self.pgid)
+            .map(|process| process.pid)
+            .chain(escaped.iter().map(|process| process.pid))
+            .collect();
+        let mut at = 0;
+        while at < family.len() {
+            let parent = family[at];
+            at += 1;
+            for child in all.iter().filter(|process| process.parent == parent) {
+                if family.contains(&child.pid) {
+                    continue;
+                }
+                family.push(child.pid);
+                if child.group != self.pgid {
+                    escaped.push(KnownProcess {
+                        pid: child.pid,
+                        started_at_ms: child.started_at_ms,
+                    });
+                }
+            }
+        }
+        let changed = escaped != *known;
+        *known = escaped;
+        changed
+    }
+
+    pub fn escaped(&self) -> Vec<KnownProcess> {
+        let known = self.escaped.lock().unwrap_or_else(|e| e.into_inner());
+        known.clone()
+    }
+
+    pub fn leader_started_at_ms(&self) -> Option<i64> {
+        self.leader_started_at_ms
+    }
+
+    /// Asks every program to end, then ends it. True only when none is left.
     pub fn stop(&self) -> bool {
-        kill_process_group_bounded(self.pgid)
+        self.observe();
+        let group_gone = kill_process_group_bounded(self.pgid);
+        end_known(&self.escaped()) && group_gone
     }
 
     pub fn pgid(&self) -> Option<i32> {
@@ -43,9 +103,40 @@ impl ProcessTree {
     }
 }
 
-/// Stops a program that an earlier broker process started and recorded.
-pub fn stop_recorded(pgid: Option<i32>) -> bool {
-    pgid.map(kill_process_group_bounded).unwrap_or(true)
+/// Ends the programs that an earlier broker process started and recorded. A program that only
+/// has the same number is left alone.
+pub fn stop_recorded(tree: &RecordedTree) -> bool {
+    if tree.started_at_ms < processes::computer_started_at_ms() {
+        return true;
+    }
+    let is_ours = tree.pgid.is_some_and(|pgid| {
+        let expected = tree.leader_started_at_ms.unwrap_or(tree.started_at_ms);
+        match processes::started_at_ms(pgid as u32) {
+            Some(_) => KnownProcess {
+                pid: pgid as u32,
+                started_at_ms: expected,
+            }
+            .is_running(),
+            // The first program ended. Its number stays taken while its group has members.
+            None => true,
+        }
+    });
+    let group_gone = !is_ours || tree.pgid.is_none_or(kill_process_group_bounded);
+    end_known(&tree.escaped) && group_gone
+}
+
+fn end_known(known: &[KnownProcess]) -> bool {
+    for signal in [libc::SIGTERM, libc::SIGKILL] {
+        let running = || known.iter().filter(|process| process.is_running());
+        for process in running() {
+            unsafe { libc::kill(process.pid as i32, signal) };
+        }
+        let deadline = Instant::now() + END_LIMIT;
+        while running().next().is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    !known.iter().any(KnownProcess::is_running)
 }
 
 pub fn recorded_group_alive(pgid: Option<i32>) -> bool {
@@ -352,6 +443,69 @@ mod tests {
             "zombie-only process group must not count as alive"
         );
         let _ = child.wait();
+    }
+
+    fn started_now(child: &std::process::Child) -> RecordedTree {
+        RecordedTree {
+            pgid: Some(child.id() as i32),
+            started_at_ms: crate::store::now_ms(),
+            leader_started_at_ms: processes::started_at_ms(child.id()),
+            escaped: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn start_times_come_from_the_clock_of_the_computer() {
+        let mut child = spawn_setsid("/bin/sleep", &["30"]);
+        let started = processes::started_at_ms(child.id()).unwrap();
+        assert!(
+            (crate::store::now_ms() - started).abs() < 5_000,
+            "{started}"
+        );
+        assert!(processes::computer_started_at_ms() < started);
+        assert!(processes::computer_started_at_ms() > 1_600_000_000_000);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(processes::started_at_ms(child.id()), None);
+    }
+
+    #[test]
+    fn a_recorded_program_is_ended_and_another_one_with_its_number_is_not() {
+        let mut ours = spawn_setsid("/bin/sleep", &["30"]);
+        assert!(stop_recorded(&started_now(&ours)));
+        ours.wait().unwrap();
+
+        let mut other = spawn_setsid("/bin/sleep", &["30"]);
+        let now = started_now(&other);
+        let earlier = crate::store::now_ms() - 60_000;
+        for tree in [
+            RecordedTree {
+                leader_started_at_ms: Some(earlier),
+                ..now.clone()
+            },
+            RecordedTree {
+                leader_started_at_ms: None,
+                started_at_ms: earlier,
+                ..now.clone()
+            },
+            RecordedTree {
+                started_at_ms: 1,
+                ..now.clone()
+            },
+            RecordedTree {
+                pgid: None,
+                escaped: vec![KnownProcess {
+                    pid: other.id(),
+                    started_at_ms: earlier,
+                }],
+                ..now.clone()
+            },
+        ] {
+            assert!(stop_recorded(&tree), "{tree:?}");
+            assert!(process_alive(other.id()), "{tree:?}");
+        }
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     #[test]

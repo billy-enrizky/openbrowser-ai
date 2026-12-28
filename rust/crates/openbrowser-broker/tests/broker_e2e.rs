@@ -116,15 +116,11 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     fs::create_dir_all(&codex_sessions).unwrap();
     fs::write(
         codex_sessions.join("rollout-test.jsonl"),
-        "{\"type\":\"message\",\"text\":\"hello sk-1234567890abcdef123456\"}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":\"hello sk-1234567890abcdef123456\"}}\n",
     )
     .unwrap();
     // Seed a credential file that MUST be skipped
-    fs::write(
-        fake_home.path().join(".codex/auth.json"),
-        "{\"token\":\"secret\"}",
-    )
-    .unwrap();
+    fs::write(codex_sessions.join("auth.jsonl"), "{\"token\":\"secret\"}").unwrap();
     // Seed an outside file + symlink escape that MUST be refused
     let outside = TempDir::new().unwrap();
     let outside_file = outside.path().join("escape.jsonl");
@@ -748,8 +744,8 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
         .iter()
         .any(|s| s["reason"] == "credential_file_excluded"));
     assert!(skipped.iter().any(|s| s["reason"] == "symlink_refused"));
-    let purged = rpc(&mut ws, "imports.purge", json!({"harness_id": "codex"})).await;
-    assert_eq!(purged["payload"]["purged"], 1);
+    let purged = rpc(&mut ws, "imports.purge", json!({"harnesses": ["codex"]})).await;
+    assert_eq!(purged["payload"]["deleted"], 1);
 
     // 12. EX19 Resume token reconnect & rotation
     drop(ws);
@@ -2972,9 +2968,10 @@ printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n
     let done = wait_for_run_status(&mut ws, &run_id, &["completed"], 8_000).await;
     assert_eq!(done["provenance"], provenance, "{done}");
     let listed = rpc(&mut ws, "run.list", json!({"thread_id": tid})).await;
-    assert_eq!(
-        listed["payload"]["runs"][0]["provenance"], provenance,
-        "{listed}"
+    assert_eq!(listed["payload"]["runs"][0]["run_id"], done["run_id"]);
+    assert!(
+        listed["payload"]["runs"][0]["provenance"].is_null(),
+        "the list is short, run.get has the whole run: {listed}"
     );
 
     let mut too_many_keys = serde_json::Map::new();

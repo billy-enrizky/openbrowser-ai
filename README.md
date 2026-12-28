@@ -1097,7 +1097,7 @@ OpenBrowser Agent Workspace 0.2.0 is a full-tab Chrome extension and optional si
 - Broker-owned local Codex, Claude Code, OpenCode, and Cursor execution with streamed assistant output, tool activity, stop, and process-group receipts. Codex is fixture-run verified; the other adapters are marked experimental until authenticated end-to-end runs are verified.
 - OAuth Authorization Code with PKCE or API-key sign-in, with no token in a WebSocket URL.
 - Explicit per-tab HTTP(S) browser scope, broker-owned terminal approvals, worktree diff and cleanup, and one-click CLI/MCP skill installation. Local harness runs accept user prompts only and reject page and attachment provenance until confinement is verified. Page text stays in the browser, and screenshots are transient local captures that are not persisted in broker records or sent to models.
-- Local harness discovery for Codex, Claude Code, Antigravity, Cursor, and OpenCode, with automatic incremental import of Codex, Claude Code, Antigravity, Cursor, and OpenCode session history. OpenCode projection-only sessions can contain user prompts without assistant text.
+- Local harness discovery for Codex, Claude Code, Antigravity, Cursor, and OpenCode, with an automatic list of the sessions that these agents keep on this computer. Opening a session reads its newest messages from the agent's own file.
 
 See [extension/README.md](extension/README.md), the [extension privacy policy](extension/privacy.html), and the [permission justifications](extension/permission-justifications.md).
 
