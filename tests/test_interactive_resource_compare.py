@@ -8949,9 +8949,7 @@ def test_observation_valid_separates_task_failure_from_supervision_failure():
     assert module.observation_valid(record, **{**kwargs, "supervision_failed": True}) is False
     assert module.observation_valid({**record, "unavailable": True}, **kwargs) is False
     assert module.observation_valid({**record, "error": "adapter crashed: boom"}, **kwargs) is False
-    assert (
-        module.observation_valid(record, **{**kwargs, "resources": {**resources, "fatal_read_errors": 1}}) is False
-    )
+    assert module.observation_valid(record, **{**kwargs, "resources": {**resources, "fatal_read_errors": 1}}) is False
     assert module.observation_valid(record, **{**kwargs, "cleanup": {"verified": False}}) is False
     assert module.observation_valid({"ok": True, "error": None}, **kwargs) is True
 
@@ -9033,9 +9031,7 @@ def test_lane_rejects_a_success_without_comparable_resources(monkeypatch, tmp_pa
 
 def test_lane_rejects_a_record_without_the_observation_flag_or_success(monkeypatch, tmp_path):
     module = resource_module()
-    _records, terminal = _lane_records(
-        monkeypatch, module, tmp_path, {"ok": True, "resource_ok": True, "error": None}
-    )
+    _records, terminal = _lane_records(monkeypatch, module, tmp_path, {"ok": True, "resource_ok": True, "error": None})
     assert terminal["valid"] is True
     assert terminal["task_failures"] == 0
 

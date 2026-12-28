@@ -3097,9 +3097,7 @@ def test_warm_lane_requires_an_observed_browser_only_when_the_adapter_succeeds(t
                 data["observed_browser_during_native_run"] = 0
                 return data
 
-        return NoBrowserSampler(
-            [{"cpu": 1.0, "rss": 100, "footprint": 50}, {"cpu": 2.0, "rss": 120, "footprint": 60}]
-        )
+        return NoBrowserSampler([{"cpu": 1.0, "rss": 100, "footprint": 50}, {"cpu": 2.0, "rss": 120, "footprint": 60}])
 
     failed_output, failed_records, _ = run_lane(
         tmp_path / "task-failure",
@@ -3128,9 +3126,7 @@ def test_warm_lane_requires_an_observed_browser_only_when_the_adapter_succeeds(t
 
 
 def test_lane_valid_requires_the_terminal_task_failure_count_to_match(tmp_path):
-    output, records, _ = run_lane(
-        tmp_path, arms=("a",), fixture_factory=lambda: (FakeServer({}), None)
-    )
+    output, records, _ = run_lane(tmp_path, arms=("a",), fixture_factory=lambda: (FakeServer({}), None))
     terminal = json.loads(output.read_text().splitlines()[-1])
     assert terminal["task_failures"] == 1
     assert warm.lane_valid(records, terminal) is True
