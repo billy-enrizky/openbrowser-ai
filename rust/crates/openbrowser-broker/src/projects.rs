@@ -903,6 +903,33 @@ pub fn prune_snapshots_for_project(
     pruned
 }
 
+/// Whether a real Git is present. On a Mac without the developer tools `/usr/bin/git` is a
+/// stub that opens an install window when started, so ask `xcode-select` first and never
+/// start git when it says the tools are missing.
+pub fn git_available() -> bool {
+    if cfg!(target_os = "macos") {
+        let have_tools = Command::new("xcode-select")
+            .arg("-p")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !have_tools {
+            return false;
+        }
+    }
+    Command::new("git")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 impl ProjectManager {
     pub fn open(default_root: PathBuf, data_dir: &Path) -> Result<Self, String> {
         ensure_private_dir(data_dir)?;
@@ -1072,6 +1099,12 @@ impl ProjectManager {
     pub fn list_projects(&self) -> Vec<Value> {
         let items: Vec<ProjectRecord> = self.projects.values().cloned().collect();
         Self::list_projects_from(&self.default_root, &items)
+    }
+
+    /// True when a project exists that the person chose or created. The folder the broker was
+    /// started in is registered on first start and is not a project the person chose.
+    pub fn has_user_project(&self) -> bool {
+        self.projects.values().any(|p| p.id != "default")
     }
 
     pub fn find_worktree(&self, worktree_id: &str) -> Option<(String, WorktreeRecord)> {

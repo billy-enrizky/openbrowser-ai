@@ -26,6 +26,10 @@ fn main() {
         own.get(at + 1).cloned()
     };
 
+    if let Some(code) = answer_probe(own) {
+        std::process::exit(code);
+    }
+
     let pid_file = value("--pid-file");
     if let Some(path) = &pid_file {
         let mut file = OpenOptions::new()
@@ -94,5 +98,81 @@ fn play(script: &std::path::Path) {
                 std::io::stdout().flush().unwrap();
             }
         }
+    }
+}
+
+/// Answers `--version` and the status command of the agent this file is named after.
+/// `OPENBROWSER_STAND_IN_SIGNED_IN=1` makes the status say signed in, and
+/// `OPENBROWSER_STAND_IN_STATUS_MS` makes it sleep before answering, like a slow agent.
+fn answer_probe(own: &[String]) -> Option<i32> {
+    let words: Vec<&str> = own.iter().map(String::as_str).collect();
+    let name = std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    if words == ["--version"] {
+        let line = match name.as_str() {
+            "codex" => "codex-cli 0.180.0",
+            "claude" => "2.1.358 (Claude Code)",
+            "cursor-agent" => "2026.12.23-045d656",
+            "opencode" => "opencode v2.6.7",
+            _ => "stand-in 1.0.0",
+        };
+        println!("{line}");
+        return Some(0);
+    }
+    let signed = std::env::var("OPENBROWSER_STAND_IN_SIGNED_IN")
+        .map(|value| value == "1")
+        .unwrap_or(false);
+    let pause = || {
+        if let Ok(ms) = std::env::var("OPENBROWSER_STAND_IN_STATUS_MS") {
+            if let Ok(ms) = ms.trim().parse::<u64>() {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        }
+    };
+    match (name.as_str(), words.as_slice()) {
+        ("codex", ["login", "status"]) => {
+            pause();
+            if signed {
+                println!("Logged in");
+                Some(0)
+            } else {
+                println!("Not logged in");
+                Some(1)
+            }
+        }
+        ("claude", ["auth", "status"]) => {
+            pause();
+            if signed {
+                println!("{{\"loggedIn\": true, \"authMethod\": \"stand-in\"}}");
+                Some(0)
+            } else {
+                println!("{{\"loggedIn\": false, \"authMethod\": \"none\"}}");
+                Some(1)
+            }
+        }
+        ("cursor-agent", ["status"]) => {
+            pause();
+            if signed {
+                println!("Logged in as stand-in");
+            } else {
+                println!("Not logged in");
+            }
+            Some(0)
+        }
+        ("opencode", ["auth", "list"]) => {
+            pause();
+            if signed {
+                println!("stand-in api key");
+            } else {
+                println!("No authenticated integrations");
+            }
+            Some(0)
+        }
+        _ => None,
     }
 }

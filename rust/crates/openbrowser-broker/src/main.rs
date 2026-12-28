@@ -11,6 +11,7 @@ mod python_data;
 mod remote_transport;
 mod secrets;
 mod server;
+mod setup;
 mod skills;
 mod state_stores;
 mod store;

@@ -118,6 +118,7 @@ fn deliver_prompt(
     })
 }
 
+#[derive(Clone)]
 pub struct HarnessRegistry {
     pub home: PathBuf,
     pub discover_local: bool,
@@ -146,6 +147,24 @@ fn chosen_program(setting: &str) -> Option<String> {
     usable.then(|| path.to_string_lossy().into_owned())
 }
 
+/// OpenCode 2 names its provider table `providers`; earlier versions name it `provider`.
+pub fn opencode_providers(config: &Value) -> Vec<(String, Value)> {
+    let mut out: Vec<(String, Value)> = Vec::new();
+    for key in ["providers", "provider"] {
+        for (name, val) in config
+            .get(key)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if !out.iter().any(|(existing, _)| existing == name) {
+                out.push((name.clone(), val.clone()));
+            }
+        }
+    }
+    out
+}
+
 impl HarnessRegistry {
     pub fn new(config_path: Option<PathBuf>, home: PathBuf, discover_local: bool) -> Self {
         let provider_config = config_path
@@ -171,7 +190,7 @@ impl HarnessRegistry {
         self.env_keys_present = keys;
     }
 
-    fn has_env_key(&self, key: Option<&str>) -> bool {
+    pub fn has_env_key(&self, key: Option<&str>) -> bool {
         let Some(k) = key.filter(|s| !s.trim().is_empty()) else {
             return false;
         };
@@ -521,9 +540,10 @@ impl HarnessRegistry {
                     source: Some("~/.config/opencode/opencode.json".into()),
                 }];
                 if let Some(cfg) = self.opencode_config() {
-                    if let Some(providers) = cfg.get("provider").and_then(Value::as_object) {
+                    let providers = opencode_providers(&cfg);
+                    if !providers.is_empty() {
                         for (prov_id, _) in providers {
-                            if prov_id == "default" || !profile_id_re().is_match(prov_id) {
+                            if prov_id == "default" || !profile_id_re().is_match(&prov_id) {
                                 continue;
                             }
                             let prefix = format!("{prov_id}/");
@@ -653,7 +673,7 @@ impl HarnessRegistry {
         }
     }
 
-    fn read_config_file(&self, relative: &str) -> Option<Value> {
+    pub fn read_config_file(&self, relative: &str) -> Option<Value> {
         let path = self.home.join(relative);
         let meta = fs::metadata(&path).ok()?;
         if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
@@ -671,7 +691,7 @@ impl HarnessRegistry {
     }
 
     /// The configuration of OpenCode, which may be a file with comments.
-    fn opencode_config(&self) -> Option<Value> {
+    pub fn opencode_config(&self) -> Option<Value> {
         ["opencode.json", "opencode.jsonc"]
             .iter()
             .find_map(|name| self.read_config_file(&format!(".config/opencode/{name}")))
@@ -720,7 +740,7 @@ impl HarnessRegistry {
             "opencode" => {
                 let config = self.opencode_config().unwrap_or_default();
                 add(config["model"].as_str());
-                for (name, provider) in config["provider"].as_object().into_iter().flatten() {
+                for (name, provider) in opencode_providers(&config) {
                     let listed = provider["models"].as_object().into_iter().flatten();
                     let models = listed.map(|(id, _)| id.as_str());
                     for id in provider["model"].as_str().into_iter().chain(models) {
@@ -756,13 +776,18 @@ impl HarnessRegistry {
             self.home.join(".local/bin"),
             self.home.join(".cargo/bin"),
             self.home.join("bin"),
+            self.home.join(".opencode/bin"),
+            self.home.join(".codex/packages/standalone/current/bin"),
         ];
-        dirs.extend(platform::common_program_dirs());
-        if let Some(path) = &self.shell_path {
-            dirs.extend(platform::path_dirs(path));
-        }
-        if let Ok(path) = std::env::var("PATH") {
-            dirs.extend(platform::path_dirs(&path));
+        // A broker told not to discover the computer's agents looks only inside its own home.
+        if self.discover_local {
+            dirs.extend(platform::common_program_dirs());
+            if let Some(path) = &self.shell_path {
+                dirs.extend(platform::path_dirs(path));
+            }
+            if let Ok(path) = std::env::var("PATH") {
+                dirs.extend(platform::path_dirs(&path));
+            }
         }
         platform::find_program(command, &dirs).map(|path| path.to_string_lossy().to_string())
     }

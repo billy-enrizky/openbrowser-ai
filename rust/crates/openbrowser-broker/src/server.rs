@@ -4870,6 +4870,7 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "orchestrator.stop",
     "sessions.revoke",
     "capabilities.get",
+    "setup.status",
     "env.get",
     "env.refresh",
     "selection.resolve",
@@ -4978,6 +4979,44 @@ async fn dispatch_rpc(
                 });
             }
             Ok(payload)
+        }
+
+        "setup.status" => {
+            let (registry, shell_env, saved_accounts, has_project, has_finished_run) = {
+                let s = state.lock().await;
+                let saved_accounts: BTreeSet<String> = crate::setup::AGENTS
+                    .iter()
+                    .filter(|agent| s.secrets.has(&format!("agent-account:{}", agent.id)))
+                    .map(|agent| agent.id.to_string())
+                    .collect();
+                let has_finished_run = s.domain.runs.values().any(|run| {
+                    !run_record_active(run)
+                        && run
+                            .get("provenance")
+                            .and_then(|p| p.get("kind"))
+                            .and_then(Value::as_str)
+                            != Some("account-test")
+                });
+                (
+                    s.registry.clone(),
+                    s.shell_env.clone(),
+                    saved_accounts,
+                    s.projects.has_user_project(),
+                    has_finished_run,
+                )
+            };
+            let git = tokio::task::spawn_blocking(crate::projects::git_available)
+                .await
+                .unwrap_or(false);
+            Ok(crate::setup::status(crate::setup::ProbeInput {
+                registry,
+                shell_env,
+                saved_accounts,
+                has_project,
+                has_finished_run,
+                git,
+            })
+            .await)
         }
 
         "env.get" => {

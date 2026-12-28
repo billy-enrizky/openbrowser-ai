@@ -115,6 +115,33 @@ pub fn spawn_broker_child(
     tls_key: Option<&Path>,
     extra_env: &[(&str, &str)],
 ) -> Child {
+    spawn_broker_child_with_args(
+        home,
+        data_dir,
+        port,
+        secret_file,
+        ready,
+        path_prefix,
+        tls_cert,
+        tls_key,
+        extra_env,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_broker_child_with_args(
+    home: &Path,
+    data_dir: &Path,
+    port: u16,
+    secret_file: &Path,
+    ready: &Path,
+    path_prefix: Option<&Path>,
+    tls_cert: Option<&Path>,
+    tls_key: Option<&Path>,
+    extra_env: &[(&str, &str)],
+    extra_args: &[&str],
+) -> Child {
     let bin = env!("CARGO_BIN_EXE_openbrowser-broker");
     let mut command = Command::new(bin);
     command
@@ -135,6 +162,7 @@ pub fn spawn_broker_child(
             "--ready-file",
             &ready.to_string_lossy(),
         ])
+        .args(extra_args)
         .env("OPENBROWSER_BROKER_SECRET_BACKEND", "file")
         .env_remove("OPENBROWSER_CLI_BIN")
         .stdout(Stdio::null())

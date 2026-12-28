@@ -315,3 +315,41 @@ fn a_prompt_has_a_size_limit_and_must_have_text() {
         assert!(error.contains(reason), "{error}");
     }
 }
+
+#[test]
+fn opencode_reads_the_providers_table_of_version_two() {
+    let home = Home::new();
+    home.write(
+        ".config/opencode/opencode.json",
+        r#"{"providers": {"acme": {"models": {"big": {}}}}, "model": "acme/big"}"#,
+    );
+    let registry = home.registry();
+    let models = registry.configured_models("opencode");
+    assert!(models.iter().any(|m| m == "acme/big"), "{models:?}");
+    let profiles = registry.discover_profiles("opencode", &registry.local_catalog("opencode"));
+    assert!(
+        profiles.iter().any(|p| p.id == "acme"),
+        "{:?}",
+        profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_broker_without_local_discovery_looks_only_in_its_own_home() {
+    let home = Home::new();
+    let shell = TempDir::new().unwrap();
+    let program = shell.path().join(if cfg!(windows) {
+        "only-outside.exe"
+    } else {
+        "only-outside"
+    });
+    fs::write(&program, "exit 0").unwrap();
+    platform::make_executable(&program);
+    let mut registry = HarnessRegistry::new(None, home.0.path().to_path_buf(), false);
+    registry.set_shell_path(Some(shell.path().to_string_lossy().into_owned()));
+    assert_eq!(
+        registry.find_executable("codex", "only-outside"),
+        None,
+        "a broker told not to discover the computer's agents must ignore the shell path"
+    );
+}
