@@ -403,12 +403,12 @@ fn end_last_line(path: &Path) -> Result<(), String> {
         .open(path)
         .map_err(fail)?;
     let size = file.metadata().map_err(fail)?.len();
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     if size > 0 {
         file.seek(SeekFrom::End(-1)).map_err(fail)?;
         file.read_exact(&mut last).map_err(fail)?;
     }
-    if last == [b'\n'] {
+    if last == *b"\n" {
         return Ok(());
     }
     let bytes = fs::read(path).map_err(fail)?;

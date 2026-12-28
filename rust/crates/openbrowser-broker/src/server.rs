@@ -100,6 +100,8 @@ pub struct BrokerConfig {
 }
 
 struct ClientHandle {
+    /// Tells apart two connections of the same page.
+    connection: String,
     tx: mpsc::UnboundedSender<Message>,
 }
 
@@ -244,7 +246,12 @@ impl BrokerState {
         }
 
         let mut terminals = TerminalManager::open(config.data_dir.join("terminals.json"))?;
-        let _ = terminals.reconcile()?;
+        for record in terminals.reconcile()? {
+            let record = redactor.redact_value(&json!(record));
+            if let Err(reason) = events.append("terminal.reconciled", record) {
+                eprintln!("an interrupted command was not recorded: {reason}");
+            }
+        }
         if let Err(reason) = cancel_unresolved_approvals(&mut events, &terminals) {
             eprintln!("old approval requests stay open: {reason}");
         }
@@ -832,7 +839,7 @@ async fn handle_connection<S>(
 
     let (mut ws_sink, mut ws_read) = ws_stream.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-    let writer_task = tokio::spawn(async move {
+    tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             if ws_sink.send(msg).await.is_err() {
                 break;
@@ -877,6 +884,11 @@ async fn handle_connection<S>(
     }
 
     let payload = first.get("payload").cloned().unwrap_or_else(|| json!({}));
+    let connection = new_id();
+    let handle = || ClientHandle {
+        connection: connection.clone(),
+        tx: tx.clone(),
+    };
     let client_id = match first_type {
         "pair" => {
             let mut s = state.lock().await;
@@ -904,8 +916,7 @@ async fn handle_connection<S>(
                 return;
             };
             s.redactor.add_secret(&resume_token);
-            s.clients
-                .insert(cid.clone(), ClientHandle { tx: tx.clone() });
+            s.clients.insert(cid.clone(), handle());
             let resp = ok_response(
                 "pair",
                 req_id,
@@ -947,7 +958,6 @@ async fn handle_connection<S>(
                         code: CloseCode::Library(code),
                         reason: "resume denied".into(),
                     })));
-                    writer_task.abort();
                     return;
                 }
             };
@@ -968,10 +978,7 @@ async fn handle_connection<S>(
             }
             s.redactor.add_secret(tok);
             s.redactor.add_secret(&rotated);
-            if let Some(old) = s
-                .clients
-                .insert(cid.clone(), ClientHandle { tx: tx.clone() })
-            {
+            if let Some(old) = s.clients.insert(cid.clone(), handle()) {
                 let _ = old.tx.send(Message::Close(Some(CloseFrame {
                     code: CloseCode::Library(4000),
                     reason: "replaced by a newer connection".into(),
@@ -1047,6 +1054,10 @@ async fn handle_connection<S>(
                 None,
             );
             let _ = tx.send(Message::Text(canonical_json(&err).into()));
+            let _ = tx.send(Message::Close(Some(CloseFrame {
+                code: CloseCode::Library(4400),
+                reason: "protocol version mismatch".into(),
+            })));
             break;
         }
         if msg_type == "browser.response" {
@@ -1059,6 +1070,10 @@ async fn handle_connection<S>(
             continue;
         }
 
+        // A revoked or replaced connection may stay open, but it can do nothing any more.
+        if !is_current(&*state.lock().await, &client_id, &connection) {
+            break;
+        }
         let st = state.clone();
         let tm = terminals.clone();
         let tx_c = tx.clone();
@@ -1108,8 +1123,30 @@ async fn handle_connection<S>(
     }
 
     let mut s = state.lock().await;
-    s.clients.remove(&client_id);
-    s.selections.remove(&client_id);
+    if is_current(&s, &client_id, &connection) {
+        s.clients.remove(&client_id);
+        s.selections.remove(&client_id);
+    }
+}
+
+/// Chrome cannot receive a larger message, so the page gets a reason in its place.
+fn encode_reply(msg_type: &str, req_id: Option<&str>, reply: &Value) -> String {
+    let encoded = canonical_json(reply);
+    if encoded.len() <= MAX_MESSAGE_BYTES {
+        return encoded;
+    }
+    canonical_json(&error_response(
+        msg_type,
+        req_id,
+        "response exceeds the 1 MiB budget; narrow the request",
+        "invalid_request",
+        None,
+    ))
+}
+
+fn is_current(state: &BrokerState, client_id: &str, connection: &str) -> bool {
+    let current = state.clients.get(client_id);
+    current.is_some_and(|handle| handle.connection == connection)
 }
 
 type AcceptedWs<S> = async_tungstenite::WebSocketStream<async_tungstenite::tokio::TokioAdapter<S>>;
@@ -5219,7 +5256,7 @@ async fn dispatch_rpc(
                 let _ = s.emit_event(&ev_type, serde_json::to_value(&row).unwrap());
                 s.tab_audits.remember(row.clone());
             }
-            Ok(json!({"record": row, "duplicate": duplicate}))
+            Ok(json!({"row": row, "duplicate": duplicate}))
         }
         "browser.tabs.list" => browser_action(state, client_id, "tabs.list", json!({})).await,
         "browser.tab.focus" => browser_action(state, client_id, "tab.focus", payload).await,
@@ -7629,6 +7666,8 @@ async fn dispatch_rpc(
         "sessions.revoke" => {
             let mut s = state.lock().await;
             let target = payload["client_id"].as_str().unwrap_or("");
+            // Shutting a page out must also work while the journal cannot be written.
+            let _ = s.emit_event("session.revoke_requested", json!({"client_id": target}));
             let revoked = s.sessions.revoke(target).map_err(map_err)?;
             if let Some(handle) = s.clients.remove(target) {
                 let _ = handle.tx.send(Message::Close(Some(CloseFrame {
@@ -7640,7 +7679,7 @@ async fn dispatch_rpc(
                 "session.revoked",
                 json!({"client_id": target, "revoked": revoked}),
             );
-            Ok(json!({"revoked": revoked}))
+            Ok(json!({"client_id": target, "revoked": revoked}))
         }
         "automation.list" => {
             let s = state.lock().await;
@@ -7907,6 +7946,27 @@ async fn dispatch_rpc(
             "invalid_request".into(),
             format!("unsupported message type: {msg_type}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_too_large_for_chrome_becomes_a_reason() {
+        let small = ok_response("test", Some("1"), json!({"text": "ok"}));
+        assert_eq!(
+            encode_reply("test", Some("1"), &small),
+            canonical_json(&small)
+        );
+        let large = ok_response("test", Some("1"), json!({"text": "x".repeat(1_100_000)}));
+        let reply: Value = serde_json::from_str(&encode_reply("test", Some("1"), &large)).unwrap();
+        assert_eq!(
+            (&reply["type"], &reply["id"]),
+            (&json!("test.error"), &json!("1"))
+        );
+        assert_eq!(reply["code"], "invalid_request");
     }
 }
 

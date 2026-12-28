@@ -261,7 +261,8 @@ async fn main() {
     });
 
     if args.print_pairing_code {
-        let s = state.lock().await;
+        let mut s = state.lock().await;
+        s.refresh_pairing_renewal();
         println!(
             "{}",
             json!({
