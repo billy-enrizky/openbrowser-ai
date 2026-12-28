@@ -1431,7 +1431,6 @@ export function ThreadsView({
               activeIndex={mentionIndex}
               onActiveIndexChange={setMentionIndex}
               onSelect={selectTabMention}
-              onClose={closeMentionPicker}
             />
           </div>
         ) : null}

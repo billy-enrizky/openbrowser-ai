@@ -8126,52 +8126,6 @@ body {
 }
 
 /* Tab mention picker */
-.thread-list-mention {
-  position: relative;
-  padding: 0 8px 6px;
-}
-
-.thread-mention-trigger {
-  width: 100%;
-  min-height: 30px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--text) 5%, transparent);
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out), border-color 120ms var(--ease-out);
-}
-
-.thread-mention-trigger:hover:not(:disabled) {
-  color: var(--text);
-  border-color: var(--border);
-  background: color-mix(in srgb, var(--text) 8%, transparent);
-}
-
-.thread-mention-trigger:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.thread-mention-trigger:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.thread-mention-popover {
-  position: absolute;
-  z-index: 70;
-  top: calc(100% - 2px);
-  left: 8px;
-  right: 8px;
-}
-
 .composer-mention-popover {
   position: absolute;
   z-index: 80;
@@ -8208,26 +8162,6 @@ body {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
-}
-
-.tab-mention-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 9px;
-  border-bottom: 1px solid var(--border);
-  color: var(--muted);
-}
-
-.tab-mention-search input {
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  outline: none;
 }
 
 .tab-mention-list {
@@ -8414,7 +8348,6 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .tab-mention-panel,
-  .thread-mention-trigger,
   .composer-mention-chip {
     animation: none !important;
     transition: none !important;

@@ -330,7 +330,7 @@ describe("composer @ tab mentions and run defaults", () => {
   });
 });
 
-describe("thread list top-of-list tab mention", () => {
+describe("thread list header", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -352,7 +352,7 @@ describe("thread list top-of-list tab mention", () => {
     vi.restoreAllMocks();
   });
 
-  it("opens a searchable picker and requests a composer insertion", async () => {
+  it("holds only the search and the New thread button", async () => {
     act(() => {
       root.render(
         <ThreadList
@@ -372,25 +372,6 @@ describe("thread list top-of-list tab mention", () => {
       );
     });
     await settle();
-
-    await act(async () => {
-      (container.querySelector("[data-testid=thread-list-tab-mention]") as HTMLButtonElement).click();
-    });
-    await settle(30);
-    expect(container.querySelector("[data-testid=thread-list-tab-mention-picker]")).not.toBeNull();
-    const search = container.querySelector("[data-testid=thread-list-tab-mention-picker] input") as HTMLInputElement;
-    expect(search).not.toBeNull();
-    await act(async () => {
-      setNativeValue(search, "docs");
-    });
-    await settle(20);
-    const visible = [...container.querySelectorAll("[data-testid^=tab-mention-option-]")];
-    expect(visible.map((item) => item.getAttribute("data-testid"))).toEqual(["tab-mention-option-2"]);
-
-    await act(async () => {
-      search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
-    await settle(20);
-    expect(useWorkspaceStore.getState().composerRequest?.text).toBe("@tab:2 ");
+    expect(container.textContent).not.toContain("Mention a tab");
   });
 });
