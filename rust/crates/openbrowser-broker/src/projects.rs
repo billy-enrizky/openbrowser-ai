@@ -176,7 +176,7 @@ fn askpass_false_path() -> &'static str {
     }
 }
 
-/// Read-only git invocation with bounded timeout. Mirrors the Python broker's safe env and never prompts.
+/// Reads from git with a time limit and settings under which git never asks a question.
 fn git_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
     git_read(cwd, args, outside_autocrlf()).map(git_text)
 }
@@ -1732,8 +1732,7 @@ impl ProjectManager {
         Ok(files)
     }
 
-    /// Directory listing matching the Python broker's `project.files` contract:
-    /// `{root, path, entries: [{name, path, type, bytes}], truncated}`.
+    /// The answer to `project.files`: `{root, path, entries: [{name, path, type, bytes}], truncated}`.
     pub fn list_files_entries(
         &self,
         project_id: Option<&str>,

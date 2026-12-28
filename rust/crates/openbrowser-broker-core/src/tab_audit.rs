@@ -187,7 +187,7 @@ impl std::fmt::Display for TabAuditValidationError {
     }
 }
 
-/// EX28 exact contract validation matching `src/openbrowser/broker/browser_audit.py`.
+/// Accepts only a record with exactly the expected fields and allowed values.
 pub fn validate_tab_action_record(
     payload: &Value,
     connection_origin: &str,
