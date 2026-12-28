@@ -112,3 +112,40 @@ def test_lean_mcp_distribution_version_does_not_import_importlib_metadata():
     )
     assert result.returncode == 0, result.stderr
     assert "metadata_imported False" in result.stdout
+
+def test_scan_prefers_the_first_matching_path_entry(tmp_path, monkeypatch):
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    _dist_info(tmp_path / "first", "openbrowser_ai-1.1.1.dist-info", "1.1.1")
+    _dist_info(tmp_path / "second", "openbrowser_ai-2.2.2.dist-info", "2.2.2")
+    monkeypatch.setattr(_dist_version.sys, "path", [str(tmp_path / "first"), str(tmp_path / "second")])
+    assert _dist_version._from_dist_info() == "1.1.1"
+
+
+def test_scan_skips_other_distributions_with_a_similar_name(tmp_path, monkeypatch):
+    _dist_info(tmp_path, "openbrowser_ai_extra-5.0.dist-info", "5.0")
+    _dist_info(tmp_path, "openbrowser_ai-1.0.0.dist-info", "1.0.0")
+    monkeypatch.setattr(_dist_version.sys, "path", [str(tmp_path)])
+    assert _dist_version._from_dist_info() == "1.0.0"
+
+
+def test_scan_skips_an_empty_version_header_and_uses_the_next_one(tmp_path, monkeypatch):
+    info = tmp_path / "openbrowser_ai-7.7.7.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.3\nName: openbrowser-ai\nVersion:   \nVersion: 7.7.7\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(_dist_version.sys, "path", [str(tmp_path)])
+    assert _dist_version._from_dist_info() == "7.7.7"
+
+
+def test_scan_ignores_a_version_line_in_the_metadata_body(tmp_path, monkeypatch):
+    info = tmp_path / "openbrowser_ai-0.0.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.3\nName: openbrowser-ai\n\nVersion: 9.9.9\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(_dist_version.sys, "path", [str(tmp_path)])
+    assert _dist_version._from_dist_info() is None

@@ -34,6 +34,8 @@ def _from_dist_info() -> str | None:
             try:
                 with open(metadata, encoding="utf-8", errors="replace") as handle:
                     for line in handle:
+                        if not line.strip():
+                            break
                         if line.startswith("Version:"):
                             value = line.partition(":")[2].strip()
                             if value:
