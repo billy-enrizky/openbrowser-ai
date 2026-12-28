@@ -1508,6 +1508,30 @@ fn resolve_new_project_path(
 }
 
 /// Opens the native OS file manager folder picker dialog and returns the selected local directory.
+#[cfg(target_os = "windows")]
+const WINDOWS_PICKER_PREFIX: &str =
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)";
+
+#[cfg(target_os = "windows")]
+const WINDOWS_PICKER_BODY: &str = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = $env:OB_PICK_TITLE
+$dlg.ShowNewFolderButton = $true
+if ($env:OB_PICK_DIR -and (Test-Path -LiteralPath $env:OB_PICK_DIR)) {
+  $dlg.SelectedPath = $env:OB_PICK_DIR
+}
+$res = $dlg.ShowDialog()
+if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
+  [Console]::Out.WriteLine($dlg.SelectedPath)
+}
+"#;
+
+#[cfg(target_os = "windows")]
+fn windows_folder_picker_script() -> String {
+    format!("{WINDOWS_PICKER_PREFIX}\n{WINDOWS_PICKER_BODY}")
+}
+
 pub fn pick_local_folder_dialog(
     initial_dir: Option<&Path>,
     prompt: Option<&str>,
@@ -1655,21 +1679,9 @@ end run
 
     #[cfg(target_os = "windows")]
     let picked: Option<String> = {
-        let ps_script = r#"
-Add-Type -AssemblyName System.Windows.Forms
-$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = $env:OB_PICK_TITLE
-$dlg.ShowNewFolderButton = $true
-if ($env:OB_PICK_DIR -and (Test-Path -LiteralPath $env:OB_PICK_DIR)) {
-  $dlg.SelectedPath = $env:OB_PICK_DIR
-}
-$res = $dlg.ShowDialog()
-if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
-  [Console]::Out.WriteLine($dlg.SelectedPath)
-}
-"#;
+        let ps_script = windows_folder_picker_script();
         let out = Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", ps_script])
+            .args(["-NoProfile", "-STA", "-Command", ps_script.as_str()])
             .env("OB_PICK_TITLE", title)
             .env(
                 "OB_PICK_DIR",
@@ -3233,6 +3245,28 @@ mod tests {
             git_write_cmd(dir.path(), &[&no_conversion[..], &args].concat()).unwrap();
         }
         dir
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_folder_picker_keeps_accents() {
+        let script = windows_folder_picker_script();
+        assert_eq!(script.lines().next(), Some(WINDOWS_PICKER_PREFIX));
+        let probe = format!("{WINDOWS_PICKER_PREFIX}\n[Console]::Out.WriteLine('José Núñez')");
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", probe.as_str()])
+            .stdin(Stdio::null())
+            .output()
+            .expect("start PowerShell");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(out.stdout).expect("UTF-8 output").trim(),
+            "José Núñez"
+        );
     }
 
     #[test]
