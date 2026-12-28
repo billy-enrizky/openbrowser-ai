@@ -34,7 +34,7 @@ A full-tab agent IDE and optional side panel for OpenBrowser. The extension is a
 - Discovers installed Codex, Claude Code, OpenCode, and Cursor CLIs as execution harnesses, renders capability-driven model and effort pickers, and runs broker-owned streaming agent processes with stop and process-group receipts.
 - Renders a running-thread workspace with streamed assistant output, tool activity, explicit input, output, or total token labels when reported, and a compact harness/model/effort/permission composer. Agent runs have no automatic timeout by default.
 - Installs the canonical OpenBrowser CLI and MCP skills into isolated or user-selected Codex, Claude, and agent skill directories with a receipt.
-- Discovers local Codex, Claude Code, Antigravity, Cursor, and OpenCode configuration, MCP servers, skills, and settings. Imports Codex, Claude Code, Antigravity, Cursor, and OpenCode session history automatically by default, with incremental cursors and redaction.
+- Discovers local Codex, Claude Code, Antigravity, Cursor, and OpenCode installations with the names of their MCP servers and skills. Lists their sessions automatically by default and opens the newest messages of a session, with keys removed.
 
 ## 2. Architecture
 
@@ -104,11 +104,11 @@ The deterministic archive and hash manifest are written to `extension/build/`.
 
 ## 4. Local harness execution and imports
 
-The broker reads local harness state from the user's home directory. Automatic import is on by default and can be turned off in the Imports view or with `OPENBROWSER_BROKER_AUTO_IMPORT=0`. Codex, Claude Code, Antigravity, and Cursor JSONL sessions are streamed from byte cursors, so large rollouts are not loaded into memory. Antigravity reads `brain/<id>/.system_generated/logs/transcript_full.jsonl` or `transcript.jsonl`; Cursor reads `projects/*/agent-transcripts/**/*.jsonl` and joins optional chat metadata. OpenCode sessions are read from its local SQLite database with row cursors and the same deterministic, redacted projection. Projection-only sessions currently expose user prompts when the local assistant rows have empty content; no assistant text is fabricated.
+The broker reads local agent state from the user's home directory. It lists the newest 5,000 sessions of each agent and copies no messages. Opening a session reads its newest messages from the agent's own file, so a very large session opens as fast as a small one. The list is refreshed every 15 minutes. Automatic import is on by default and can be turned off in the Imports view or with `OPENBROWSER_BROKER_AUTO_IMPORT=0`. Codex and Claude Code sessions are JSONL files. Antigravity uses `brain/<id>/.system_generated/logs/transcript_full.jsonl` or `transcript.jsonl` and its cached titles. Cursor uses `projects/*/agent-transcripts/**/*.jsonl` and optional chat metadata. OpenCode sessions come from its local SQLite database, which is opened for reading only. Antigravity chunk-only transcripts and Cursor ACP `store.db` conversations are not listed.
 
 Installed local Codex, Claude Code, OpenCode, and Cursor CLIs appear as execution harnesses when the broker discovers them. The broker owns one active run per thread, the process, PTY, environment allowlist, model and effort launch mapping, permission flags, streamed event parsing, stop, process-group proof, and per-run receipts. Harness-native sign-in stays in the CLI; OpenBrowser does not copy those tokens. Codex has a fixture-run-verified adapter; Claude Code, OpenCode, and Cursor are marked experimental until authenticated end-to-end runs are verified.
 
-Session files with credential-like names and known token stores are skipped. MCP environment and header values are stored as key names only. Imported history stays in the broker journal on this machine and counts against the journal quota. The importer stops before the quota reserve and reports the remaining work instead of failing the journal. Automatic import can be disabled globally or per harness. Remove imported history removes the imported threads with tombstones; the append-only journal retains prior bytes until the broker data directory is deleted.
+Links and session files with credential-like names are skipped. Titles and messages are redacted before they are saved or shown. Of the agent settings, only the names of MCP servers and skills are read. Automatic import can be disabled globally or per agent. Remove imported sessions empties the list and keeps it empty until the user imports again; the files of the agents are never changed.
 
 ## 5. Permissions
 
