@@ -284,6 +284,30 @@ def test_version_fast_path_skips_logging_config():
     assert re.search(r'\d+\.\d+', result.stdout), result.stdout
 
 
+def test_module_version_fast_path_skips_click_and_config():
+    result = _run_python(
+        "import runpy, sys\n"
+        "sys.argv = ['openbrowser-ai', '--version']\n"
+        "try:\n"
+        "    runpy.run_module('openbrowser.cli', run_name='__main__')\n"
+        "except SystemExit as error:\n"
+        "    assert error.code == 0, error.code\n"
+        "print('click_imported', 'click' in sys.modules)\n"
+        "print('config_imported', 'openbrowser.config' in sys.modules)\n"
+        "print('browser_imported', 'openbrowser.browser' in sys.modules)\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert re.search(r'\d+\.\d+', result.stdout), result.stdout
+    assert result.stdout.split()[-6:] == [
+        'click_imported',
+        'False',
+        'config_imported',
+        'False',
+        'browser_imported',
+        'False',
+    ], result.stdout
+
+
 def test_web_search_fast_path_skips_logging_and_browser_stack():
     result = _run_python(
         "import sys, types\n"

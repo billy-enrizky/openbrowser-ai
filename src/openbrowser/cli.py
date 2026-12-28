@@ -194,6 +194,12 @@ if _mode is None and _RUN_FAST_PATHS:
 		sys.stderr.write(_mcp_hint)
 		sys.exit(2)
 
+if _mode is CliMode.VERSION:
+	from openbrowser._dist_version import installed_version
+
+	print(installed_version())
+	sys.exit(0)
+
 if _mode is CliMode.MCP:
 	import asyncio
 	import logging
