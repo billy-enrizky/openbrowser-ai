@@ -873,6 +873,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "openbrowser-installer"
+version = "0.2.0"
+dependencies = [
+ "clap",
+ "dirs",
+ "openbrowser-broker-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "openbrowser-native-host"
 version = "0.2.0"
 dependencies = [

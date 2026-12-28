@@ -1,0 +1,20 @@
+[package]
+name = "openbrowser-installer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "openbrowser-installer"
+path = "src/main.rs"
+
+[dependencies]
+openbrowser-broker-core = { path = "../openbrowser-broker-core" }
+serde_json.workspace = true
+clap.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -831,21 +831,61 @@ impl Document {
         current
     }
 
-    pub(crate) fn tree_json(&self, node_id: usize) -> Value {
+    pub(crate) fn tree_json_string(&self, node_id: usize) -> String {
+        let mut out = String::new();
+        self.write_tree_json(node_id, &mut out);
+        out
+    }
+
+    pub(crate) fn children_json_string(&self, node_id: usize) -> String {
+        let mut out = String::from("[");
+        self.write_children_json(node_id, &mut out);
+        out.push(']');
+        out
+    }
+
+    fn write_children_json(&self, node_id: usize, out: &mut String) {
         let node = &self.nodes[node_id];
-        let children = node
-            .parts
-            .iter()
-            .map(|part| match part {
-                Part::Text(text) => json!({"tag": "#text", "text": text}),
-                Part::Child(child) => self.tree_json(*child),
-            })
-            .collect::<Vec<_>>();
-        json!({
-            "tag": node.tag,
-            "attrs": node.attrs,
-            "children": children,
-        })
+        for (index, part) in node.parts.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            match part {
+                Part::Text(text) => {
+                    out.push_str("{\"tag\":\"#text\",\"text\":");
+                    push_json_string(text, out);
+                    out.push('}');
+                }
+                Part::Child(child) => self.write_tree_json(*child, out),
+            }
+        }
+    }
+
+    fn write_tree_json(&self, node_id: usize, out: &mut String) {
+        let node = &self.nodes[node_id];
+        out.push_str("{\"tag\":");
+        push_json_string(&node.tag, out);
+        out.push_str(",\"attrs\":{");
+        let mut attrs: Vec<(&String, &String)> = node.attrs.iter().collect();
+        attrs.sort_by(|left, right| left.0.cmp(right.0));
+        for (index, (key, value)) in attrs.into_iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            push_json_string(key, out);
+            out.push(':');
+            push_json_string(value, out);
+        }
+        out.push_str("},\"children\":[");
+        self.write_children_json(node_id, out);
+        out.push_str("]}");
+    }
+}
+
+fn push_json_string(value: &str, out: &mut String) {
+    match serde_json::to_string(value) {
+        Ok(encoded) => out.push_str(&encoded),
+        Err(_) => out.push_str("\"\""),
     }
 }
 

@@ -43,6 +43,10 @@ MODULE = "benchmarks.interactive.resource_compare"
 LOGGER = logging.getLogger(__name__)
 DEFAULT_WORKDIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir())
 SAMPLE_PREFIX = "r-"
+# 22 proves an out-of-tree enumerated child that is still live by a run-scoped ownership
+# marker in its environment or command line after a fresh identity and closing fence, so a
+# descendant reparented by an exiting intermediate parent is adopted without trusting an
+# unmarked process, while an unmarked child still latches;
 # 21 reconciles an out-of-tree enumerated child through the bounded exit fence when it is
 # proven gone or zombie and records the rejected child probe, so an unknown transient child
 # that exits mid-read does not latch the sample;
@@ -55,12 +59,13 @@ SAMPLE_PREFIX = "r-"
 # 16 fails closed on inconsistent running rechecks, prunes incomplete discovery reuse,
 # rejects invalid service create times, and measures every cleanup orphan before signaling;
 # do not mix with v21 evidence.
-SAMPLER_METHOD_VERSION = 21
+SAMPLER_METHOD_VERSION = 22
 NATIVE_SERVICE_METHOD_VERSION = 1
 _NATIVE_LIVE_STATUSES = frozenset(
     {"running", "sleeping", "disk-sleep", "idle", "waking", "parked", "locked", "waiting"}
 )
 MAX_READ_ERROR_DETAILS = 32
+MAX_CHILD_LINEAGE_ADOPTION_RECORDS = 32
 MAX_DISCOVERY_END_FENCES = 32
 MAX_PRUNED_KNOWN_IDENTITIES = 64
 _CAPTURE_PHASES = frozenset({"baseline", "native_run", "final"})
@@ -971,6 +976,8 @@ class ProcessTreeSampler:
         self._ownership_marker = ownership_marker
         self._marker_unverified: set[int] = set()
         self._child_identity_unverified: set[tuple[int | None, float]] = set()
+        self._child_lineage_adoptions: list[dict] = []
+        self._child_lineage_adoptions_dropped = 0
         self._service_identities: set[tuple[int, float]] = set()
         self._service_pid_unavailable: set[int] = set()
         self._discovery_unverified = False
@@ -2420,13 +2427,14 @@ class ProcessTreeSampler:
         error: BaseException,
         *,
         resolution: str,
+        expected_ctime: int | float | None = None,
     ) -> dict:
         factory_present = probe.factory_pid is not None
         return _probe_payload(
             stage="identity",
             operation="create_time",
             expected_pid=child_pid,
-            expected_ctime=None,
+            expected_ctime=expected_ctime,
             factory_fact=_ExceptionPidFact(
                 factory_present,
                 factory_present,
@@ -2468,6 +2476,7 @@ class ProcessTreeSampler:
         probe: _IdentityProbe,
         *,
         phase: str,
+        expected_ctime: int | float | None = None,
     ) -> None:
         """Record a child that vanished between enumeration and identity read as an exit race."""
         resolution = "zombie" if probe.status in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD} else "gone"
@@ -2477,6 +2486,7 @@ class ProcessTreeSampler:
             probe,
             error,
             resolution=resolution,
+            expected_ctime=expected_ctime,
         )
         self._ledger.note_read_error(
             error,
@@ -2492,6 +2502,88 @@ class ProcessTreeSampler:
             error_pid_match=error_pid_fact.match,
             resolution_probe=probe_payload,
         )
+
+    def _record_child_lineage_adoption(
+        self,
+        child_identity: tuple[int, float],
+        proof: str,
+        probe: _IdentityProbe,
+        *,
+        phase: str,
+    ) -> None:
+        """Record an out-of-tree child adopted through an independent run ownership marker."""
+        if len(self._child_lineage_adoptions) >= MAX_CHILD_LINEAGE_ADOPTION_RECORDS:
+            self._child_lineage_adoptions_dropped += 1
+            return
+        self._child_lineage_adoptions.append(
+            {
+                "pid": child_identity[0],
+                "created_at": child_identity[1],
+                "operation": "child_identity",
+                "phase": phase,
+                "sample_index": self._ledger.samples,
+                "reason": "child_lineage_out_of_tree",
+                "proof": proof,
+                "marker_sha256": hashlib.sha256(os.fsencode(self._ownership_marker or "")).hexdigest(),
+                "probe": probe.as_dict(),
+            }
+        )
+
+    def _enumerated_child_marker_proof(
+        self,
+        child_identity: tuple[int, float],
+        final_probe: _IdentityProbe,
+    ) -> tuple[str | None, _IdentityProbe]:
+        """Prove a live out-of-tree enumerated child belongs to this run by its marker.
+
+        An intermediate parent can exit between ``children(recursive=True)`` and
+        the parent-map read, reparenting a still-live descendant to PID 1. The
+        child was returned by the verified root's enumeration and its PID and
+        create time are unchanged, but its current lineage no longer reaches the
+        root. Accept it only when a run-scoped ownership marker is present in its
+        environment or command line and a closing identity probe confirms the
+        same live identity. Otherwise return no proof so the caller still latches.
+        """
+        marker_text = self._ownership_marker
+        if marker_text is None:
+            return None, final_probe
+        try:
+            process = self._process(child_identity[0])
+            process_pid = getattr(process, "pid", None)
+            if type(process_pid) is not int or process_pid != child_identity[0]:
+                return None, self._probe_identity(child_identity[0])
+            process_created = process.create_time()
+            if not _valid_create_time(process_created) or process_created != child_identity[1]:
+                return None, self._probe_identity(child_identity[0])
+        except (psutil.Error, OSError, TypeError, ValueError, AttributeError):
+            return None, self._probe_identity(child_identity[0])
+        proof: str | None = None
+        if self._service_scope_owned_by_marker(process, Path(marker_text)):
+            proof = "environment"
+        else:
+            try:
+                command = process.cmdline()
+            except (psutil.Error, OSError, TypeError, ValueError, AttributeError):
+                command = None
+            if (
+                isinstance(command, (list, tuple))
+                and all(isinstance(value, str) for value in command)
+                and _command_line_has_marker(command, marker_text)
+            ):
+                proof = "command_line"
+        closing = self._probe_identity(child_identity[0])
+        if proof is None:
+            return None, closing
+        if not (
+            closing.error_type is None
+            and closing.ctime == child_identity[1]
+            and closing.running is True
+            and isinstance(closing.status, str)
+            and closing.status in _PROCESS_STATUSES
+            and closing.status not in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}
+        ):
+            return None, closing
+        return proof, closing
 
     def _adopt_enumerated_children(
         self,
@@ -2618,13 +2710,35 @@ class ProcessTreeSampler:
                 setattr(lineage_error, "ob_stage", "child_lineage_out_of_tree")
                 exit_probe, final_probe = self._child_identity_exit_fence(child_identity[0])
                 if exit_probe is not None:
-                    self._record_child_identity_exit(lineage_error, child_identity[0], exit_probe, phase=phase)
+                    self._record_child_identity_exit(
+                        lineage_error,
+                        child_identity[0],
+                        exit_probe,
+                        phase=phase,
+                        expected_ctime=child_identity[1],
+                    )
+                    continue
+                marker_proof, final_probe = self._enumerated_child_marker_proof(child_identity, final_probe)
+                if marker_proof is not None:
+                    self._record_child_lineage_adoption(child_identity, marker_proof, final_probe, phase=phase)
+                    self._known.add(child_identity)
+                    added.append(child_identity)
+                    continue
+                if self._child_probe_proves_exit(final_probe):
+                    self._record_child_identity_exit(
+                        lineage_error,
+                        child_identity[0],
+                        final_probe,
+                        phase=phase,
+                        expected_ctime=child_identity[1],
+                    )
                     continue
                 probe_payload = self._child_identity_probe_payload(
                     child_identity[0],
                     final_probe,
                     lineage_error,
                     resolution="unknown",
+                    expected_ctime=child_identity[1],
                 )
                 self._note_read_error(
                     lineage_error,
@@ -3118,6 +3232,8 @@ class ProcessTreeSampler:
             "children_exit_races": self._children_exit_races,
             "children_exit_reconciled": self._children_exit_reconciled,
             "children_exit_unreconciled": self._children_exit_races - self._children_exit_reconciled,
+            "child_lineage_adoptions": copy.deepcopy(self._child_lineage_adoptions),
+            "child_lineage_adoptions_dropped": self._child_lineage_adoptions_dropped,
             "discovery_uid_stats": dict(self._discovery_uid_stats),
             "discovery_ownership_stats": dict(self._discovery_ownership_stats),
             "discovery_clock_boundary_stable": self._discovery_clock_boundary_stable,

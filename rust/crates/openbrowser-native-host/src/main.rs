@@ -9,6 +9,9 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use clap::Parser;
+use openbrowser_broker_core::native_manifest::{
+    build_native_manifest, install_user_manifests, NATIVE_HOST_NAME,
+};
 use openbrowser_broker_core::protocol::{
     canonical_json, error_response, is_loopback_host, ok_response, valid_extension_id,
     MAX_MESSAGE_BYTES, PROTOCOL_VERSION, SCHEMA_VERSION,
@@ -24,7 +27,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-pub const NATIVE_HOST_NAME: &str = "com.openbrowser.broker";
 const PAIRING_RENEWAL_FILENAME: &str = "pairing-renew.json";
 
 #[derive(Parser, Debug)]
@@ -139,75 +141,6 @@ fn extract_extension_id_from_args(args: &[String]) -> Option<String> {
         }
     }
     None
-}
-
-pub fn build_native_manifest(extension_id: &str, binary_path: &str) -> Result<Value, String> {
-    if !valid_extension_id(extension_id) {
-        return Err("extension_id must be 32 characters in the range a-p".into());
-    }
-    let trimmed = binary_path.trim();
-    let is_abs = Path::new(trimmed).is_absolute()
-        || trimmed.starts_with('/')
-        || (trimmed.len() >= 3 && trimmed.as_bytes()[1] == b':');
-    if trimmed.is_empty() || !is_abs {
-        return Err("binary_path must be an absolute path".into());
-    }
-    Ok(json!({
-        "name": NATIVE_HOST_NAME,
-        "description": "OpenBrowser Rust native messaging bridge for local execution broker",
-        "path": trimmed,
-        "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{extension_id}/")]
-    }))
-}
-
-pub fn native_manifest_dirs(home: &Path, platform: &str, browser: &str) -> Vec<PathBuf> {
-    let want = |name: &str| browser == "all" || browser.eq_ignore_ascii_case(name);
-    let mut dirs = Vec::new();
-    match platform {
-        "darwin" | "macos" => {
-            let base = home.join("Library/Application Support");
-            if want("chrome") {
-                dirs.push(base.join("Google/Chrome/NativeMessagingHosts"));
-            }
-            if want("chrome-for-testing") {
-                // Chrome for Testing 146 and later, then earlier versions.
-                dirs.push(base.join("Google/ChromeForTesting/NativeMessagingHosts"));
-                dirs.push(base.join("Google/Chrome for Testing/NativeMessagingHosts"));
-            }
-            if want("chromium") {
-                dirs.push(base.join("Chromium/NativeMessagingHosts"));
-            }
-            if want("brave") {
-                dirs.push(base.join("BraveSoftware/Brave-Browser/NativeMessagingHosts"));
-            }
-            if want("edge") {
-                dirs.push(base.join("Microsoft Edge/NativeMessagingHosts"));
-            }
-        }
-        "windows" => {
-            dirs.push(home.join("AppData/Local/OpenBrowser/NativeMessagingHosts"));
-        }
-        _ => {
-            let base = home.join(".config");
-            if want("chrome") {
-                dirs.push(base.join("google-chrome/NativeMessagingHosts"));
-            }
-            if want("chrome-for-testing") {
-                dirs.push(base.join("google-chrome-for-testing/NativeMessagingHosts"));
-            }
-            if want("chromium") {
-                dirs.push(base.join("chromium/NativeMessagingHosts"));
-            }
-            if want("brave") {
-                dirs.push(base.join("BraveSoftware/Brave-Browser/NativeMessagingHosts"));
-            }
-            if want("edge") {
-                dirs.push(base.join("microsoft-edge/NativeMessagingHosts"));
-            }
-        }
-    }
-    dirs
 }
 
 pub fn read_native_message<R: Read>(reader: &mut R) -> io::Result<Option<Value>> {
@@ -653,56 +586,17 @@ fn main() {
         }
         if args.install_user {
             let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-            for dir in native_manifest_dirs(&home, std::env::consts::OS, &args.browser) {
-                let _ = fs::create_dir_all(&dir);
-                let target = dir.join(format!("{NATIVE_HOST_NAME}.json"));
-                if fs::write(&target, &text).is_ok() {
-                    installed_paths.push(target.to_string_lossy().to_string());
-                }
-            }
-            #[cfg(windows)]
-            if let Some(first_manifest) = installed_paths.first() {
-                for (name, key) in [
-                    (
-                        "chrome",
-                        format!(
-                            r"HKCU\Software\Google\Chrome\NativeMessagingHosts\{NATIVE_HOST_NAME}"
-                        ),
-                    ),
-                    (
-                        "chromium",
-                        format!(r"HKCU\Software\Chromium\NativeMessagingHosts\{NATIVE_HOST_NAME}"),
-                    ),
-                    (
-                        "brave",
-                        format!(
-                            r"HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\{NATIVE_HOST_NAME}"
-                        ),
-                    ),
-                    (
-                        "edge",
-                        format!(
-                            r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\{NATIVE_HOST_NAME}"
-                        ),
-                    ),
-                ] {
-                    if args.browser == "all" || args.browser.eq_ignore_ascii_case(name) {
-                        let _ = Command::new("reg")
-                            .args([
-                                "add",
-                                &key,
-                                "/ve",
-                                "/t",
-                                "REG_SZ",
-                                "/d",
-                                first_manifest,
-                                "/f",
-                            ])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
+            match install_user_manifests(
+                &ext_id,
+                &bin.to_string_lossy(),
+                &home,
+                std::env::consts::OS,
+                &args.browser,
+            ) {
+                Ok(paths) => installed_paths.extend(paths),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(2);
                 }
             }
         }
@@ -750,6 +644,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openbrowser_broker_core::native_manifest::native_manifest_dirs;
     use std::io::Cursor;
 
     #[test]

@@ -81,6 +81,15 @@ def end(pid: int) -> None:
         os.kill(pid, 15)
 
 
+def devtools_port_lines(port_file: Path) -> list[str] | None:
+    """Read the two DevToolsActivePort lines while Chrome may still hold the file on Windows."""
+    try:
+        lines = port_file.read_text().split()
+    except OSError:
+        return None
+    return lines if len(lines) == 2 else None
+
+
 async def until(what: str, seconds: float, check):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -197,11 +206,7 @@ async def smoke(args: argparse.Namespace, work: Path, results: dict) -> None:
     page = None
     try:
         port_file = profile / "DevToolsActivePort"
-        lines = await until(
-            "Chrome starts",
-            60,
-            lambda: port_file.exists() and (text := port_file.read_text().split()) and len(text) == 2 and text,
-        )
+        lines = await until("Chrome starts", 60, lambda: devtools_port_lines(port_file))
         address = f"127.0.0.1:{lines[0]}"
         root = await Target.open(f"ws://{address}{lines[1]}")
         extension_id = (await root.call("Extensions.loadUnpacked", path=str(args.extension)))["id"]
