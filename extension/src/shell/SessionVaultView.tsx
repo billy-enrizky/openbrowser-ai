@@ -180,7 +180,7 @@ export function SessionVaultView({
           seen.add(key);
           return true;
         });
-        return { ...(current ?? {}), ...record, imported_sessions: [...before, ...added] };
+        return { ...current, ...record, imported_sessions: [...before, ...added] };
       });
     } catch (err) {
       const message = userErrorMessage(err, "Failed to load more sessions");
