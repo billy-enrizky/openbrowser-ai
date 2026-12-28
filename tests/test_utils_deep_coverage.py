@@ -272,9 +272,7 @@ class TestWaitForResume:
             handler = SignalHandler(loop=loop)
 
             with patch("builtins.input", return_value=""):
-                with patch(
-                    "signal.signal", side_effect=ValueError("not main thread")
-                ):
+                with patch("signal.signal", side_effect=ValueError("not main thread")):
                     with patch("signal.getsignal", return_value=signal.SIG_DFL):
                         handler.wait_for_resume()
                         # Should not raise
@@ -343,9 +341,7 @@ class TestGetOpenbrowserVersionEdgeCases:
 
         # Mock pyproject.toml not existing
         with patch("pathlib.Path.exists", return_value=False):
-            with patch(
-                "importlib.metadata.version", return_value="0.9.99"
-            ):
+            with patch("openbrowser._dist_version.installed_version", return_value="0.9.99"):
                 version = get_openbrowser_version()
                 assert version == "0.9.99"
 
@@ -364,7 +360,7 @@ class TestGetOpenbrowserVersionEdgeCases:
         get_openbrowser_version.cache_clear()
         with patch("pathlib.Path.exists", return_value=False):
             with patch(
-                "importlib.metadata.version",
+                "openbrowser._dist_version.installed_version",
                 side_effect=Exception("not installed"),
             ):
                 version = get_openbrowser_version()
@@ -545,10 +541,13 @@ class TestUtilsInitFallbackBranch:
 
     def test_fallback_is_new_tab_page_true(self):
         """Line 51: is_new_tab_page fallback recognizes about:blank."""
-        fn = lambda url: url in (
-            "about:blank",
-            "chrome://new-tab-page/",
-            "chrome://newtab/",
+        fn = lambda url: (
+            url
+            in (
+                "about:blank",
+                "chrome://new-tab-page/",
+                "chrome://newtab/",
+            )
         )
         assert fn("about:blank") is True
         assert fn("chrome://new-tab-page/") is True
@@ -556,10 +555,13 @@ class TestUtilsInitFallbackBranch:
 
     def test_fallback_is_new_tab_page_false(self):
         """Line 51: is_new_tab_page fallback returns False for normal URLs."""
-        fn = lambda url: url in (
-            "about:blank",
-            "chrome://new-tab-page/",
-            "chrome://newtab/",
+        fn = lambda url: (
+            url
+            in (
+                "about:blank",
+                "chrome://new-tab-page/",
+                "chrome://newtab/",
+            )
         )
         assert fn("https://example.com") is False
 
@@ -726,12 +728,7 @@ class TestCheckEnvVariablesEdgeCases:
         from openbrowser.utils import check_env_variables
 
         with patch.dict(os.environ, {"ONLY_THIS_ONE": "value"}):
-            assert (
-                check_env_variables(
-                    ["ONLY_THIS_ONE", "NONEXISTENT_XYZ"], any_or_all=any
-                )
-                is True
-            )
+            assert check_env_variables(["ONLY_THIS_ONE", "NONEXISTENT_XYZ"], any_or_all=any) is True
 
 
 # ---------------------------------------------------------------------------

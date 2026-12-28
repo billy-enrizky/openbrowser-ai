@@ -150,3 +150,46 @@ def test_scan_ignores_a_version_line_in_the_metadata_body(tmp_path, monkeypatch)
     )
     monkeypatch.setattr(_dist_version.sys, "path", [str(tmp_path)])
     assert _dist_version._from_dist_info() is None
+
+
+def test_get_openbrowser_version_does_not_import_importlib_metadata(tmp_path):
+    _dist_info(tmp_path, "openbrowser_ai-9.9.9.dist-info", "9.9.9")
+    result = _run(
+        "import sys\n"
+        f"sys.path.insert(0, {str(tmp_path)!r})\n"
+        "from openbrowser.utils import get_openbrowser_version\n"
+        "print('version', get_openbrowser_version())\n"
+        "print('metadata_imported', 'importlib.metadata' in sys.modules)\n",
+        OPENBROWSER_SETUP_LOGGING="false",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "version 9.9.9" in result.stdout
+    assert "metadata_imported False" in result.stdout
+
+
+def test_get_openbrowser_version_returns_unknown_when_distribution_missing(monkeypatch):
+    import importlib.metadata
+
+    from openbrowser import utils
+
+    monkeypatch.setattr(_dist_version, "_from_dist_info", lambda: None)
+
+    def missing(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", missing)
+    utils.get_openbrowser_version.cache_clear()
+    try:
+        assert utils.get_openbrowser_version() == "unknown"
+    finally:
+        utils.get_openbrowser_version.cache_clear()
+
+
+def test_cli_version_flag_uses_dist_version_scan(monkeypatch, capsys):
+    from openbrowser import cli
+
+    monkeypatch.setattr(_dist_version, "installed_version", lambda: "9.9.9")
+    with pytest.raises(SystemExit) as exc_info:
+        cli.run_main_interface(None, debug=False, version=True)
+    assert exc_info.value.code == 0
+    assert capsys.readouterr().out.strip() == "9.9.9"

@@ -1237,9 +1237,9 @@ def run_main_interface(ctx: click.Context, debug: bool = False, **kwargs):
 	"""Run the main openbrowser interface."""
 
 	if kwargs['version']:
-		from importlib.metadata import version
+		from openbrowser._dist_version import installed_version
 
-		print(version('openbrowser-ai'))
+		print(installed_version())
 		sys.exit(0)
 
 	# Check if MCP server mode is activated
