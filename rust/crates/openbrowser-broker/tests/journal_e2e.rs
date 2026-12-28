@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use support::*;
 use tempfile::TempDir;
 use tungstenite::Message;
@@ -22,9 +22,24 @@ impl BrokenJournal {
     fn new(broker: &SpawnedBroker) -> Self {
         let path = broker.data_dir().join("events.jsonl");
         let kept = broker.data_dir().join("events.kept");
-        fs::rename(&path, &kept).unwrap();
-        fs::create_dir(&path).unwrap();
-        Self { path, kept }
+        // A running command appends to the journal, which recreates the file between the
+        // rename and the directory, so retry until the directory is really in place.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if path.is_file() {
+                if kept.exists() {
+                    fs::remove_file(&kept).unwrap();
+                }
+                fs::rename(&path, &kept).unwrap();
+            }
+            match fs::create_dir(&path) {
+                Ok(()) => return Self { path, kept },
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists
+                        && Instant::now() < deadline => {}
+                Err(error) => panic!("could not take the journal away: {error}"),
+            }
+        }
     }
 
     fn repair(self) {
