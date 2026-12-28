@@ -534,6 +534,8 @@ Raw data:
 | Arm | Resource-lane engine | Render mode |
 | --- | --- | --- |
 | `firecrawl-local` | Firecrawl Local 0.1.1, `waitFor: 1` on `asset_heavy` only | service-managed |
+| `blood-browser` | Blood Browser 0.1.10 native CLI, built-in engine, default options | full |
+| `bareweb` | bareweb 0.1.0 headless dump with `--js` (QuickJS) | full |
 | `lightpanda` | Lightpanda 1.0.8 | no-render |
 | `openbrowser-full` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 1255 fallback, `engine=auto` | full |
 | `openbrowser-lightweight` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 1255 fallback, `engine=auto` | lightweight |

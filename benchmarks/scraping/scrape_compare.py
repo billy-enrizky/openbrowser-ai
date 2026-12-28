@@ -6,6 +6,10 @@ Arms:
   - openbrowser-no-render
   - firecrawl-local (Firecrawl Local, native per-task wait)
   - firecrawl-local-auto (Firecrawl Local, no waitFor override)
+  - lightpanda (Lightpanda fetch)
+  - blood-browser (Blood Browser native CLI)
+  - bareweb (bareweb headless dump, QuickJS for JavaScript tasks)
+  - playwright-mcp, playwright-cli, ego-lite
 
 Tasks:
   - static_article
@@ -22,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import html
 import json
 import os
@@ -89,6 +94,22 @@ def exact_pagination(ids: list[str]) -> bool:
 def exact_table(rows: list[list[str]]) -> bool:
     """Require every row ID and every cell in order."""
     return rows == EXPECTED_TABLE_ROWS
+
+
+def ordered_product_cards(content: str) -> bool:
+    """Require the 30 ordered name-plus-price cards when data-sku is not exposed.
+
+    Markdown renderers drop data-sku, so the exact oracle is the ordered name
+    plus price sequence rendered by the same 30 cards.
+    """
+    expected = [f"Product {index}{index * 10}" for index in range(JS_ITEMS)]
+    cursor = 0
+    for token in expected:
+        found = content.find(token, cursor)
+        if found < 0:
+            return False
+        cursor = found + len(token)
+    return content.count("Product") == JS_ITEMS
 
 
 def _cell_text(value: str) -> str:
@@ -597,19 +618,7 @@ class FirecrawlArm:
     async def run_js_list(self, base: str):
         content, engine = self._scrape(f"{base}/js-list")
         self.last_engine = engine
-        # Firecrawl markdown drops data-sku, so the exact oracle is the ordered
-        # name plus price sequence rendered by the same 30 cards.
-        expected = [f"Product {index}{index * 10}" for index in range(JS_ITEMS)]
-        cursor = 0
-        ordered = True
-        for token in expected:
-            found = content.find(token, cursor)
-            if found < 0:
-                ordered = False
-                break
-            cursor = found + len(token)
-        ok = ordered and content.count("Product") == JS_ITEMS
-        return ok, content, ""
+        return ordered_product_cards(content), content, ""
 
     async def run_pagination(self, base: str):
         names: list[int] = []
@@ -762,6 +771,152 @@ class LightpandaArm:
         return ok, content, ""
 
 
+class BloodBrowserArm:
+    """Scrape through the Blood Browser native CLI (built-in engine, no Chrome)."""
+
+    name = "blood-browser"
+
+    def __init__(self, binary: str):
+        self.binary = binary
+        self.version = self._read_version()
+        self.last_engine = "blood-browser"
+
+    def _read_version(self) -> str:
+        completed = subprocess.run([self.binary, "--version"], capture_output=True, text=True, timeout=15, check=False)
+        if completed.returncode != 0:
+            raise RuntimeError(f"blood-browser version failed: {(completed.stderr or completed.stdout)[:300]}")
+        return (completed.stdout or completed.stderr).strip()
+
+    async def start(self) -> None:
+        return
+
+    async def stop(self) -> None:
+        return
+
+    def resource_root_pids(self) -> list[int]:
+        """Blood Browser runs one short-lived child; its RSS is recorded from rusage."""
+        return []
+
+    def _run(self, args: list[str], timeout: int = 120) -> str:
+        completed = subprocess.run(
+            [self.binary, *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout)[-500:]
+            raise RuntimeError(f"blood-browser {' '.join(args[:1])} exited {completed.returncode}: {detail}")
+        return completed.stdout
+
+    async def run_static(self, base: str):
+        content = self._run(["markdown", f"{base}/static"])
+        return exact_static(content), content, ""
+
+    async def run_js_list(self, base: str):
+        content = self._run(["html", f"{base}/js-list"])
+        skus = [sku for sku in re.findall(r'data-sku="([^"]+)"', content) if re.fullmatch(r"SKU-\d{3}", sku)]
+        return exact_js_list(skus), content, ""
+
+    async def run_pagination(self, base: str):
+        ids: list[str] = []
+        pages: list[str] = []
+        for page in range(1, PAGE_COUNT + 1):
+            content = self._run(["html", f"{base}/pagination?page={page}"])
+            pages.append(content)
+            ids.extend(re.findall(r'data-id="(page-[^"]+)"', content))
+        return exact_pagination(ids), "\n".join(pages), ""
+
+    async def run_table(self, base: str):
+        content = self._run(["html", f"{base}/table"])
+        rows = [
+            [row_id, *[_cell_text(cell) for cell in re.findall(r"<td>(.*?)</td>", body, re.S)]]
+            for row_id, body in re.findall(r'<tr data-id="(table-[^"]+)">(.*?)</tr>', content, re.S)
+        ]
+        return exact_table(rows), content, ""
+
+    async def run_assets(self, base: str):
+        content = self._run(["markdown", f"{base}/assets"])
+        return exact_assets(content), content, ""
+
+
+class BarewebArm:
+    """Scrape through the bareweb headless CLI with its QuickJS engine enabled."""
+
+    name = "bareweb"
+
+    def __init__(self, binary: str):
+        self.binary = binary
+        self.version = self._read_version()
+        self.last_engine = "bareweb"
+
+    def _read_version(self) -> str:
+        completed = subprocess.run([self.binary, "--version"], capture_output=True, text=True, timeout=15, check=False)
+        if completed.returncode != 0:
+            raise RuntimeError(f"bareweb version failed: {(completed.stderr or completed.stdout)[:300]}")
+        return (completed.stdout or completed.stderr).strip()
+
+    async def start(self) -> None:
+        return
+
+    async def stop(self) -> None:
+        return
+
+    def resource_root_pids(self) -> list[int]:
+        """bareweb runs one short-lived child; its RSS is recorded from rusage."""
+        return []
+
+    def _dump(self, url: str, fmt: str = "markdown", timeout: int = 120) -> str:
+        completed = subprocess.run(
+            [self.binary, "--headless", "--js", "--dump", fmt, url],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout)[-500:]
+            raise RuntimeError(f"bareweb dump exited {completed.returncode}: {detail}")
+        return completed.stdout
+
+    async def run_static(self, base: str):
+        content = self._dump(f"{base}/static")
+        return exact_static(content), content, ""
+
+    async def run_js_list(self, base: str):
+        content = self._dump(f"{base}/js-list")
+        return ordered_product_cards(content), content, ""
+
+    async def run_pagination(self, base: str):
+        rows: list[tuple[int, int]] = []
+        pages: list[str] = []
+        for page in range(1, PAGE_COUNT + 1):
+            content = self._dump(f"{base}/pagination?page={page}")
+            pages.append(content)
+            for line in content.splitlines():
+                match = re.fullmatch(r"\s*(\d+) Name (\d+)\s*", line)
+                if match:
+                    rows.append((int(match.group(1)), int(match.group(2))))
+        expected = list(range(PAGE_COUNT * PAGE_SIZE))
+        ok = [row for row, _name in rows] == expected and [name for _row, name in rows] == expected
+        return ok, "\n".join(pages), ""
+
+    async def run_table(self, base: str):
+        content = self._dump(f"{base}/table")
+        expected = [
+            " ".join([str(index)] + [f"cell-{index}-{column}" for column in range(1, TABLE_COLS)])
+            for index in range(TABLE_ROWS)
+        ]
+        got = [line.strip() for line in content.splitlines() if re.match(r"^\d+ cell-", line.strip())]
+        ok = got == expected
+        return ok, content, ""
+
+    async def run_assets(self, base: str):
+        content = self._dump(f"{base}/assets")
+        return exact_assets(content), content, ""
+
+
 TASKS = {
     "static_article": "run_static",
     "js_list": "run_js_list",
@@ -845,11 +1000,24 @@ def _source_version(root: Path | None = None) -> str:
     return str(payload.get("version") or "")
 
 
+def _file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(4 * 1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
 def _environment(
     firecrawl_server: FirecrawlServer | None,
     firecrawl_waits: dict[str, dict[str, int]],
     chrome_path: str | None = None,
     lightpanda_arm: LightpandaArm | None = None,
+    blood_browser_arm: BloodBrowserArm | None = None,
+    bareweb_arm: BarewebArm | None = None,
 ) -> dict:
     source_version = _source_version()
     if source_version:
@@ -872,8 +1040,25 @@ def _environment(
         "chrome_version": _chrome_version(chrome_path),
         "firecrawl": None,
         "lightpanda": None,
+        "blood_browser": None,
+        "bareweb": None,
         "load_average": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
     }
+    if blood_browser_arm is not None:
+        environment["blood_browser"] = {
+            "version": blood_browser_arm.version,
+            "binary": blood_browser_arm.binary,
+            "binary_sha256": _file_sha256(blood_browser_arm.binary),
+            "engine": "built-in",
+        }
+    if bareweb_arm is not None:
+        environment["bareweb"] = {
+            "version": bareweb_arm.version,
+            "binary": bareweb_arm.binary,
+            "binary_sha256": _file_sha256(bareweb_arm.binary),
+            "engine": "quickjs",
+            "flags": "--headless --js --dump <format> <url>",
+        }
     if lightpanda_arm is not None:
         environment["lightpanda"] = {
             "version": lightpanda_arm.version,
@@ -959,6 +1144,8 @@ def make_scrape_arm(
     firecrawl_server: FirecrawlServer | None = None,
     firecrawl_waits: dict[str, dict[str, int]] | None = None,
     lightpanda_bin: str | None = None,
+    blood_browser_bin: str | None = None,
+    bareweb_bin: str | None = None,
 ):
     """Construct the requested native scraping surface without starting it."""
     modes = {"openbrowser-full": "full", "openbrowser-lightweight": "lightweight", "openbrowser-no-render": "no-render"}
@@ -980,6 +1167,16 @@ def make_scrape_arm(
         if not binary:
             raise SystemExit("Lightpanda arm needs a binary. Pass --lightpanda-bin or set LIGHTPANDA_BIN.")
         return LightpandaArm(binary)
+    if name == "blood-browser":
+        binary = blood_browser_bin or os.environ.get("BLOOD_BROWSER_BIN") or shutil.which("blood-browser")
+        if not binary:
+            raise SystemExit("blood-browser arm needs a binary. Pass --blood-browser-bin or set BLOOD_BROWSER_BIN.")
+        return BloodBrowserArm(binary)
+    if name == "bareweb":
+        binary = bareweb_bin or os.environ.get("BAREWEB_BIN") or shutil.which("bareweb")
+        if not binary:
+            raise SystemExit("bareweb arm needs a binary. Pass --bareweb-bin or set BAREWEB_BIN.")
+        return BarewebArm(binary)
     if name == "ego-lite":
         return EgoLiteArm()
     raise SystemExit(f"unknown arm: {name}")
@@ -1026,6 +1223,16 @@ async def main() -> int:
         "--lightpanda-bin",
         default=None,
         help="Path to the Lightpanda binary. Falls back to LIGHTPANDA_BIN or PATH.",
+    )
+    parser.add_argument(
+        "--blood-browser-bin",
+        default=None,
+        help="Path to the Blood Browser binary. Falls back to BLOOD_BROWSER_BIN or PATH.",
+    )
+    parser.add_argument(
+        "--bareweb-bin",
+        default=None,
+        help="Path to the bareweb binary. Falls back to BAREWEB_BIN or PATH.",
     )
     parser.add_argument("--output", type=Path, default=Path("benchmarks/scraping/results.json"))
     parser.add_argument("--raw-jsonl", type=Path, default=None, help="Write one JSON object per measured sample.")
@@ -1080,11 +1287,17 @@ async def main() -> int:
                     firecrawl_server=firecrawl_server,
                     firecrawl_waits=firecrawl_waits,
                     lightpanda_bin=args.lightpanda_bin,
+                    blood_browser_bin=args.blood_browser_bin,
+                    bareweb_bin=args.bareweb_bin,
                 )
             )
 
         lightpanda_arm = next((arm for arm in arms if isinstance(arm, LightpandaArm)), None)
-        environment = _environment(firecrawl_server, firecrawl_waits, args.chrome, lightpanda_arm)
+        blood_browser_arm = next((arm for arm in arms if isinstance(arm, BloodBrowserArm)), None)
+        bareweb_arm = next((arm for arm in arms if isinstance(arm, BarewebArm)), None)
+        environment = _environment(
+            firecrawl_server, firecrawl_waits, args.chrome, lightpanda_arm, blood_browser_arm, bareweb_arm
+        )
         environment["load_average_start"] = load_average_start
         if args.interleave:
             for arm in arms:
