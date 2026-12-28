@@ -113,9 +113,9 @@ def _version_fast_path(argv: list[str]) -> bool:
     """Print the package version without importing the Click tree."""
     if len(argv) != 2 or argv[1] != "--version":
         return False
-    from importlib.metadata import version
+    from openbrowser._dist_version import installed_version
 
-    print(version("openbrowser-ai"))
+    print(installed_version())
     return True
 
 
