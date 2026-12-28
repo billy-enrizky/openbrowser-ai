@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Provision the pinned 0.1.263 seven-arm benchmark toolchain on a clean Ubuntu 24.04 runner.
+# Provision the pinned nine-arm benchmark toolchain on a clean Ubuntu 24.04 runner.
+# The OpenBrowser candidate is built from the checked-out commit, not from PyPI.
 # Mirrors the macOS cache layout under ~/.cache/openbrowser-interactive-bench.
 set -euo pipefail
 
@@ -81,12 +82,16 @@ python_stage() {
     "$ROOT/uv/uv" venv --python 3.12 "$ROOT/browser-use-venv" >/tmp/cohort-venv.log 2>&1
     "$ROOT/uv/uv" pip install --python "$ROOT/browser-use-venv/bin/python" browser-use==1.0.12 >>/tmp/cohort-venv.log 2>&1
   fi
-  if [ ! -x "$ROOT/release-0.1.263-venv/bin/openbrowser-ai" ]; then
-    "$ROOT/uv/uv" venv --python 3.12 "$ROOT/release-0.1.263-venv" >>/tmp/cohort-venv.log 2>&1
-    "$ROOT/uv/uv" pip install --python "$ROOT/release-0.1.263-venv/bin/python" "openbrowser-ai[mcp]==0.1.263" >>/tmp/cohort-venv.log 2>&1
+  local candidate_src="${GITHUB_WORKSPACE:-$PWD}"
+  local candidate_sha
+  candidate_sha="$(git -C "$candidate_src" rev-parse HEAD 2>/dev/null || echo unknown)"
+  if [ ! -x "$ROOT/candidate-venv/bin/openbrowser-ai" ]; then
+    "$ROOT/uv/uv" venv --python 3.12 "$ROOT/candidate-venv" >>/tmp/cohort-venv.log 2>&1
+    (cd "$candidate_src" && "$ROOT/uv/uv" pip install --python "$ROOT/candidate-venv/bin/python" ".[mcp]" >>/tmp/cohort-venv.log 2>&1)
   fi
+  echo "candidate_commit=$candidate_sha"
   "$ROOT/browser-use-venv/bin/browser-use" --version
-  "$ROOT/release-0.1.263-venv/bin/openbrowser-ai" --version
+  "$ROOT/candidate-venv/bin/openbrowser-ai" --version
 }
 
 bench_env_stage() {

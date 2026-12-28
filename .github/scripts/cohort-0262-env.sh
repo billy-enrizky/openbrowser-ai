@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Environment for the 0.1.263 seven-arm cohort on a Linux runner.
+# Environment for the nine-arm candidate cohort on a Linux runner.
+# OPENBROWSER_BIN points at the venv provisioned from the checked-out commit.
 # Mirrors the documented cache layout under ~/.cache/openbrowser-interactive-bench so
 # the adapter default binary paths resolve without per-arm overrides.
 export COHORT_ROOT="${COHORT_ROOT:-$HOME/.cache/openbrowser-interactive-bench}"
 export CHROME_BIN="$COHORT_ROOT/chrome-159.0.8154.112/chrome-linux64/chrome"
 export CHROME_DEVEL_SANDBOX="$COHORT_ROOT/chrome-159.0.8154.112/chrome-linux64/chrome_sandbox"
 export HEADLESS_SHELL="$COHORT_ROOT/chrome-headless-shell-159.0.8154.112/chrome-headless-shell-linux64/chrome-headless-shell"
-export OPENBROWSER_BIN="$COHORT_ROOT/release-0.1.263-venv/bin/openbrowser-ai"
+export OPENBROWSER_BIN="$COHORT_ROOT/candidate-venv/bin/openbrowser-ai"
 export BROWSER_USE_BIN="$COHORT_ROOT/browser-use-venv/bin/browser-use"
 export AGENT_BROWSER_BIN="$COHORT_ROOT/npm/node_modules/.bin/agent-browser"
 export CHROME_DEVTOOLS_MCP_BIN="$COHORT_ROOT/npm/node_modules/.bin/chrome-devtools-mcp"
