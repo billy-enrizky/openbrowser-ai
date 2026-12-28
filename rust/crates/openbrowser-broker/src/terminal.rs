@@ -196,6 +196,8 @@ pub struct Launch {
 #[derive(Clone)]
 struct Running {
     tree: Arc<ProcessTree>,
+    /// The command is over and its end is being recorded.
+    over: bool,
     ended: watch::Receiver<bool>,
 }
 
@@ -481,6 +483,7 @@ impl TerminalManager {
             if saved.is_ok() {
                 let running = Running {
                     tree: tree.clone(),
+                    over: false,
                     ended: wait_for_end,
                 };
                 guard.running.insert(id.clone(), running);
@@ -515,8 +518,11 @@ impl TerminalManager {
             let output = std::mem::take(&mut *lock(&output));
             let record = {
                 let mut guard = manager.lock().await;
-                guard.running.remove(&id);
+                if let Some(running) = guard.running.get_mut(&id) {
+                    running.over = true;
+                }
                 let Some(record) = guard.records.get_mut(&id) else {
+                    guard.running.remove(&id);
                     return;
                 };
                 let failed = output.error.is_some() || result.is_err();
@@ -542,6 +548,7 @@ impl TerminalManager {
                 }
                 let _ = guard.persist();
             }
+            manager.lock().await.running.remove(&id);
             let _ = ended.send(true);
         });
         Ok(initial)
@@ -560,17 +567,21 @@ impl TerminalManager {
                 .records
                 .get_mut(terminal_id)
                 .ok_or("unknown terminal_id")?;
-            if running.is_some() {
+            if running.as_ref().is_some_and(|running| !running.over) {
                 record.status = "stopping".into();
                 record.stopped = true;
             }
             (record.clone(), running)
         };
         let gone = match running {
-            Some(Running { tree, mut ended }) => {
-                let gone = stop_tree(tree).await;
+            Some(Running {
+                tree,
+                over,
+                mut ended,
+            }) => {
+                let gone = over || stop_tree(tree).await;
                 let end = ended.wait_for(|ended| *ended);
-                if tokio::time::timeout(STOP_LIMIT, end).await.is_ok() {
+                if tokio::time::timeout(STOP_LIMIT, end).await.is_ok() || over {
                     let guard = manager.lock().await;
                     return guard
                         .records

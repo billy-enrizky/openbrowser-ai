@@ -320,10 +320,11 @@ mod programs {
         };
         let on_exit: OnExit = Arc::new(move |_| {
             Box::pin(async move {
-                match options.fails_on_exit {
-                    true => Err("journal append failed".into()),
-                    false => Ok(()),
+                if !options.fails_on_exit {
+                    return Ok(());
                 }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Err("journal append failed".into())
             })
         });
         let launch = Launch {
@@ -608,9 +609,10 @@ mod programs {
             ..Options::default()
         };
         let run = run("printf done", options).await;
-        let ended = run
-            .until("the failure is kept", |r| r.error.is_some())
+        // A stop that arrives while the end is being recorded waits for the result.
+        run.until("the command is over", |r| r.finished_at_ms.is_some())
             .await;
+        let ended = run.stop().await;
         assert_eq!(ended.status, "failed");
         assert_eq!(ended.exit_code, Some(0));
         assert_eq!(ended.error.as_deref(), Some("journal append failed"));
