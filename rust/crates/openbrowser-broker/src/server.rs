@@ -170,6 +170,7 @@ impl BrokerState {
             .unwrap_or(1024 * 1024 * 1024);
 
         let mut events = EventStore::open(config.data_dir.join("events.jsonl"), max_journal_bytes)?;
+        crate::python_data::upgrade(&config.data_dir, &events)?;
         let outbox = OutboxStore::rebuild(&events);
         let tab_audits = TabActionAuditLedger::rebuild(&events);
         let sessions = SessionStore::open(config.data_dir.join("sessions.json"))?;

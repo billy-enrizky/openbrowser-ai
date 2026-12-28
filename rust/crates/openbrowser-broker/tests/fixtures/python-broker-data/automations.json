@@ -1,0 +1,17 @@
+{
+ "data": [
+  {
+   "argv": null,
+   "automation_id": "c3afebf3-a4fe-4581-ae66-ce3d1f8a5d7a",
+   "created_at_ms": 1798419606626,
+   "cwd": "",
+   "enabled": true,
+   "interval_seconds": 86400,
+   "last_run_at_ms": null,
+   "name": "Daily",
+   "next_run_at_ms": 1798506006626,
+   "prompt": "Say hello"
+  }
+ ],
+ "schema_version": 1
+}

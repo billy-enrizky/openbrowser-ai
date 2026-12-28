@@ -6,6 +6,7 @@ mod imports;
 mod platform;
 mod preinstall;
 mod projects;
+mod python_data;
 mod remote_transport;
 mod secrets;
 mod server;

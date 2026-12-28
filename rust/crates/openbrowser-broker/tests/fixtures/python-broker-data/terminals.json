@@ -1,0 +1,47 @@
+{
+ "data": {
+  "82e6d58a-f9d5-473a-8736-1a5691aea34d": {
+   "argv": [
+    "/private/tmp/openbrowser-sample/sample-user/.local/bin/codex",
+    "exec",
+    "--json",
+    "--color",
+    "never",
+    "--ephemeral",
+    "--skip-git-repo-check",
+    "--no-subagents",
+    "-m",
+    "gpt-5.5",
+    "-c",
+    "model_reasoning_effort=minimal",
+    "-s",
+    "read-only",
+    "--",
+    "<prompt>"
+   ],
+   "audit_error": null,
+   "cwd": "/private/tmp/openbrowser-sample/sample-user/projects/sample",
+   "escaped_processes_alive": false,
+   "known_processes": [
+    {
+     "pid": 63586,
+     "start_time": 1798419606.02366
+    }
+   ],
+   "leader_alive": false,
+   "ownership": "group_dead",
+   "pgid": 63586,
+   "pid": 63586,
+   "process_group_alive": false,
+   "process_history_truncated": false,
+   "process_start_time": 1798419606.02366,
+   "reader_error": null,
+   "request_id": "2c229a6b-4be0-4bde-a877-6881b7430c85",
+   "started_at_ms": 1798419606027,
+   "status": "exited",
+   "terminal_id": "82e6d58a-f9d5-473a-8736-1a5691aea34d",
+   "updated_at_ms": 1798419606833
+  }
+ },
+ "schema_version": 1
+}

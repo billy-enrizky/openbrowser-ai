@@ -1,0 +1,24 @@
+{
+ "data": {
+  "82e6d58a-f9d5-473a-8736-1a5691aea34d": {
+   "audit_error": null,
+   "escaped_processes_alive": false,
+   "exit_code": 0,
+   "leader_alive": false,
+   "output": "{\"type\":\"item.completed\",\"item\":{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"stand-in reply\"}}\r\n",
+   "output_bytes": 93,
+   "output_truncated": false,
+   "ownership": "group_dead",
+   "peak_rss_bytes": 32768,
+   "pgid": 63586,
+   "pid": 63586,
+   "process_group_alive": false,
+   "process_start_time": 1798419606.02366,
+   "reap_duration_ms": 1.0564169988356298,
+   "status": "exited",
+   "stop_duration_ms": 1.30945799901383,
+   "terminal_id": "82e6d58a-f9d5-473a-8736-1a5691aea34d"
+  }
+ },
+ "schema_version": 1
+}

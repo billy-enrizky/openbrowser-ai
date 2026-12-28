@@ -818,6 +818,100 @@ async fn unusable_requests_are_refused() {
     }
 }
 
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn opens_data_made_by_the_python_broker() {
+    let home = TempDir::new().unwrap();
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().join("data");
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/python-broker-data");
+    copy_folder(&sample, &data);
+    let project = dunce::canonicalize(home.path()).unwrap().join("sample");
+    fs::create_dir(&project).unwrap();
+    let registered = json!([project]).to_string();
+    fs::write(data.join("projects.json"), &registered).unwrap();
+
+    let mut broker = start_broker_in(home.path(), &data).await;
+    // The second start reads what the first one saved.
+    for _ in 0..2 {
+        let mut ws = pair(&broker).await;
+        let listed = rpc(&mut ws, "thread.list", json!({})).await;
+        let threads = listed["payload"]["threads"].as_array().unwrap();
+        let titles: Vec<_> = threads.iter().map(|thread| &thread["title"]).collect();
+        assert_eq!(
+            titles,
+            ["Fix the login page", "Write the guide"],
+            "{listed}"
+        );
+        let first = &threads[0]["thread_id"];
+        assert_eq!(first, "6056e382-441d-42fa-b64e-186472604596");
+        assert_eq!(threads[0]["status"], "active", "{listed}");
+        assert_eq!(threads[0]["model_id"], "gpt-5.5", "{listed}");
+
+        let opened = rpc(&mut ws, "thread.get", json!({"thread_id": first})).await;
+        let messages = opened["payload"]["messages"].as_array().unwrap();
+        let texts: Vec<_> = messages
+            .iter()
+            .map(|m| (&m["role"], &m["content"]))
+            .collect();
+        assert_eq!(
+            json!(texts),
+            json!([
+                ["user", "Where is the login page?"],
+                ["user", "Say hello"],
+                ["assistant", "stand-in reply"],
+            ]),
+            "{opened}"
+        );
+        assert!(messages[0]["created_at_ms"].as_i64().unwrap() > 1_700_000_000_000);
+
+        let runs = rpc(&mut ws, "run.list", json!({})).await;
+        assert_eq!(
+            runs["payload"]["runs"].as_array().unwrap().len(),
+            1,
+            "{runs}"
+        );
+        let run = &runs["payload"]["runs"][0];
+        assert_eq!(run["run_id"], "44f1d661-1652-47fb-a3eb-9ca1c27b28ef");
+        assert_eq!(run["thread_id"], *first);
+        assert_eq!(run["status"], "completed");
+
+        let automations = rpc(&mut ws, "automation.list", json!({})).await;
+        let automation = &automations["payload"]["automations"][0];
+        assert_eq!(automation["name"], "Daily", "{automations}");
+
+        let projects = rpc(&mut ws, "project.list", json!({})).await;
+        let paths = projects["payload"]["projects"].as_array().unwrap();
+        assert!(
+            paths.iter().any(|p| p["path"] == json!(project)),
+            "{projects}"
+        );
+        broker.restart().await;
+    }
+    let kept = data.join("before-upgrade");
+    assert_eq!(
+        fs::read_to_string(kept.join("projects.json")).unwrap(),
+        registered
+    );
+    for name in ["runs.json", "automations.json", "terminals.json"] {
+        assert_eq!(
+            fs::read(kept.join(name)).unwrap(),
+            fs::read(sample.join(name)).unwrap()
+        );
+    }
+}
+
 #[tokio::test]
 async fn session_list_shows_who_is_connected_and_drops_revoked_sessions() {
     let home = TempDir::new().unwrap();

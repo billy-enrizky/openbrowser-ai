@@ -1,0 +1,16 @@
+{
+ "data": {
+  "runs": [
+   {
+    "created_at_ms": 1798419606016,
+    "run_id": "44f1d661-1652-47fb-a3eb-9ca1c27b28ef",
+    "status": "completed",
+    "terminal_id": "82e6d58a-f9d5-473a-8736-1a5691aea34d",
+    "thread_id": "6056e382-441d-42fa-b64e-186472604596",
+    "updated_at_ms": 1798419606618
+   }
+  ],
+  "schema": "openbrowser-agent-runs-v2"
+ },
+ "schema_version": 1
+}
