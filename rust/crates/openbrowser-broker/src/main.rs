@@ -1,3 +1,4 @@
+mod accounts;
 mod auth;
 mod automations;
 mod connectors;
@@ -11,6 +12,7 @@ mod python_data;
 mod remote_transport;
 mod secrets;
 mod server;
+mod setup;
 mod skills;
 mod state_stores;
 mod store;
@@ -107,6 +109,20 @@ fn auto_import_choice(turned_off: bool, variable: Option<&str>) -> Option<bool> 
     }
     let value = variable?.trim().to_ascii_lowercase();
     Some(!matches!(value.as_str(), "0" | "false" | "no" | "off"))
+}
+
+/// The start option wins over a variable. A check that uses a made-up home folder sets the
+/// variable so the broker looks only inside that folder, never at the computer's own agents.
+fn no_local_discovery(flag: bool, variable: Option<&str>) -> bool {
+    if flag {
+        return true;
+    }
+    variable.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 #[tokio::main]
@@ -241,7 +257,12 @@ async fn main() {
         pairing_secret: secret,
         provider_config: args.provider_config,
         harness_home,
-        discover_local_harnesses: !args.no_local_harness_discovery,
+        discover_local_harnesses: !no_local_discovery(
+            args.no_local_harness_discovery,
+            std::env::var("OPENBROWSER_BROKER_NO_LOCAL_HARNESS_DISCOVERY")
+                .ok()
+                .as_deref(),
+        ),
         skill_source_root,
         skill_target_roots,
         pairing_ttl_seconds: args.pairing_ttl_seconds,
@@ -283,7 +304,7 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::auto_import_choice;
+    use super::{auto_import_choice, no_local_discovery};
 
     #[test]
     fn start_option_wins_over_the_variable() {
@@ -292,5 +313,16 @@ mod tests {
         assert_eq!(auto_import_choice(false, Some(" Off ")), Some(false));
         assert_eq!(auto_import_choice(false, Some("1")), Some(true));
         assert_eq!(auto_import_choice(true, Some("1")), Some(false));
+    }
+
+    #[test]
+    fn the_discovery_variable_is_off_unless_it_names_a_true_value() {
+        assert!(!no_local_discovery(false, None));
+        assert!(!no_local_discovery(false, Some("0")));
+        assert!(!no_local_discovery(false, Some("no")));
+        assert!(no_local_discovery(false, Some("1")));
+        assert!(no_local_discovery(false, Some(" True ")));
+        assert!(no_local_discovery(true, None));
+        assert!(no_local_discovery(true, Some("0")));
     }
 }

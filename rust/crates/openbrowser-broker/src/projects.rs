@@ -370,6 +370,9 @@ fn outside_autocrlf() -> Option<&'static str> {
 /// Reads with this computer's git settings switched off, except for line endings. Checkouts
 /// use them, so without them every converted file would look modified.
 fn git_read(cwd: &Path, args: &[&str], autocrlf: Option<&str>) -> Result<Vec<u8>, String> {
+    if !git_usable() {
+        return Err("git is not installed".into());
+    }
     let mut line_endings = Vec::new();
     if let Some(value) = autocrlf {
         // `-c` would win over a setting of the repository itself.
@@ -422,6 +425,9 @@ fn git_write_cmd_bounded(
     args: &[&str],
     timeout: std::time::Duration,
 ) -> Result<String, String> {
+    if !git_usable() {
+        return Err("git is not installed".into());
+    }
     let child = Command::new("git")
         .args(GIT_SAFE_GLOBAL_ARGS)
         .args(args)
@@ -903,6 +909,69 @@ pub fn prune_snapshots_for_project(
     pruned
 }
 
+#[cfg(test)]
+thread_local! {
+    static GIT_AVAILABLE_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn probe_git_available() -> bool {
+    if cfg!(target_os = "macos") {
+        let have_tools = Command::new("xcode-select")
+            .arg("-p")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !have_tools {
+            return false;
+        }
+    }
+    Command::new("git")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Whether a real Git is present. On a Mac without the developer tools `/usr/bin/git` is a
+/// stub that opens an install window when started, so ask `xcode-select` first and never
+/// start git when it says the tools are missing.
+pub fn git_available() -> bool {
+    #[cfg(test)]
+    if let Some(value) = GIT_AVAILABLE_OVERRIDE.with(std::cell::Cell::get) {
+        return value;
+    }
+    probe_git_available()
+}
+
+/// Git is checked once per broker: a computer does not gain or lose Git in a moment, and the
+/// guard runs before every git call.
+fn git_usable() -> bool {
+    #[cfg(test)]
+    if let Some(value) = GIT_AVAILABLE_OVERRIDE.with(std::cell::Cell::get) {
+        return value;
+    }
+    static KNOWN: OnceLock<bool> = OnceLock::new();
+    *KNOWN.get_or_init(probe_git_available)
+}
+
+#[cfg(test)]
+fn with_git_unavailable<T>(run: impl FnOnce() -> T) -> T {
+    GIT_AVAILABLE_OVERRIDE.with(|cell| cell.set(Some(false)));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    GIT_AVAILABLE_OVERRIDE.with(|cell| cell.set(None));
+    match outcome {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 impl ProjectManager {
     pub fn open(default_root: PathBuf, data_dir: &Path) -> Result<Self, String> {
         ensure_private_dir(data_dir)?;
@@ -912,30 +981,8 @@ impl ProjectManager {
         let links_path = data_dir.join("links.json");
         let archives_dir = data_dir.join("archives");
 
-        let mut projects: BTreeMap<String, ProjectRecord> = read_state(&projects_path)?;
-
-        if projects.is_empty() && default_root.is_dir() {
-            let branch = git_cmd(&default_root, &["rev-parse", "--abbrev-ref", "HEAD"])
-                .map(|s| s.trim().to_string())
-                .unwrap_or_else(|_| "main".into());
-            let name = default_root
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "workspace".into());
-            let id = "default".to_string();
-            projects.insert(
-                id.clone(),
-                ProjectRecord {
-                    id,
-                    name,
-                    path: default_root.to_string_lossy().into_owned(),
-                    branch,
-                    source_kind: "discovered".into(),
-                    worktrees: Vec::new(),
-                    created_at_ms: now_ms(),
-                },
-            );
-        }
+        // An empty broker has no project: the person chooses or creates one in the setup.
+        let projects: BTreeMap<String, ProjectRecord> = read_state(&projects_path)?;
 
         let notes = read_state(&notes_path)?;
         let snapshots = read_state(&snapshots_path)?;
@@ -1072,6 +1119,12 @@ impl ProjectManager {
     pub fn list_projects(&self) -> Vec<Value> {
         let items: Vec<ProjectRecord> = self.projects.values().cloned().collect();
         Self::list_projects_from(&self.default_root, &items)
+    }
+
+    /// True when a project exists that the person chose or created. The folder the broker was
+    /// started in is registered on first start and is not a project the person chose.
+    pub fn has_user_project(&self) -> bool {
+        self.projects.values().any(|p| p.id != "default")
     }
 
     pub fn find_worktree(&self, worktree_id: &str) -> Option<(String, WorktreeRecord)> {
@@ -1339,6 +1392,48 @@ fn home_dir() -> Option<PathBuf> {
         .or_else(dirs::home_dir)
 }
 
+/// A new project gets its first version, so agents can compare and undo. Nothing is run when
+/// this computer has no real Git: on a Mac without developer tools git opens an install window.
+fn ensure_first_version(repo: &Path) {
+    if !git_usable() || repo.join(".git").exists() {
+        return;
+    }
+    let _ =
+        git_write_cmd(repo, &["init", "-b", "main"]).or_else(|_| git_write_cmd(repo, &["init"]));
+    if git_read(repo, &["rev-parse", "--verify", "HEAD"], None).is_ok() {
+        return;
+    }
+    let name = git_config_or(repo, "user.name", "OpenBrowser");
+    let email = git_config_or(repo, "user.email", "openbrowser@localhost");
+    let name_arg = format!("user.name={name}");
+    let email_arg = format!("user.email={email}");
+    let _ = git_write_cmd(
+        repo,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            &name_arg,
+            "-c",
+            &email_arg,
+            "commit",
+            "--allow-empty",
+            "-m",
+            "First version",
+        ],
+    );
+}
+
+/// The person's own git identity when set, so a first version is theirs; OpenBrowser's
+/// identity otherwise.
+fn git_config_or(repo: &Path, key: &str, fallback: &str) -> String {
+    git_write_cmd(repo, &["config", key])
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 fn default_projects_base(default_root: &Path) -> PathBuf {
     if let Some(home_path) = home_dir() {
         // Never default into macOS TCC-protected Documents or Desktop: the broker is a
@@ -1412,6 +1507,9 @@ pub(crate) fn clone_plan_for_source(
 pub(crate) fn clone_source_repo(url: &str, dest: &Path) -> Result<(), String> {
     if dest.exists() {
         return Ok(());
+    }
+    if !git_usable() {
+        return Err("git clone failed: git is not installed".into());
     }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)
@@ -1996,10 +2094,9 @@ impl ProjectManager {
                 if !resolved.exists() {
                     fs::create_dir_all(&resolved)
                         .map_err(|e| format!("could not create project directory: {e}"))?;
-                    if !resolved.join(".git").exists() {
-                        let _ = git_write_cmd(&resolved, &["init", "-b", "main"])
-                            .or_else(|_| git_write_cmd(&resolved, &["init"]));
-                    }
+                }
+                if !resolved.join(".git").exists() {
+                    ensure_first_version(&resolved);
                 }
                 resolved
                     .real_path()
@@ -3247,6 +3344,22 @@ mod tests {
         dir
     }
 
+    /// Adds the folder the way a person does, under the id the older tests use.
+    fn add_project(manager: &mut ProjectManager, path: &Path) {
+        let mut rec = manager
+            .add_source_commit(&json!({
+                "source_kind": "local_folder",
+                "target": path.to_string_lossy(),
+                "confirmed": true,
+            }))
+            .unwrap();
+        let generated = rec.id.clone();
+        manager.projects.remove(&generated);
+        rec.id = "default".to_string();
+        manager.projects.insert("default".to_string(), rec);
+        manager.save_projects().unwrap();
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_folder_picker_keeps_accents() {
@@ -3331,7 +3444,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ob-project-resolve-{}", new_id()));
         let project = root.join("repo");
         fs::create_dir_all(&project).unwrap();
-        let manager = ProjectManager::open(project.clone(), &root.join("data")).unwrap();
+        let mut manager = ProjectManager::open(project.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &project);
         let by_id = manager.resolve_project(Some("default")).unwrap();
         assert_eq!(by_id.id, "default");
         let by_path = manager
@@ -3388,6 +3502,7 @@ mod tests {
         let project = root.join("repo");
         fs::create_dir_all(&project).unwrap();
         let mut manager = ProjectManager::open(project.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &project);
         let err = manager
             .cleanup_worktree(
                 Some("default"),
@@ -3407,6 +3522,7 @@ mod tests {
         fs::create_dir_all(&repo_a).unwrap();
         fs::create_dir_all(&repo_b).unwrap();
         let mut manager = ProjectManager::open(repo_a.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo_a);
         let added_b = manager
             .add_source_commit(&json!({
                 "source_kind": "local_folder",
@@ -3459,7 +3575,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ob-snapshot-retention-{}", new_id()));
         let repo = root.join("repo");
         fs::create_dir_all(&repo).unwrap();
-        let mut manager = ProjectManager::open(repo, &root.join("data")).unwrap();
+        let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo);
         for index in 1..=20 {
             let id = format!("snap-{index:02}");
             manager.snapshots.insert(
@@ -3513,6 +3630,7 @@ mod tests {
         fs::create_dir_all(&repo).unwrap();
         fs::write(repo.join("README.md"), "v2\n").unwrap();
         let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo);
         let disabled = manager
             .create_snapshot(Some("default"), "blocked", false)
             .unwrap_err();
@@ -3603,7 +3721,8 @@ mod tests {
         let repo = root.join("repo");
         fs::create_dir_all(&repo).unwrap();
         fs::write(repo.join("README.md"), "base\n").unwrap();
-        let manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo);
         let file = manager
             .read_file(Some("default"), None, "README.md")
             .unwrap();
@@ -3739,6 +3858,7 @@ mod tests {
         )
         .unwrap();
         let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo);
         let (snap, _) = manager
             .create_snapshot(Some("default"), "capture", true)
             .unwrap();
@@ -3936,6 +4056,7 @@ mod tests {
         git_write_cmd(&repo, &["push", "-q", "-u", "origin", "main"]).unwrap();
 
         let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo);
         let wt = manager
             .create_worktree(
                 Some("default"),
@@ -4024,6 +4145,7 @@ mod tests {
         )
         .unwrap();
         let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo);
         let wt = manager
             .create_worktree(
                 Some("default"),
@@ -4155,6 +4277,119 @@ mod tests {
             assert_eq!(target, wt_path_text);
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_project_has_a_first_version() {
+        let root = std::env::temp_dir().join(format!("ob-first-version-{}", new_id()));
+        let base = root.join("base");
+        fs::create_dir_all(&base).unwrap();
+        let mut manager = ProjectManager::open(base, &root.join("data")).unwrap();
+        let new_dir = root.join("fresh-app");
+        let created = manager
+            .add_source_commit(&json!({
+                "source_kind": "new_project",
+                "target": new_dir.to_string_lossy(),
+                "confirmed": true,
+            }))
+            .unwrap();
+        assert_eq!(created.name, "fresh-app");
+        assert_eq!(created.branch, "main");
+        let head = git_cmd(&new_dir, &["rev-parse", "HEAD"]).unwrap();
+        assert!(
+            !head.trim().is_empty(),
+            "the new project must have a first version"
+        );
+        let message = git_cmd(&new_dir, &["log", "-1", "--format=%s"]).unwrap();
+        assert_eq!(message.trim(), "First version");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_project_works_without_git() {
+        let root = std::env::temp_dir().join(format!("ob-no-git-{}", new_id()));
+        let base = root.join("base");
+        fs::create_dir_all(&base).unwrap();
+        let mut manager = ProjectManager::open(base, &root.join("data")).unwrap();
+        let new_dir = root.join("no-git-app");
+        with_git_unavailable(|| {
+            let created = manager
+                .add_source_commit(&json!({
+                    "source_kind": "new_project",
+                    "target": new_dir.to_string_lossy(),
+                    "confirmed": true,
+                }))
+                .unwrap();
+            assert_eq!(created.name, "no-git-app");
+            assert!(new_dir.is_dir(), "the folder is created without git");
+            assert!(
+                !new_dir.join(".git").exists(),
+                "no git repo is made without git"
+            );
+            let listed = manager.list_projects();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0]["head"], "");
+            assert_eq!(listed[0]["dirty"], Value::Null);
+        });
+        assert!(new_dir.is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_empty_broker_has_no_project() {
+        let root = std::env::temp_dir().join(format!("ob-empty-projects-{}", new_id()));
+        let folder = root.join("repo");
+        fs::create_dir_all(&folder).unwrap();
+        let manager = ProjectManager::open(folder, &root.join("data")).unwrap();
+        assert!(
+            manager.projects.is_empty(),
+            "the startup folder is not a project"
+        );
+        assert!(manager.list_projects().is_empty());
+        assert!(!manager.has_user_project());
+        assert!(manager.resolve_project(None).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_chosen_folder_is_not_changed() {
+        let root = std::env::temp_dir().join(format!("ob-chosen-folder-{}", new_id()));
+        let folder = root.join("notes");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("hello.txt"), "hello\n").unwrap();
+        let names = |dir: &Path| -> Vec<String> {
+            let mut found: Vec<String> = fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            found.sort();
+            found
+        };
+        let before = names(&folder);
+        let mut manager = ProjectManager::open(root.join("base"), &root.join("data")).unwrap();
+        let added = manager
+            .add_source_commit(&json!({
+                "source_kind": "local_folder",
+                "target": folder.to_string_lossy(),
+                "confirmed": true,
+            }))
+            .unwrap();
+        assert_eq!(added.name, "notes");
+        assert_eq!(
+            names(&folder),
+            before,
+            "choosing a folder must not change it"
+        );
+        assert!(
+            !folder.join(".git").exists(),
+            "a chosen folder must not be made a repo"
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("hello.txt")).unwrap(),
+            "hello\n"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

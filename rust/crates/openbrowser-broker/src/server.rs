@@ -1,3 +1,4 @@
+use crate::accounts::{self, Account};
 use crate::auth::{self, AuthManager};
 use crate::connectors::{self, ConfigureRequest, ConnectorStore, KeyCheck};
 use crate::harnesses::HarnessRegistry;
@@ -26,8 +27,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use futures_util::StreamExt;
 use openbrowser_broker_core::capabilities::{
-    atomic_switch_harness, atomic_switch_harness_with_profile, intersect_permission_mode,
-    resolve_selection, Selection,
+    atomic_switch_harness, atomic_switch_harness_with_profile, default_selection_for_harness,
+    intersect_permission_mode, resolve_selection, Selection, MAX_RUN_PROMPT_BYTES,
 };
 use openbrowser_broker_core::output::Format;
 use openbrowser_broker_core::protocol::{
@@ -60,12 +61,19 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio_rustls::TlsAcceptor;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::Message;
+
+/// The broker's own home counts as the person's real home only when nobody named a home
+/// folder for it. A check or another sandbox names one with `OPENBROWSER_BROKER_HOME`, and
+/// the native host then sets `HOME` to that same folder for the broker and its programs.
+pub fn home_is_real(os_home: Option<PathBuf>, harness_home: &Path, named_home: bool) -> bool {
+    !named_home && os_home.is_some_and(|home| home == harness_home)
+}
 
 pub const PAIRING_RENEWAL_FILENAME: &str = "pairing-renew.json";
 pub const MAX_PAIRING_TTL_MS: i64 = 15 * 60 * 1000;
@@ -144,6 +152,7 @@ pub struct BrokerState {
     pub outbox: OutboxStore,
     pub sessions: SessionStore,
     pub secrets: Box<dyn SecretStore>,
+    pub accounts: BTreeMap<String, Account>,
     pub shell_env: ShellEnvSnapshot,
     pub is_real_home: bool,
     pub auto_prepare: bool,
@@ -165,6 +174,10 @@ pub struct BrokerState {
     auth_failures: HashMap<String, Vec<i64>>,
     prepare_in_flight: bool,
     last_auto_prepare_ms: Option<i64>,
+    /// Agents whose installer is running right now, so a second click starts nothing.
+    pub installs: BTreeSet<String>,
+    /// Agents whose sign-in command is running right now. Cancel wakes the waiting task.
+    pub sign_ins: HashMap<String, Arc<Notify>>,
 }
 
 impl BrokerState {
@@ -174,6 +187,13 @@ impl BrokerState {
         }
         ensure_private_dir(&config.data_dir)?;
         let lock = BrokerLock::acquire(&config.data_dir)?;
+        let stopped_installs = crate::setup::reconcile_installs(&config.data_dir);
+        if !stopped_installs.is_empty() {
+            eprintln!(
+                "ended installers left by an earlier broker: {}",
+                stopped_installs.join(", ")
+            );
+        }
         let host_id = load_or_create_host_id(&config.data_dir.join("host.json"))?;
 
         let mut redactor = Redactor::new();
@@ -193,9 +213,13 @@ impl BrokerState {
         let tab_audits = TabActionAuditLedger::rebuild(&events);
         let sessions = SessionStore::open(config.data_dir.join("sessions.json"))?;
         let secrets = default_secret_store(&config.data_dir)?;
-        let is_real_home = dirs::home_dir()
-            .map(|h| h == config.harness_home)
-            .unwrap_or(false);
+        let accounts = accounts::load_accounts(&config.data_dir);
+        accounts::reconcile_runtime(&config.data_dir);
+        let is_real_home = home_is_real(
+            dirs::home_dir(),
+            &config.harness_home,
+            std::env::var_os("OPENBROWSER_BROKER_HOME").is_some(),
+        );
         let auto_prepare = std::env::var("OPENBROWSER_BROKER_AUTO_PREPARE")
             .map(|value| {
                 !matches!(
@@ -215,6 +239,16 @@ impl BrokerState {
         registry.set_env_keys(shell_env.env.keys().cloned().collect());
 
         // Preload stored secrets into redactor before any event append.
+        for agent in crate::setup::AGENTS {
+            if let Ok(Some(value)) = secrets.get(&accounts::secret_account(agent.id)) {
+                redactor.add_secret(&value);
+                if let Ok(fields) = serde_json::from_str::<BTreeMap<String, String>>(&value) {
+                    for secret in fields.values() {
+                        redactor.add_secret(secret);
+                    }
+                }
+            }
+        }
         for provider in ["google", "openai", "anthropic"] {
             for acc in [
                 format!("api-key:{provider}"),
@@ -388,6 +422,7 @@ impl BrokerState {
             outbox,
             sessions,
             secrets,
+            accounts,
             shell_env,
             is_real_home,
             auto_prepare,
@@ -409,6 +444,8 @@ impl BrokerState {
             auth_failures: HashMap::new(),
             prepare_in_flight: false,
             last_auto_prepare_ms: None,
+            installs: BTreeSet::new(),
+            sign_ins: HashMap::new(),
         };
 
         Ok((Arc::new(Mutex::new(state)), Arc::new(Mutex::new(terminals))))
@@ -2124,7 +2161,10 @@ fn validate_run_provenance(raw: Option<&Value>) -> Result<Value, (String, String
         clean.insert(key.clone(), value.clone());
     }
     let kind = clean.get("kind").and_then(Value::as_str).unwrap_or("");
-    if !matches!(kind, "user" | "automation" | "page" | "attachment") {
+    if !matches!(
+        kind,
+        "user" | "automation" | "page" | "attachment" | "account-test"
+    ) {
         return Err(("invalid_request".into(), "invalid run provenance".into()));
     }
     if matches!(kind, "page" | "attachment") {
@@ -2159,6 +2199,11 @@ struct RunStartSpec {
     worker_id: Option<String>,
     surface: Option<String>,
     provenance: Option<Value>,
+    /// Set when a resumed run ended without an answer: the same message starts again
+    /// without a session, so the earlier messages go before the new text.
+    retry_of_run_id: Option<String>,
+    /// The thread's "Several agents" switch, when the page sends it with the request.
+    several_agents: Option<bool>,
 }
 
 /// The agents named in a request, or nothing for all of them. A wrong list must not mean all.
@@ -3176,6 +3221,118 @@ fn finalize_run_record(
     out
 }
 
+/// The newest session of this thread with this agent, so the next message continues the
+/// same conversation. Side chats and helper runs never join the main session.
+fn thread_session_to_continue(
+    runs: &BTreeMap<String, Value>,
+    thread_id: &str,
+    harness_id: &str,
+) -> Option<String> {
+    runs.values()
+        .filter(|run| run.get("thread_id").and_then(Value::as_str) == Some(thread_id))
+        .filter(|run| run.get("harness_id").and_then(Value::as_str) == Some(harness_id))
+        .filter(|run| run.get("surface").and_then(Value::as_str) != Some("side"))
+        .filter(|run| run.get("worker_id").is_none_or(Value::is_null))
+        .filter(|run| run.get("orchestrator_id").is_none_or(Value::is_null))
+        .filter_map(|run| {
+            let session = run.get("harness_session_id").and_then(Value::as_str)?;
+            if session.is_empty() {
+                return None;
+            }
+            let created = run
+                .get("created_at_ms")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            Some((created, session.to_string()))
+        })
+        .max_by_key(|(created, _)| *created)
+        .map(|(_, session)| session)
+}
+
+/// What the agent is told when the Several agents switch is on for a fresh session.
+const SEVERAL_AGENTS_INSTRUCTION: &str = "Split this task into parts that can be done at the same time. Start one subagent for each part, at most 4. When all parts are finished, join the results and give one answer.";
+
+/// Whether the run that created this session had the Several agents switch on.
+fn session_several_agents(runs: &BTreeMap<String, Value>, thread_id: &str, session: &str) -> bool {
+    runs.values()
+        .filter(|run| run.get("thread_id").and_then(Value::as_str) == Some(thread_id))
+        .filter(|run| run.get("harness_session_id").and_then(Value::as_str) == Some(session))
+        .filter(|run| run.get("resumed_session_id").is_none_or(Value::is_null))
+        .find_map(|run| run.get("several_agents").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// The most of the earlier conversation a fresh start carries.
+const MAX_REMEMBERED_CHARS: usize = 16_384;
+
+/// Puts the newest earlier chat messages, at most 16,384 characters, before the new text,
+/// so an agent that has no session to continue can still pick up the conversation.
+fn prompt_with_earlier_messages(
+    messages: &[crate::state_stores::ThreadMessage],
+    prompt: &str,
+    skip_run_id: Option<&str>,
+) -> String {
+    let wrapper = "Earlier messages in this conversation:\n\n\n\nNew message from the user:\n";
+    let room_bytes = MAX_RUN_PROMPT_BYTES
+        .saturating_sub(prompt.len())
+        .saturating_sub(wrapper.len());
+    let mut lines: Vec<String> = Vec::new();
+    let mut chars_used = 0usize;
+    let mut bytes_used = 0usize;
+    for message in messages.iter().rev() {
+        if message.kind != "chat" {
+            continue;
+        }
+        if let Some(run_id) = skip_run_id {
+            if message.metadata.get("run_id").and_then(Value::as_str) == Some(run_id) {
+                continue;
+            }
+        }
+        let text = message.content.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let speaker = if message.role == "assistant" {
+            "Assistant"
+        } else {
+            "User"
+        };
+        let line = format!("{speaker}: {text}");
+        let count = line.chars().count();
+        let bytes = line.len();
+        if chars_used + count > MAX_REMEMBERED_CHARS || bytes_used + bytes > room_bytes {
+            if lines.is_empty() {
+                let head = format!("{speaker}: ");
+                let max_chars = MAX_REMEMBERED_CHARS.saturating_sub(head.chars().count());
+                let max_bytes = room_bytes.saturating_sub(head.len());
+                let mut clipped = String::new();
+                let mut used_bytes = 0usize;
+                for (used_chars, ch) in text.chars().enumerate() {
+                    let size = ch.len_utf8();
+                    if used_chars + 1 > max_chars || used_bytes + size > max_bytes {
+                        break;
+                    }
+                    clipped.push(ch);
+                    used_bytes += size;
+                }
+                lines.push(format!("{head}{clipped}"));
+            }
+            break;
+        }
+        chars_used += count;
+        bytes_used += bytes + 2;
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return prompt.to_string();
+    }
+    lines.reverse();
+    format!(
+        "Earlier messages in this conversation:\n\n{}\n\nNew message from the user:\n{prompt}",
+        lines.join("\n\n")
+    )
+}
+
 fn spawn_thread_run(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
@@ -3192,6 +3349,8 @@ fn spawn_thread_run(
         let timeout_seconds = normalize_timeout_seconds(spec.timeout_seconds)
             .map_err(|message| ("invalid_request".to_string(), message))?;
         let side = spec.surface.as_deref() == Some("side");
+        let retry = spec.retry_of_run_id.is_some();
+        let retry_of_run_id = spec.retry_of_run_id.clone();
         let run_provenance = if side {
             json!({"kind": "side-chat-run"})
         } else {
@@ -3199,7 +3358,19 @@ fn spawn_thread_run(
         };
 
         // Validate and resolve before mutating run or queue state.
-        let (invocation, sel, profile_env_key, cwd, run_id, terminal_id) = {
+        let (
+            mut invocation,
+            sel,
+            profile_env_key,
+            cwd,
+            run_id,
+            terminal_id,
+            saved_account,
+            account_home,
+            account_data_dir,
+            continue_session,
+            several_agents,
+        ) = {
             let s = state.lock().await;
             if !s.threads.threads.contains_key(&tid) {
                 return Err(("invalid_request".into(), "unknown thread".into()));
@@ -3218,13 +3389,13 @@ fn spawn_thread_run(
                         "thread already has an active run".into(),
                     ));
                 }
-                if spec.queued_queue_id.is_none() && q.state == "draining" {
+                if !retry && spec.queued_queue_id.is_none() && q.state == "draining" {
                     return Err((
                         "invalid_request".into(),
                         "thread queue is draining; wait for the next queued run".into(),
                     ));
                 }
-                if spec.queued_queue_id.is_none() && q.paused {
+                if !retry && spec.queued_queue_id.is_none() && q.paused {
                     return Err((
                         "invalid_request".into(),
                         "thread queue is paused after stop; resume or cancel queued messages before starting a new run".into(),
@@ -3256,6 +3427,56 @@ fn spawn_thread_run(
             .map_err(map_err)?;
             let profile_env_key = switched.profile.as_ref().and_then(|p| p.env_key.clone());
             let sel = switched.selection;
+            let supports_subagents = harnesses.iter().any(|item| {
+                item.id == sel.harness_id
+                    && item.supports.get("subagents").copied().unwrap_or(false)
+            });
+            let several_agents = !side
+                && supports_subagents
+                && spec
+                    .several_agents
+                    .or_else(|| {
+                        s.threads
+                            .threads
+                            .get(&tid)
+                            .map(|thread| thread.several_agents)
+                    })
+                    .unwrap_or(false);
+            // A thread message continues the agent's own session of this thread, so the
+            // agent remembers the earlier messages. A side chat or a helper never joins it.
+            let mut continue_session = if side || retry {
+                None
+            } else {
+                thread_session_to_continue(&s.domain.runs, &tid, &sel.harness_id)
+            };
+            if let Some(session) = continue_session.as_deref() {
+                // Codex refuses `--subagents` and `--no-subagents` on resume, so a changed
+                // switch starts a fresh session with the earlier messages, like a changed
+                // agent does.
+                if session_several_agents(&s.domain.runs, &tid, session) != several_agents {
+                    continue_session = None;
+                }
+            }
+            let mut turn_prompt = if continue_session.is_some() || side {
+                prompt.clone()
+            } else {
+                let messages = s
+                    .threads
+                    .threads
+                    .get(&tid)
+                    .map(|thread| thread.messages.as_slice())
+                    .unwrap_or(&[]);
+                let skip = if retry {
+                    retry_of_run_id.as_deref()
+                } else {
+                    None
+                };
+                prompt_with_earlier_messages(messages, &prompt, skip)
+            };
+            if several_agents && continue_session.is_none() {
+                turn_prompt.push_str("\n\n");
+                turn_prompt.push_str(SEVERAL_AGENTS_INSTRUCTION);
+            }
             let invocation = s
                 .registry
                 .build_run_argv_with_profile(
@@ -3264,11 +3485,25 @@ fn spawn_thread_run(
                     &sel.model_id,
                     &sel.effort_id,
                     &sel.permission_mode,
-                    &prompt,
+                    &turn_prompt,
+                    continue_session.as_deref(),
+                    several_agents,
                 )
                 .map_err(map_err)?;
             let cwd = run_folder(&s, &tid, spec.cwd.clone())?;
-            (invocation, sel, profile_env_key, cwd, new_id(), new_id())
+            (
+                invocation,
+                sel,
+                profile_env_key,
+                cwd,
+                new_id(),
+                new_id(),
+                s.accounts.get(&harness_id).cloned(),
+                s.registry.home.clone(),
+                s.config.data_dir.clone(),
+                continue_session,
+                several_agents,
+            )
         };
 
         let sel_harness = sel.harness_id.clone();
@@ -3276,6 +3511,54 @@ fn spawn_thread_run(
         let sel_model = sel.model_id.clone();
         let sel_effort = sel.effort_id.clone();
         let sel_permission = sel.permission_mode.clone();
+
+        let mut account_for_run: Option<Account> = None;
+        let mut runtime_key_file: Option<accounts::RuntimeKeyFile> = None;
+        if let Some(stored) = saved_account.as_ref() {
+            let secret_json = {
+                let s = state.lock().await;
+                s.secrets
+                    .get(&accounts::secret_account(&sel_harness))
+                    .map_err(map_err)?
+                    .ok_or_else(|| {
+                        (
+                            "invalid_request".to_string(),
+                            "The saved account could not be read. Enter it again.".to_string(),
+                        )
+                    })?
+            };
+            let mut complete = accounts::merge_secrets(stored, &secret_json).map_err(map_err)?;
+            if complete.kind == crate::setup::AccountKind::Vertex {
+                if let Some(key_content) = complete.fields.get("key_file").cloned() {
+                    let runtime = accounts::materialize_key_file(
+                        &account_data_dir,
+                        &sel_harness,
+                        &key_content,
+                    )
+                    .map_err(map_err)?;
+                    complete.fields.insert(
+                        "credential_file".into(),
+                        runtime.path().to_string_lossy().into_owned(),
+                    );
+                    runtime_key_file = Some(runtime);
+                }
+            }
+            let profile_name =
+                if sel_harness == "codex" && complete.kind != crate::setup::AccountKind::ApiKey {
+                    accounts::write_codex_profile(
+                        &account_home,
+                        &complete,
+                        accounts::CODEX_PROFILE_NAME,
+                    )
+                    .map_err(map_err)?;
+                    Some(accounts::CODEX_PROFILE_NAME)
+                } else {
+                    None
+                };
+            accounts::apply_to_invocation(&mut invocation, &sel_harness, &complete, profile_name);
+            account_for_run = Some(complete);
+        }
+
         let req = {
             let mut tm = terminals.lock().await;
             let mut r = tm
@@ -3322,13 +3605,13 @@ fn spawn_thread_run(
                 if let Some(queue_id) = spec.queued_queue_id.as_deref() {
                     Some(q.start_drained(queue_id, run_id.clone()).map_err(map_err)?)
                 } else {
-                    if q.state == "draining" {
+                    if !retry && q.state == "draining" {
                         return Err((
                             "invalid_request".into(),
                             "thread queue is draining; wait for the next queued run".into(),
                         ));
                     }
-                    if q.paused {
+                    if !retry && q.paused {
                         return Err((
                             "invalid_request".into(),
                             "thread queue is paused after stop; resume or cancel queued messages before starting a new run".into(),
@@ -3341,7 +3624,7 @@ fn spawn_thread_run(
                 }
             };
             let now = now_ms();
-            let run_rec = json!({
+            let mut run_rec = json!({
                 "run_id": run_id,
                 "thread_id": tid,
                 "harness_id": sel_harness,
@@ -3383,6 +3666,13 @@ fn spawn_thread_run(
                 "orchestrator_id": worker_orchestrator.clone(),
                 "worker_id": worker_id.clone(),
             });
+            // Outside the json! literal, whose breadth is already at the macro limit.
+            if let Some(obj) = run_rec.as_object_mut() {
+                obj.insert("resumed_session_id".into(), json!(continue_session));
+                obj.insert("session_retry".into(), json!(retry));
+                obj.insert("retry_of_run_id".into(), json!(retry_of_run_id));
+                obj.insert("several_agents".into(), json!(several_agents));
+            }
             s.domain.runs.insert(run_id.clone(), run_rec.clone());
             let forgotten = forget_old_runs(&mut s.domain.runs);
             let redactor = s.redactor.clone();
@@ -3395,28 +3685,35 @@ fn spawn_thread_run(
                 "permission_mode": sel_permission,
                 "provenance": run_provenance.clone(),
             });
-            match s.threads.append_message(
-                &tid,
-                "user",
-                if side { "side" } else { "chat" },
-                &prompt,
-                metadata,
-                &redactor,
-            ) {
-                Ok(msg) => {
-                    let _ =
-                        s.emit_event("thread.message", json!({"thread_id": tid, "message": msg}));
-                }
-                Err(err) => {
-                    let _ = s.emit_event(
-                        "run.error",
-                        json!({"run_id": run_id, "thread_id": tid, "message": err, "surface": if side { json!("side") } else { Value::Null }}),
-                    );
+            if !retry {
+                match s.threads.append_message(
+                    &tid,
+                    "user",
+                    if side { "side" } else { "chat" },
+                    &prompt,
+                    metadata,
+                    &redactor,
+                ) {
+                    Ok(msg) => {
+                        let _ = s.emit_event(
+                            "thread.message",
+                            json!({"thread_id": tid, "message": msg}),
+                        );
+                    }
+                    Err(err) => {
+                        let _ = s.emit_event(
+                            "run.error",
+                            json!({"run_id": run_id, "thread_id": tid, "message": err, "surface": if side { json!("side") } else { Value::Null }}),
+                        );
+                    }
                 }
             }
             if !side {
                 if let Some(thread) = s.threads.threads.get_mut(&tid) {
                     thread.status = "working".into();
+                    if let Some(flag) = spec.several_agents {
+                        thread.several_agents = flag;
+                    }
                     thread.harness_id = Some(sel_harness.clone());
                     thread.profile_id = sel_profile.clone();
                     thread.model_id = Some(sel_model.clone());
@@ -3438,7 +3735,25 @@ fn spawn_thread_run(
             let s = state.lock().await;
             (s.redactor.clone(), s.shell_env.clone())
         };
+        let account_env = account_for_run
+            .as_ref()
+            .map(|account| {
+                accounts::environment(
+                    &sel_harness,
+                    account,
+                    runtime_key_file
+                        .as_ref()
+                        .map(accounts::RuntimeKeyFile::path),
+                )
+            })
+            .unwrap_or_default();
         let mut extra_env = shell_env.user_vars.clone();
+        if account_for_run.is_some() {
+            for name in accounts::cleared(&sel_harness) {
+                extra_env.remove(*name);
+            }
+            extra_env.extend(account_env);
+        }
         if let Some(ref ek) = profile_env_key {
             if !extra_env.contains_key(ek) {
                 if let Some(val) = shell_env.env.get(ek) {
@@ -3533,265 +3848,369 @@ fn spawn_thread_run(
         let harness_e = sel_harness.clone();
         let orch_e = worker_orchestrator.clone();
         let wid_e = worker_id.clone();
-        let on_exit: OnExit = Arc::new(move |rec| {
-            let st2 = st_e.clone();
-            let tm2 = tm_e.clone();
-            let r2 = rid_e.clone();
-            let t2 = tid_e.clone();
-            let pending_x = pending_chunks.clone();
-            let parser_x = parser_x.clone();
-            let stderr_x = stderr_e.clone();
-            let harness_x = harness_e.clone();
-            let orch_x = orch_e.clone();
-            let wid_x = wid_e.clone();
-            tokio::spawn(async move {
-                let orch_e = orch_x;
-                let wid_e = wid_x;
-                while pending_x.load(Ordering::SeqCst) > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-                }
-                let flush_events = match parser_x.lock() {
-                    Ok(mut guard) => guard.flush(),
-                    Err(_) => Vec::new(),
-                };
-                let next = {
-                    let mut s = st2.lock().await;
-                    let flush_out = apply_parser_events(&mut s.domain.runs, &r2, &flush_events);
-                    for (event_type, payload) in flush_out {
-                        let _ = s.emit_event(&event_type, payload);
+        let key_cleanup = Arc::new(std::sync::Mutex::new(runtime_key_file.take()));
+        let retry_prompt = prompt.clone();
+        let retry_timeout = timeout_seconds;
+        let on_exit: OnExit = {
+            let cleanup = key_cleanup.clone();
+            let retry_prompt_x = retry_prompt.clone();
+            Arc::new(move |rec| {
+                let st2 = st_e.clone();
+                let tm2 = tm_e.clone();
+                let r2 = rid_e.clone();
+                let t2 = tid_e.clone();
+                let pending_x = pending_chunks.clone();
+                let parser_x = parser_x.clone();
+                let stderr_x = stderr_e.clone();
+                let harness_x = harness_e.clone();
+                let orch_x = orch_e.clone();
+                let wid_x = wid_e.clone();
+                let cleanup_x = cleanup.clone();
+                let retry_prompt = retry_prompt_x.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut guard) = cleanup_x.lock() {
+                        drop(guard.take());
                     }
-                    let prior = s.domain.runs.get(&r2).cloned().unwrap_or_else(|| json!({}));
-                    let was_stopping =
-                        prior.get("status").and_then(Value::as_str) == Some("stopping");
-                    let was_stopped =
-                        prior.get("status").and_then(Value::as_str) == Some("stopped");
-                    let timed_out = rec.timed_out
-                        || prior
-                            .get("timed_out")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                    let stop_path = was_stopping || was_stopped || rec.stopped || timed_out;
-                    let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
-                    let next = if side_run {
-                        None
-                    } else if let Some(q) = s.threads.queues.get_mut(&t2) {
-                        if stop_path {
-                            let _ = q.stop_active_run(&r2);
+                    let orch_e = orch_x;
+                    let wid_e = wid_x;
+                    while pending_x.load(Ordering::SeqCst) > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                    }
+                    let flush_events = match parser_x.lock() {
+                        Ok(mut guard) => guard.flush(),
+                        Err(_) => Vec::new(),
+                    };
+                    let (next, retry_next) = {
+                        let mut s = st2.lock().await;
+                        let flush_out = apply_parser_events(&mut s.domain.runs, &r2, &flush_events);
+                        for (event_type, payload) in flush_out {
+                            let _ = s.emit_event(&event_type, payload);
+                        }
+                        let prior = s.domain.runs.get(&r2).cloned().unwrap_or_else(|| json!({}));
+                        let was_stopping =
+                            prior.get("status").and_then(Value::as_str) == Some("stopping");
+                        let was_stopped =
+                            prior.get("status").and_then(Value::as_str) == Some("stopped");
+                        let timed_out = rec.timed_out
+                            || prior
+                                .get("timed_out")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                        let stop_path = was_stopping || was_stopped || rec.stopped || timed_out;
+                        let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
+                        let mut next = if side_run {
                             None
-                        } else {
-                            q.complete_active()
-                        }
-                    } else {
-                        None
-                    };
-                    if prior["run_id"].is_string() && !run_record_active(&prior) {
-                        let _ = s.emit_event("terminal.exited", json!(rec));
-                        return;
-                    }
-                    // Agents can report an error and still end with exit code 0.
-                    let mut status = if stop_path {
-                        "stopped"
-                    } else if rec.exit_code == Some(0) && prior["error"].is_null() {
-                        "completed"
-                    } else {
-                        "failed"
-                    };
-                    let mut final_rec = finalize_run_record(&prior, Some(&rec), status);
-                    if status == "failed" {
-                        let existing_err = prior.get("error").and_then(Value::as_str).unwrap_or("");
-                        if existing_err.trim().is_empty() {
-                            if let Ok(mut kept) = stderr_x.lock() {
-                                let text = kept.finish(&harness_x);
-                                let trimmed = text.trim();
-                                if !trimmed.is_empty() {
-                                    let summary: String = trimmed.chars().take(1_000).collect();
-                                    final_rec["error"] = json!(summary);
-                                }
-                            }
-                        }
-                    }
-                    let assistant_text = prior
-                        .get("assistant_text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let has_message = prior
-                        .get("assistant_message_id")
-                        .and_then(Value::as_str)
-                        .is_some();
-                    if !has_message && !assistant_text.trim().is_empty() {
-                        let redactor = s.redactor.clone();
-                        let metadata = json!({
-                            "run_id": r2,
-                            "harness_id": prior.get("harness_id").cloned().unwrap_or(Value::Null),
-                            "model_id": prior.get("model_id").cloned().unwrap_or(Value::Null),
-                            "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
-                            "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
-                            "status": status,
-                            "partial": status == "stopped",
-                        });
-                        match s.threads.append_message(
-                            &t2,
-                            "assistant",
-                            if side_run { "side" } else { "chat" },
-                            &assistant_text,
-                            metadata,
-                            &redactor,
-                        ) {
-                            Ok(msg) => {
-                                if let Some(obj) = final_rec.as_object_mut() {
-                                    obj.insert(
-                                        "assistant_message_id".into(),
-                                        json!(msg.message_id),
-                                    );
-                                }
-                                let _ = s.emit_event(
-                                    "thread.message",
-                                    json!({"thread_id": t2, "message": msg}),
-                                );
-                            }
-                            Err(reason) => {
-                                if status == "completed" {
-                                    status = "failed";
-                                }
-                                final_rec["status"] = json!(status);
-                                final_rec["error"] =
-                                    json!(format!("the answer could not be saved: {reason}"));
-                            }
-                        }
-                    }
-                    if !side_run {
-                        if let Some(thread) = s.threads.threads.get_mut(&t2) {
-                            thread.status = if status == "stopped" {
-                                "settled".into()
+                        } else if let Some(q) = s.threads.queues.get_mut(&t2) {
+                            if stop_path {
+                                let _ = q.stop_active_run(&r2);
+                                None
                             } else {
-                                "active".into()
-                            };
-                            thread.updated_at_ms = now_ms();
-                        }
-                    }
-                    s.domain.runs.insert(r2.clone(), final_rec.clone());
-                    let _ = s.threads.save();
-                    let _ = s.domain.save_run(&r2);
-                    let mut worker_event: Option<Value> = None;
-                    let mut orchestrator_event: Option<Value> = None;
-                    let mut worker_error: Option<String> = None;
-                    if let (Some(oid), Some(_wid)) = (orch_e.as_deref(), wid_e.as_deref()) {
-                        let outcome_error = if status == "failed" {
-                            prior
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                                .or_else(|| Some(worker_exit_message(rec.exit_code)))
+                                q.complete_active()
+                            }
                         } else {
                             None
                         };
-                        let sync_now = now_ms();
-                        if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
-                            match orch.apply_run_outcome(
-                                &r2,
-                                status,
-                                outcome_error.as_deref(),
-                                rec.exit_code,
-                                Some(rec.process_tree_gone),
-                                sync_now,
-                            ) {
-                                Ok(Some(sync)) => {
-                                    worker_event = Some(
-                                        serde_json::to_value(&sync.worker).unwrap_or(Value::Null),
-                                    );
-                                    if sync.orchestrator_transition.is_some() {
-                                        orchestrator_event = Some(
-                                            serde_json::to_value(&*orch).unwrap_or(Value::Null),
-                                        );
+                        if prior["run_id"].is_string() && !run_record_active(&prior) {
+                            let _ = s.emit_event("terminal.exited", json!(rec));
+                            return;
+                        }
+                        // Agents can report an error and still end with exit code 0.
+                        let mut status = if stop_path {
+                            "stopped"
+                        } else if rec.exit_code == Some(0) && prior["error"].is_null() {
+                            "completed"
+                        } else {
+                            "failed"
+                        };
+                        let mut final_rec = finalize_run_record(&prior, Some(&rec), status);
+                        if status == "failed" {
+                            let existing_err =
+                                prior.get("error").and_then(Value::as_str).unwrap_or("");
+                            if existing_err.trim().is_empty() {
+                                if let Ok(mut kept) = stderr_x.lock() {
+                                    let text = kept.finish(&harness_x);
+                                    let trimmed = text.trim();
+                                    if !trimmed.is_empty() {
+                                        let summary: String = trimmed.chars().take(1_000).collect();
+                                        final_rec["error"] = json!(summary);
                                     }
                                 }
-                                Ok(None) => {}
-                                Err(err) => worker_error = Some(err),
                             }
                         }
-                        if worker_event.is_some() {
-                            let _ = s.domain.save_orchestrators();
+                        let assistant_text = prior
+                            .get("assistant_text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let has_message = prior
+                            .get("assistant_message_id")
+                            .and_then(Value::as_str)
+                            .is_some();
+                        if !has_message && !assistant_text.trim().is_empty() {
+                            let redactor = s.redactor.clone();
+                            let metadata = json!({
+                                "run_id": r2,
+                                "harness_id": prior.get("harness_id").cloned().unwrap_or(Value::Null),
+                                "model_id": prior.get("model_id").cloned().unwrap_or(Value::Null),
+                                "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
+                                "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
+                                "status": status,
+                                "partial": status == "stopped",
+                            });
+                            match s.threads.append_message(
+                                &t2,
+                                "assistant",
+                                if side_run { "side" } else { "chat" },
+                                &assistant_text,
+                                metadata,
+                                &redactor,
+                            ) {
+                                Ok(msg) => {
+                                    if let Some(obj) = final_rec.as_object_mut() {
+                                        obj.insert(
+                                            "assistant_message_id".into(),
+                                            json!(msg.message_id),
+                                        );
+                                    }
+                                    let _ = s.emit_event(
+                                        "thread.message",
+                                        json!({"thread_id": t2, "message": msg}),
+                                    );
+                                }
+                                Err(reason) => {
+                                    if status == "completed" {
+                                        status = "failed";
+                                    }
+                                    final_rec["status"] = json!(status);
+                                    final_rec["error"] =
+                                        json!(format!("the answer could not be saved: {reason}"));
+                                }
+                            }
                         }
-                    }
-                    if let Some(message) = worker_error {
-                        let _ = s.emit_event(
+                        if !side_run {
+                            if let Some(thread) = s.threads.threads.get_mut(&t2) {
+                                thread.status = if status == "stopped" {
+                                    "settled".into()
+                                } else {
+                                    "active".into()
+                                };
+                                thread.updated_at_ms = now_ms();
+                            }
+                        }
+                        // A session can be gone (cleared disk, another machine). The message
+                        // then starts once more without the session, with the earlier messages.
+                        let retry_this = !side_run
+                            && status == "failed"
+                            && !stop_path
+                            && orch_e.is_none()
+                            && prior
+                                .get("resumed_session_id")
+                                .and_then(Value::as_str)
+                                .is_some()
+                            && prior.get("session_retry").and_then(Value::as_bool) != Some(true)
+                            && prior
+                                .get("assistant_text")
+                                .and_then(Value::as_str)
+                                .is_none_or(|text| text.trim().is_empty());
+                        let mut retry_next: Option<RunStartSpec> = None;
+                        if retry_this {
+                            next = None;
+                            final_rec["superseded_by_retry"] = json!(true);
+                            retry_next = Some(RunStartSpec {
+                                thread_id: t2.clone(),
+                                prompt: retry_prompt.clone(),
+                                harness_id: prior
+                                    .get("harness_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                profile_id: prior
+                                    .get("profile_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                model_id: prior
+                                    .get("model_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                effort_id: prior
+                                    .get("effort_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                permission_mode: prior
+                                    .get("permission_mode")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                cwd: prior.get("cwd").and_then(Value::as_str).map(str::to_string),
+                                timeout_seconds: retry_timeout,
+                                client_id: None,
+                                queued_queue_id: None,
+                                orchestrator_id: None,
+                                worker_id: None,
+                                surface: None,
+                                provenance: prior.get("provenance").cloned(),
+                                retry_of_run_id: Some(r2.clone()),
+                                several_agents: prior
+                                    .get("several_agents")
+                                    .and_then(Value::as_bool),
+                            });
+                        }
+                        s.domain.runs.insert(r2.clone(), final_rec.clone());
+                        let _ = s.threads.save();
+                        let _ = s.domain.save_run(&r2);
+                        let mut worker_event: Option<Value> = None;
+                        let mut orchestrator_event: Option<Value> = None;
+                        let mut worker_error: Option<String> = None;
+                        if let (Some(oid), Some(_wid)) = (orch_e.as_deref(), wid_e.as_deref()) {
+                            let outcome_error = if status == "failed" {
+                                prior
+                                    .get("error")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                                    .or_else(|| Some(worker_exit_message(rec.exit_code)))
+                            } else {
+                                None
+                            };
+                            let sync_now = now_ms();
+                            if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
+                                match orch.apply_run_outcome(
+                                    &r2,
+                                    status,
+                                    outcome_error.as_deref(),
+                                    rec.exit_code,
+                                    Some(rec.process_tree_gone),
+                                    sync_now,
+                                ) {
+                                    Ok(Some(sync)) => {
+                                        worker_event = Some(
+                                            serde_json::to_value(&sync.worker)
+                                                .unwrap_or(Value::Null),
+                                        );
+                                        if sync.orchestrator_transition.is_some() {
+                                            orchestrator_event = Some(
+                                                serde_json::to_value(&*orch).unwrap_or(Value::Null),
+                                            );
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(err) => worker_error = Some(err),
+                                }
+                            }
+                            if worker_event.is_some() {
+                                let _ = s.domain.save_orchestrators();
+                            }
+                        }
+                        if let Some(message) = worker_error {
+                            let _ = s.emit_event(
                             "worker.error",
                             json!({"orchestrator_id": orch_e, "worker_id": wid_e, "message": message}),
                         );
-                    }
-                    let _ = s.emit_event(
-                        "terminal.exited",
-                        serde_json::to_value(&rec).unwrap_or(Value::Null),
-                    );
-                    if !was_stopped {
-                        let event = if status == "stopped" {
-                            "run.stopped"
-                        } else if status == "completed" {
-                            "run.completed"
-                        } else {
-                            "run.failed"
-                        };
-                        let _ = s.emit_event(event, final_rec);
-                    }
-                    if let Some(worker) = worker_event {
-                        let _ = s.emit_event("worker.updated", worker);
-                    }
-                    if let Some(orch) = orchestrator_event {
-                        let _ = s.emit_event("orchestrator.updated", orch);
-                    }
-                    next
-                };
-                if let Some(item) = next {
-                    let (harness_id, profile_id, model_id, effort_id) = {
-                        let s = st2.lock().await;
-                        match s.threads.threads.get(&t2) {
-                            Some(thread) => (
-                                thread.harness_id.clone(),
-                                thread.profile_id.clone(),
-                                thread.model_id.clone(),
-                                thread.effort_id.clone(),
-                            ),
-                            None => (None, None, None, None),
                         }
-                    };
-                    let spawned = spawn_thread_run(
-                        st2.clone(),
-                        tm2,
-                        RunStartSpec {
-                            thread_id: t2.clone(),
-                            prompt: item.prompt.clone(),
-                            harness_id,
-                            profile_id,
-                            model_id,
-                            effort_id,
-                            permission_mode: Some(item.permission_mode.clone()),
-                            cwd: None,
-                            timeout_seconds: 0.0,
-                            client_id: None,
-                            queued_queue_id: Some(item.queue_id.clone()),
-                            orchestrator_id: None,
-                            worker_id: None,
-                            surface: None,
-                            provenance: None,
-                        },
-                    )
-                    .await;
-                    if let Err((_, message)) = spawned {
-                        let mut s = st2.lock().await;
-                        if let Some(q) = s.threads.queues.get_mut(&t2) {
-                            q.drain_failed(&item.queue_id);
-                        }
-                        let _ = s.threads.save();
                         let _ = s.emit_event(
-                            "thread.queue.failed",
-                            json!({"thread_id": t2, "message": message}),
+                            "terminal.exited",
+                            serde_json::to_value(&rec).unwrap_or(Value::Null),
                         );
+                        if !was_stopped && !retry_this {
+                            let event = if status == "stopped" {
+                                "run.stopped"
+                            } else if status == "completed" {
+                                "run.completed"
+                            } else {
+                                "run.failed"
+                            };
+                            let _ = s.emit_event(event, final_rec);
+                        }
+                        if let Some(worker) = worker_event {
+                            let _ = s.emit_event("worker.updated", worker);
+                        }
+                        if let Some(orch) = orchestrator_event {
+                            let _ = s.emit_event("orchestrator.updated", orch);
+                        }
+                        (next, retry_next)
+                    };
+                    if let Some(spec) = retry_next {
+                        if let Err((_, message)) =
+                            spawn_thread_run(st2.clone(), tm2.clone(), spec).await
+                        {
+                            let mut s = st2.lock().await;
+                            if let Some(rec) = s.domain.runs.get_mut(&r2) {
+                                rec["status"] = json!("failed");
+                                rec["error"] = json!(message.clone());
+                            }
+                            let rec = s.domain.runs.get(&r2).cloned().unwrap_or(Value::Null);
+                            let _ = s.domain.save_run(&r2);
+                            if let Some(thread) = s.threads.threads.get_mut(&t2) {
+                                thread.status = "active".into();
+                                thread.updated_at_ms = now_ms();
+                            }
+                            if let Some(q) = s.threads.queues.get_mut(&t2) {
+                                if q.state == "draining" {
+                                    if let Some(front) = q.queue.front() {
+                                        let queue_id = front.queue_id.clone();
+                                        q.drain_failed(&queue_id);
+                                    }
+                                } else if q.state == "running" {
+                                    q.fail_active(None);
+                                }
+                            }
+                            let _ = s.threads.save();
+                            let _ = s.emit_event("run.failed", rec);
+                            let _ = s.emit_event(
+                                "thread.queue.failed",
+                                json!({"thread_id": t2, "message": message}),
+                            );
+                        }
+                    } else if let Some(item) = next {
+                        let (harness_id, profile_id, model_id, effort_id) = {
+                            let s = st2.lock().await;
+                            match s.threads.threads.get(&t2) {
+                                Some(thread) => (
+                                    thread.harness_id.clone(),
+                                    thread.profile_id.clone(),
+                                    thread.model_id.clone(),
+                                    thread.effort_id.clone(),
+                                ),
+                                None => (None, None, None, None),
+                            }
+                        };
+                        let spawned = spawn_thread_run(
+                            st2.clone(),
+                            tm2,
+                            RunStartSpec {
+                                thread_id: t2.clone(),
+                                prompt: item.prompt.clone(),
+                                harness_id,
+                                profile_id,
+                                model_id,
+                                effort_id,
+                                permission_mode: Some(item.permission_mode.clone()),
+                                cwd: None,
+                                timeout_seconds: 0.0,
+                                client_id: None,
+                                queued_queue_id: Some(item.queue_id.clone()),
+                                orchestrator_id: None,
+                                worker_id: None,
+                                surface: None,
+                                provenance: None,
+                                retry_of_run_id: None,
+                                several_agents: None,
+                            },
+                        )
+                        .await;
+                        if let Err((_, message)) = spawned {
+                            let mut s = st2.lock().await;
+                            if let Some(q) = s.threads.queues.get_mut(&t2) {
+                                q.drain_failed(&item.queue_id);
+                            }
+                            let _ = s.threads.save();
+                            let _ = s.emit_event(
+                                "thread.queue.failed",
+                                json!({"thread_id": t2, "message": message}),
+                            );
+                        }
                     }
-                }
-            });
-            Box::pin(std::future::ready(Ok(())))
-        });
+                });
+                Box::pin(std::future::ready(Ok(())))
+            })
+        };
 
         let launch = Launch {
             terminal_id: terminal_id.clone(),
@@ -4574,6 +4993,8 @@ async fn start_orchestrator(
                 worker_id: Some(launch.worker_id.clone()),
                 surface: None,
                 provenance: None,
+                retry_of_run_id: None,
+                several_agents: None,
             },
         )
         .await;
@@ -4870,6 +5291,7 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "orchestrator.stop",
     "sessions.revoke",
     "capabilities.get",
+    "setup.status",
     "env.get",
     "env.refresh",
     "selection.resolve",
@@ -4931,6 +5353,97 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "search.query",
 ];
 
+/// Runs one very small agent request with the account the person just typed in. The account
+/// is only kept when the agent, the account and the model all work together.
+async fn check_saved_account(
+    state: &Arc<Mutex<BrokerState>>,
+    agent_id: &str,
+    kind: crate::setup::AccountKind,
+    complete: &Account,
+) -> Result<(), String> {
+    let name = accounts::agent_display_name(agent_id).unwrap_or(agent_id);
+    let (registry, shell_env, home, data_dir) = {
+        let s = state.lock().await;
+        (
+            s.registry.clone(),
+            s.shell_env.clone(),
+            s.registry.home.clone(),
+            s.config.data_dir.clone(),
+        )
+    };
+    let Some(def) = crate::setup::AGENTS
+        .iter()
+        .find(|agent| agent.id == agent_id)
+    else {
+        return Err("unknown agent".into());
+    };
+    if registry.find_executable(agent_id, def.command).is_none() {
+        return Err(format!(
+            "{name} is not installed yet. Install it and try again."
+        ));
+    }
+    let Some((harness, exe)) = registry.harness_capability(agent_id) else {
+        return Err(format!("{name} cannot start a run."));
+    };
+    let sel = default_selection_for_harness(&harness)
+        .map_err(|_| format!("{name} cannot start a run."))?;
+    let mut invocation = registry
+        .build_run_argv_with_exe(
+            &harness,
+            &exe,
+            &sel.model_id,
+            &sel.effort_id,
+            &sel.permission_mode,
+            "Reply with OK.",
+            None,
+        )
+        .map_err(|_| format!("{name} cannot start a run."))?;
+
+    let mut complete = complete.clone();
+    let mut runtime_key_file: Option<accounts::RuntimeKeyFile> = None;
+    if kind == crate::setup::AccountKind::Vertex {
+        if let Some(key_content) = complete.fields.get("key_file").cloned() {
+            let runtime = accounts::materialize_key_file(&data_dir, agent_id, &key_content)?;
+            complete.fields.insert(
+                "credential_file".into(),
+                runtime.path().to_string_lossy().into_owned(),
+            );
+            runtime_key_file = Some(runtime);
+        }
+    }
+    let profile_name = if agent_id == "codex" && kind != crate::setup::AccountKind::ApiKey {
+        accounts::write_codex_profile(&home, &complete, accounts::CODEX_PROFILE_NAME)?;
+        Some(accounts::CODEX_PROFILE_NAME)
+    } else {
+        None
+    };
+    accounts::apply_to_invocation(&mut invocation, agent_id, &complete, profile_name);
+
+    let mut env = crate::setup::command_env(&shell_env, &registry);
+    for cleared in accounts::cleared(agent_id) {
+        env.remove(*cleared);
+    }
+    env.extend(accounts::environment(
+        agent_id,
+        &complete,
+        runtime_key_file
+            .as_ref()
+            .map(accounts::RuntimeKeyFile::path),
+    ));
+    let outcome = accounts::check_account(
+        agent_id,
+        &invocation,
+        &env,
+        &home,
+        accounts::account_test_limit(),
+    )
+    .await;
+    match accounts::failure_sentence(kind, &outcome, name) {
+        Some(sentence) => Err(sentence),
+        None => Ok(()),
+    }
+}
+
 async fn dispatch_rpc(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
@@ -4978,6 +5491,394 @@ async fn dispatch_rpc(
                 });
             }
             Ok(payload)
+        }
+
+        "setup.status" => {
+            let (registry, shell_env, saved_accounts, has_project, has_finished_run) = {
+                let s = state.lock().await;
+                let saved_accounts: BTreeSet<String> = crate::setup::AGENTS
+                    .iter()
+                    .filter(|agent| {
+                        s.accounts.contains_key(agent.id)
+                            && s.secrets.has(&accounts::secret_account(agent.id))
+                    })
+                    .map(|agent| agent.id.to_string())
+                    .collect();
+                let has_finished_run = s.domain.runs.values().any(|run| {
+                    !run_record_active(run)
+                        && run
+                            .get("provenance")
+                            .and_then(|p| p.get("kind"))
+                            .and_then(Value::as_str)
+                            != Some("account-test")
+                });
+                (
+                    s.registry.clone(),
+                    s.shell_env.clone(),
+                    saved_accounts,
+                    s.projects.has_user_project(),
+                    has_finished_run,
+                )
+            };
+            let git = tokio::task::spawn_blocking(crate::projects::git_available)
+                .await
+                .unwrap_or(false);
+            Ok(crate::setup::status(crate::setup::ProbeInput {
+                registry,
+                shell_env,
+                saved_accounts,
+                has_project,
+                has_finished_run,
+                git,
+            })
+            .await)
+        }
+
+        "agent.install" => {
+            let agent_id = payload["agent_id"].as_str().unwrap_or("").to_string();
+            if crate::setup::agent_name(&agent_id).is_none() {
+                return Err(("invalid_request".into(), "unknown agent".into()));
+            }
+            let ctx = {
+                let mut s = state.lock().await;
+                if !s.installs.insert(agent_id.clone()) {
+                    return Ok(json!({"agent_id": agent_id, "started": false}));
+                }
+                crate::setup::InstallContext {
+                    home: s.registry.home.clone(),
+                    data_dir: s.config.data_dir.clone(),
+                    is_real_home: s.is_real_home,
+                    env: crate::setup::command_env(&s.shell_env, &s.registry),
+                    redactor: s.redactor.clone(),
+                }
+            };
+            let st = state.clone();
+            let id = agent_id.clone();
+            let sink: crate::setup::ProgressSink = Arc::new(move |progress| {
+                let st = st.clone();
+                let id = id.clone();
+                Box::pin(async move {
+                    let mut s = st.lock().await;
+                    if matches!(progress.state, "done" | "failed") {
+                        s.installs.remove(&id);
+                    }
+                    let _ = s.emit_event(
+                        "agent.install.progress",
+                        json!({
+                            "agent_id": id,
+                            "state": progress.state,
+                            "error": progress.error,
+                        }),
+                    );
+                })
+            });
+            let id = agent_id.clone();
+            tokio::spawn(async move {
+                let _ = crate::setup::install(&id, ctx, sink).await;
+            });
+            Ok(json!({"agent_id": agent_id, "started": true}))
+        }
+
+        "agent.sign_in" => {
+            let agent_id = payload["agent_id"].as_str().unwrap_or("").to_string();
+            let Some(def) = crate::setup::AGENTS
+                .iter()
+                .find(|agent| agent.id == agent_id)
+            else {
+                return Err(("invalid_request".into(), "unknown agent".into()));
+            };
+            if def.sign_in_args.is_empty() {
+                return Err((
+                    "invalid_request".into(),
+                    "this agent signs in with a key".into(),
+                ));
+            }
+            let (exe, env, cancel) = {
+                let mut s = state.lock().await;
+                if s.sign_ins.contains_key(&agent_id) {
+                    return Ok(json!({"agent_id": agent_id, "started": false}));
+                }
+                let Some(exe) = s.registry.find_executable(&agent_id, def.command) else {
+                    return Err(("invalid_request".into(), "agent is not installed".into()));
+                };
+                let env = crate::setup::command_env(&s.shell_env, &s.registry);
+                let cancel = Arc::new(Notify::new());
+                s.sign_ins.insert(agent_id.clone(), cancel.clone());
+                (exe, env, cancel)
+            };
+            let ctx = crate::setup::SignInContext { exe, env, cancel };
+            let st = state.clone();
+            let id = agent_id.clone();
+            let sink: crate::setup::SignInSink = Arc::new(move |progress| {
+                let st = st.clone();
+                let id = id.clone();
+                Box::pin(async move {
+                    let mut s = st.lock().await;
+                    if matches!(progress.state, "done" | "failed" | "cancelled") {
+                        s.sign_ins.remove(&id);
+                    }
+                    let _ = s.emit_event(
+                        "agent.sign_in.progress",
+                        json!({
+                            "agent_id": id,
+                            "state": progress.state,
+                            "url": progress.url,
+                            "error": progress.error,
+                        }),
+                    );
+                })
+            });
+            let id = agent_id.clone();
+            tokio::spawn(async move {
+                let _ = crate::setup::sign_in(&id, ctx, sink).await;
+            });
+            Ok(json!({"agent_id": agent_id, "started": true}))
+        }
+
+        "agent.sign_in.cancel" => {
+            let agent_id = payload["agent_id"].as_str().unwrap_or("").to_string();
+            let s = state.lock().await;
+            let cancelled = match s.sign_ins.get(&agent_id) {
+                Some(cancel) => {
+                    cancel.notify_one();
+                    true
+                }
+                None => false,
+            };
+            Ok(json!({"agent_id": agent_id, "cancelled": cancelled}))
+        }
+
+        "agent.account.save" => {
+            let agent_ids: Vec<String> = match payload.get("agent_ids") {
+                Some(Value::Array(items)) => {
+                    let mut ids = Vec::with_capacity(items.len());
+                    for item in items {
+                        let Some(id) = item.as_str() else {
+                            return Err((
+                                "invalid_request".into(),
+                                "agent_ids must be a list of names".into(),
+                            ));
+                        };
+                        ids.push(id.to_string());
+                    }
+                    ids
+                }
+                _ => {
+                    return Err((
+                        "invalid_request".into(),
+                        "agent_ids must be a list of names".into(),
+                    ))
+                }
+            };
+            if agent_ids.is_empty() {
+                return Err(("invalid_request".into(), "choose an agent".into()));
+            }
+            if let Some(unknown) = agent_ids.iter().find(|id| !accounts::is_known_agent(id)) {
+                return Err((
+                    "invalid_request".into(),
+                    format!("unknown agent: {unknown}"),
+                ));
+            }
+            let kind: crate::setup::AccountKind = match payload.get("kind").and_then(Value::as_str)
+            {
+                Some("api_key") => crate::setup::AccountKind::ApiKey,
+                Some("bedrock") => crate::setup::AccountKind::Bedrock,
+                Some("vertex") => crate::setup::AccountKind::Vertex,
+                Some("azure") => crate::setup::AccountKind::Azure,
+                Some("litellm") => crate::setup::AccountKind::Litellm,
+                _ => return Err(("invalid_request".into(), "unknown account kind".into())),
+            };
+            let raw_fields: BTreeMap<String, String> = match payload.get("fields") {
+                None | Some(Value::Null) => BTreeMap::new(),
+                Some(Value::Object(map)) => {
+                    let mut fields = BTreeMap::new();
+                    for (name, value) in map {
+                        let Some(text) = value.as_str() else {
+                            return Err((
+                                "invalid_request".into(),
+                                "account fields must be text".into(),
+                            ));
+                        };
+                        fields.insert(name.clone(), text.to_string());
+                    }
+                    fields
+                }
+                _ => {
+                    return Err((
+                        "invalid_request".into(),
+                        "account fields must be an object".into(),
+                    ))
+                }
+            };
+            let mut model: Option<String> = match payload.get("model") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) => Some(text.trim().to_string()),
+                _ => return Err(("invalid_request".into(), "the model must be text".into())),
+            };
+
+            let failed_all = |sentence: &str, models: &Option<Vec<String>>| {
+                let mut results: Vec<Value> = agent_ids
+                    .iter()
+                    .map(|agent_id| json!({"agent_id": agent_id, "ok": false, "error": sentence}))
+                    .collect();
+                if let Some(list) = models {
+                    for item in &mut results {
+                        item["models"] = json!(list);
+                    }
+                }
+                json!({"results": results})
+            };
+
+            let mut prepared = match accounts::prepare_account(kind, &raw_fields, model.as_deref())
+            {
+                Ok(prepared) => prepared,
+                Err(sentence) => return Ok(failed_all(&sentence, &None)),
+            };
+            let mut models: Option<Vec<String>> = None;
+            if kind == crate::setup::AccountKind::Litellm {
+                let address = prepared
+                    .complete
+                    .fields
+                    .get("address")
+                    .cloned()
+                    .unwrap_or_default();
+                let key = prepared
+                    .complete
+                    .fields
+                    .get("key")
+                    .cloned()
+                    .unwrap_or_default();
+                match accounts::litellm_models(&address, &key).await {
+                    Ok(list) => {
+                        if model.as_deref().is_none_or(str::is_empty) {
+                            if let Some(first) = list.first() {
+                                model = Some(first.clone());
+                                prepared = match accounts::prepare_account(
+                                    kind,
+                                    &raw_fields,
+                                    model.as_deref(),
+                                ) {
+                                    Ok(prepared) => prepared,
+                                    Err(sentence) => return Ok(failed_all(&sentence, &Some(list))),
+                                };
+                            }
+                        }
+                        models = Some(list);
+                    }
+                    Err(sentence) => return Ok(failed_all(&sentence, &None)),
+                }
+            }
+
+            let gcloud = {
+                let s = state.lock().await;
+                s.registry.find_executable("gcloud", "gcloud").is_some()
+            };
+            let secret_json = match accounts::serialize_secrets(&prepared) {
+                Ok(text) => text,
+                Err(_) => {
+                    return Ok(failed_all(
+                        "The account could not be saved. Try again.",
+                        &models,
+                    ))
+                }
+            };
+            let mut results: Vec<Value> = Vec::new();
+            for agent_id in &agent_ids {
+                let name = accounts::agent_display_name(agent_id).unwrap_or(agent_id);
+                let mut entry = json!({"agent_id": agent_id, "ok": false});
+                if let Some(list) = &models {
+                    entry["models"] = json!(list);
+                }
+                if !accounts::supports(agent_id, kind, gcloud) {
+                    entry["error"] = json!(format!("{name} does not use this kind of account."));
+                    results.push(entry);
+                    continue;
+                }
+                if let Err(sentence) =
+                    check_saved_account(&state, agent_id, kind, &prepared.complete).await
+                {
+                    entry["error"] = json!(sentence);
+                    results.push(entry);
+                    continue;
+                }
+                let saved = {
+                    let mut s = state.lock().await;
+                    let secret_key = accounts::secret_account(agent_id);
+                    let data_dir = s.config.data_dir.clone();
+                    let home = s.registry.home.clone();
+                    match s.secrets.set(&secret_key, &secret_json) {
+                        Ok(()) => {
+                            let previous =
+                                s.accounts.insert(agent_id.clone(), prepared.stored.clone());
+                            if accounts::save_accounts(&data_dir, &s.accounts).is_err() {
+                                match previous {
+                                    Some(old) => {
+                                        s.accounts.insert(agent_id.clone(), old);
+                                    }
+                                    None => {
+                                        s.accounts.remove(agent_id);
+                                    }
+                                }
+                                let _ = s.secrets.delete(&secret_key);
+                                None
+                            } else {
+                                for value in accounts::secret_values(&prepared) {
+                                    s.redactor.add_secret(&value);
+                                }
+                                if agent_id == "codex" && kind != crate::setup::AccountKind::ApiKey
+                                {
+                                    let _ = accounts::write_codex_profile(
+                                        &home,
+                                        &prepared.stored,
+                                        accounts::CODEX_PROFILE_NAME,
+                                    );
+                                }
+                                let _ = s.emit_event(
+                                    "agent.account.saved",
+                                    json!({
+                                        "agent_id": agent_id,
+                                        "kind": kind,
+                                        "model": prepared.stored.model,
+                                    }),
+                                );
+                                Some(())
+                            }
+                        }
+                        Err(_) => None,
+                    }
+                };
+                match saved {
+                    Some(()) => {
+                        entry["ok"] = json!(true);
+                    }
+                    None => {
+                        entry["error"] = json!("The account could not be saved. Try again.");
+                    }
+                }
+                results.push(entry);
+            }
+            Ok(json!({"results": results}))
+        }
+
+        "agent.account.clear" => {
+            let agent_id = payload["agent_id"].as_str().unwrap_or("").to_string();
+            if !accounts::is_known_agent(&agent_id) {
+                return Err(("invalid_request".into(), "unknown agent".into()));
+            }
+            let mut s = state.lock().await;
+            let data_dir = s.config.data_dir.clone();
+            let home = s.registry.home.clone();
+            let removed = s.accounts.remove(&agent_id).is_some();
+            if removed {
+                accounts::save_accounts(&data_dir, &s.accounts).map_err(map_err)?;
+            }
+            let _ = s.secrets.delete(&accounts::secret_account(&agent_id));
+            if agent_id == "codex" {
+                accounts::remove_codex_profile(&home, accounts::CODEX_PROFILE_NAME);
+            }
+            accounts::remove_runtime_for_agent(&data_dir, &agent_id);
+            let _ = s.emit_event("agent.account.cleared", json!({"agent_id": agent_id}));
+            Ok(json!({"agent_id": agent_id, "cleared": removed}))
         }
 
         "env.get" => {
@@ -5683,6 +6584,8 @@ async fn dispatch_rpc(
                     worker_id: None,
                     surface: None,
                     provenance: None,
+                    retry_of_run_id: None,
+                    several_agents: None,
                 },
             )
             .await?;
@@ -5753,6 +6656,8 @@ async fn dispatch_rpc(
                     worker_id: None,
                     surface: Some("side".to_string()),
                     provenance: None,
+                    retry_of_run_id: None,
+                    several_agents: None,
                 },
             )
             .await
@@ -5777,6 +6682,8 @@ async fn dispatch_rpc(
                     worker_id: None,
                     surface: None,
                     provenance: payload.get("provenance").cloned(),
+                    retry_of_run_id: None,
+                    several_agents: optional_bool(&payload, "several_agents")?,
                 },
             )
             .await
@@ -8428,5 +9335,23 @@ mod run_finalize_tests {
         assert_eq!(out["receipt"]["timed_out"], true);
         assert!(out["error"].is_null());
         assert!(!out.to_string().contains("Some(-1)"));
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    #[test]
+    fn a_named_home_folder_is_never_the_real_home() {
+        let home = PathBuf::from("/Users/test/.openbrowser/check/home");
+        assert!(home_is_real(Some(home.clone()), &home, false));
+        assert!(!home_is_real(Some(home.clone()), &home, true));
+        assert!(!home_is_real(
+            Some(PathBuf::from("/Users/test")),
+            &home,
+            false
+        ));
+        assert!(!home_is_real(None, &home, false));
     }
 }

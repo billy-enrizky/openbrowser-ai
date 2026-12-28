@@ -1,0 +1,73 @@
+name: Agent installers
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/ci/agent_install_probe.py'
+      - 'scripts/ci/agent_install_broker_check.py'
+      - 'rust/crates/openbrowser-broker/**'
+      - '.github/workflows/agent-installers.yml'
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: "3.12"
+  UV_VERSION: "0.9.15"
+  RUST_VERSION: "1.100.1"
+
+jobs:
+  probe:
+    name: agent installers (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Probe installers
+        run: python scripts/ci/agent_install_probe.py --output agent-install-facts-${{ matrix.os }}.jsonl
+      - name: Upload facts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-install-facts-${{ matrix.os }}
+          path: agent-install-facts-${{ matrix.os }}.jsonl
+          if-no-files-found: error
+
+  broker:
+    name: agent install through broker (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install "${{ env.RUST_VERSION }}" --profile minimal
+          rustup default "${{ env.RUST_VERSION }}"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Build the broker
+        working-directory: rust
+        run: cargo build --locked -p openbrowser-broker --bin openbrowser-broker
+      - name: Install the four agents through the broker
+        run: uv run --no-project --with websockets==15.0.1 python scripts/ci/agent_install_broker_check.py --broker rust/target/debug/openbrowser-broker --output agent-install-broker-${{ matrix.os }}.json
+      - name: Upload receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-install-broker-${{ matrix.os }}
+          path: agent-install-broker-${{ matrix.os }}.json
+          if-no-files-found: warn

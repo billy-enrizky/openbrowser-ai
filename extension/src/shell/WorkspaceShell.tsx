@@ -16,6 +16,10 @@ import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD
 import { approvalPending, eventLabel, terminalOutputText, type Orchestrator, type Project, type Thread, type Worktree } from "../lib/workspace-types";
 import { workerCountsByThread } from "./OrchestratorPanel";
 import { ActivityRail, type ViewId } from "./ActivityRail";
+import { SetupPage, SetupReminder } from "../setup/SetupPage";
+import { TOUR_STOPS, Tour } from "../setup/Tour";
+import { useSetup } from "../setup/useSetup";
+import { showsStarBanner } from "../setup/steps";
 import { ArtifactsView } from "./ArtifactsView";
 import { BoardsView } from "./BoardsView";
 import { BotsView } from "./BotsView";
@@ -155,7 +159,7 @@ function readWorkspaceUrl() {
   const inspector = params.get("inspector");
   const inspectorTab = INSPECTOR_TABS.find((tab) => inspectorSlug(tab) === inspector) ?? "Browser";
   return {
-    view: VIEW_IDS.includes(view as ViewId) ? view as ViewId : "projects",
+    view: VIEW_IDS.includes(view as ViewId) ? view as ViewId : "threads",
     inspectorOpen: Boolean(inspector && INSPECTOR_TABS.some((tab) => inspectorSlug(tab) === inspector)),
     inspectorTab,
     threadId: params.get("thread"),
@@ -191,11 +195,12 @@ export function statusTokenLabel(usage: UsageBreakdown | undefined): string {
   return "unavailable";
 }
 
-export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { surface?: "workspace" | "sidepanel"; brokerNamespace?: string } = {}) {
-  const brokerRef = useRef<BrokerClient | null>(null);
+export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker: externalBroker }: { surface?: "workspace" | "sidepanel"; brokerNamespace?: string; broker?: BrokerClient } = {}) {
+  const brokerRef = useRef<BrokerClient | null>(externalBroker ?? null);
   if (!brokerRef.current) brokerRef.current = new BrokerClient(brokerNamespace ?? surface);
   const broker = brokerRef.current;
   const store = useWorkspaceStore();
+  const setup = useSetup(broker);
   const [initialUrl] = useState(readWorkspaceUrl);
   const [status, setStatus] = useState(broker.status);
   const [activeView, setActiveView] = useState<ViewId>(initialUrl.view);
@@ -228,12 +233,14 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
   const [projectsRevision, setProjectsRevision] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
   const [projectSourceOpen, setProjectSourceOpen] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [wasmEngine, setWasmEngine] = useState<string>("loading");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [windowId, setWindowId] = useState<number | undefined>(undefined);
   const [runState, setRunState] = useState<{ status: string; runId?: string; usage?: UsageBreakdown }>({ status: "idle" });
+  const [firstAnswer, setFirstAnswer] = useState(false);
   const skillsPreinstalledRef = useRef(false);
   const prefsHydratedRef = useRef(false);
 
@@ -257,6 +264,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
         setRunState({ status: "idle" });
         return;
       }
+      if (String(latest.status ?? "") === "completed") setFirstAnswer(true);
       setRunState({
         status: String(latest.status ?? "idle"),
         runId: typeof latest.run_id === "string" ? latest.run_id : undefined,
@@ -269,6 +277,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
 
   const loadCapabilities = useCallback(async () => {
     try {
+      const previousCapabilities = useWorkspaceStore.getState().capabilities;
       const [capabilities, settings] = await Promise.all([
         broker.request("capabilities.get") as Promise<Capabilities>,
         broker.request("settings.get").catch(() => null),
@@ -278,8 +287,16 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
         ? settings.preferences as Record<string, unknown>
         : useWorkspaceStore.getState().preferences;
       if (settings?.preferences) useWorkspaceStore.getState().setPreferences(prefs);
-      if (!useWorkspaceStore.getState().selection && capabilities.harnesses.length) {
-        const preferredHarness = capabilities.harnesses.find((harness) => harness.id === prefs.default_harness) ?? capabilities.harnesses[0];
+      const runnable = capabilities.harnesses.filter((harness) => harness.supports.agent_run);
+      const current = useWorkspaceStore.getState().selection;
+      const currentHarness = current ? capabilities.harnesses.find((harness) => harness.id === current.harness_id) : undefined;
+      const hadRunnable = (previousCapabilities?.harnesses ?? []).some((harness) => harness.supports.agent_run);
+      const upgradeFallback = Boolean(currentHarness) && !currentHarness?.supports.agent_run && !hadRunnable && runnable.length > 0;
+      if ((!current || !currentHarness || upgradeFallback) && capabilities.harnesses.length) {
+        const defaultHarness = capabilities.harnesses.find((harness) => harness.id === prefs.default_harness);
+        const preferredHarness = upgradeFallback
+          ? (defaultHarness?.supports.agent_run ? defaultHarness : runnable[0] ?? capabilities.harnesses[0])
+          : defaultHarness ?? capabilities.harnesses[0];
         const preferredProfile = typeof prefs.default_profile === "string"
           ? activeProfileForHarness(preferredHarness, prefs.default_profile)
           : activeProfileForHarness(preferredHarness);
@@ -305,6 +322,11 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
       // A disconnect during refresh is handled by the reconnect status path.
     }
   }, [broker]);
+
+  useEffect(() => {
+    if (setup.step !== "done" || status !== "connected") return;
+    void loadCapabilities();
+  }, [loadCapabilities, setup.step, status]);
 
   const refreshOrchestrators = useCallback(async () => {
     if (broker.status !== "connected") return;
@@ -349,6 +371,13 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
     if (view === "projects") setProjectsRevision((n) => n + 1);
     writeWorkspaceUrl({ view }, true);
   }, []);
+
+  const needsSetup = useCallback((): boolean => {
+    if (setup.step === "done") return false;
+    if (setup.later) void setup.resume();
+    navigate("threads");
+    return true;
+  }, [navigate, setup]);
 
   const openInspector = useCallback((tab: InspectorTab) => {
     setInspectorTab(tab);
@@ -620,6 +649,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
         void refreshOrchestrators();
         void refreshThreads();
       }
+      if (event.event === "run.completed") setFirstAnswer(true);
       const runEventMatchesThread = runStateEventThreadMatches(event.payload as Record<string, unknown>, activeThreadIdRef.current);
       if (event.event === "run.requested" || event.event === "run.started" || event.event === "run.completed" || event.event === "run.failed" || event.event === "run.stopped") {
         if (runEventMatchesThread) {
@@ -777,7 +807,12 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
     };
   }, []);
 
-  const createThread = async (targetProject?: Project | null, targetWorktree?: Worktree | null) => {
+  const createThread = async (
+    targetProject?: Project | null,
+    targetWorktree?: Worktree | null,
+    options?: { fromSetup?: boolean },
+  ) => {
+    if (!options?.fromSetup && needsSetup()) return;
     if (broker.status !== "connected") {
       toast.error("Connect the runtime first");
       return;
@@ -821,6 +856,35 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
     }
     await createThread(chosen, worktree ?? null);
   };
+
+  const startFirstChat = async () => {
+    await loadCapabilities();
+    await setup.finish();
+    let chosen: Project | null = project ?? projects[0] ?? null;
+    if (!chosen && broker.status === "connected") {
+      try {
+        const listed = await broker.request("project.list");
+        chosen = Array.isArray(listed.projects) && listed.projects.length ? (listed.projects[0] as Project) : null;
+      } catch {
+        chosen = null;
+      }
+    }
+    if (chosen) setProject(chosen);
+    await createThread(chosen, null, { fromSetup: true });
+    if (!setup.tourSeen) setTourOpen(true);
+  };
+
+  const markTourSeen = setup.markTourSeen;
+  const finishTour = useCallback(() => {
+    setTourOpen(false);
+    void markTourSeen();
+  }, [markTourSeen]);
+
+  const showTourAgain = useCallback(() => {
+    setSettingsModalOpen(false);
+    navigate("threads");
+    setTourOpen(true);
+  }, [navigate]);
 
   const dismissStar = useCallback(async () => {
     useWorkspaceStore.getState().setStarDismissed(true);
@@ -980,10 +1044,23 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
     return () => window.removeEventListener("keydown", listener);
   }, [broker.status, keybindings, navigate, openInspector, project, projectSourceOpen, reviewFirstPending, settingsModalOpen, stopActiveTerminal, createBrowserTab]);
 
+  const finishSetup = useCallback(async () => {
+    await loadCapabilities();
+    await setup.finish();
+  }, [loadCapabilities, setup.finish]);
+  const setupPage = { ...setup, finish: finishSetup };
+  const setupVisible = !setup.loading && setup.step !== "done" && !setup.later && activeView === "threads";
+  const showReminder = setup.later && setup.step !== "done" && activeView === "threads" && !activeThread;
+  const showStar = showsStarBanner({
+    dismissed: store.starDismissed,
+    step: setup.step,
+    later: setup.later,
+    firstAnswer,
+  });
+
   return (
     <div className="ide-shell" data-wasm-engine={wasmEngine} data-density={density} style={{ "--ob-toast-left": `${toastLeft}px` } as CSSProperties}>
       <Toaster position="top-left" offset={{ top: 148, left: toastLeft }} mobileOffset={{ top: 132, left: 12, right: 12 }} richColors closeButton />
-      {!store.starDismissed ? <StarPrompt broker={broker} onDismiss={() => void dismissStar()} /> : null}
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} actions={commandActions} shortcut={keybindings.commandPalette} />
       <SettingsModal
         open={settingsModalOpen}
@@ -996,6 +1073,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
         onOpenProjectSource={() => { setSettingsModalOpen(false); setProjectSourceOpen(true); }}
         onOpenView={(view) => { setSettingsModalOpen(false); navigate(view); }}
         onOpenInspector={(tab) => { setSettingsModalOpen(false); openInspector(tab); }}
+        onShowTour={showTourAgain}
       />
       <ProjectSourceSheet
         open={projectSourceOpen}
@@ -1006,8 +1084,13 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
           if (added) void openProjectWorkspace(added);
         }}
       />
-      <header className="topbar">
-        <div className="brand">
+      {setupVisible ? (
+        <SetupPage setup={setupPage} onNavigate={navigate} onStartChat={() => void startFirstChat()} />
+      ) : (
+        <>
+          {showStar ? <StarPrompt broker={broker} onDismiss={() => void dismissStar()} /> : null}
+          <header className="topbar">
+            <div className="brand">
           <span className="brand-mark" aria-hidden="true"><Activity size={15} strokeWidth={1.75} /></span>
           <div><p className="brand-name">OpenBrowser</p></div>
         </div>
@@ -1089,6 +1172,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
               <ProjectsView
                 broker={broker}
                 revision={projectsRevision}
+                onNeedsSetup={needsSetup}
                 onSelectProject={(chosen, worktree) => void openProjectWorkspace(chosen, worktree ?? null)}
                 onOpenProject={(nextProject, tab, worktree) => {
                   setProject(nextProject);
@@ -1097,7 +1181,8 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
                 }}
               />
             ) : null}
-            {activeView === "threads" ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Subagents")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} orchestratedWorkers={activeThreadWorkers} /> : null}
+            {activeView === "threads" && showReminder ? <SetupReminder onResume={() => void setup.resume()} /> : null}
+            {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Subagents")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} orchestratedWorkers={activeThreadWorkers} /> : null}
             {activeView === "bots" ? <BotsView broker={broker} project={project} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onOpenView={navigate} onOpenExplorer={() => openInspector("Files")} /> : null}
             {activeView === "automations" ? <AutomationsView broker={broker} /> : null}
             {activeView === "connectors" ? <ConnectorsView broker={broker} /> : null}
@@ -1135,7 +1220,10 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
         <span className="statusbar-spacer" aria-hidden="true" />
         <Button variant="ghost" size="sm" onClick={() => void stopActiveTerminal()} disabled={!store.terminal && (!runState.runId || ["idle", "completed", "failed", "stopped"].includes(runState.status))}>Stop</Button>
         <Button variant="ghost" size="sm" onClick={() => void broker.resume()} disabled={status === "connected" || status === "disconnected"}>Reconnect</Button>
-      </footer>
+          </footer>
+        </>
+      )}
+      {tourOpen ? <Tour stops={TOUR_STOPS} onDone={finishTour} /> : null}
     </div>
   );
 }
