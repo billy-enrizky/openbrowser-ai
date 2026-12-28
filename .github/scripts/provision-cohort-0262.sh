@@ -157,8 +157,8 @@ firecrawl_stage() {
 }
 
 blood_browser_stage() {
-  local version="0.1.10"
-  local archive_sha="ca9978631a81d82d1b215e20eb1fd1a107f9c2c6b62b557aa9a5fa0f0bb3935f"
+  local version="0.1.12"
+  local archive_sha="8671c280575f8b568869f02c2dc51c84338bcbe4a8cd6ff359641ea9d3a6fd2c"
   mkdir -p "$ROOT/blood-browser-$version"
   if [ ! -x "$ROOT/blood-browser-$version/blood-browser" ]; then
     curl -fsSL "https://github.com/context-dot-dev/blood-browser/releases/download/v$version/blood-browser-linux-x64.gz" -o /tmp/cohort-blood-browser.gz
@@ -170,7 +170,7 @@ blood_browser_stage() {
 }
 
 bareweb_stage() {
-  local commit="0f77459143ef3f8ddbb04d818035109d2e0941e8"
+  local commit="e1a8ffeee69cf729db6dc251e093f73df44aaf2a"
   local src="$ROOT/bareweb-${commit:0:8}"
   if [ -x "$ROOT/cargo/bin/cargo" ]; then
     export PATH="$ROOT/cargo/bin:$PATH"

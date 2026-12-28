@@ -21,7 +21,7 @@ from .base import ArmResult, RunContext, terminate_matching
 
 VERSION = "0.1.0"
 DEFAULT_BINARY = (
-    Path.home() / ".cache" / "openbrowser-interactive-bench" / "bareweb-0f774591" / "target" / "release" / "bareweb"
+    Path.home() / ".cache" / "openbrowser-interactive-bench" / "bareweb-e1a8ffee" / "target" / "release" / "bareweb"
 )
 BINARY = os.environ.get("BAREWEB_BIN", str(DEFAULT_BINARY))
 KEYCHAIN_STATUS = KEYCHAIN_NOT_APPLICABLE_NON_CHROMIUM["bareweb"]
