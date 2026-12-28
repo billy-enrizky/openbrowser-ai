@@ -29,6 +29,9 @@ fn main() {
     if let Some(code) = answer_probe(own) {
         std::process::exit(code);
     }
+    if let Some(code) = answer_sign_in(own) {
+        std::process::exit(code);
+    }
 
     let pid_file = value("--pid-file");
     if let Some(path) = &pid_file {
@@ -126,7 +129,10 @@ fn answer_probe(own: &[String]) -> Option<i32> {
     }
     let signed = std::env::var("OPENBROWSER_STAND_IN_SIGNED_IN")
         .map(|value| value == "1")
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || std::env::var("OPENBROWSER_STAND_IN_SIGNED_IN_FILE")
+            .map(|file| !file.trim().is_empty() && std::path::Path::new(file.trim()).exists())
+            .unwrap_or(false);
     let pause = || {
         if let Ok(ms) = std::env::var("OPENBROWSER_STAND_IN_STATUS_MS") {
             if let Ok(ms) = ms.trim().parse::<u64>() {
@@ -175,4 +181,63 @@ fn answer_probe(own: &[String]) -> Option<i32> {
         }
         _ => None,
     }
+}
+
+/// Plays the agent's own sign-in command. It prints two addresses that must never reach the
+/// page and the address in `OPENBROWSER_STAND_IN_SIGN_IN_URL`, prints
+/// `OPENBROWSER_STAND_IN_MARK` when set, records its own and a child's pid in
+/// `OPENBROWSER_STAND_IN_PID_FILE`, and waits for `OPENBROWSER_STAND_IN_SIGN_IN_MS`.
+fn answer_sign_in(own: &[String]) -> Option<i32> {
+    let words: Vec<&str> = own.iter().map(String::as_str).collect();
+    let name = std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    let is_sign_in = matches!(
+        (name.as_str(), words.as_slice()),
+        ("codex", ["login"]) | ("claude", ["auth", "login"]) | ("cursor-agent", ["login"])
+    );
+    if !is_sign_in {
+        return None;
+    }
+    println!("https://evil.example/sign-in");
+    println!("http://auth.openai.com/oauth/authorize?insecure=1");
+    if let Ok(url) = std::env::var("OPENBROWSER_STAND_IN_SIGN_IN_URL") {
+        if !url.trim().is_empty() {
+            println!("{}", url.trim());
+        }
+    }
+    if let Ok(mark) = std::env::var("OPENBROWSER_STAND_IN_MARK") {
+        println!("sign-in mark: {mark}");
+        eprintln!("{mark}");
+    }
+    if let Ok(pid_file) = std::env::var("OPENBROWSER_STAND_IN_PID_FILE") {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&pid_file)
+            .unwrap();
+        writeln!(file, "{}", std::process::id()).unwrap();
+        #[allow(clippy::zombie_processes)]
+        let _child = Command::new(std::env::current_exe().unwrap())
+            .args(["--child", "--pid-file", &pid_file])
+            .spawn()
+            .unwrap();
+        while fs::read_to_string(&pid_file)
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+            < 2
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let wait: u64 = std::env::var("OPENBROWSER_STAND_IN_SIGN_IN_MS")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(120_000);
+    std::thread::sleep(Duration::from_millis(wait));
+    Some(0)
 }

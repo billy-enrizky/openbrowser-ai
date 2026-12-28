@@ -10,11 +10,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
+use tokio::sync::{mpsc, Notify};
 
 /// How long one `--version` or status command may take.
 pub const PROBE_LIMIT: Duration = Duration::from_secs(8);
@@ -473,7 +476,8 @@ pub struct InstallProgress {
     pub error: Option<String>,
 }
 
-pub type ProgressSink = Arc<dyn Fn(InstallProgress) + Send + Sync>;
+pub type ProgressSink =
+    Arc<dyn Fn(InstallProgress) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 fn could_not_download(name: &str) -> String {
     format!("OpenBrowser could not download {name}. Check your internet connection and try again.")
@@ -502,7 +506,8 @@ pub async fn install(
     progress(InstallProgress {
         state: "downloading",
         error: None,
-    });
+    })
+    .await;
     let obtained = tokio::time::timeout(INSTALL_LIMIT, acquire(&plan, agent_id, &dir)).await;
     let file = match obtained {
         Ok(Ok(path)) => path,
@@ -512,14 +517,16 @@ pub async fn install(
             progress(InstallProgress {
                 state: "failed",
                 error: Some(message.clone()),
-            });
+            })
+            .await;
             return Err(message);
         }
     };
     progress(InstallProgress {
         state: "installing",
         error: None,
-    });
+    })
+    .await;
     let result = match plan.kind {
         InstallerKind::Script => run_script(agent_id, &file, &ctx).await,
         InstallerKind::Zip => run_zip(&file, &ctx).await,
@@ -535,7 +542,8 @@ pub async fn install(
             progress(InstallProgress {
                 state: "done",
                 error: None,
-            });
+            })
+            .await;
             Ok(())
         }
         Err(_) => {
@@ -543,7 +551,8 @@ pub async fn install(
             progress(InstallProgress {
                 state: "failed",
                 error: Some(message.clone()),
-            });
+            })
+            .await;
             Err(message)
         }
     }
@@ -850,6 +859,297 @@ pub fn reconcile_installs(data_dir: &Path) -> Vec<String> {
     stopped
 }
 
+/// The hosts of the sign-in page of each agent. Any other address the sign-in program prints
+/// is dropped before it reaches the page.
+pub fn sign_in_hosts(agent_id: &str) -> &'static [&'static str] {
+    match agent_id {
+        "codex" => &["auth.openai.com", "chatgpt.com"],
+        "claude-code" => &["claude.ai"],
+        "cursor" => &["cursor.com"],
+        _ => &[],
+    }
+}
+
+/// How long a sign-in waits for the person before it ends.
+pub fn sign_in_limit() -> Duration {
+    std::env::var("OPENBROWSER_BROKER_SIGN_IN_LIMIT_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or_else(|| Duration::from_secs(600))
+}
+
+/// How often the agent's own status command is asked while it signs in.
+pub const SIGN_IN_POLL: Duration = Duration::from_secs(2);
+
+pub struct SignInContext {
+    pub exe: String,
+    pub env: BTreeMap<String, String>,
+    pub cancel: Arc<Notify>,
+}
+
+pub struct SignInProgress {
+    pub state: &'static str,
+    pub url: Option<String>,
+    pub error: Option<String>,
+}
+
+pub type SignInSink =
+    Arc<dyn Fn(SignInProgress) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+fn did_not_finish_signing_in(name: &str) -> String {
+    format!("{name} did not finish signing in. Try again.")
+}
+
+enum SignInEnd {
+    Done,
+    Cancelled,
+    Timeout,
+    Exited(i32),
+}
+
+/// Runs the agent's own sign-in command, keeps only an https address on the maker's own hosts,
+/// and asks the agent's own status command every two seconds until it says signed in, the
+/// person cancels, or the limit passes. The program's output is never kept.
+pub async fn sign_in(
+    agent_id: &str,
+    ctx: SignInContext,
+    progress: SignInSink,
+) -> Result<(), String> {
+    let Some(def) = AGENTS.iter().find(|agent| agent.id == agent_id) else {
+        return Err("unknown agent".into());
+    };
+    let name = def.name;
+    if def.sign_in_args.is_empty() {
+        return Err(format!("{name} signs in with a key."));
+    }
+    progress(SignInProgress {
+        state: "waiting",
+        url: None,
+        error: None,
+    })
+    .await;
+
+    let mut command = Command::new(&ctx.exe);
+    command
+        .args(def.sign_in_args)
+        .env_clear()
+        .envs(&ctx.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut spawned = match platform::spawn_tree(command) {
+        Ok(spawned) => spawned,
+        Err(_) => {
+            let message = did_not_finish_signing_in(name);
+            progress(SignInProgress {
+                state: "failed",
+                url: None,
+                error: Some(message.clone()),
+            })
+            .await;
+            return Err(message);
+        }
+    };
+    let tree = spawned.tree.clone();
+    let hosts = sign_in_hosts(agent_id);
+    let (url_tx, mut url_rx) = mpsc::unbounded_channel::<String>();
+    let out_task = spawned
+        .stdout
+        .take()
+        .map(|stream| tokio::spawn(read_sign_in_urls(stream, hosts, url_tx.clone())));
+    let err_task = spawned
+        .stderr
+        .take()
+        .map(|stream| tokio::spawn(read_sign_in_urls(stream, hosts, url_tx)));
+
+    let deadline = tokio::time::Instant::now() + sign_in_limit();
+    let mut poll = tokio::time::interval(SIGN_IN_POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    poll.tick().await;
+    let mut sent_url = false;
+    let ended = loop {
+        tokio::select! {
+            _ = ctx.cancel.notified() => break SignInEnd::Cancelled,
+            _ = tokio::time::sleep_until(deadline) => break SignInEnd::Timeout,
+            maybe_url = url_rx.recv() => {
+                if let Some(url) = maybe_url {
+                    if !sent_url {
+                        sent_url = true;
+                        progress(SignInProgress {
+                            state: "waiting",
+                            url: Some(url),
+                            error: None,
+                        }).await;
+                    }
+                }
+            }
+            _ = poll.tick() => {
+                if status_now(&ctx.exe, def, &ctx.env).await {
+                    break SignInEnd::Done;
+                }
+            }
+            status = spawned.wait() => {
+                break SignInEnd::Exited(status.ok().and_then(|status| status.code()).unwrap_or(-1));
+            }
+        }
+    };
+    if let Some(task) = out_task {
+        task.abort();
+    }
+    if let Some(task) = err_task {
+        task.abort();
+    }
+
+    match ended {
+        SignInEnd::Done => {
+            tree.stop();
+            let _ = tokio::time::timeout(Duration::from_secs(10), spawned.wait()).await;
+            progress(SignInProgress {
+                state: "done",
+                url: None,
+                error: None,
+            })
+            .await;
+            Ok(())
+        }
+        SignInEnd::Cancelled => {
+            tree.stop();
+            let _ = tokio::time::timeout(Duration::from_secs(10), spawned.wait()).await;
+            progress(SignInProgress {
+                state: "cancelled",
+                url: None,
+                error: None,
+            })
+            .await;
+            Err("cancelled".into())
+        }
+        SignInEnd::Timeout => {
+            tree.stop();
+            let _ = tokio::time::timeout(Duration::from_secs(10), spawned.wait()).await;
+            let message = did_not_finish_signing_in(name);
+            progress(SignInProgress {
+                state: "failed",
+                url: None,
+                error: Some(message.clone()),
+            })
+            .await;
+            Err(message)
+        }
+        SignInEnd::Exited(code) => {
+            let signed = if code == 0 {
+                signed_in_after_exit(&ctx.exe, def, &ctx.env).await
+            } else {
+                status_now(&ctx.exe, def, &ctx.env).await
+            };
+            if signed {
+                progress(SignInProgress {
+                    state: "done",
+                    url: None,
+                    error: None,
+                })
+                .await;
+                Ok(())
+            } else {
+                let message = did_not_finish_signing_in(name);
+                progress(SignInProgress {
+                    state: "failed",
+                    url: None,
+                    error: Some(message.clone()),
+                })
+                .await;
+                Err(message)
+            }
+        }
+    }
+}
+
+async fn status_now(exe: &str, def: &AgentDef, env: &BTreeMap<String, String>) -> bool {
+    match run_output(exe, def.status_args, env, PROBE_LIMIT).await {
+        Some((ok, text)) => status_says_signed_in(def.id, ok, &text),
+        None => false,
+    }
+}
+
+/// Some agents write their sign-in result a moment before the program ends.
+async fn signed_in_after_exit(exe: &str, def: &AgentDef, env: &BTreeMap<String, String>) -> bool {
+    for attempt in 0..5 {
+        if status_now(exe, def, env).await {
+            return true;
+        }
+        if attempt < 4 {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+    false
+}
+
+const MAX_SIGN_IN_LINE_BYTES: usize = 8192;
+
+async fn read_sign_in_urls<R>(
+    stream: R,
+    hosts: &'static [&'static str],
+    tx: mpsc::UnboundedSender<String>,
+) where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    use tokio::io::AsyncReadExt;
+    let mut reader = stream;
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                for &byte in &chunk[..read] {
+                    if byte == b'\n' || byte == b'\r' {
+                        if let Some(url) =
+                            sign_in_url_from_line(&String::from_utf8_lossy(&buffer), hosts)
+                        {
+                            let _ = tx.send(url);
+                        }
+                        buffer.clear();
+                    } else if buffer.len() < MAX_SIGN_IN_LINE_BYTES {
+                        buffer.push(byte);
+                    }
+                }
+            }
+        }
+    }
+    if !buffer.is_empty() {
+        if let Some(url) = sign_in_url_from_line(&String::from_utf8_lossy(&buffer), hosts) {
+            let _ = tx.send(url);
+        }
+    }
+}
+
+/// The first https address on a line whose host is one of the maker's own hosts.
+pub fn sign_in_url_from_line(line: &str, hosts: &[&str]) -> Option<String> {
+    for word in line.split_whitespace() {
+        let candidate = word.trim_matches(|c: char| "()[]{}<>,;\"'`".contains(c));
+        if !candidate.starts_with("https://") {
+            continue;
+        }
+        let Ok(url) = url::Url::parse(candidate) else {
+            continue;
+        };
+        if url.scheme() != "https" {
+            continue;
+        }
+        let Some(host) = url.host_str() else {
+            continue;
+        };
+        let host = host.to_ascii_lowercase();
+        if hosts
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(&host))
+        {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,6 +1279,37 @@ mod tests {
             assert!(!install_url(agent.id).is_empty(), "{}", agent.id);
             assert!(!allowed_hosts(agent.id).is_empty(), "{}", agent.id);
         }
+    }
+
+    #[test]
+    fn a_sign_in_address_is_only_passed_on_from_the_makers_hosts() {
+        let hosts = sign_in_hosts("codex");
+        assert_eq!(
+            sign_in_url_from_line(
+                "Open https://auth.openai.com/oauth/authorize?x=1 to finish.",
+                hosts
+            ),
+            Some("https://auth.openai.com/oauth/authorize?x=1".into())
+        );
+        assert_eq!(
+            sign_in_url_from_line("https://evil.example/oauth/authorize", hosts),
+            None
+        );
+        assert_eq!(
+            sign_in_url_from_line("http://auth.openai.com/oauth/authorize", hosts),
+            None
+        );
+        assert_eq!(
+            sign_in_url_from_line("https://claude.ai/oauth/authorize", hosts),
+            None
+        );
+        assert_eq!(
+            sign_in_url_from_line(
+                "https://claude.ai/oauth/authorize",
+                sign_in_hosts("claude-code")
+            ),
+            Some("https://claude.ai/oauth/authorize".into())
+        );
     }
 
     #[test]

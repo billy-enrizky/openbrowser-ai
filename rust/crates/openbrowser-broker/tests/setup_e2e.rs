@@ -207,6 +207,85 @@ async fn restart_setup_broker(broker: &mut SpawnedBroker) {
     broker.host_id = host_id;
 }
 
+fn progress_matches(value: &Value, event: &str, agent_id: &str, state: &str) -> bool {
+    value["type"] == "event"
+        && value["event"] == event
+        && value["payload"]["agent_id"] == agent_id
+        && value["payload"]["state"] == state
+}
+
+/// Waits for a progress event, taking into account the ones that arrived before the reply.
+async fn expect_progress(
+    ws: &mut Ws,
+    early: &[Value],
+    event: &str,
+    agent_id: &str,
+    state: &str,
+) -> Value {
+    if let Some(found) = early
+        .iter()
+        .find(|value| progress_matches(value, event, agent_id, state))
+    {
+        return found.clone();
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for {event} {agent_id} {state}"
+        );
+        let next = tokio::time::timeout(remaining, ws.next())
+            .await
+            .expect("progress timeout")
+            .expect("stream closed")
+            .expect("ws frame");
+        if let Message::Text(text) = next {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if progress_matches(&value, event, agent_id, state) {
+                return value;
+            }
+        }
+    }
+}
+
+async fn expect_sign_in_url(ws: &mut Ws, early: &[Value]) -> Value {
+    let matches = |value: &Value| {
+        value["type"] == "event"
+            && value["event"] == "agent.sign_in.progress"
+            && value["payload"]["state"] == "waiting"
+            && value["payload"]["url"].is_string()
+    };
+    if let Some(found) = early.iter().find(|value| matches(value)) {
+        return found.clone();
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for the sign-in url"
+        );
+        let next = tokio::time::timeout(remaining, ws.next())
+            .await
+            .expect("url timeout")
+            .expect("stream closed")
+            .expect("ws frame");
+        if let Message::Text(text) = next {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if matches(&value) {
+                return value;
+            }
+        }
+    }
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
 #[tokio::test]
 async fn status_names_all_four_agents_when_nothing_is_installed() {
     let home = TempDir::new().unwrap();
@@ -543,4 +622,262 @@ async fn a_restart_in_the_middle_leaves_no_running_installer_and_offers_it_again
     wait_for_install_progress(&mut ws, "codex", "done").await;
     let after = rpc(&mut ws, "setup.status", json!({})).await;
     assert_eq!(agent(&after["payload"], "codex")["installed"], true);
+}
+
+#[tokio::test]
+async fn signing_in_finishes_when_the_status_command_says_so() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let signed_in_file = home.path().join("signed-in.flag");
+    let broker = start_setup_broker(
+        home.path(),
+        &[(
+            "OPENBROWSER_STAND_IN_SIGNED_IN_FILE",
+            signed_in_file.to_str().unwrap(),
+        )],
+    )
+    .await;
+    let mut ws = pair(&broker).await;
+    let before = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(
+        agent(&before["payload"], "codex")["ready"],
+        false,
+        "{before}"
+    );
+    assert_eq!(before["payload"]["next"], "sign_in");
+
+    let (reply, early) =
+        rpc_with_events(&mut ws, "agent.sign_in", json!({"agent_id": "codex"})).await;
+    assert_eq!(reply["type"], "agent.sign_in.ok", "{reply}");
+    assert_eq!(reply["payload"]["started"], true, "{reply}");
+    expect_progress(
+        &mut ws,
+        &early,
+        "agent.sign_in.progress",
+        "codex",
+        "waiting",
+    )
+    .await;
+
+    fs::write(&signed_in_file, "1").unwrap();
+    let done = expect_progress(&mut ws, &early, "agent.sign_in.progress", "codex", "done").await;
+    assert!(done["payload"]["error"].is_null(), "{done}");
+
+    let after = rpc(&mut ws, "setup.status", json!({})).await;
+    let codex = agent(&after["payload"], "codex");
+    assert_eq!(codex["ready"], true, "{codex}");
+    assert_eq!(codex["method"], "sign_in", "{codex}");
+}
+
+#[tokio::test]
+async fn cancel_ends_the_sign_in_program_and_its_children() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let pid_file = home.path().join("sign-in.pids");
+    let broker = start_setup_broker(
+        home.path(),
+        &[("OPENBROWSER_STAND_IN_PID_FILE", pid_file.to_str().unwrap())],
+    )
+    .await;
+    let mut ws = pair(&broker).await;
+    let (reply, early) =
+        rpc_with_events(&mut ws, "agent.sign_in", json!({"agent_id": "codex"})).await;
+    assert_eq!(reply["payload"]["started"], true, "{reply}");
+    expect_progress(
+        &mut ws,
+        &early,
+        "agent.sign_in.progress",
+        "codex",
+        "waiting",
+    )
+    .await;
+
+    let pids: Vec<u32> = wait_until(20, "the sign-in program writes two pids", || async {
+        let text = fs::read_to_string(&pid_file).ok()?;
+        let pids: Vec<u32> = text
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect();
+        (pids.len() >= 2).then_some(pids)
+    })
+    .await;
+    assert!(pids.iter().all(|pid| process_running(*pid)), "{pids:?}");
+
+    let (cancel, early_cancel) = rpc_with_events(
+        &mut ws,
+        "agent.sign_in.cancel",
+        json!({"agent_id": "codex"}),
+    )
+    .await;
+    assert_eq!(cancel["type"], "agent.sign_in.cancel.ok", "{cancel}");
+    assert_eq!(cancel["payload"]["cancelled"], true, "{cancel}");
+    expect_progress(
+        &mut ws,
+        &early_cancel,
+        "agent.sign_in.progress",
+        "codex",
+        "cancelled",
+    )
+    .await;
+
+    wait_until(20, "the sign-in program and its child are gone", || async {
+        pids.iter().all(|pid| !process_running(*pid)).then_some(())
+    })
+    .await;
+
+    let again = rpc(
+        &mut ws,
+        "agent.sign_in.cancel",
+        json!({"agent_id": "codex"}),
+    )
+    .await;
+    assert_eq!(again["payload"]["cancelled"], false, "{again}");
+}
+
+#[tokio::test]
+async fn a_sign_in_that_nobody_finishes_ends() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let broker = start_setup_broker(
+        home.path(),
+        &[("OPENBROWSER_BROKER_SIGN_IN_LIMIT_MS", "2000")],
+    )
+    .await;
+    let mut ws = pair(&broker).await;
+    let (reply, early) =
+        rpc_with_events(&mut ws, "agent.sign_in", json!({"agent_id": "codex"})).await;
+    assert_eq!(reply["payload"]["started"], true, "{reply}");
+    let started = Instant::now();
+    let failed =
+        expect_progress(&mut ws, &early, "agent.sign_in.progress", "codex", "failed").await;
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "sign-in ended before its limit: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        failed["payload"]["error"], "Codex did not finish signing in. Try again.",
+        "{failed}"
+    );
+
+    let again = rpc(&mut ws, "agent.sign_in", json!({"agent_id": "codex"})).await;
+    assert_eq!(again["payload"]["started"], true, "{again}");
+    let (cancel, early_cancel) = rpc_with_events(
+        &mut ws,
+        "agent.sign_in.cancel",
+        json!({"agent_id": "codex"}),
+    )
+    .await;
+    assert_eq!(cancel["payload"]["cancelled"], true, "{cancel}");
+    expect_progress(
+        &mut ws,
+        &early_cancel,
+        "agent.sign_in.progress",
+        "codex",
+        "cancelled",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_page_gets_the_address_when_no_browser_opens() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let broker = start_setup_broker(
+        home.path(),
+        &[(
+            "OPENBROWSER_STAND_IN_SIGN_IN_URL",
+            "https://auth.openai.com/oauth/authorize?test=1",
+        )],
+    )
+    .await;
+    let mut ws = pair(&broker).await;
+    let (reply, early) =
+        rpc_with_events(&mut ws, "agent.sign_in", json!({"agent_id": "codex"})).await;
+    assert_eq!(reply["payload"]["started"], true, "{reply}");
+
+    let waiting = expect_sign_in_url(&mut ws, &early).await;
+    assert_eq!(
+        waiting["payload"]["url"], "https://auth.openai.com/oauth/authorize?test=1",
+        "{waiting}"
+    );
+    for event in &early {
+        if let Some(url) = event["payload"]["url"].as_str() {
+            assert!(!url.contains("evil.example"), "{event}");
+            assert!(!url.contains("insecure"), "{event}");
+        }
+    }
+
+    let (cancel, early_cancel) = rpc_with_events(
+        &mut ws,
+        "agent.sign_in.cancel",
+        json!({"agent_id": "codex"}),
+    )
+    .await;
+    assert_eq!(cancel["payload"]["cancelled"], true, "{cancel}");
+    expect_progress(
+        &mut ws,
+        &early_cancel,
+        "agent.sign_in.progress",
+        "codex",
+        "cancelled",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn nothing_the_program_prints_is_kept() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let mark = "made-up-sign-in-mark-7f3a9c";
+    let mut broker = start_setup_broker(
+        home.path(),
+        &[
+            ("OPENBROWSER_STAND_IN_MARK", mark),
+            ("OPENBROWSER_BROKER_SIGN_IN_LIMIT_MS", "4000"),
+        ],
+    )
+    .await;
+    let stderr = broker.child.stderr.take().expect("broker stderr");
+    let log = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let log_writer = log.clone();
+    let log_reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut text = String::new();
+        let mut stderr = stderr;
+        let _ = stderr.read_to_string(&mut text);
+        *log_writer.lock().unwrap() = text;
+    });
+
+    let mut ws = pair(&broker).await;
+    let (reply, early) =
+        rpc_with_events(&mut ws, "agent.sign_in", json!({"agent_id": "codex"})).await;
+    assert_eq!(reply["payload"]["started"], true, "{reply}");
+    let failed =
+        expect_progress(&mut ws, &early, "agent.sign_in.progress", "codex", "failed").await;
+    assert!(
+        !failed["payload"]["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains(mark),
+        "{failed}"
+    );
+    assert!(!serde_json::to_string(&early).unwrap().contains(mark));
+
+    broker.stop();
+    log_reader.join().expect("broker log reader");
+    let broker_log = log.lock().unwrap().clone();
+    assert!(
+        !broker_log.contains(mark),
+        "mark kept in broker log: {broker_log}"
+    );
+
+    for path in files_under(&broker.data_dir()) {
+        let bytes = fs::read(&path).unwrap();
+        assert!(
+            !contains_bytes(&bytes, mark.as_bytes()),
+            "mark kept in {}",
+            path.display()
+        );
+    }
 }

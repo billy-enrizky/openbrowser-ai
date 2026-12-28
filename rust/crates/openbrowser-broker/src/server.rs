@@ -60,7 +60,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio_rustls::TlsAcceptor;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::protocol::frame::coding::CloseCode;
@@ -167,6 +167,8 @@ pub struct BrokerState {
     last_auto_prepare_ms: Option<i64>,
     /// Agents whose installer is running right now, so a second click starts nothing.
     pub installs: BTreeSet<String>,
+    /// Agents whose sign-in command is running right now. Cancel wakes the waiting task.
+    pub sign_ins: HashMap<String, Arc<Notify>>,
 }
 
 impl BrokerState {
@@ -419,6 +421,7 @@ impl BrokerState {
             prepare_in_flight: false,
             last_auto_prepare_ms: None,
             installs: BTreeSet::new(),
+            sign_ins: HashMap::new(),
         };
 
         Ok((Arc::new(Mutex::new(state)), Arc::new(Mutex::new(terminals))))
@@ -5047,34 +5050,100 @@ async fn dispatch_rpc(
                     redactor: s.redactor.clone(),
                 }
             };
-            let (tx, mut rx) = mpsc::unbounded_channel::<crate::setup::InstallProgress>();
-            let st_emit = state.clone();
-            let id_emit = agent_id.clone();
-            let emitter = tokio::spawn(async move {
-                while let Some(progress) = rx.recv().await {
-                    let mut s = st_emit.lock().await;
+            let st = state.clone();
+            let id = agent_id.clone();
+            let sink: crate::setup::ProgressSink = Arc::new(move |progress| {
+                let st = st.clone();
+                let id = id.clone();
+                Box::pin(async move {
+                    let mut s = st.lock().await;
+                    if matches!(progress.state, "done" | "failed") {
+                        s.installs.remove(&id);
+                    }
                     let _ = s.emit_event(
                         "agent.install.progress",
                         json!({
-                            "agent_id": id_emit,
+                            "agent_id": id,
                             "state": progress.state,
                             "error": progress.error,
                         }),
                     );
-                }
+                })
             });
-            let sink: crate::setup::ProgressSink = Arc::new(move |progress| {
-                let _ = tx.send(progress);
-            });
-            let st = state.clone();
             let id = agent_id.clone();
             tokio::spawn(async move {
                 let _ = crate::setup::install(&id, ctx, sink).await;
-                let _ = emitter.await;
-                let mut s = st.lock().await;
-                s.installs.remove(&id);
             });
             Ok(json!({"agent_id": agent_id, "started": true}))
+        }
+
+        "agent.sign_in" => {
+            let agent_id = payload["agent_id"].as_str().unwrap_or("").to_string();
+            let Some(def) = crate::setup::AGENTS
+                .iter()
+                .find(|agent| agent.id == agent_id)
+            else {
+                return Err(("invalid_request".into(), "unknown agent".into()));
+            };
+            if def.sign_in_args.is_empty() {
+                return Err((
+                    "invalid_request".into(),
+                    "this agent signs in with a key".into(),
+                ));
+            }
+            let (exe, env, cancel) = {
+                let mut s = state.lock().await;
+                if s.sign_ins.contains_key(&agent_id) {
+                    return Ok(json!({"agent_id": agent_id, "started": false}));
+                }
+                let Some(exe) = s.registry.find_executable(&agent_id, def.command) else {
+                    return Err(("invalid_request".into(), "agent is not installed".into()));
+                };
+                let env = crate::setup::command_env(&s.shell_env, &s.registry);
+                let cancel = Arc::new(Notify::new());
+                s.sign_ins.insert(agent_id.clone(), cancel.clone());
+                (exe, env, cancel)
+            };
+            let ctx = crate::setup::SignInContext { exe, env, cancel };
+            let st = state.clone();
+            let id = agent_id.clone();
+            let sink: crate::setup::SignInSink = Arc::new(move |progress| {
+                let st = st.clone();
+                let id = id.clone();
+                Box::pin(async move {
+                    let mut s = st.lock().await;
+                    if matches!(progress.state, "done" | "failed" | "cancelled") {
+                        s.sign_ins.remove(&id);
+                    }
+                    let _ = s.emit_event(
+                        "agent.sign_in.progress",
+                        json!({
+                            "agent_id": id,
+                            "state": progress.state,
+                            "url": progress.url,
+                            "error": progress.error,
+                        }),
+                    );
+                })
+            });
+            let id = agent_id.clone();
+            tokio::spawn(async move {
+                let _ = crate::setup::sign_in(&id, ctx, sink).await;
+            });
+            Ok(json!({"agent_id": agent_id, "started": true}))
+        }
+
+        "agent.sign_in.cancel" => {
+            let agent_id = payload["agent_id"].as_str().unwrap_or("").to_string();
+            let s = state.lock().await;
+            let cancelled = match s.sign_ins.get(&agent_id) {
+                Some(cancel) => {
+                    cancel.notify_one();
+                    true
+                }
+                None => false,
+            };
+            Ok(json!({"agent_id": agent_id, "cancelled": cancelled}))
         }
 
         "env.get" => {
