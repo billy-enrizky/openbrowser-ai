@@ -1,3 +1,4 @@
+import { nativeHostFailure } from "./native-host";
 import {
   isWasmCoreReady,
   wasmBrokerErrorGuidanceSync,
@@ -118,6 +119,7 @@ export interface AutoConnectResult {
   engine?: string;
   url?: string;
   reason?: string;
+  code?: string;
 }
 
 export interface BrokerEvent {
@@ -698,7 +700,11 @@ export class BrokerClient {
               if (settled) return;
               settled = true;
               clearTimeout(timer);
-              if (chrome.runtime.lastError || !reply || typeof reply !== "object") {
+              if (chrome.runtime.lastError) {
+                resolve(nativeHostFailure(chrome.runtime.lastError.message));
+                return;
+              }
+              if (!reply || typeof reply !== "object") {
                 resolve(null);
                 return;
               }
@@ -748,12 +754,13 @@ export class BrokerClient {
     }
     const bootstrap = await this.requestNativeBootstrap(targetUrl);
     if (!bootstrap || bootstrap.ok !== true) {
-      const reason = typeof bootstrap?.error === "string" ? bootstrap.error : "Native host com.openbrowser.broker is not registered for this extension.";
-      this.lastAutoConnectError = reason;
+      const failure = nativeHostFailure(typeof bootstrap?.error === "string" ? bootstrap.error : undefined);
+      this.lastAutoConnectError = failure.error;
       return {
         connected: false,
         method: "none",
-        reason,
+        reason: failure.error,
+        code: typeof bootstrap?.code === "string" ? bootstrap.code : failure.code,
       };
     }
     const url = typeof bootstrap.url === "string" ? bootstrap.url : "";

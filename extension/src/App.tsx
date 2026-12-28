@@ -347,7 +347,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
         await loadCapabilities();
         toast.success(result.started ? "Runtime started and connected automatically" : "Runtime connected automatically");
       } else {
-        toast.error(result.reason || "Native host com.openbrowser.broker is not registered yet.");
+        toast.error(result.reason || "OpenBrowser could not start.");
       }
     } catch (error) {
       toast.error(userErrorMessage(error, "Automatic runtime connection failed"));
@@ -857,12 +857,6 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
                   Disconnect
                 </Button>
               </div>
-              {!connected && typeof chrome !== "undefined" && chrome.runtime?.id ? (
-                <p className="status-detail" data-testid="native-host-setup-hint">
-                  Zero-click auto-connect uses native host <code>com.openbrowser.broker</code>. Register once with:{" "}
-                  <code>python -m openbrowser.broker --install-native-host --extension-id {chrome.runtime.id}</code>
-                </p>
-              ) : null}
               {store.statusDetail ? <p className="status-detail">{store.statusDetail}</p> : null}
             </Card>
 
