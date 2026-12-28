@@ -522,6 +522,94 @@ async def test_lean_transport_reports_pending_request_on_eof(tmp_path):
         assert c.process.returncode == 0, stderr
 
 
+async def _assert_no_stdout_line(process, wait_seconds):
+    try:
+        raw = await asyncio.wait_for(process.stdout.readline(), timeout=wait_seconds)
+    except TimeoutError:
+        return
+    raise AssertionError(f"unexpected response before gate release: {raw!r}")
+
+
+async def _close_stdin_and_collect_eof_error(c, entered, gate):
+    assert entered.exists()
+    assert c.process.stdin is not None
+    c.process.stdin.close()
+    await _assert_no_stdout_line(c.process, 0.4)
+    gate.write_text("release")
+    raw = await asyncio.wait_for(c.process.stdout.readline(), timeout=10)
+    response = json.loads(raw)
+    assert response["id"] == 10, response
+    assert response["error"]["code"] == -32000
+    await asyncio.wait_for(c.process.wait(), timeout=10)
+    stderr = (await c.stderr_task).decode(errors="replace")
+    assert c.process.returncode == 0, stderr
+
+
+@pytest.mark.asyncio
+async def test_lean_transport_does_not_duplicate_answered_request_on_eof(tmp_path):
+    entered = tmp_path / "eof-entered"
+    gate = tmp_path / "response-gate"
+    async with lean_wire(
+        tmp_path,
+        fixture=LEAN_FIXTURE,
+        extra_env={
+            "OPENBROWSER_TEST_CANCEL_ENTERED": str(entered),
+            "OPENBROWSER_TEST_DELAY_RESPONSE_ID": "1",
+            "OPENBROWSER_TEST_RESPONSE_GATE": str(gate),
+        },
+    ) as c:
+        created = await c.request(1, "tools/call", {"name": "create_context", "arguments": {}})
+        context_id = created["structuredContent"]["context_id"]
+        await c.send(
+            10,
+            "tools/call",
+            {
+                "name": "execute_code",
+                "arguments": {"context_id": context_id, "code": "await wait_for_cancel()"},
+            },
+        )
+        for _ in range(200):
+            if entered.exists():
+                break
+            await asyncio.sleep(0.01)
+        await _close_stdin_and_collect_eof_error(c, entered, gate)
+
+
+@pytest.mark.asyncio
+async def test_lean_transport_does_not_duplicate_answered_error_on_eof(tmp_path):
+    entered = tmp_path / "eof-entered"
+    gate = tmp_path / "response-gate"
+    async with lean_wire(
+        tmp_path,
+        fixture=LEAN_FIXTURE,
+        extra_env={
+            "OPENBROWSER_TEST_CANCEL_ENTERED": str(entered),
+            "OPENBROWSER_TEST_DELAY_RESPONSE_ID": "7",
+            "OPENBROWSER_TEST_RESPONSE_GATE": str(gate),
+        },
+    ) as c:
+        await c.send(7, "logging/setLevel", {"level": "info"})
+        raw = await asyncio.wait_for(c.process.stdout.readline(), timeout=10)
+        error = json.loads(raw)
+        assert error["id"] == 7
+        assert error["error"]["code"] == -32601
+        created = await c.request(1, "tools/call", {"name": "create_context", "arguments": {}})
+        context_id = created["structuredContent"]["context_id"]
+        await c.send(
+            10,
+            "tools/call",
+            {
+                "name": "execute_code",
+                "arguments": {"context_id": context_id, "code": "await wait_for_cancel()"},
+            },
+        )
+        for _ in range(200):
+            if entered.exists():
+                break
+            await asyncio.sleep(0.01)
+        await _close_stdin_and_collect_eof_error(c, entered, gate)
+
+
 @pytest.mark.asyncio
 async def test_lean_transport_keeps_stdout_private_during_execution(tmp_path):
     async with lean_wire(tmp_path, fixture=LEAN_FIXTURE) as c:

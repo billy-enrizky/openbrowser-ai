@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import time
 from pathlib import Path
 
 from openbrowser.mcp import server as module
@@ -42,7 +43,25 @@ async def main() -> None:
     module.TELEMETRY_AVAILABLE = False
     module.OpenBrowserServer._ensure_namespace = ensure_namespace
     module.OpenBrowserContext._ensure_namespace = ensure_namespace
-    await LeanStdioServer().serve()
+    delayed_id = os.environ.get("OPENBROWSER_TEST_DELAY_RESPONSE_ID")
+    gate = os.environ.get("OPENBROWSER_TEST_RESPONSE_GATE")
+
+    class GatedLeanStdioServer(LeanStdioServer):
+        async def _write(self, message):
+            await super()._write(message)
+            if str(message.get("id")) != delayed_id:
+                return
+            if gate:
+                await asyncio.to_thread(_wait_for_path, gate)
+            else:
+                await asyncio.sleep(0.5)
+
+    def _wait_for_path(path: str) -> None:
+        while not Path(path).exists():
+            time.sleep(0.01)
+
+    server = GatedLeanStdioServer() if delayed_id else LeanStdioServer()
+    await server.serve()
 
 
 if __name__ == "__main__":
