@@ -51,6 +51,8 @@ class NativeArm(StrEnum):
     AGENT_BROWSER = "agent-browser"
     BROWSER_USE = "browser-use"
     EGO_LITE = "ego-lite"
+    BLOOD_BROWSER = "blood-browser"
+    BAREWEB = "bareweb"
 
 
 class ReadFailure(StrEnum):
