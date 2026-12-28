@@ -229,9 +229,9 @@ _REQUIRE_AGENT_EXTRA = frozenset({'Agent', 'BrowserAgent', 'CodeAgent'})
 def _package_version() -> str:
 	"""Return the installed distribution version, or unknown outside an install."""
 	try:
-		from importlib.metadata import version as _metadata_version
+		from openbrowser._dist_version import installed_version
 
-		return _metadata_version('openbrowser-ai')
+		return installed_version()
 	except Exception:
 		return 'unknown'
 

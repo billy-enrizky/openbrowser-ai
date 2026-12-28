@@ -15,7 +15,6 @@ import os
 import sys
 import threading
 import time
-from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from .catalog import load_tool_definitions
@@ -41,9 +40,11 @@ def _request_key(request_id: Any) -> tuple[type[Any], Any]:
 
 
 def _distribution_version() -> str:
+    from openbrowser._dist_version import installed_version
+
     try:
-        return version("openbrowser-ai")
-    except PackageNotFoundError:
+        return installed_version()
+    except Exception:
         return "0+unknown"
 
 

@@ -112,8 +112,16 @@ def test_package_version_falls_back_to_unknown(monkeypatch):
     def missing(name: str) -> str:
         raise importlib.metadata.PackageNotFoundError(name)
 
+    monkeypatch.setattr("openbrowser._dist_version._from_dist_info", lambda: None)
     monkeypatch.setattr(importlib.metadata, "version", missing)
     assert openbrowser._package_version() == "unknown"
+
+
+def test_package_version_reads_dist_info_before_importlib_metadata(monkeypatch):
+    import openbrowser
+
+    monkeypatch.setattr("openbrowser._dist_version._from_dist_info", lambda: "9.9.9-scan")
+    assert openbrowser._package_version() == "9.9.9-scan"
 
 
 def test_package_version_import_form():
