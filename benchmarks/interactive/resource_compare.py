@@ -43,12 +43,14 @@ MODULE = "benchmarks.interactive.resource_compare"
 LOGGER = logging.getLogger(__name__)
 DEFAULT_WORKDIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir())
 SAMPLE_PREFIX = "r-"
+# 19 records the rejected child-identity check, gives an ambiguous exit fence a 100 ms bound,
+# and accepts a reparented enumerated child only when its PID and create time are unchanged;
 # 18 proves an exiting child through raw /proc when psutil fails before returning a process;
 # 17 re-probes a child whose identity read fails mid-exit before it latches unknown;
 # 16 fails closed on inconsistent running rechecks, prunes incomplete discovery reuse,
 # rejects invalid service create times, and measures every cleanup orphan before signaling;
-# do not mix with v16 evidence.
-SAMPLER_METHOD_VERSION = 18
+# do not mix with v19 evidence.
+SAMPLER_METHOD_VERSION = 19
 NATIVE_SERVICE_METHOD_VERSION = 1
 _NATIVE_LIVE_STATUSES = frozenset(
     {"running", "sleeping", "disk-sleep", "idle", "waking", "parked", "locked", "waiting"}
@@ -76,6 +78,18 @@ _PROCESS_STATUSES = frozenset(
     }
 )
 _RESOLUTION_SOURCES = frozenset({"read_exception", "identity_fence", "memory_task_fence", "discovery_scan"})
+_CHILD_IDENTITY_STAGES = frozenset(
+    {
+        "child_pid_invalid",
+        "child_ppid_invalid",
+        "child_create_time_invalid",
+        "child_recheck_pid_mismatch",
+        "child_recheck_ppid_invalid",
+        "child_recheck_create_time_invalid",
+        "child_recheck_create_time_changed",
+        "child_lineage_out_of_tree",
+    }
+)
 _PROBE_STAGES = frozenset({"identity", "memory"})
 _PROBE_OPERATIONS = frozenset(
     {"expected_pid", "expected_ctime", "factory", "factory_pid", "is_running", "create_time", "status", "memory_info"}
@@ -115,7 +129,7 @@ _CLOCK_BOUNDARY_TOLERANCE_SECONDS = 0.05
 # Between reconciliation scans, a native-run sample scans for marked orphans at most
 # this often. Final and cleanup samples and owed reconciliation debt always scan.
 _DISCOVERY_CADENCE_SECONDS = 0.5
-_CHILD_IDENTITY_EXIT_PROBE_ATTEMPTS = 3
+_CHILD_IDENTITY_EXIT_PROBE_ATTEMPTS = 21
 _CHILD_IDENTITY_EXIT_PROBE_DELAY_SECONDS = 0.005
 _RAW_PROC_STAT_MAX_BYTES = 8192
 _RAW_PROC_LIVE_STATES = frozenset({b"R", b"S", b"D", b"T", b"t", b"I", b"K", b"W", b"P"})
@@ -324,6 +338,9 @@ class ResourceLedger:
         if memory_task_verification not in _MEMORY_TASK_VERIFICATIONS:
             raise ValueError(f"Unsupported memory task verification: {memory_task_verification}")
         effective_uid_value = effective_uid if type(effective_uid) is int and effective_uid >= 0 else None
+        error_stage = getattr(error, "ob_stage", None)
+        if error_stage not in _CHILD_IDENTITY_STAGES:
+            error_stage = None
         self.read_error_types[name] = self.read_error_types.get(name, 0) + 1
         self.read_resolutions[resolution] = self.read_resolutions.get(resolution, 0) + 1
         resolution_error_type = type(resolution_error).__name__ if resolution_error is not None else None
@@ -339,6 +356,7 @@ class ResourceLedger:
                     "phase": phase,
                     "sample_index": sample_index,
                     "error_type": name,
+                    "error_stage": error_stage,
                     "errno": errno_value,
                     "error_pid": error_pid if _valid_pid(error_pid) else None,
                     "error_pid_present": bool(error_pid_present),
@@ -1421,6 +1439,7 @@ class ProcessTreeSampler:
         operation: str,
         phase: str,
         sample_index: int,
+        resolution_probe_override: dict | None = None,
     ) -> str:
         resolution_source = "identity_fence"
         memory_task_verification = "not_run"
@@ -1456,6 +1475,8 @@ class ProcessTreeSampler:
         else:
             resolution, resolution_error = self._identity_resolution(identity, probe_sink=probe_sink)
         resolution_probe = next((probe for probe in probe_sink if probe["stage"] == "identity"), None)
+        if resolution_probe_override is not None:
+            resolution_probe = resolution_probe_override
         memory_probe = next((probe for probe in probe_sink if probe["stage"] == "memory"), None)
         self._ledger.note_read_error(
             error,
@@ -2387,36 +2408,16 @@ class ProcessTreeSampler:
     def _child_probe_proves_exit(probe: _IdentityProbe) -> bool:
         return probe.running is False or probe.status in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}
 
-    def _child_identity_exit_fence(self, child_pid: int) -> _IdentityProbe | None:
-        """Probe an enumerated child whose identity read failed mid-exit.
-
-        A child enumerated under a live parent can exit before its own identity
-        is read; psutil then raises ValueError from a partially read
-        ``/proc/<pid>/stat`` instead of NoSuchProcess. Accept an exit only when a
-        bounded re-probe proves the pid is gone or zombie. A live pid, or a
-        probe that stays inconclusive, returns None so the failure stays fatal.
-        """
-        probe = self._probe_identity(child_pid)
-        for _attempt in range(_CHILD_IDENTITY_EXIT_PROBE_ATTEMPTS - 1):
-            if self._child_probe_proves_exit(probe) or probe.running is True:
-                break
-            time.sleep(_CHILD_IDENTITY_EXIT_PROBE_DELAY_SECONDS)
-            probe = self._probe_identity(child_pid)
-        return probe if self._child_probe_proves_exit(probe) else None
-
-    def _record_child_identity_exit(
-        self,
-        error: BaseException,
+    @staticmethod
+    def _child_identity_probe_payload(
         child_pid: int,
         probe: _IdentityProbe,
+        error: BaseException,
         *,
-        phase: str,
-    ) -> None:
-        """Record a child that vanished between enumeration and identity read as an exit race."""
-        resolution = "zombie" if probe.status in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD} else "gone"
-        error_pid_fact = _exception_pid_fact(error, child_pid)
+        resolution: str,
+    ) -> dict:
         factory_present = probe.factory_pid is not None
-        probe_payload = _probe_payload(
+        return _probe_payload(
             stage="identity",
             operation="create_time",
             expected_pid=child_pid,
@@ -2431,6 +2432,45 @@ class ProcessTreeSampler:
             status=probe.status,
             running=probe.running,
             error=error,
+            resolution=resolution,
+        )
+
+    def _child_identity_exit_fence(self, child_pid: int) -> tuple[_IdentityProbe | None, _IdentityProbe]:
+        """Probe an enumerated child whose identity read failed mid-exit.
+
+        A child enumerated under a live parent can exit before its own identity
+        is read; psutil then raises ValueError from a partially read
+        ``/proc/<pid>/stat`` instead of NoSuchProcess. Accept an exit only when a
+        bounded re-probe proves the pid is gone or zombie. A live pid, or a
+        probe that stays inconclusive, returns no accepted probe so the failure
+        stays fatal. The final probe is always returned for diagnostics.
+        """
+        probe = self._probe_identity(child_pid)
+        for _attempt in range(_CHILD_IDENTITY_EXIT_PROBE_ATTEMPTS - 1):
+            if self._child_probe_proves_exit(probe) or probe.running is True:
+                break
+            if _raw_proc_exit_state(child_pid) == "alive":
+                break
+            time.sleep(_CHILD_IDENTITY_EXIT_PROBE_DELAY_SECONDS)
+            probe = self._probe_identity(child_pid)
+        accepted = probe if self._child_probe_proves_exit(probe) else None
+        return accepted, probe
+
+    def _record_child_identity_exit(
+        self,
+        error: BaseException,
+        child_pid: int,
+        probe: _IdentityProbe,
+        *,
+        phase: str,
+    ) -> None:
+        """Record a child that vanished between enumeration and identity read as an exit race."""
+        resolution = "zombie" if probe.status in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD} else "gone"
+        error_pid_fact = _exception_pid_fact(error, child_pid)
+        probe_payload = self._child_identity_probe_payload(
+            child_pid,
+            probe,
+            error,
             resolution=resolution,
         )
         self._ledger.note_read_error(
@@ -2460,26 +2500,43 @@ class ProcessTreeSampler:
         candidates: list[tuple[tuple[int, float], int]] = []
         for child in children:
             child_pid: int | None = None
+
+            def child_error(stage: str, message: str) -> ValueError:
+                error = ValueError(message)
+                setattr(error, "ob_stage", stage)
+                return error
+
             try:
                 child_pid = child.pid
                 if not _valid_pid(child_pid):
-                    raise ValueError("child pid is invalid")
+                    raise child_error("child_pid_invalid", "child pid is invalid")
                 parent_pid = child.ppid()
                 if type(parent_pid) is not int or parent_pid < 0:
-                    raise ValueError("child parent id is invalid")
+                    raise child_error("child_ppid_invalid", "child parent id is invalid")
                 child_created = child.create_time()
                 if not _valid_create_time(child_created):
-                    raise ValueError("child create time is invalid")
+                    raise child_error("child_create_time_invalid", "child create time is invalid")
                 recheck_child = self._process(child_pid)
                 recheck_child_pid = getattr(recheck_child, "pid", None)
                 if type(recheck_child_pid) is not int or recheck_child_pid != child_pid:
-                    raise ValueError("child identity recheck pid mismatch")
+                    raise child_error("child_recheck_pid_mismatch", "child identity recheck pid mismatch")
                 closing_parent_pid = recheck_child.ppid()
-                if type(closing_parent_pid) is not int or closing_parent_pid < 0 or closing_parent_pid != parent_pid:
-                    raise ValueError("child parent id changed during identity recheck")
+                if type(closing_parent_pid) is not int or closing_parent_pid < 0:
+                    raise child_error("child_recheck_ppid_invalid", "child closing parent id is invalid")
                 closing_child_created = recheck_child.create_time()
-                if not _valid_create_time(closing_child_created) or closing_child_created != child_created:
-                    raise ValueError("child create time changed during identity recheck")
+                if not _valid_create_time(closing_child_created):
+                    raise child_error(
+                        "child_recheck_create_time_invalid",
+                        "child create time invalid during identity recheck",
+                    )
+                if closing_child_created != child_created:
+                    raise child_error(
+                        "child_recheck_create_time_changed",
+                        "child create time changed during identity recheck",
+                    )
+                # A reparented child keeps the same PID and create time. Parent PID
+                # is lineage evidence, not identity; the lineage walk below still
+                # requires the first observed parent to reach the enumerating root.
                 child_identity = child_pid, child_created
             except (psutil.NoSuchProcess, psutil.ZombieProcess) as error:
                 if _valid_pid(child_pid) and _exit_error_for_pid(error, child_pid):
@@ -2497,16 +2554,30 @@ class ProcessTreeSampler:
                 continue
             except (psutil.Error, OSError, TypeError, ValueError, AttributeError) as error:
                 error_identity = (child_pid if _valid_pid(child_pid) else None, -1.0)
-                exit_probe = self._child_identity_exit_fence(child_pid) if _valid_pid(child_pid) else None
+                if _valid_pid(child_pid):
+                    exit_probe, final_probe = self._child_identity_exit_fence(child_pid)
+                else:
+                    exit_probe, final_probe = None, None
                 if exit_probe is not None:
                     self._record_child_identity_exit(error, child_pid, exit_probe, phase=phase)
                     continue
+                probe_payload = (
+                    self._child_identity_probe_payload(
+                        child_pid,
+                        final_probe,
+                        error,
+                        resolution="unknown",
+                    )
+                    if final_probe is not None
+                    else None
+                )
                 self._note_read_error(
                     error,
                     identity=error_identity,
                     operation="child_identity",
                     phase=phase,
                     sample_index=self._ledger.samples,
+                    resolution_probe_override=probe_payload,
                 )
                 self._unverified.add(error_identity)
                 self._child_identity_unverified.add(error_identity)
@@ -2532,8 +2603,10 @@ class ProcessTreeSampler:
                 lineage_pid = parent_map[lineage_pid]
             if not reaches_root:
                 error_identity = (child_identity[0], -1.0)
+                lineage_error = ValueError("child lineage does not reach the enumerating parent")
+                setattr(lineage_error, "ob_stage", "child_lineage_out_of_tree")
                 self._note_read_error(
-                    ValueError("child lineage does not reach the enumerating parent"),
+                    lineage_error,
                     identity=error_identity,
                     operation="child_identity",
                     phase=phase,
