@@ -167,11 +167,12 @@ async function reconcileDebuggerTargets(): Promise<void> {
   );
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
   void chrome.storage.local.set({
     "openbrowser.broker.url": "ws://127.0.0.1:8765",
     "openbrowser.starPromptDismissed": false,
   });
+  if (details?.reason === "install") void openWorkspace();
 });
 
 chrome.action.onClicked.addListener(() => {

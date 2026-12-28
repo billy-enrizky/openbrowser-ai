@@ -144,7 +144,7 @@ export function ThreadList({
             onChange={(event) => onSearch(event.target.value)}
           />
         </div>
-        <Button variant="ghost" size="sm" onClick={onCreate}>
+        <Button id="nt" variant="ghost" size="sm" onClick={onCreate}>
           <Plus size={14} aria-hidden="true" />
           New thread
         </Button>

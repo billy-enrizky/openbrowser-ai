@@ -118,6 +118,7 @@ fn deliver_prompt(
     })
 }
 
+#[derive(Clone)]
 pub struct HarnessRegistry {
     pub home: PathBuf,
     pub discover_local: bool,
@@ -146,6 +147,24 @@ fn chosen_program(setting: &str) -> Option<String> {
     usable.then(|| path.to_string_lossy().into_owned())
 }
 
+/// OpenCode 2 names its provider table `providers`; earlier versions name it `provider`.
+pub fn opencode_providers(config: &Value) -> Vec<(String, Value)> {
+    let mut out: Vec<(String, Value)> = Vec::new();
+    for key in ["providers", "provider"] {
+        for (name, val) in config
+            .get(key)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if !out.iter().any(|(existing, _)| existing == name) {
+                out.push((name.clone(), val.clone()));
+            }
+        }
+    }
+    out
+}
+
 impl HarnessRegistry {
     pub fn new(config_path: Option<PathBuf>, home: PathBuf, discover_local: bool) -> Self {
         let provider_config = config_path
@@ -171,7 +190,7 @@ impl HarnessRegistry {
         self.env_keys_present = keys;
     }
 
-    fn has_env_key(&self, key: Option<&str>) -> bool {
+    pub fn has_env_key(&self, key: Option<&str>) -> bool {
         let Some(k) = key.filter(|s| !s.trim().is_empty()) else {
             return false;
         };
@@ -521,9 +540,10 @@ impl HarnessRegistry {
                     source: Some("~/.config/opencode/opencode.json".into()),
                 }];
                 if let Some(cfg) = self.opencode_config() {
-                    if let Some(providers) = cfg.get("provider").and_then(Value::as_object) {
+                    let providers = opencode_providers(&cfg);
+                    if !providers.is_empty() {
                         for (prov_id, _) in providers {
-                            if prov_id == "default" || !profile_id_re().is_match(prov_id) {
+                            if prov_id == "default" || !profile_id_re().is_match(&prov_id) {
                                 continue;
                             }
                             let prefix = format!("{prov_id}/");
@@ -653,7 +673,7 @@ impl HarnessRegistry {
         }
     }
 
-    fn read_config_file(&self, relative: &str) -> Option<Value> {
+    pub fn read_config_file(&self, relative: &str) -> Option<Value> {
         let path = self.home.join(relative);
         let meta = fs::metadata(&path).ok()?;
         if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
@@ -671,7 +691,7 @@ impl HarnessRegistry {
     }
 
     /// The configuration of OpenCode, which may be a file with comments.
-    fn opencode_config(&self) -> Option<Value> {
+    pub fn opencode_config(&self) -> Option<Value> {
         ["opencode.json", "opencode.jsonc"]
             .iter()
             .find_map(|name| self.read_config_file(&format!(".config/opencode/{name}")))
@@ -720,7 +740,7 @@ impl HarnessRegistry {
             "opencode" => {
                 let config = self.opencode_config().unwrap_or_default();
                 add(config["model"].as_str());
-                for (name, provider) in config["provider"].as_object().into_iter().flatten() {
+                for (name, provider) in opencode_providers(&config) {
                     let listed = provider["models"].as_object().into_iter().flatten();
                     let models = listed.map(|(id, _)| id.as_str());
                     for id in provider["model"].as_str().into_iter().chain(models) {
@@ -756,13 +776,18 @@ impl HarnessRegistry {
             self.home.join(".local/bin"),
             self.home.join(".cargo/bin"),
             self.home.join("bin"),
+            self.home.join(".opencode/bin"),
+            self.home.join(".codex/packages/standalone/current/bin"),
         ];
-        dirs.extend(platform::common_program_dirs());
-        if let Some(path) = &self.shell_path {
-            dirs.extend(platform::path_dirs(path));
-        }
-        if let Ok(path) = std::env::var("PATH") {
-            dirs.extend(platform::path_dirs(&path));
+        // A broker told not to discover the computer's agents looks only inside its own home.
+        if self.discover_local {
+            dirs.extend(platform::common_program_dirs());
+            if let Some(path) = &self.shell_path {
+                dirs.extend(platform::path_dirs(path));
+            }
+            if let Ok(path) = std::env::var("PATH") {
+                dirs.extend(platform::path_dirs(&path));
+            }
         }
         platform::find_program(command, &dirs).map(|path| path.to_string_lossy().to_string())
     }
@@ -934,10 +959,94 @@ impl HarnessRegistry {
         }
     }
 
-    pub fn discover(&self) -> (Vec<HarnessCapability>, BTreeMap<String, String>) {
-        if !self.discover_local {
-            return (Vec::new(), BTreeMap::new());
+    fn discover_one(&self, id: &str, name: &str, cmd: &str) -> Option<(HarnessCapability, String)> {
+        let exe = self.find_executable(id, cmd)?;
+        let base_models = self.local_catalog(id);
+        if base_models.is_empty() {
+            return None;
         }
+        let profiles = self.discover_profiles(id, &base_models);
+        let mut models = Vec::new();
+        for p in &profiles {
+            for m in &p.models {
+                if !models
+                    .iter()
+                    .any(|existing: &ModelCapability| existing.id == m.id)
+                {
+                    models.push(m.clone());
+                }
+            }
+        }
+        for m in base_models {
+            if !models
+                .iter()
+                .any(|existing: &ModelCapability| existing.id == m.id)
+            {
+                models.push(m);
+            }
+        }
+        let mut supports = BTreeMap::new();
+        for (k, v) in [
+            ("streaming", true),
+            ("terminal_streaming", true),
+            ("tools", true),
+            ("approvals", false),
+            ("native_permission_flags", true),
+            ("subagents", id == "codex" || id == "claude-code"),
+            ("images", false),
+            ("terminal", true),
+            ("worktrees", true),
+            ("agent_run", true),
+            ("native_auth", true),
+            ("profiles", profiles.len() > 1),
+        ] {
+            supports.insert(k.into(), v);
+        }
+        let capability = HarnessCapability {
+            id: id.into(),
+            name: name.into(),
+            kind: "local-code-agent".into(),
+            available: true,
+            experimental: id != "codex",
+            verification: Some(json!({
+                "adapter": if id == "codex" { "fixture-run-verified" } else { "cli-help-and-parser-verified" },
+                "authenticated_run_verified": false,
+            })),
+            profiles,
+            models,
+            permission_modes: Self::permission_modes(id),
+            supports,
+            rate_limits: BTreeMap::from([(
+                "source".into(),
+                "harness-json-events-if-reported".into(),
+            )]),
+            execution: Some(BTreeMap::from([
+                ("adapter".into(), format!("{id}-json-stream")),
+                ("prompt_transport".into(), "argv".into()),
+            ])),
+            catalog: Some(json!({
+                "source": "local-config-and-orca-reference",
+                "reference": ORCA_REFERENCE,
+                "configured_models": self.configured_models(id),
+            })),
+        };
+        Some((capability, exe))
+    }
+
+    /// One agent's capability and program, even when local discovery is off: the setup account
+    /// check must reach the agent the person just installed inside its own home folder.
+    pub fn harness_capability(&self, harness_id: &str) -> Option<(HarnessCapability, String)> {
+        let (name, cmd) = match harness_id {
+            "codex" => ("Codex", "codex"),
+            "claude-code" => ("Claude Code", "claude"),
+            "opencode" => ("OpenCode", "opencode"),
+            "cursor" => ("Cursor", "cursor-agent"),
+            _ => return None,
+        };
+        self.discover_one(harness_id, name, cmd)
+    }
+
+    pub fn discover(&self) -> (Vec<HarnessCapability>, BTreeMap<String, String>) {
         let mut harnesses = Vec::new();
         let mut binaries = BTreeMap::new();
         for (id, name, cmd) in [
@@ -946,73 +1055,8 @@ impl HarnessRegistry {
             ("opencode", "OpenCode", "opencode"),
             ("cursor", "Cursor", "cursor-agent"),
         ] {
-            if let Some(exe) = self.find_executable(id, cmd) {
-                let base_models = self.local_catalog(id);
-                if base_models.is_empty() {
-                    continue;
-                }
-                let profiles = self.discover_profiles(id, &base_models);
-                let mut models = Vec::new();
-                for p in &profiles {
-                    for m in &p.models {
-                        if !models
-                            .iter()
-                            .any(|existing: &ModelCapability| existing.id == m.id)
-                        {
-                            models.push(m.clone());
-                        }
-                    }
-                }
-                for m in base_models {
-                    if !models
-                        .iter()
-                        .any(|existing: &ModelCapability| existing.id == m.id)
-                    {
-                        models.push(m);
-                    }
-                }
-                let mut supports = BTreeMap::new();
-                for (k, v) in [
-                    ("streaming", true),
-                    ("terminal_streaming", true),
-                    ("tools", true),
-                    ("approvals", false),
-                    ("native_permission_flags", true),
-                    ("subagents", id == "codex" || id == "claude-code"),
-                    ("images", false),
-                    ("terminal", true),
-                    ("worktrees", true),
-                    ("agent_run", true),
-                    ("native_auth", true),
-                    ("profiles", profiles.len() > 1),
-                ] {
-                    supports.insert(k.into(), v);
-                }
-                harnesses.push(HarnessCapability {
-                    id: id.into(),
-                    name: name.into(),
-                    kind: "local-code-agent".into(),
-                    available: true,
-                    experimental: id != "codex",
-                    verification: Some(json!({
-                        "adapter": if id == "codex" { "fixture-run-verified" } else { "cli-help-and-parser-verified" },
-                        "authenticated_run_verified": false,
-                    })),
-                    profiles,
-                    models,
-                    permission_modes: Self::permission_modes(id),
-                    supports,
-                    rate_limits: BTreeMap::from([("source".into(), "harness-json-events-if-reported".into())]),
-                    execution: Some(BTreeMap::from([
-                        ("adapter".into(), format!("{id}-json-stream")),
-                        ("prompt_transport".into(), "argv".into()),
-                    ])),
-                    catalog: Some(json!({
-                        "source": "local-config-and-orca-reference",
-                        "reference": ORCA_REFERENCE,
-                        "configured_models": self.configured_models(id),
-                    })),
-                });
+            if let Some((capability, exe)) = self.discover_one(id, name, cmd) {
+                harnesses.push(capability);
                 binaries.insert(id.into(), exe);
             }
         }
@@ -1184,6 +1228,7 @@ impl HarnessRegistry {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn build_run_argv_with_profile(
         &self,
         harness_id: &str,
@@ -1192,6 +1237,8 @@ impl HarnessRegistry {
         effort_id: &str,
         permission_mode: &str,
         prompt: &str,
+        continue_session: Option<&str>,
+        several_agents: bool,
     ) -> Result<HarnessInvocation, String> {
         validate_run_prompt(prompt)?;
         let harness_prompt = compose_harness_prompt(prompt)?;
@@ -1216,26 +1263,120 @@ impl HarnessRegistry {
             .get(harness_id)
             .ok_or_else(|| "selected local harness is not installed".to_string())?
             .clone();
-        let active_profile = resolved
-            .selection
-            .profile_id
-            .as_deref()
-            .filter(|p| !p.is_empty() && *p != "default" && profile_id_re().is_match(p));
+        self.run_argv(
+            exe,
+            harness_id,
+            model_id,
+            effort_id,
+            permission_mode,
+            resolved.selection.profile_id.as_deref(),
+            &harness_prompt,
+            continue_session,
+            false,
+            several_agents,
+        )
+    }
+
+    /// Builds the run arguments for a harness the caller already found, so the setup account
+    /// check can reach an agent even when local discovery is off.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_run_argv_with_exe(
+        &self,
+        capability: &HarnessCapability,
+        exe: &str,
+        model_id: &str,
+        effort_id: &str,
+        permission_mode: &str,
+        prompt: &str,
+        continue_session: Option<&str>,
+    ) -> Result<HarnessInvocation, String> {
+        validate_run_prompt(prompt)?;
+        let harness_prompt = compose_harness_prompt(prompt)?;
+        let providers = BTreeMap::new();
+        let resolved = openbrowser_broker_core::capabilities::resolve_selection_with_profile(
+            std::slice::from_ref(capability),
+            &providers,
+            &capability.id,
+            None,
+            model_id,
+            effort_id,
+            permission_mode,
+        )?;
+        if !resolved
+            .harness
+            .supports
+            .get("agent_run")
+            .copied()
+            .unwrap_or(false)
+        {
+            return Err("selected harness does not support agent runs".into());
+        }
+        self.run_argv(
+            exe.to_string(),
+            &capability.id,
+            model_id,
+            effort_id,
+            permission_mode,
+            resolved.selection.profile_id.as_deref(),
+            &harness_prompt,
+            continue_session,
+            true,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_argv(
+        &self,
+        exe: String,
+        harness_id: &str,
+        model_id: &str,
+        effort_id: &str,
+        permission_mode: &str,
+        profile_id: Option<&str>,
+        harness_prompt: &str,
+        continue_session: Option<&str>,
+        ephemeral: bool,
+        several_agents: bool,
+    ) -> Result<HarnessInvocation, String> {
+        let active_profile =
+            profile_id.filter(|p| !p.is_empty() && *p != "default" && profile_id_re().is_match(p));
         let argv: Vec<String> = match harness_id {
             "codex" => {
                 let mut v = vec![exe, "exec".into()];
                 if let Some(prof) = active_profile {
                     v.extend(["-p".into(), prof.into()]);
                 }
-                v.extend([
-                    "--json".into(),
-                    "--color".into(),
-                    "never".into(),
-                    "--ephemeral".into(),
-                    "--skip-git-repo-check".into(),
-                ]);
-                if permission_mode != "full-access" {
-                    v.push("--no-subagents".into());
+                if let Some(session) = continue_session {
+                    // `codex exec resume` has no --sandbox or --approve-for-me flag of its
+                    // own; the exec-level choice is inherited by the resumed thread.
+                    match permission_mode {
+                        "supervised" => v.extend(["-s".into(), "read-only".into()]),
+                        "auto-accept-edits" => v.extend(["-s".into(), "workspace-write".into()]),
+                        "auto" => v.push("--approve-for-me".into()),
+                        "full-access" => {
+                            v.push("--dangerously-bypass-approvals-and-sandbox".into())
+                        }
+                        _ => {}
+                    }
+                    v.extend(["resume".into(), session.to_string()]);
+                }
+                v.extend(["--json".into(), "--color".into(), "never".into()]);
+                if ephemeral {
+                    v.push("--ephemeral".into());
+                }
+                v.push("--skip-git-repo-check".into());
+                if continue_session.is_none() {
+                    // `codex exec resume` refuses both flags, so a resumed session keeps the
+                    // choice it was created with and a changed switch starts a fresh one.
+                    v.push(
+                        if several_agents {
+                            "--subagents"
+                        } else {
+                            "--no-subagents"
+                        }
+                        .into(),
+                    );
                 }
                 if model_id != "default" {
                     v.extend(["-m".into(), model_id.into()]);
@@ -1243,14 +1384,18 @@ impl HarnessRegistry {
                 if !matches!(effort_id, "default" | "provider-default") {
                     v.extend(["-c".into(), format!("model_reasoning_effort={effort_id}")]);
                 }
-                match permission_mode {
-                    "supervised" => v.extend(["-s".into(), "read-only".into()]),
-                    "auto-accept-edits" => v.extend(["-s".into(), "workspace-write".into()]),
-                    "auto" => v.push("--approve-for-me".into()),
-                    "full-access" => v.push("--dangerously-bypass-approvals-and-sandbox".into()),
-                    _ => {}
+                if continue_session.is_none() {
+                    match permission_mode {
+                        "supervised" => v.extend(["-s".into(), "read-only".into()]),
+                        "auto-accept-edits" => v.extend(["-s".into(), "workspace-write".into()]),
+                        "auto" => v.push("--approve-for-me".into()),
+                        "full-access" => {
+                            v.push("--dangerously-bypass-approvals-and-sandbox".into())
+                        }
+                        _ => {}
+                    }
                 }
-                v.extend(["--".into(), harness_prompt.clone()]);
+                v.extend(["--".to_string(), harness_prompt.to_string()]);
                 v
             }
             "claude-code" => {
@@ -1261,10 +1406,14 @@ impl HarnessRegistry {
                     "stream-json".into(),
                     "--verbose".into(),
                     "--include-partial-messages".into(),
-                    "--no-session-persistence".into(),
-                    "--model".into(),
-                    model_id.into(),
                 ];
+                if ephemeral {
+                    v.push("--no-session-persistence".into());
+                }
+                if let Some(session) = continue_session {
+                    v.extend(["--resume".into(), session.to_string()]);
+                }
+                v.extend(["--model".into(), model_id.into()]);
                 if !matches!(effort_id, "default" | "provider-default") {
                     v.extend(["--effort".into(), effort_id.into()]);
                 }
@@ -1290,11 +1439,14 @@ impl HarnessRegistry {
                     "full-access" => v.push("--dangerously-skip-permissions".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), harness_prompt.clone()]);
+                v.extend(["--".to_string(), harness_prompt.to_string()]);
                 v
             }
             "opencode" => {
                 let mut v = vec![exe, "run".into(), "--format".into(), "json".into()];
+                if let Some(session) = continue_session {
+                    v.extend(["--session".into(), session.to_string()]);
+                }
                 if model_id != "default" {
                     v.extend(["-m".into(), model_id.into()]);
                 }
@@ -1304,7 +1456,7 @@ impl HarnessRegistry {
                 if permission_mode == "full-access" {
                     v.push("--auto".into());
                 }
-                v.extend(["--".into(), harness_prompt.clone()]);
+                v.extend(["--".to_string(), harness_prompt.to_string()]);
                 v
             }
             "cursor" => {
@@ -1314,16 +1466,18 @@ impl HarnessRegistry {
                     "--output-format".into(),
                     "stream-json".into(),
                     "--stream-partial-output".into(),
-                    "--model".into(),
-                    cursor_model(model_id, effort_id),
                 ];
+                if let Some(session) = continue_session {
+                    v.extend(["--resume".into(), session.to_string()]);
+                }
+                v.extend(["--model".into(), cursor_model(model_id, effort_id)]);
                 match permission_mode {
                     "supervised" => v.extend(["--sandbox".into(), "enabled".into()]),
                     "auto" => v.push("--auto-review".into()),
                     "full-access" => v.push("--yolo".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), harness_prompt.clone()]);
+                v.extend(["--".to_string(), harness_prompt.to_string()]);
                 v
             }
             _ => return Err("selected harness has no run adapter".into()),
@@ -1374,6 +1528,8 @@ mod tests {
                     effort_id,
                     permission_mode,
                     raw,
+                    None,
+                    false,
                 )
                 .expect(harness_id);
             let delivered = stdin.as_ref().unwrap_or(argv.last().unwrap());

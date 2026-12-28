@@ -6039,6 +6039,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
         log.lines().any(|line| line == "arg=--skip-git-repo-check"),
         "{log}"
     );
-    assert!(log.lines().any(|line| line == "arg=--ephemeral"), "{log}");
+    assert!(!log.lines().any(|line| line == "arg=--ephemeral"), "{log}");
+    assert!(!log.lines().any(|line| line == "arg=resume"), "{log}");
     let _ = ws.close(None).await;
 }

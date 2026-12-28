@@ -33,6 +33,7 @@ from scripts.ci.release_gate import (
 WORKFLOWS = Path(".github/workflows")
 
 EXPECTED_WORKFLOWS = {
+    "Agent installers": "no_push",
     "Benchmark lane": "no_push",
     "Cohort 0.1.263": "no_push",
     "Cohort 0.1.263 run": "no_push",

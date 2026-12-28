@@ -29,7 +29,7 @@ pub struct KnownProcess {
 }
 
 /// What a restarted broker needs to end the programs of an earlier one, and only those.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(windows, allow(dead_code))]
 pub struct RecordedTree {
     pub pgid: Option<i32>,

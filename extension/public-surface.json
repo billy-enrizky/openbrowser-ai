@@ -13,7 +13,9 @@
     ],
     "optional": [
       "identity",
-      "tabGroups"
+      "tabGroups",
+      "downloads",
+      "downloads.open"
     ],
     "optional_host": []
   },

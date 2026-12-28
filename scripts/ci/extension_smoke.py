@@ -146,7 +146,16 @@ def install_agent(agent: Path, home: Path) -> Path:
 
 
 def register_host(binaries: Path, profile: Path, extension_id: str) -> None:
-    command = [str(binaries / f"openbrowser-native-host{EXE}"), "--extension-id", extension_id]
+    """Registers the native host against a copy that Chrome can start.
+
+    On macOS the build folder can be under Documents, which Chrome may not read. The
+    host and the broker run from the temporary check folder instead.
+    """
+    staged = profile.parent / "bin"
+    staged.mkdir(parents=True, exist_ok=True)
+    for name in ("openbrowser-native-host", "openbrowser-broker"):
+        shutil.copy2(binaries / f"{name}{EXE}", staged / f"{name}{EXE}")
+    command = [str(staged / f"openbrowser-native-host{EXE}"), "--extension-id", extension_id]
     if sys.platform == "win32":
         command.append("--install-user")
     else:
@@ -171,6 +180,7 @@ async def smoke(args: argparse.Namespace, work: Path, results: dict) -> None:
         "OPENBROWSER_BROKER_AUTO_PREPARE": "0",
         "OPENBROWSER_BROKER_AUTO_IMPORT": "0",
         "OPENBROWSER_BROKER_SHELL_PROBE": "0",
+        "OPENBROWSER_BROKER_NO_LOCAL_HARNESS_DISCOVERY": "1",
     }
     flags = ["--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}"]
     flags += ["--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain"]
@@ -217,6 +227,9 @@ async def smoke(args: argparse.Namespace, work: Path, results: dict) -> None:
         await until("the extension saves its defaults", 20, lambda: worker.run(saved))
         url = f"ws://127.0.0.1:{port}"
         await worker.run(f"chrome.storage.local.set({{'{key}': '{url}'}}).then(() => true)")
+        # This check is the returning person: the first setup already ran to the end.
+        setup = "{started: true, later: false, finished: true, tourSeen: true}"
+        await worker.run(f"chrome.storage.local.set({{'openbrowser.setup': {setup}}}).then(() => true)")
         page = await open_page("workspace.html")
 
         connected = "Boolean(document.querySelector('[data-testid=connection-status][data-status=connected]'))"

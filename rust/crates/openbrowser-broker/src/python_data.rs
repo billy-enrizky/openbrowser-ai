@@ -181,6 +181,7 @@ fn thread_record(
         model_id: text("model_id"),
         effort_id: text("effort_id"),
         permission_mode: text("permission_mode"),
+        several_agents: is_true("several_agents"),
         pr_url: text("pr_url"),
         messages,
         created_at_ms: time("created_at_ms"),
