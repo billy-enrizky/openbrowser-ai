@@ -63,4 +63,21 @@ describe("keybindings", () => {
     expect(formatKeybinding("Mod+Shift+N", true)).toBe("Cmd+Shift+N");
     expect(formatKeybinding("Mod+Shift+N", false)).toBe("Ctrl+Shift+N");
   });
+
+  it("matches Option shortcuts on a Mac, where Option changes the typed letter", () => {
+    const press = (key: string, code: string) => new KeyboardEvent("keydown", { key, code, altKey: true });
+    expect(keybindingMatches(press("\u00e5", "KeyA"), "Alt+A")).toBe(true);
+    expect(keybindingMatches(press("\u00a1", "Digit1"), "Alt+1")).toBe(true);
+    expect(keybindingMatches(press("\u00df", "KeyS"), "Alt+A")).toBe(false);
+    expect(keybindingMatches(new KeyboardEvent("keydown", { key: "q", code: "KeyA" }), "A")).toBe(false);
+  });
+
+  it("leaves letters typed with Option in a text field alone", () => {
+    const field = document.body.appendChild(document.createElement("textarea"));
+    let matched = true;
+    field.addEventListener("keydown", (event) => { matched = keybindingMatches(event, "Alt+A"); });
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "\u0105", code: "KeyA", altKey: true }));
+    field.remove();
+    expect(matched).toBe(false);
+  });
 });
