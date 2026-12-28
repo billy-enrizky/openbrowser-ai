@@ -1154,6 +1154,37 @@ async fn import_replies_have_the_fields_the_imports_page_reads() {
 }
 
 #[tokio::test]
+async fn session_vault_list_fits_chrome_with_many_sessions() {
+    let home = TempDir::new().unwrap();
+    for number in 0..500 {
+        let question = format!("{number:03} {}", "q".repeat(296));
+        save_codex_session(home.path(), &format!("bulk-{number:03}"), &question);
+    }
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let ran = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
+    assert_eq!(ran["payload"]["newly_imported"], 500, "{ran}");
+
+    let listed = rpc(&mut ws, "agent_sessions.list", json!({"limit": 500})).await;
+    assert_eq!(listed["type"], "agent_sessions.list.ok", "{listed}");
+    let bytes = serde_json::to_vec(&listed).unwrap().len();
+    assert!(bytes < 1_048_576, "vault reply is {bytes} bytes");
+    let payload = &listed["payload"];
+    let sessions = payload["imported_sessions"].as_array().unwrap();
+    assert!(!sessions.is_empty(), "{payload}");
+    assert!(
+        payload["vault"].get("sessions").is_none(),
+        "sessions were sent twice"
+    );
+    if sessions.len() < 500 {
+        assert_eq!(payload["has_more"], true, "{payload}");
+        assert_eq!(payload["next_offset"], json!(sessions.len()), "{payload}");
+    } else {
+        assert_eq!(payload["has_more"], false, "{payload}");
+    }
+}
+
+#[tokio::test]
 async fn import_rpc_rejects_invalid_and_empty_payloads() {
     let home = TempDir::new().unwrap();
     save_codex_session(home.path(), "s1", "Question");

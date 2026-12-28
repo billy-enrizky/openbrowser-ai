@@ -122,6 +122,8 @@ type SharedState = Arc<Mutex<BrokerState>>;
 /// How many runs are remembered. Their answers stay in their threads.
 const MAX_RUNS: usize = 200;
 const MAX_LISTED_TOOLS_BYTES: usize = 512 * 1024;
+/// Leaves room for the response envelope and for replaced secrets.
+const AGENT_SESSIONS_PAYLOAD_BYTES: usize = MAX_MESSAGE_BYTES - 65_536;
 /// How much output of one command is sent while it runs.
 const MAX_LIVE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -1871,6 +1873,49 @@ fn list_runs(
         .collect();
     let next = offset.min(found.len()) + page.len();
     json!({"runs": page, "next_offset": next, "has_more": next < found.len()})
+}
+
+/// Keeps the sessions of one page while the whole reply fits in one Chrome message. When some
+/// sessions do not fit, the page ends at the last one that does and `has_more` asks for the rest.
+fn trim_agent_sessions_reply(
+    reply: &mut Value,
+    offset: usize,
+    store_has_more: bool,
+    store_next_offset: usize,
+) {
+    let sessions = reply["imported_sessions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let requested = sessions.len();
+    let mut has_more = store_has_more;
+    let mut next_offset = store_next_offset;
+    if json_bytes(reply) > AGENT_SESSIONS_PAYLOAD_BYTES && requested > 0 {
+        reply["imported_sessions"] = json!([]);
+        let base = json_bytes(reply);
+        let room = AGENT_SESSIONS_PAYLOAD_BYTES.saturating_sub(base);
+        let mut used = 0usize;
+        let mut kept: Vec<Value> = Vec::new();
+        for session in &sessions {
+            let add = json_bytes(session) + usize::from(!kept.is_empty());
+            if used + add > room {
+                break;
+            }
+            used += add;
+            kept.push(session.clone());
+        }
+        if kept.len() < requested {
+            has_more = true;
+            next_offset = offset + kept.len();
+        }
+        reply["imported_sessions"] = json!(kept);
+    }
+    reply["has_more"] = json!(has_more);
+    reply["next_offset"] = json!(next_offset);
+    if let Some(vault) = reply.get_mut("vault").and_then(Value::as_object_mut) {
+        vault.insert("has_more".into(), json!(has_more));
+        vault.insert("next_offset".into(), json!(next_offset));
+    }
 }
 
 /// Keeps every active run and the newest ended ones.
@@ -6806,20 +6851,34 @@ async fn dispatch_rpc(
                 .unwrap_or(100)
                 .clamp(1, 500) as usize;
             let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let vault = s.imports.list_sessions(query, source, limit, offset);
+            let mut vault = s.imports.list_sessions(query, source, limit, offset);
+            let store_has_more = vault["has_more"].as_bool().unwrap_or(false);
+            let store_next_offset = vault["next_offset"].as_u64().unwrap_or(0) as usize;
+            let sessions = vault
+                .as_object_mut()
+                .and_then(|fields| fields.remove("sessions"))
+                .unwrap_or_else(|| json!([]));
             let mut runs = list_runs(&s.domain.runs, None, 0, 200)["runs"].take();
             for run in runs.as_array_mut().into_iter().flatten() {
-                run.as_object_mut().map(|fields| fields.remove("tools"));
+                if let Some(fields) = run.as_object_mut() {
+                    fields.remove("tools");
+                    fields.remove("assistant_text");
+                    fields.remove("raw_output");
+                }
             }
-            Ok(json!({
+            let mut reply = json!({
                 "threads": s.threads.list("", 500, 0)["threads"],
-                "imported_sessions": vault.get("sessions").cloned().unwrap_or_else(|| json!([])),
+                "imported_sessions": sessions,
                 "runs": runs,
                 "vault": vault,
                 "retention": s.imports.vault_retention(),
                 "tombstone_count": s.imports.state.session_tombstones.len(),
                 "source_files_changed": false,
-            }))
+                "has_more": store_has_more,
+                "next_offset": store_next_offset,
+            });
+            trim_agent_sessions_reply(&mut reply, offset, store_has_more, store_next_offset);
+            Ok(reply)
         }
         "agent_sessions.open" | "agent_sessions.get" => {
             let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
@@ -8093,6 +8152,36 @@ async fn dispatch_rpc(
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+
+    #[test]
+    fn a_full_session_vault_cut_sends_whole_sessions_and_a_next_offset() {
+        let sessions: Vec<Value> = (0..500)
+            .map(|number| {
+                json!({
+                    "source": "codex",
+                    "session_id": format!("s-{number}"),
+                    "first_prompt": "x".repeat(3000),
+                })
+            })
+            .collect();
+        let mut reply = json!({
+            "imported_sessions": sessions,
+            "vault": {"total": 500, "has_more": false, "next_offset": 500},
+            "has_more": false,
+            "next_offset": 500,
+        });
+        trim_agent_sessions_reply(&mut reply, 100, false, 600);
+        let kept = reply["imported_sessions"].as_array().unwrap();
+        assert!(!kept.is_empty() && kept.len() < 500, "{}", kept.len());
+        assert!(kept
+            .iter()
+            .all(|session| { session["first_prompt"].as_str().unwrap().len() == 3000 }));
+        assert_eq!(reply["has_more"], true);
+        assert_eq!(reply["next_offset"], json!(100 + kept.len()));
+        assert_eq!(reply["vault"]["has_more"], true);
+        assert_eq!(reply["vault"]["next_offset"], json!(100 + kept.len()));
+        assert!(json_bytes(&reply) <= AGENT_SESSIONS_PAYLOAD_BYTES);
+    }
 
     #[test]
     fn a_reply_too_large_for_chrome_becomes_a_reason() {

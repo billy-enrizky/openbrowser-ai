@@ -137,6 +137,59 @@ describe("SessionVaultView", () => {
     expect(container.querySelector("[data-testid=vault-no-results]")?.textContent).toContain("No matching sessions");
   });
 
+  it("loads the next page of imported sessions when the vault has more", async () => {
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const broker = makeMockBroker(async (method, params) => {
+      calls.push({ method, params });
+      if (method === "agent_sessions.list") {
+        if (params?.offset === 2) {
+          return {
+            ...vaultFixture(),
+            imported_sessions: [
+              {
+                source: "codex",
+                session_id: "s-3",
+                thread_id: null,
+                title: "Later imported session",
+                messages: 1,
+                project: "openbrowser",
+                branch: "main",
+                model: "gpt-5",
+              },
+            ],
+            has_more: false,
+            next_offset: 3,
+          };
+        }
+        return {
+          ...vaultFixture(),
+          has_more: true,
+          next_offset: 2,
+        };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SessionVaultView broker={broker} />);
+    });
+    expect(container.querySelector("[data-testid=vault-show-more]")).not.toBeNull();
+    expect(container.textContent).not.toContain("Later imported session");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=vault-show-more]") as HTMLButtonElement).click();
+    });
+    expect(
+      calls.find((call) => call.method === "agent_sessions.list" && call.params?.offset === 2),
+    ).toBeDefined();
+    expect(container.textContent).toContain("Imported investigation");
+    expect(container.textContent).toContain("Later imported session");
+    expect(container.querySelector("[data-testid=vault-counts]")?.textContent).toContain(
+      "Imported sessions: 3",
+    );
+    expect(container.querySelector("[data-testid=vault-show-more]")).toBeNull();
+  });
+
   it("opens redacted session detail and bounded thread detail without exposing source paths", async () => {
     const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const broker = makeMockBroker(async (method, params) => {
