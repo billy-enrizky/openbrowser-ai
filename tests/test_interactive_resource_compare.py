@@ -8923,3 +8923,234 @@ def test_service_invalid_create_time_with_false_running_is_conflict(tmp_path):
         item["pid"] == 50 and item["reason"] == "service_identity_conflict"
         for item in result["cleanup_uncertain_identities"]
     )
+
+
+def test_observation_integrity_ok_accepts_task_failure_without_browser():
+    module = resource_module()
+    resources = valid_resource_observation(module, observed_child_processes=0, observed_browser_during_native_run=0)
+    cleanup = {"verified": True}
+
+    assert module.observation_integrity_ok(resources, cleanup) is True
+    assert module.observation_ok(resources, cleanup) is False
+    assert module.observation_integrity_ok({**resources, "fatal_read_errors": 1}, cleanup) is False
+    assert module.observation_integrity_ok({**resources, "unverified_processes": 1}, cleanup) is False
+    assert module.observation_integrity_ok(resources, {"verified": False}) is False
+
+
+def test_observation_valid_separates_task_failure_from_supervision_failure():
+    module = resource_module()
+    resources = valid_resource_observation(module, observed_child_processes=0, observed_browser_during_native_run=0)
+    cleanup = {"verified": True}
+    record = {"ok": False, "error": "comparator has no tab control"}
+    kwargs = {"worker_record_read": True, "supervision_failed": False, "resources": resources, "cleanup": cleanup}
+
+    assert module.observation_valid(record, **kwargs) is True
+    assert module.observation_valid(record, **{**kwargs, "worker_record_read": False}) is False
+    assert module.observation_valid(record, **{**kwargs, "supervision_failed": True}) is False
+    assert module.observation_valid({**record, "unavailable": True}, **kwargs) is False
+    assert module.observation_valid({**record, "error": "adapter crashed: boom"}, **kwargs) is False
+    assert (
+        module.observation_valid(record, **{**kwargs, "resources": {**resources, "fatal_read_errors": 1}}) is False
+    )
+    assert module.observation_valid(record, **{**kwargs, "cleanup": {"verified": False}}) is False
+    assert module.observation_valid({"ok": True, "error": None}, **kwargs) is True
+
+
+def _lane_records(monkeypatch, module, tmp_path, record):
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "worker_timed_out": False,
+            **record,
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    output = tmp_path / "lane.jsonl"
+    records = module.run_lane(["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1)
+    raw = [json.loads(line) for line in output.read_text().splitlines()]
+    return records, raw[-1]
+
+
+def test_lane_accepts_an_observed_task_failure_without_invalidating(monkeypatch, tmp_path):
+    module = resource_module()
+    records, terminal = _lane_records(
+        monkeypatch,
+        module,
+        tmp_path,
+        {"ok": False, "resource_ok": False, "observation_valid": True, "error": "comparator has no tab control"},
+    )
+
+    assert terminal["valid"] is True
+    assert terminal["failures"] == 0
+    assert terminal["observation_failures"] == 0
+    assert terminal["task_failures"] == 1
+    assert terminal["ok_implies_comparable"] is True
+    assert terminal["cleanup_verified"] is True
+    assert records[0]["observation_valid"] is True
+
+
+def test_lane_rejects_an_observation_invalid_task_failure(monkeypatch, tmp_path):
+    module = resource_module()
+    _records, terminal = _lane_records(
+        monkeypatch,
+        module,
+        tmp_path,
+        {"ok": False, "resource_ok": False, "observation_valid": False, "error": "adapter crashed: boom"},
+    )
+
+    assert terminal["valid"] is False
+    assert terminal["failures"] == 1
+    assert terminal["observation_failures"] == 1
+    assert terminal["task_failures"] == 0
+
+
+def test_lane_rejects_a_success_without_comparable_resources(monkeypatch, tmp_path):
+    module = resource_module()
+    _records, terminal = _lane_records(
+        monkeypatch,
+        module,
+        tmp_path,
+        {"ok": True, "resource_ok": False, "observation_valid": True, "error": None},
+    )
+
+    assert terminal["valid"] is False
+    assert terminal["failures"] == 0
+    assert terminal["task_failures"] == 0
+    assert terminal["ok_implies_comparable"] is False
+
+
+def test_lane_rejects_a_record_without_the_observation_flag_or_success(monkeypatch, tmp_path):
+    module = resource_module()
+    _records, terminal = _lane_records(
+        monkeypatch, module, tmp_path, {"ok": True, "resource_ok": True, "error": None}
+    )
+    assert terminal["valid"] is True
+    assert terminal["task_failures"] == 0
+
+    _records, failed = _lane_records(
+        monkeypatch,
+        module,
+        tmp_path / "no-flag",
+        {"ok": False, "resource_ok": False, "error": "legacy failure"},
+    )
+    assert failed["valid"] is False
+    assert failed["failures"] == 1
+
+
+def test_lane_warmup_task_failure_is_a_result_not_an_observation_failure(monkeypatch, tmp_path):
+    module = resource_module()
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        if sample >= 1000:
+            return {
+                "task": task,
+                "arm": arm,
+                "sample": sample,
+                "ok": False,
+                "resource_ok": False,
+                "observation_valid": True,
+                "error": "comparator has no tab control",
+                "resources": {"peak_tree_rss_bytes": 100},
+                "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+                "worker_timed_out": False,
+            }
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "observation_valid": True,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "worker_timed_out": False,
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    output = tmp_path / "warmup-task-failure.jsonl"
+    module.run_lane(["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=1)
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert terminal["valid"] is True
+    assert terminal["failures"] == 0
+    assert terminal["task_failures"] == 0
+    assert terminal["warmup_failures"] == []
+    assert terminal["warmup_observations_valid"] is True
+    assert len(terminal["warmup_task_failures"]) == 1
+    assert terminal["warmup_task_failures"][0]["error"] == "comparator has no tab control"
+
+
+def test_main_exit_code_ignores_task_failures_but_not_observation_failures(monkeypatch, tmp_path):
+    module = resource_module()
+    monkeypatch.setenv("OPENBROWSER_BIN", "/fake/openbrowser")
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def write_lane(task_failures: int, observation_failures: int):
+        def fake_run_lane(arms, tasks, samples, output, **kwargs):
+            complete = not observation_failures
+            record = {
+                "task": tasks[0],
+                "arm": arms[0],
+                "sample": 0,
+                "ok": task_failures == 0,
+                "resource_ok": task_failures == 0,
+                "observation_valid": complete,
+                "provenance_verified": True,
+            }
+            terminal = {
+                "record_type": "end",
+                "terminal": True,
+                "valid": complete,
+                "failures": observation_failures,
+                "observation_failures": observation_failures,
+                "task_failures": task_failures,
+            }
+            with output.open("x") as handle:
+                handle.write(json.dumps(record) + "\n")
+                handle.write(json.dumps(terminal) + "\n")
+            return [record]
+
+        return fake_run_lane
+
+    for name, task_failures, observation_failures, expected in (
+        ("task-failure", 1, 0, 0),
+        ("observation-failure", 1, 1, 1),
+        ("success", 0, 0, 0),
+    ):
+        output = tmp_path / f"{name}.jsonl"
+        monkeypatch.setattr(module, "run_lane", write_lane(task_failures, observation_failures))
+        monkeypatch.setattr(
+            module.sys,
+            "argv",
+            [
+                "resources",
+                "--arms",
+                "openbrowser-fast",
+                "--tasks",
+                "tabs",
+                "--samples",
+                "1",
+                "--output",
+                str(output),
+            ],
+        )
+        assert module.main() == expected

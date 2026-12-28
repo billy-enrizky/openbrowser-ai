@@ -233,3 +233,29 @@ def test_comparator_pins_carry_both_engines():
     assert pins["bareweb"].binary.name == "bareweb"
     assert Path(pins["blood-browser"].binary).is_absolute()
     assert Path(pins["bareweb"].binary).is_absolute()
+
+
+def test_blood_browser_engine_matches_linux_reexec_comm_and_modes():
+    blood = ENGINE_PROCESS_SPECS["blood-browser"]
+    # On Linux the engine child is re-executed through /proc/self/exe, so its process
+    # comm is ``exe`` while argv[0] and the internal mode argument stay blood-browser.
+    assert blood.matches("exe", ["blood-browser", "__cdp-page"]) is True
+    assert blood.matches("exe", ["/cache/blood-browser", "__cdp-pool-page"]) is True
+    assert blood.matches("exe", ["blood-browser", "__cdp-launcher", "page"]) is True
+    assert blood.matches("exe", ["blood-browser", "__worker", "64", "0", "fresh"]) is True
+    assert blood.matches("exe", ["blood-browser", "run", "task.js"]) is False
+    assert blood.matches("exe", ["blood-browser", "--help"]) is False
+    assert blood.matches("exe", ["python3", "__cdp-page"]) is False
+    assert blood.matches("exe", ["/cache/blood-browser"]) is False
+    assert blood.matches("python", ["blood-browser", "__cdp-page"]) is False
+    assert blood.matches(None, ["blood-browser", "__cdp-page"]) is False
+    assert blood.matches("exe", "blood-browser __cdp-page") is False
+    assert blood.matches("exe", ["blood-browser", 1]) is False
+
+
+def test_blood_browser_engine_still_matches_native_comm_regardless_of_argv0():
+    blood = ENGINE_PROCESS_SPECS["blood-browser"]
+    assert blood.matches("/cache/blood-browser", ["/cache/blood-browser", "__cdp-page"]) is True
+    assert blood.matches("blood-browser", ["/cache/blood-browser", "__cdp-page"]) is True
+    assert blood.matches("blood-browser", ["/usr/bin/python3", "__cdp-page"]) is True
+    assert blood.matches("bareweb", ["bareweb", "--headless", "--agent"]) is False

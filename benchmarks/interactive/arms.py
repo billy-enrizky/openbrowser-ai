@@ -74,27 +74,49 @@ class EngineProcessSpec:
 
     Only arms that ship their own engine declare a spec. Chrome-family arms keep
     the process-name recognizer, which never needs an arm-specific rule.
+    ``comm_aliases`` names extra process com names the engine uses when it
+    re-executes itself (Linux ``/proc/self/exe`` reports ``exe``), and
+    ``argv_any_tokens`` matches one of several internal mode arguments.
     """
 
     executable: str
     argv_tokens: tuple[str, ...]
+    comm_aliases: tuple[str, ...] = ()
+    argv_any_tokens: tuple[str, ...] = ()
 
     def matches(self, name: object, cmdline: object) -> bool:
-        if not isinstance(name, str) or os.path.basename(name).lower() != self.executable:
+        if not isinstance(name, str):
+            return False
+        basename = os.path.basename(name).lower()
+        via_alias = basename != self.executable
+        if via_alias and basename not in self.comm_aliases:
             return False
         if not isinstance(cmdline, Sequence) or isinstance(cmdline, (str, bytes)) or len(cmdline) < 2:
             return False
         if not all(isinstance(argument, str) for argument in cmdline):
             return False
+        if via_alias and os.path.basename(cmdline[0]).lower() != self.executable:
+            return False
         arguments = list(cmdline[1:])
-        return all(token in arguments for token in self.argv_tokens)
+        if not all(token in arguments for token in self.argv_tokens):
+            return False
+        if self.argv_any_tokens and not any(token in arguments for token in self.argv_any_tokens):
+            return False
+        return True
 
 
-# blood-browser runs one driver (``run`` or ``mcp``) that forks a ``__cdp-page``
-# engine child; bareweb runs the engine in its single ``--agent`` session process.
+# blood-browser runs one driver (``run`` or ``mcp``) that forks an engine child.
+# On Linux the child is re-executed through /proc/self/exe, so its process comm is
+# ``exe`` even though argv[0] is ``blood-browser``; the engine mode is argv[1].
+# bareweb runs the engine in its single ``--agent`` session process.
 ENGINE_PROCESS_SPECS = MappingProxyType(
     {
-        "blood-browser": EngineProcessSpec("blood-browser", ("__cdp-page",)),
+        "blood-browser": EngineProcessSpec(
+            "blood-browser",
+            (),
+            comm_aliases=("exe",),
+            argv_any_tokens=("__cdp-page", "__cdp-pool-page", "__cdp-launcher", "__worker"),
+        ),
         "bareweb": EngineProcessSpec("bareweb", ("--agent",)),
     }
 )

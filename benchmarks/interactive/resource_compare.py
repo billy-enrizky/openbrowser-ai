@@ -3096,8 +3096,13 @@ def finalize_resource_capture(sampler: ProcessTreeSampler | None) -> None:
         probe()
 
 
-def observation_ok(resources: dict, cleanup: dict) -> bool:
-    """Return whether the resource observation is comparable and cleanup is verified."""
+def observation_integrity_ok(resources: dict, cleanup: dict) -> bool:
+    """Return whether the sampler accounting and cleanup are trustworthy.
+
+    Independent of the task outcome and of whether a browser process was
+    observed: a comparator that cannot complete a task still produces a valid
+    observation record unless these integrity fields fail.
+    """
     method_version = resources.get("sampler_method_version")
     races = resources.get("children_exit_races")
     reconciled = resources.get("children_exit_reconciled")
@@ -3106,8 +3111,6 @@ def observation_ok(resources: dict, cleanup: dict) -> bool:
     fatal = resources.get("fatal_read_errors")
     unverified = resources.get("unverified_processes")
     cleanup_unverified = resources.get("cleanup_unverified_processes")
-    child_count = resources.get("observed_child_processes")
-    browser_count = resources.get("observed_browser_during_native_run")
     reconciliation_ok = (
         type(method_version) is int
         and method_version == SAMPLER_METHOD_VERSION
@@ -3128,14 +3131,47 @@ def observation_ok(resources: dict, cleanup: dict) -> bool:
         and unverified == 0
         and type(cleanup_unverified) is int
         and cleanup_unverified == 0
+    )
+    return bool(
+        resource_counts_ok and reconciliation_ok and isinstance(cleanup, dict) and cleanup.get("verified") is True
+    )
+
+
+def observation_ok(resources: dict, cleanup: dict) -> bool:
+    """Return whether the resource observation is comparable and cleanup is verified."""
+    child_count = resources.get("observed_child_processes")
+    browser_count = resources.get("observed_browser_during_native_run")
+    return bool(
+        observation_integrity_ok(resources, cleanup)
         and type(child_count) is int
         and child_count > 0
         and type(browser_count) is int
         and browser_count > 0
     )
-    return bool(
-        resource_counts_ok and reconciliation_ok and isinstance(cleanup, dict) and cleanup.get("verified") is True
-    )
+
+
+def observation_valid(
+    record: dict,
+    *,
+    worker_record_read: bool,
+    supervision_failed: bool,
+    resources: dict,
+    cleanup: dict,
+) -> bool:
+    """Return whether one sample record is a trustworthy observation.
+
+    A task failure (adapter capability error or oracle miss) keeps the
+    observation valid: it is a benchmark result. A missing worker record, a
+    supervision failure or timeout, an unavailable adapter, an adapter crash,
+    or a sampler integrity failure invalidates the observation and the lane.
+    """
+    if not worker_record_read or supervision_failed:
+        return False
+    if record.get("unavailable") is True:
+        return False
+    if str(record.get("error") or "").startswith("adapter crashed:"):
+        return False
+    return observation_integrity_ok(resources, cleanup)
 
 
 def cleanup_owned(sampler: ProcessTreeSampler, *, interval: float = 0.02, timeout: float = 4.0) -> dict:
@@ -3354,10 +3390,12 @@ def run_sample(
                         "errors": [type(error).__name__],
                     }
             elapsed = time.monotonic() - started
+        worker_record_read = False
         try:
             record = json.loads(destination.read_text())
             if not isinstance(record, dict) or record.get("task") != task or record.get("arm") != arm:
                 raise ValueError("Worker returned a different task or arm")
+            worker_record_read = True
         except (OSError, ValueError) as error:
             record = {
                 "task": task,
@@ -3393,6 +3431,13 @@ def run_sample(
                 "resources": resources,
                 "resource_window_seconds": elapsed,
                 "resource_ok": observation_ok(resources, cleanup),
+                "observation_valid": observation_valid(
+                    record,
+                    worker_record_read=worker_record_read,
+                    supervision_failed=bool(failure) or timed_out or worker is None or worker.returncode != 0,
+                    resources=resources,
+                    cleanup=cleanup,
+                ),
                 "cleanup": cleanup,
                 "diagnostics": worker_diagnostics(root),
                 "worker_timed_out": timed_out,
@@ -3749,6 +3794,23 @@ def run_lane(
                 and item.get("worker_timed_out") is False
             )
 
+        def observation_record_valid(item: dict) -> bool:
+            """Whether one record proves a trustworthy observation, task outcome aside.
+
+            ``run_sample`` stamps ``observation_valid`` on every record it writes.
+            Records without the flag (handcrafted fixtures or older streams) keep the
+            pre-policy meaning: only a successful sample with comparable resources and
+            verified cleanup counts as a valid observation.
+            """
+            flag = item.get("observation_valid")
+            if flag is not None:
+                return flag is True and cleanup_record_verified(item)
+            return bool(
+                item.get("ok") is True
+                and item.get("resource_ok", True) is True
+                and cleanup_record_verified(item)
+            )
+
         if warmups:
             for warmup in range(warmups):
                 for _sample, task, arm, position, order in sample_plan(arms, tasks, 1):
@@ -3770,6 +3832,7 @@ def run_lane(
                             "sample": 1000 + warmup,
                             "ok": False,
                             "resource_ok": False,
+                            "observation_valid": False,
                             "error": f"Warmup observation failed: {type(error).__name__}",
                             "resources": {},
                             "cleanup": {
@@ -3826,6 +3889,7 @@ def run_lane(
                         "sample": sample,
                         "ok": False,
                         "resource_ok": False,
+                        "observation_valid": False,
                         "error": f"Parent observation failed: {type(error).__name__}",
                         "resources": {},
                         "cleanup": {"verified": False, "errors": [type(error).__name__]},
@@ -3891,10 +3955,7 @@ def run_lane(
         if gate_out is not None:
             gate_out.update(native_gate)
         warmup_cleanup_verified = all(cleanup_record_verified(item) for item in warmup_records)
-        warmup_ok = all(
-            item.get("ok") is True and item.get("resource_ok") is True and cleanup_record_verified(item)
-            for item in warmup_records
-        )
+        warmup_observations_valid = all(observation_record_valid(item) for item in warmup_records)
         all_observation_records = warmup_records + records
         cleanup_verified = bool(all_observation_records) and all(
             cleanup_record_verified(item) for item in all_observation_records
@@ -3907,26 +3968,42 @@ def run_lane(
                 "warmup": item.get("warmup"),
                 "ok": item.get("ok"),
                 "resource_ok": item.get("resource_ok"),
+                "observation_valid": item.get("observation_valid"),
                 "cleanup_verified": cleanup_record_verified(item),
                 "cleanup_errors": list((item.get("cleanup") or {}).get("errors") or []),
                 "worker_timed_out": item.get("worker_timed_out"),
                 "error": item.get("error"),
             }
             for item in warmup_records
-            if item.get("ok") is not True or item.get("resource_ok") is not True or not cleanup_record_verified(item)
+            if not observation_record_valid(item)
         ]
+        warmup_task_failures = [
+            {
+                "task": item.get("task"),
+                "arm": item.get("arm"),
+                "sample": item.get("sample"),
+                "warmup": item.get("warmup"),
+                "error": item.get("error"),
+            }
+            for item in warmup_records
+            if observation_record_valid(item) and item.get("ok") is not True
+        ]
+        observation_failures = [item for item in records if not observation_record_valid(item)]
+        task_failures = [item for item in records if observation_record_valid(item) and item.get("ok") is not True]
+        comparable_ok = all(
+            not (item.get("ok") is True and item.get("resource_ok") is not True) for item in all_observation_records
+        )
         valid = bool(
             not aborted
             and len(records) == expected_observations
             and len(warmup_records) == expected_warmup_observations
             and cleanup_verified
-            and warmup_ok
+            and warmup_observations_valid
+            and comparable_ok
             and verified
             and native_gate["verified"]
-            and all(
-                item["ok"] and item.get("resource_ok", False) and item.get("provenance_verified", False)
-                for item in records
-            )
+            and not observation_failures
+            and all(item.get("provenance_verified", False) for item in records)
         )
         terminal = {
             "record_type": "end",
@@ -3936,8 +4013,13 @@ def run_lane(
             "warmup_observations": len(warmup_records),
             "expected_warmup_observations": expected_warmup_observations,
             "warmup_cleanup_verified": warmup_cleanup_verified,
+            "warmup_observations_valid": warmup_observations_valid,
             "warmup_failures": warmup_failures,
-            "failures": sum(not item["ok"] or not item.get("resource_ok", True) for item in records),
+            "warmup_task_failures": warmup_task_failures,
+            "failures": len(observation_failures),
+            "observation_failures": len(observation_failures),
+            "task_failures": len(task_failures),
+            "ok_implies_comparable": comparable_ok,
             "provenance_verified": verified,
             "source_unchanged": source_unchanged,
             "binding_unchanged": binding_unchanged,
@@ -4215,14 +4297,19 @@ def main() -> int:
         with gate_path.open("x") as handle:
             json.dump(native_gate, handle, indent=2, sort_keys=True)
             handle.write("\n")
-    return int(
-        not records
-        or not native_gate.get("verified", True)
-        or any(
-            not item["ok"] or not item.get("resource_ok", False) or not item.get("provenance_verified", False)
-            for item in records
-        )
+    try:
+        lines = [json.loads(line) for line in args.output.read_text().splitlines() if line.strip()]
+        terminal = lines[-1] if lines and isinstance(lines[-1], dict) else {}
+    except (OSError, ValueError):
+        terminal = {}
+    lane_valid = bool(
+        terminal.get("record_type") == "end"
+        and terminal.get("terminal") is True
+        and terminal.get("valid") is True
+        and terminal.get("observation_failures") == 0
+        and terminal.get("task_failures") == sum(1 for item in records if item.get("ok") is not True)
     )
+    return 0 if lane_valid and records and native_gate.get("verified", True) else 1
 
 
 if __name__ == "__main__":
