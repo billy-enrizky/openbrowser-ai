@@ -3718,7 +3718,7 @@ fn spawn_thread_run(
                             None => (None, None, None, None),
                         }
                     };
-                    let _ = spawn_thread_run(
+                    let spawned = spawn_thread_run(
                         st2.clone(),
                         tm2,
                         RunStartSpec {
@@ -3740,6 +3740,17 @@ fn spawn_thread_run(
                         },
                     )
                     .await;
+                    if let Err((_, message)) = spawned {
+                        let mut s = st2.lock().await;
+                        if let Some(q) = s.threads.queues.get_mut(&t2) {
+                            q.drain_failed(&item.queue_id);
+                        }
+                        let _ = s.threads.save();
+                        let _ = s.emit_event(
+                            "thread.queue.failed",
+                            json!({"thread_id": t2, "message": message}),
+                        );
+                    }
                 }
             });
             Box::pin(std::future::ready(Ok(())))

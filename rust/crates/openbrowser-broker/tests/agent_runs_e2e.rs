@@ -618,6 +618,110 @@ async fn a_run_that_was_active_during_a_crash_is_failed_and_frees_the_thread() {
 }
 
 #[tokio::test]
+async fn a_queued_message_that_cannot_start_does_not_block_the_thread() {
+    let home = Home::new(&[json!("@touch started"), json!("@wait go"), says("First.")]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let run_id = start(&mut ws, &thread, "first").await;
+    home.until_file("started").await;
+    let huge = "x".repeat(140_000);
+    ok(
+        &mut ws,
+        "thread.queue.add",
+        json!({"thread_id": thread, "prompt": huge, "permission_mode": "supervised"}),
+    )
+    .await;
+    fs::write(home.bin().join("go"), "").unwrap();
+    let first = end(&mut ws, &run_id).await;
+    assert_eq!(first["status"], "completed");
+
+    let queue = wait_until(20, "the queued message fails to start", async || {
+        let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+        let queue = detail["queue"].clone();
+        let failed = queue["queue"]
+            .as_array()
+            .and_then(|items| items.first())
+            .is_some_and(|item| item["status"] == "failed");
+        failed.then_some(queue)
+    })
+    .await;
+    assert_eq!(queue["paused"], true, "{queue}");
+    assert_eq!(queue["state"], "queued", "{queue}");
+    let seen = events(&mut ws).await;
+    let failed = seen
+        .iter()
+        .find(|event| event["event"] == "thread.queue.failed")
+        .expect("thread.queue.failed is recorded");
+    assert_eq!(failed["payload"]["thread_id"], thread);
+    assert!(
+        failed["payload"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("prompt"),
+        "{failed}"
+    );
+
+    // Without cancelling, an explicit resume skips the failed record and starts
+    // the next waiting message.
+    home.play(&[says("After the failure.")]);
+    ok(
+        &mut ws,
+        "thread.queue.add",
+        json!({"thread_id": thread, "prompt": "after the failure", "permission_mode": "supervised"}),
+    )
+    .await;
+    let resumed = ok(&mut ws, "thread.queue.resume", json!({"thread_id": thread})).await;
+    assert_eq!(resumed["resumed"], true, "{resumed}");
+    let followed = end(&mut ws, &resumed["run"]["run_id"]).await;
+    assert_eq!(followed["status"], "completed");
+    assert_eq!(followed["assistant_text"], "After the failure.");
+
+    // After cancelling the failed message the thread takes a new message directly.
+    let thread2 = new_thread(&mut ws).await;
+    home.play(&[
+        json!("@touch second-started"),
+        json!("@wait second-go"),
+        says("Second thread."),
+    ]);
+    let second_run = start(&mut ws, &thread2, "second thread first").await;
+    home.until_file("second-started").await;
+    ok(
+        &mut ws,
+        "thread.queue.add",
+        json!({"thread_id": thread2, "prompt": "y".repeat(140_000), "permission_mode": "supervised"}),
+    )
+    .await;
+    fs::write(home.bin().join("second-go"), "").unwrap();
+    assert_eq!(end(&mut ws, &second_run).await["status"], "completed");
+    let failed2 = wait_until(20, "the second queued message fails to start", async || {
+        let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread2})).await;
+        let queue = detail["queue"].clone();
+        let failed = queue["queue"]
+            .as_array()
+            .and_then(|items| items.first())
+            .is_some_and(|item| item["status"] == "failed");
+        failed.then_some(queue)
+    })
+    .await;
+    let failed_id = failed2["queue"][0]["queue_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(
+        &mut ws,
+        "thread.queue.cancel",
+        json!({"thread_id": thread2, "queue_id": failed_id}),
+    )
+    .await;
+    home.play(&[says("Fresh after cancel.")]);
+    let direct = start(&mut ws, &thread2, "fresh after cancel").await;
+    let done = end(&mut ws, &direct).await;
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["assistant_text"], "Fresh after cancel.");
+}
+
+#[tokio::test]
 async fn a_run_continues_while_the_page_is_closed() {
     let home = Home::new(&[json!("@touch started"), json!("@wait go"), says("Done.")]);
     let broker = start_broker(home.path()).await;
