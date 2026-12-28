@@ -40,6 +40,23 @@ def test_eager_and_unknown_modes_keep_ordinary_imports(mode):
     ) == {"installed": False}
 
 
+def test_lazy_finder_reports_no_distributions():
+    assert list(lazy._Finder.find_distributions()) == []
+
+
+def test_lazy_finder_does_not_duplicate_distribution_scan():
+    baseline = child("""import importlib.metadata as m, json
+print(json.dumps({'count': len(list(m.distributions()))}))
+""")
+    result = child("""import importlib.metadata as m, json, sys, openbrowser
+from openbrowser import _cdp_lazy as x
+count = len(list(m.distributions()))
+print(json.dumps({'count': count, 'finder_present': any(f is x._Finder for f in sys.meta_path)}))
+""")
+    assert result["finder_present"] is True
+    assert result["count"] == baseline["count"]
+
+
 def test_startup_is_inert_and_install_is_idempotent():
     result = child("""import sys,json,openbrowser
 from openbrowser import _cdp_lazy as x
