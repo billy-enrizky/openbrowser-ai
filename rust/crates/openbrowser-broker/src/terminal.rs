@@ -321,11 +321,7 @@ impl TerminalManager {
             thread_id,
             command_hash,
             requires_approval,
-            status: if requires_approval {
-                "pending".into()
-            } else {
-                "approved".into()
-            },
+            status: "pending".into(),
             created_at_ms: now_ms(),
         };
         self.approvals.insert(request_id, req.clone());
@@ -386,7 +382,8 @@ impl TerminalManager {
             .approvals
             .get_mut(request_id)
             .ok_or_else(|| "unknown approval request".to_string())?;
-        if req.status != "approved" {
+        let unasked = !req.requires_approval && req.status == "pending";
+        if req.status != "approved" && !unasked {
             return Err(format!(
                 "permission_denied: approval status is '{}', expected 'approved'",
                 req.status
