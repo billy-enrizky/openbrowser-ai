@@ -59,20 +59,18 @@
   function Element(tag, attrs, parent) {
     this.nodeType = 1;
     this._tag = String(tag || 'div').toLowerCase();
-    this.tagName = this._tag.toUpperCase();
-    this.nodeName = this.tagName;
-    this.attributes = {};
+    this.attributes = attrs || {};
     this.childNodes = [];
     this.parentNode = parent || null;
     this.__order = ++nodeCount;
-    if (attrs) {
-      for (var key in attrs) {
-        if (Object.prototype.hasOwnProperty.call(attrs, key)) {
-          this.attributes[String(key).toLowerCase()] = String(attrs[key]);
-        }
-      }
-    }
   }
+
+  Object.defineProperty(Element.prototype, 'tagName', {
+    get: function () { return this._tag.toUpperCase(); }
+  });
+  Object.defineProperty(Element.prototype, 'nodeName', {
+    get: function () { return this._tag.toUpperCase(); }
+  });
 
   Object.defineProperty(Element.prototype, 'id', {
     get: function () { return this.getAttribute('id') || ''; },
@@ -344,6 +342,37 @@
     return out;
   }
 
+  function countDescendants(root) {
+    var total = 0;
+    var children = root.childNodes;
+    if (!children) return 0;
+    for (var i = 0; i < children.length; i++) total += 1 + countDescendants(children[i]);
+    return total;
+  }
+
+  function findFirstByTag(root, tag) {
+    var children = root.childNodes;
+    if (!children) return null;
+    for (var i = 0; i < children.length; i++) {
+      var child = children[i];
+      if (child.nodeType === 1 && child._tag === tag) return child;
+      var nested = findFirstByTag(child, tag);
+      if (nested) return nested;
+    }
+    return null;
+  }
+
+  function collectByTag(root, tag, out) {
+    var children = root.childNodes;
+    if (!children) return out;
+    for (var i = 0; i < children.length; i++) {
+      var child = children[i];
+      if (child.nodeType === 1 && child._tag === tag) out.push(child);
+      collectByTag(child, tag, out);
+    }
+    return out;
+  }
+
   function compilePart(text) {
     if (/[>+~,:]/.test(text)) throw new Error('unsupported selector combinator: ' + text);
     var part = { tag: null, ids: null, classes: null, attrs: null };
@@ -453,7 +482,7 @@
       for (var r = 0; r < current.length; r++) {
         collectMatches(current[r], parts[c], state, seen, next);
       }
-      next.sort(function (left, right) { return left.__order - right.__order; });
+      if (next.length > 1) next.sort(function (left, right) { return left.__order - right.__order; });
       current = next;
     }
     return current;
@@ -496,17 +525,17 @@
       doc.childNodes.push(child);
       if (child.nodeType === 1 && child._tag === 'html' && !doc.documentElement) doc.documentElement = child;
     }
-    doc.documentElement = doc.documentElement || queryAll(doc, 'html')[0] || null;
-    doc.head = doc.documentElement ? queryAll(doc.documentElement, 'head')[0] || null : null;
-    doc.body = doc.documentElement ? queryAll(doc.documentElement, 'body')[0] || null : null;
-    if (!doc.body) doc.body = queryAll(doc, 'body')[0] || null;
+    doc.documentElement = doc.documentElement || findFirstByTag(doc, 'html');
+    doc.head = doc.documentElement ? findFirstByTag(doc.documentElement, 'head') : null;
+    doc.body = doc.documentElement ? findFirstByTag(doc.documentElement, 'body') : null;
+    if (!doc.body) doc.body = findFirstByTag(doc, 'body');
     Object.defineProperty(doc, 'title', {
       get: function () {
-        var title = queryAll(doc, 'title')[0];
+        var title = findFirstByTag(doc, 'title');
         return title ? textContentOf(title).trim() : '';
       },
       set: function (value) {
-        var title = queryAll(doc, 'title')[0];
+        var title = findFirstByTag(doc, 'title');
         if (!title) {
           title = new Element('title', {}, doc.head || doc.documentElement || doc);
           (doc.head || doc.documentElement || doc).appendChild(title);
@@ -622,7 +651,7 @@
   }
 
   function runScripts(doc) {
-    var scripts = queryAll(doc, 'script');
+    var scripts = collectByTag(doc, 'script', []);
     for (var i = 0; i < scripts.length; i++) {
       if (scriptCount >= MAX_SCRIPTS) throw new Error('lightweight DOM script limit exceeded');
       var script = scripts[i];
@@ -689,7 +718,7 @@
       content: content,
       title: documentNode.title,
       scripts_executed: scriptCount,
-      dom_nodes: descendants(documentNode).length
+      dom_nodes: countDescendants(documentNode)
     });
   }
 

@@ -100,10 +100,7 @@ fn json_error(error: impl Into<String>) -> String {
 
 fn tree_for_document(html: &str) -> String {
     let document = parse_html(html);
-    match serde_json::to_string(&document.tree_json(0)) {
-        Ok(value) => value,
-        Err(error) => json_error(format!("serialize document: {error}")),
-    }
+    document.tree_json_string(0)
 }
 
 fn tree_for_fragment(fragment: &str) -> String {
@@ -112,12 +109,7 @@ fn tree_for_fragment(fragment: &str) -> String {
     }
     let wrapped = format!("<!doctype html><html><body>{fragment}</body></html>");
     let document = parse_html(&wrapped);
-    let body = document.tree_json(document.body);
-    let children = body.get("children").cloned().unwrap_or_else(|| json!([]));
-    match serde_json::to_string(&children) {
-        Ok(value) => value,
-        Err(error) => json_error(format!("serialize fragment: {error}")),
-    }
+    document.children_json_string(document.body)
 }
 
 fn fetch_payload(url: &str, base: &str, timeout_ms: u64) -> String {
@@ -154,10 +146,7 @@ pub(crate) fn scrape(
     }
     let document = parse_html(&fetched.body);
     let title = document.title();
-    let document_json = match serde_json::to_string(&document.tree_json(0)) {
-        Ok(value) => value,
-        Err(error) => return Err(format!("serialize document: {error}")),
-    };
+    let document_json = document.tree_json_string(0);
 
     let runtime = Runtime::new().map_err(|error| format!("quickjs runtime: {error}"))?;
     runtime.set_memory_limit(MAX_MEMORY_BYTES);
@@ -342,6 +331,28 @@ mod tests {
             content.contains("Headline 1\nHeadline 2\nHeadline 3"),
             "{content:?}"
         );
+    }
+
+    #[test]
+    fn dom_fast_path_keeps_tag_attrs_title_and_node_count() {
+        const BODY: &str = "<!doctype html><html><head><title>T</title></head><body><div id=\"card\" class=\"one two\" data-x=\"1\">Alpha<span>Beta</span></div><script>document.getElementById('card').dataset.y = '2';</script></body></html>";
+        let base = fixture(vec![("/page", BODY)]);
+        let result = scrape(
+            &format!("{base}/page"),
+            "json",
+            Some("#card"),
+            "#card[data-y=\"2\"]",
+            2_000,
+        )
+        .expect("fast path scrape");
+        assert_eq!(result["title"], "T");
+        assert_eq!(result["stats"]["dom_nodes"], 11);
+        let card = &result["content"][0];
+        assert_eq!(card["attributes"]["id"], "card");
+        assert_eq!(card["attributes"]["class"], "one two");
+        assert_eq!(card["attributes"]["data-x"], "1");
+        assert_eq!(card["attributes"]["data-y"], "2");
+        assert_eq!(card["text"], "AlphaBeta");
     }
 
     #[test]
