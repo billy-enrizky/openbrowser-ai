@@ -109,6 +109,13 @@ def clean_env(home: Path) -> dict[str, str]:
         env["APPDATA"] = str(home / "AppData" / "Roaming")
         env["TEMP"] = str(home / "Temp")
         env["TMP"] = str(home / "Temp")
+        env["PSModulePath"] = os.pathsep.join(
+            [
+                str(home / "Documents" / "WindowsPowerShell" / "Modules"),
+                r"C:\Program Files\WindowsPowerShell\Modules",
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules",
+            ]
+        )
         (home / "Temp").mkdir(parents=True, exist_ok=True)
         (home / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
         (home / "AppData" / "Roaming").mkdir(parents=True, exist_ok=True)
@@ -243,7 +250,11 @@ def probe(agent: dict[str, Any], sign_in_seconds: float, keep_home: bool) -> dic
             facts["installer"] = f"zip {agent['windows_zip']}"
             zip_path = home / "opencode-windows-x64.zip"
             try:
-                urllib.request.urlretrieve(agent["windows_zip"], zip_path)
+                request = urllib.request.Request(
+                    agent["windows_zip"], headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+                )
+                with urllib.request.urlopen(request, timeout=600) as response, zip_path.open("wb") as out:
+                    shutil.copyfileobj(response, out)
                 target = home / "opencode"
                 target.mkdir(parents=True, exist_ok=True)
                 with zipfile.ZipFile(zip_path) as archive:
