@@ -871,8 +871,21 @@ async fn automation_run_intent_is_marked_in_doubt_after_restart() {
 #[tokio::test]
 async fn an_operation_id_with_other_values_is_refused() {
     let home = TempDir::new().unwrap();
+    let folder = home.path().join("project");
+    fs::create_dir_all(&folder).unwrap();
     let broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
+    let added = rpc(
+        &mut ws,
+        "project.add_source.commit",
+        json!({
+            "source_kind": "local_folder",
+            "target": folder.to_string_lossy(),
+            "confirmed": true,
+        }),
+    )
+    .await;
+    assert_eq!(added["type"], "project.add_source.commit.ok", "{added}");
     let first = rpc(
         &mut ws,
         "worktree.cleanup",
@@ -1427,6 +1440,16 @@ async fn start_broker_with_path_and_env(
     path_prefix: &Path,
     extra_env: &[(&str, &str)],
 ) -> SpawnedBroker {
+    start_broker_with_path_and_args(home, path_prefix, extra_env, &[]).await
+}
+
+#[cfg(unix)]
+async fn start_broker_with_path_and_args(
+    home: &Path,
+    path_prefix: &Path,
+    extra_env: &[(&str, &str)],
+    extra_args: &[&str],
+) -> SpawnedBroker {
     let dir = TempDir::new().unwrap();
     let data = dir.path().join("data");
     let port = free_port();
@@ -1434,7 +1457,7 @@ async fn start_broker_with_path_and_env(
     let secret_file = dir.path().join("secret");
     let secret = "test-pairing-secret-0123456789abcdef".to_string();
     fs::write(&secret_file, format!("{secret}\n")).unwrap();
-    let mut child = spawn_broker_child(
+    let mut child = spawn_broker_child_with_args(
         home,
         &data,
         port,
@@ -1444,6 +1467,7 @@ async fn start_broker_with_path_and_env(
         None,
         None,
         extra_env,
+        extra_args,
     );
     let (host_id, _) = wait_for_ready(&mut child, &ready_file).await;
     SpawnedBroker {
@@ -1737,4 +1761,53 @@ async fn snapshots_leave_out_images_and_restore_only_text() {
     assert_eq!(restored["type"], "snapshots.restore.ok", "{restored}");
     assert_eq!(restored["payload"]["restored_files"], 1, "{restored}");
     assert_eq!(fs::read(repo.join("pixel.png")).unwrap(), png);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_mac_without_developer_tools_is_never_asked_to_install_them() {
+    let home = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let marker = bin.path().join("git-started.txt");
+    write_shell_program(bin.path(), "xcode-select", "#!/bin/sh\nexit 1\n");
+    write_shell_program(
+        bin.path(),
+        "git",
+        &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", marker.display()),
+    );
+    let broker = start_broker_with_path_and_args(
+        home.path(),
+        bin.path(),
+        &[],
+        &["--no-local-harness-discovery"],
+    )
+    .await;
+    let mut ws = pair(&broker).await;
+    let status = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(status["payload"]["git"], false, "{status}");
+
+    let folder = home.path().join("new-app");
+    let added = rpc(
+        &mut ws,
+        "project.add_source.commit",
+        json!({
+            "source_kind": "new_project",
+            "target": folder.to_string_lossy(),
+            "confirmed": true,
+        }),
+    )
+    .await;
+    assert_eq!(added["type"], "project.add_source.commit.ok", "{added}");
+    assert!(folder.is_dir(), "the folder must still be created");
+    assert!(
+        !folder.join(".git").exists(),
+        "no git repo without developer tools"
+    );
+    let listed = rpc(&mut ws, "project.list", json!({})).await;
+    assert_eq!(listed["type"], "project.list.ok", "{listed}");
+    let started = fs::read_to_string(&marker).unwrap_or_default();
+    assert!(
+        !marker.exists(),
+        "git must never be started when the developer tools are missing: {started:?}"
+    );
 }

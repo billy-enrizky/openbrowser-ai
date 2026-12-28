@@ -28,7 +28,14 @@ impl Repo {
         }
         git_write_cmd(&root, &["add", "-A", "-f"]).unwrap();
         git_write_cmd(&root, &["commit", "-q", "-m", "seed"]).unwrap();
-        let manager = ProjectManager::open(root, &dir.path().join("data")).unwrap();
+        let mut manager = ProjectManager::open(root.clone(), &dir.path().join("data")).unwrap();
+        manager
+            .add_source_commit(&json!({
+                "source_kind": "local_folder",
+                "target": root.to_string_lossy(),
+                "confirmed": true,
+            }))
+            .unwrap();
         Self { dir, manager }
     }
 
@@ -226,7 +233,14 @@ fn a_diff_shows_changes_without_secrets_and_says_why_it_is_empty() {
     let plain = TempDir::new().unwrap();
     let folder = plain.path().join("plain");
     fs::create_dir(&folder).unwrap();
-    let manager = ProjectManager::open(folder, &plain.path().join("data")).unwrap();
+    let mut manager = ProjectManager::open(folder.clone(), &plain.path().join("data")).unwrap();
+    manager
+        .add_source_commit(&json!({
+            "source_kind": "local_folder",
+            "target": folder.to_string_lossy(),
+            "confirmed": true,
+        }))
+        .unwrap();
     let failed = manager.diff(None, None).unwrap();
     let error = failed["error"].as_str().unwrap_or_default();
     assert!(
