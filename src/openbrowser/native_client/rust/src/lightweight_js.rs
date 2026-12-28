@@ -45,7 +45,7 @@ fn compile_bootstrap(ctx: &Ctx<'_>) -> Result<Vec<u8>, String> {
             c"<lightweight_dom>".as_ptr(),
             (qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY) as i32,
         );
-        if qjs::JS_VALUE_GET_TAG(value) == qjs::JS_TAG_EXCEPTION as i32 {
+        if qjs::JS_VALUE_GET_TAG(value) == qjs::JS_TAG_EXCEPTION {
             let detail = exception_text(ctx);
             return Err(format!("quickjs bootstrap compile failed: {detail}"));
         }
@@ -80,12 +80,12 @@ fn run_bootstrap(ctx: &Ctx<'_>, bytecode: &[u8]) -> Result<(), String> {
             bytecode.len() as qjs::size_t,
             qjs::JS_READ_OBJ_BYTECODE as i32,
         );
-        if qjs::JS_VALUE_GET_TAG(value) == qjs::JS_TAG_EXCEPTION as i32 {
+        if qjs::JS_VALUE_GET_TAG(value) == qjs::JS_TAG_EXCEPTION {
             let detail = exception_text(ctx);
             return Err(format!("quickjs bootstrap bytecode load failed: {detail}"));
         }
         let result = qjs::JS_EvalFunction(raw, value);
-        if qjs::JS_VALUE_GET_TAG(result) == qjs::JS_TAG_EXCEPTION as i32 {
+        if qjs::JS_VALUE_GET_TAG(result) == qjs::JS_TAG_EXCEPTION {
             let detail = exception_text(ctx);
             return Err(format!("quickjs bootstrap execution failed: {detail}"));
         }
