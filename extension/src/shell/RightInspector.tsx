@@ -2940,6 +2940,8 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
   const activeThread = useRef<string | null>(threadId);
   activeThread.current = threadId;
   const loadedThread = useRef<string | null>(null);
+  // A quick reply can end before the broker confirms its start.
+  const endedRun = useRef<string | null>(null);
   const load = async () => {
     if (!threadId) {
       setLoading(false);
@@ -3001,12 +3003,14 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
         return;
       }
       if (["run.completed", "run.failed", "run.stopped"].includes(event.event)) {
+        endedRun.current = runId;
         setSideRun(null);
         setStopping(false);
         void load();
         return;
       }
       if (event.event === "run.error") {
+        endedRun.current = runId;
         setSideRun(null);
         setStopping(false);
         setError(String(payload.message ?? "Could not finish the side chat reply."));
@@ -3030,7 +3034,10 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
       if (activeThread.current !== threadId) return;
       setDraft("");
       setError(null);
-      if (runId) setSideRun({ run_id: runId, text: "", nextOffset: 0 });
+      const started = runId;
+      if (started && endedRun.current !== started) {
+        setSideRun((current) => (current?.run_id === started ? current : { run_id: started, text: "", nextOffset: 0 }));
+      }
       await load();
     } catch (caught) {
       if (activeThread.current === threadId) setError(userErrorMessage(caught, "Could not send side chat message."));

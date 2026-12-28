@@ -599,6 +599,37 @@ describe("RightInspector side chat panel states", () => {
     expect(document.querySelector('[data-testid=side-chat-list] [data-role="assistant"]')).not.toBeNull();
   });
 
+  it("is ready for the next message when the reply ended before the start was confirmed", async () => {
+    const captured: { listener: ((event: any) => void) | null } = { listener: null };
+    let runs = 0;
+    const broker = makeBroker(async (method) => {
+      if (method !== "thread.side.start") return { messages: [] };
+      runs += 1;
+      const payload = { run_id: `quick-${runs}`, thread_id: sideThread.thread_id, surface: "side" };
+      captured.listener?.({ v: 1, schema: 1, type: "event", event: "run.started", seq: runs * 10, ts: 1, payload });
+      if (runs === 1) captured.listener?.({ v: 1, schema: 1, type: "event", event: "run.completed", seq: 11, ts: 2, payload });
+      else captured.listener?.({ v: 1, schema: 1, type: "event", event: "run.delta", seq: 21, ts: 2, payload: { ...payload, text: "Early words", offset: 0 } });
+      return { run_id: payload.run_id, status: "running", surface: "side" };
+    });
+    (broker.onEvent as unknown as ReturnType<typeof vi.fn>).mockImplementation((fn: (event: any) => void) => {
+      captured.listener = fn;
+      return () => { captured.listener = null; };
+    });
+    render(broker);
+    await settle();
+    const ask = async (text: string) => {
+      setNativeValue(document.querySelector("#side-chat") as HTMLTextAreaElement, text);
+      await settle(5);
+      await act(async () => { document.querySelector<HTMLButtonElement>("[data-testid=side-chat-send]")?.click(); });
+      await settle();
+    };
+    await ask("Quick question");
+    expect(document.querySelector("[data-testid=side-chat-streaming]")).toBeNull();
+    await ask("Second question");
+    expect(runs).toBe(2);
+    expect(document.querySelector("[data-testid=side-chat-streaming]")?.textContent).toContain("Early words");
+  });
+
   it("stops a streaming side chat run through run.stop", async () => {
     const messages: any[] = [];
     const broker = makeBroker(async (method) => {
