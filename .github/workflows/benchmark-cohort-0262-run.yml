@@ -80,7 +80,7 @@ jobs:
           mkdir -p run
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json cold
           "$BENCH_PYTHON" -m benchmarks.interactive.run_benchmark \
-            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp blood-browser bareweb \
             --tasks wizard modal download tabs auth --samples 5 --warmups 1 --rotate-arms \
             --native-mixed --native-cells "$NATIVE_CELLS" --native-pins run-gates/native-pins-0.1.263.json --native-require-all \
             --workdir /tmp/ob-cold --output run/cold.jsonl
@@ -91,7 +91,7 @@ jobs:
           source .github/scripts/cohort-0262-env.sh
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json cold_resources
           "$BENCH_PYTHON" -m benchmarks.interactive.resource_compare \
-            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp blood-browser bareweb \
             --tasks wizard modal download tabs auth --samples 5 --warmups 1 \
             --native-mixed --native-cells "$NATIVE_CELLS" --native-pins run-gates/native-pins-0.1.263.json --native-require-all \
             --interval 0.02 --workdir /tmp/ob-cold-res --output run/cold-resource.jsonl
@@ -102,7 +102,7 @@ jobs:
           source .github/scripts/cohort-0262-env.sh
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json warm
           "$BENCH_PYTHON" -m benchmarks.interactive.warm_benchmark \
-            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp blood-browser bareweb \
             --tasks wizard modal download tabs --samples 5 --rotate-arms --native-cli --native-mcp \
             --workdir /tmp/ob-warm --output run/warm.jsonl
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json warm
@@ -112,7 +112,7 @@ jobs:
           source .github/scripts/cohort-0262-env.sh
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json warm_resources
           "$BENCH_PYTHON" -m benchmarks.interactive.warm_resource_compare \
-            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp \
+            --arms agent-browser browser-use chrome-devtools-mcp openbrowser-fast openbrowser-mcp-fast playwright-cli playwright-mcp blood-browser bareweb \
             --tasks wizard modal download tabs --samples 5 --native-cli --native-mcp \
             --run-workdir /tmp/ob-warm-res --output run/warm-resource.jsonl
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json warm_resources

@@ -120,6 +120,40 @@ firecrawl_stage() {
   "$ROOT/firecrawl-tools/bin/firecrawl-local" --version
 }
 
+blood_browser_stage() {
+  local version="0.1.10"
+  local archive_sha="ca9978631a81d82d1b215e20eb1fd1a107f9c2c6b62b557aa9a5fa0f0bb3935f"
+  mkdir -p "$ROOT/blood-browser-$version"
+  if [ ! -x "$ROOT/blood-browser-$version/blood-browser" ]; then
+    curl -fsSL "https://github.com/context-dot-dev/blood-browser/releases/download/v$version/blood-browser-linux-x64.gz" -o /tmp/cohort-blood-browser.gz
+    echo "$archive_sha  /tmp/cohort-blood-browser.gz" | sha256sum -c -
+    gzip -dc /tmp/cohort-blood-browser.gz > "$ROOT/blood-browser-$version/blood-browser"
+    chmod +x "$ROOT/blood-browser-$version/blood-browser"
+  fi
+  "$ROOT/blood-browser-$version/blood-browser" --version
+}
+
+bareweb_stage() {
+  local commit="0f77459143ef3f8ddbb04d818035109d2e0941e8"
+  local src="$ROOT/bareweb-${commit:0:8}"
+  if [ ! -x "$src/target/release/bareweb" ]; then
+    if ! command -v cargo >/dev/null 2>&1; then
+      curl -sSf https://sh.rustup.rs -o /tmp/cohort-rustup.sh
+      env CARGO_HOME="$ROOT/cargo" RUSTUP_HOME="$ROOT/rustup" sh /tmp/cohort-rustup.sh -y --profile minimal --default-toolchain stable >/tmp/cohort-rustup.log 2>&1
+      export PATH="$ROOT/cargo/bin:$PATH"
+    fi
+    if [ ! -d "$src/.git" ]; then
+      mkdir -p "$src"
+      git -C "$src" init -q
+      git -C "$src" remote add origin https://github.com/chetanchet/bareweb.git
+    fi
+    git -C "$src" fetch -q --depth 1 origin "$commit"
+    git -C "$src" checkout -q --detach FETCH_HEAD
+    (cd "$src" && cargo build --release --locked >>/tmp/cohort-bareweb.log 2>&1)
+  fi
+  "$src/target/release/bareweb" --version
+}
+
 all_stages() {
   apt_stage
   node_stage
@@ -130,6 +164,8 @@ all_stages() {
   bench_env_stage
   lightpanda_stage
   firecrawl_stage
+  blood_browser_stage
+  bareweb_stage
 }
 
 "${1:-all_stages}"
