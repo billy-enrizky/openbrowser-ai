@@ -70,6 +70,7 @@ class LeanStdioServer:
         self._write_lock = asyncio.Lock()
         self._tasks: dict[tuple[type[Any], Any], asyncio.Task[None]] = {}
         self._request_ids: dict[tuple[type[Any], Any], Any] = {}
+        self._answered: set[tuple[type[Any], Any]] = set()
         self._protocol_version: str | None = None
         self._era: str | None = None
         self._read_task: asyncio.Task[bytes] | None = None
@@ -143,10 +144,16 @@ class LeanStdioServer:
         async with self._write_lock:
             await asyncio.to_thread(self._write_all, payload)
 
+    def _mark_answered(self, request_id: Any) -> None:
+        if request_id is not None:
+            self._answered.add(_request_key(request_id))
+
     async def _write_result(self, request_id: Any, result: Any) -> None:
+        self._mark_answered(request_id)
         await self._write({"jsonrpc": "2.0", "id": request_id, "result": result})
 
     async def _write_error(self, request_id: Any, code: int, message: str) -> None:
+        self._mark_answered(request_id)
         await self._write({"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}})
 
     def _metadata(self, *, modern: bool) -> dict[str, Any]:
@@ -368,6 +375,7 @@ class LeanStdioServer:
         if self._tasks.get(key) is task:
             self._tasks.pop(key, None)
             self._request_ids.pop(key, None)
+            self._answered.discard(key)
 
     def request_stop(self) -> None:
         """Request the same shutdown path as stdin EOF from a signal handler."""
@@ -412,16 +420,18 @@ class LeanStdioServer:
                 task.add_done_callback(lambda finished, task_key=key: self._discard_task(task_key, finished))
         finally:
             pending = [
-                (self._request_ids[key], task)
+                (self._request_ids[key], task, key in self._answered)
                 for key, task in list(self._tasks.items())
                 if not task.done() and self._request_ids.get(key) is not None
             ]
-            for _request_id, task in pending:
-                task.cancel()
+            for _request_id, task, answered in pending:
+                if not answered:
+                    task.cancel()
             if pending:
-                await asyncio.wait([task for _request_id, task in pending], timeout=2)
-                for request_id, _task in pending:
-                    await self._write_error(request_id, _CONNECTION_CLOSED, "Connection closed")
+                await asyncio.wait([task for _request_id, task, _answered in pending], timeout=2)
+                for request_id, _task, answered in pending:
+                    if not answered:
+                        await self._write_error(request_id, _CONNECTION_CLOSED, "Connection closed")
             shutdown_error: BaseException | None = None
             if self._app is not None:
                 try:
