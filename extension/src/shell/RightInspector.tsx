@@ -2899,7 +2899,6 @@ function DevicesPanel({ broker }: { broker: BrokerClient }) {
         <Card key={session.client_id}>
           <CardHeader title={session.client_id} />
           <InlineMeta>
-            <span>Owner {session.owner}</span>
             {session.connected ? <span className="status-text status-success">Connected</span> : <Badge tone="warning">Offline</Badge>}
           </InlineMeta>
           <Button size="sm" variant="danger" onClick={() => void revoke(session)} loading={revokingId === session.client_id}>Revoke</Button>

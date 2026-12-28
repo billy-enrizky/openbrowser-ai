@@ -7219,7 +7219,12 @@ async fn dispatch_rpc(
         }
         "sessions.list" => {
             let s = state.lock().await;
-            Ok(json!({"sessions": s.sessions.list_public()}))
+            let mut sessions = s.sessions.list_public();
+            for session in &mut sessions {
+                let id = session["client_id"].as_str().unwrap_or("");
+                session["connected"] = json!(s.clients.contains_key(id));
+            }
+            Ok(json!({"sessions": sessions}))
         }
         "sessions.revoke" => {
             let mut s = state.lock().await;

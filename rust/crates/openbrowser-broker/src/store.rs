@@ -481,15 +481,14 @@ impl SessionStore {
     }
 
     pub fn list_public(&self) -> Vec<Value> {
-        self.sessions
-            .values()
+        let usable = self.sessions.values().filter(|s| !s.revoked);
+        usable
             .map(|s| {
                 json!({
                     "client_id": s.client_id,
                     "host_id": s.host_id,
                     "created_at_ms": s.created_at_ms,
                     "last_seen_ms": s.last_seen_ms,
-                    "revoked": s.revoked,
                 })
             })
             .collect()

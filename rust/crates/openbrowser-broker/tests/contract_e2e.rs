@@ -817,3 +817,29 @@ async fn unusable_requests_are_refused() {
         );
     }
 }
+
+#[tokio::test]
+async fn session_list_shows_who_is_connected_and_drops_revoked_sessions() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let other = pair(&broker).await;
+    let listed = rpc(&mut ws, "sessions.list", json!({})).await;
+    let sessions = listed["payload"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{listed}");
+    assert!(sessions.iter().all(|s| s["connected"] == true), "{listed}");
+
+    drop(other);
+    let offline = wait_until(5, "one session is offline", async || {
+        let listed = rpc(&mut ws, "sessions.list", json!({})).await;
+        let sessions = listed["payload"]["sessions"].as_array().unwrap().clone();
+        let gone = sessions.into_iter().find(|s| s["connected"] == false)?;
+        Some(gone["client_id"].clone())
+    })
+    .await;
+    rpc(&mut ws, "sessions.revoke", json!({"client_id": offline})).await;
+    let listed = rpc(&mut ws, "sessions.list", json!({})).await;
+    let sessions = listed["payload"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1, "{listed}");
+    assert_ne!(sessions[0]["client_id"], offline);
+}
