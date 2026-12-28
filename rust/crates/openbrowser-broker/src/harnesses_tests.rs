@@ -44,6 +44,15 @@ fn argv_continuing(
     choice: [&str; 4],
     continue_session: Option<&str>,
 ) -> Vec<String> {
+    argv_with(registry, choice, continue_session, false)
+}
+
+fn argv_with(
+    registry: &HarnessRegistry,
+    choice: [&str; 4],
+    continue_session: Option<&str>,
+    several_agents: bool,
+) -> Vec<String> {
     let [agent, model, effort, permission] = choice;
     let built = registry.build_run_argv_with_profile(
         agent,
@@ -53,6 +62,7 @@ fn argv_continuing(
         permission,
         PROMPT,
         continue_session,
+        several_agents,
     );
     let built = built.unwrap_or_else(|error| panic!("{choice:?}: {error}"));
     assert!(!built.display_argv.concat().contains(PROMPT));
@@ -157,8 +167,9 @@ fn a_choice_that_an_agent_does_not_offer_is_refused() {
         ),
     ] {
         let [agent, model, effort, permission] = choice;
-        let built = registry
-            .build_run_argv_with_profile(agent, None, model, effort, permission, PROMPT, None);
+        let built = registry.build_run_argv_with_profile(
+            agent, None, model, effort, permission, PROMPT, None, false,
+        );
         let error = built.err().unwrap();
         assert!(error.contains(reason), "{error}");
     }
@@ -174,7 +185,7 @@ fn each_agent_gets_its_own_options_and_the_prompt_as_one_argument() {
     for (choice, wanted) in [
         (
             ["codex", "gpt-5.6-luna", "max", "full-access"],
-            format!("{codex} -m gpt-5.6-luna -c model_reasoning_effort=max --dangerously-bypass-approvals-and-sandbox"),
+            format!("{codex} --no-subagents -m gpt-5.6-luna -c model_reasoning_effort=max --dangerously-bypass-approvals-and-sandbox"),
         ),
         (
             ["codex", "gpt-5.6-luna", "max", "supervised"],
@@ -270,6 +281,72 @@ fn the_second_message_continues_the_session() {
 }
 
 #[test]
+fn codex_gets_subagents_when_the_switch_is_on_and_no_subagents_when_it_is_off_in_every_permission_mode(
+) {
+    let home = Home::new();
+    let registry = home.registry();
+    for (permission, permission_option) in [
+        ("supervised", "-s read-only"),
+        ("auto-accept-edits", "-s workspace-write"),
+        ("auto", "--approve-for-me"),
+        ("full-access", "--dangerously-bypass-approvals-and-sandbox"),
+    ] {
+        let choice = ["codex", "gpt-5.6-luna", "max", permission];
+        for (several_agents, wanted, unwanted) in [
+            (true, "--subagents", "--no-subagents"),
+            (false, "--no-subagents", "--subagents"),
+        ] {
+            let args = argv_with(&registry, choice, None, several_agents);
+            assert!(
+                args.iter().any(|part| part == wanted),
+                "{permission} several={several_agents}: {args:?}"
+            );
+            assert!(
+                !args.iter().any(|part| part == unwanted),
+                "{permission} several={several_agents}: {args:?}"
+            );
+            assert!(
+                options_of(&args).contains(permission_option),
+                "{permission}: {}",
+                options_of(&args)
+            );
+        }
+    }
+    for choice in [
+        ["claude-code", "opus", "xhigh", "supervised"],
+        ["claude-code", "opus", "xhigh", "auto"],
+    ] {
+        assert_eq!(
+            options_of(&argv_with(&registry, choice, None, true)),
+            options_of(&argv_with(&registry, choice, None, false)),
+            "Claude Code has no switch of its own: {choice:?}"
+        );
+    }
+}
+
+#[test]
+fn a_resumed_codex_session_never_passes_the_subagent_switch_that_resume_rejects() {
+    let home = Home::new();
+    let registry = home.registry();
+    for permission in ["supervised", "auto-accept-edits", "auto", "full-access"] {
+        for several_agents in [true, false] {
+            let args = argv_with(
+                &registry,
+                ["codex", "gpt-5.6-luna", "max", permission],
+                Some("session-1"),
+                several_agents,
+            );
+            for flag in ["--subagents", "--no-subagents"] {
+                assert!(
+                    !args.iter().any(|part| part == flag),
+                    "{permission} several={several_agents}: {args:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn cursor_gets_the_effort_once_in_the_model_name() {
     for (model, effort, wanted) in [
         ("gpt-5.3-codex", "high", "gpt-5.3-codex-high"),
@@ -331,6 +408,7 @@ fn a_profile_brings_its_provider_key_and_models() {
             "supervised",
             "say ok",
             None,
+            false,
         )
         .unwrap();
     assert_eq!(built.argv[1..4], ["exec", "-p", "team"]);
@@ -378,6 +456,7 @@ fn a_prompt_has_a_size_limit_and_must_have_text() {
             "supervised",
             prompt,
             None,
+            false,
         )
     };
     let largest = "a".repeat(MAX_RUN_PROMPT_BYTES);

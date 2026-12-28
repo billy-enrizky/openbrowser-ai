@@ -1186,3 +1186,166 @@ async fn helpers_and_side_chats_do_not_continue_the_main_session() {
         .any(|pair| pair[0] == "resume" && pair[1] == "main-session");
     assert!(resumed, "{args:?}");
 }
+
+const SEVERAL_AGENTS_INSTRUCTION: &str = "Split this task into parts that can be done at the same time. Start one subagent for each part, at most 4. When all parts are finished, join the results and give one answer.";
+
+#[tokio::test]
+async fn the_several_agents_switch_is_remembered_per_thread_and_the_instruction_is_not_shown() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "session-one"}),
+        says("First answer."),
+        json!({"type": "turn.completed"}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+
+    // A new thread has the switch off.
+    let thread = new_thread(&mut ws).await;
+    let fresh = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(fresh["thread"]["several_agents"], false, "{fresh}");
+
+    // The page turns it on and the broker keeps it on the thread.
+    ok(
+        &mut ws,
+        "thread.update",
+        json!({"thread_id": thread, "patch": {"several_agents": true}}),
+    )
+    .await;
+    let updated = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(updated["thread"]["several_agents"], true, "{updated}");
+
+    // A run.start without the field takes the switch of the thread.
+    let first = start(&mut ws, &thread, "first message").await;
+    let first_run = end(&mut ws, &first).await;
+    assert_eq!(first_run["status"], "completed", "{first_run}");
+    assert_eq!(first_run["several_agents"], true, "{first_run}");
+    let args = home.args_for("codex");
+    assert!(args.iter().any(|part| part == "--subagents"), "{args:?}");
+    assert!(
+        !args.iter().any(|part| part == "--no-subagents"),
+        "{args:?}"
+    );
+    // The instruction reached the agent once.
+    let prompt = home.prompt_for("codex");
+    assert_eq!(
+        prompt.matches(SEVERAL_AGENTS_INSTRUCTION).count(),
+        1,
+        "{prompt}"
+    );
+    assert!(prompt.contains(SEVERAL_AGENTS_INSTRUCTION), "{prompt}");
+    // The message shown in the thread is only the person's words.
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    let shown = detail["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "user")
+        .unwrap()
+        .clone();
+    assert_eq!(shown["content"], "first message", "{shown}");
+    assert!(!shown.to_string().contains("Split this task"), "{shown}");
+
+    // A second message continues the session: no switch and no instruction again.
+    let second = start(&mut ws, &thread, "second message").await;
+    let second_run = end(&mut ws, &second).await;
+    assert_eq!(second_run["status"], "completed", "{second_run}");
+    let resumed_args = home.args_for("codex");
+    assert!(
+        resumed_args
+            .windows(2)
+            .any(|pair| pair[0] == "resume" && pair[1] == "session-one"),
+        "{resumed_args:?}"
+    );
+    for flag in ["--subagents", "--no-subagents"] {
+        assert!(
+            !resumed_args.iter().any(|part| part == flag),
+            "{resumed_args:?}"
+        );
+    }
+    assert!(!home.prompt_for("codex").contains("Split this task"));
+
+    // A run.start that names the switch saves it on the thread.
+    let other = new_thread(&mut ws).await;
+    let mut request = request(&mut ws, &other, "with the switch").await;
+    request["several_agents"] = json!(true);
+    let other_run = ok(&mut ws, "run.start", request).await["run_id"].clone();
+    let other_run = end(&mut ws, &other_run).await;
+    assert_eq!(other_run["several_agents"], true, "{other_run}");
+    let saved = ok(&mut ws, "thread.get", json!({"thread_id": other})).await;
+    assert_eq!(saved["thread"]["several_agents"], true, "{saved}");
+    assert!(home
+        .args_for("codex")
+        .iter()
+        .any(|part| part == "--subagents"));
+
+    // A different new thread starts with the switch off again.
+    let third = new_thread(&mut ws).await;
+    let third_row = ok(&mut ws, "thread.get", json!({"thread_id": third})).await;
+    assert_eq!(third_row["thread"]["several_agents"], false, "{third_row}");
+    let third_run = start(&mut ws, &third, "plain message").await;
+    let third_run = end(&mut ws, &third_run).await;
+    assert_eq!(third_run["status"], "completed", "{third_run}");
+    assert_eq!(third_run["several_agents"], false, "{third_run}");
+    let plain_args = home.args_for("codex");
+    assert!(
+        plain_args.iter().any(|part| part == "--no-subagents"),
+        "{plain_args:?}"
+    );
+    assert!(!home
+        .prompt_for("codex")
+        .contains(SEVERAL_AGENTS_INSTRUCTION));
+}
+
+#[tokio::test]
+async fn changing_the_several_agents_switch_starts_a_fresh_session_with_the_earlier_messages() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "session-one"}),
+        says("First answer."),
+        json!({"type": "turn.completed"}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    ok(
+        &mut ws,
+        "thread.update",
+        json!({"thread_id": thread, "patch": {"several_agents": true}}),
+    )
+    .await;
+
+    let first = start(&mut ws, &thread, "Remember the word alpha.").await;
+    let first_run = end(&mut ws, &first).await;
+    assert_eq!(first_run["status"], "completed", "{first_run}");
+    assert_eq!(first_run["harness_session_id"], "session-one");
+
+    // Turning the switch off cannot be said to a resumed Codex session, so the next
+    // message starts a session of its own and carries the earlier messages.
+    ok(
+        &mut ws,
+        "thread.update",
+        json!({"thread_id": thread, "patch": {"several_agents": false}}),
+    )
+    .await;
+    home.play(&[
+        json!({"type": "thread.started", "thread_id": "session-two"}),
+        says("Second answer."),
+        json!({"type": "turn.completed"}),
+    ]);
+    let second = start(&mut ws, &thread, "What was the word?").await;
+    let second_run = end(&mut ws, &second).await;
+    assert_eq!(second_run["status"], "completed", "{second_run}");
+    assert_eq!(second_run["harness_session_id"], "session-two");
+    let args = home.args_for("codex");
+    assert!(
+        !args
+            .iter()
+            .any(|part| part == "resume" || part == "--resume"),
+        "{args:?}"
+    );
+    assert!(args.iter().any(|part| part == "--no-subagents"), "{args:?}");
+    assert!(!args.iter().any(|part| part == "--subagents"), "{args:?}");
+    let prompt = home.prompt_for("codex");
+    assert!(prompt.contains("Remember the word alpha."), "{prompt}");
+    assert!(prompt.contains("What was the word?"), "{prompt}");
+    assert!(!prompt.contains(SEVERAL_AGENTS_INSTRUCTION), "{prompt}");
+}

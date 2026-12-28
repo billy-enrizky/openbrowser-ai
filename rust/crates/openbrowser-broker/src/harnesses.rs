@@ -1238,6 +1238,7 @@ impl HarnessRegistry {
         permission_mode: &str,
         prompt: &str,
         continue_session: Option<&str>,
+        several_agents: bool,
     ) -> Result<HarnessInvocation, String> {
         validate_run_prompt(prompt)?;
         let harness_prompt = compose_harness_prompt(prompt)?;
@@ -1272,6 +1273,7 @@ impl HarnessRegistry {
             &harness_prompt,
             continue_session,
             false,
+            several_agents,
         )
     }
 
@@ -1319,6 +1321,7 @@ impl HarnessRegistry {
             &harness_prompt,
             continue_session,
             true,
+            false,
         )
     }
 
@@ -1334,6 +1337,7 @@ impl HarnessRegistry {
         harness_prompt: &str,
         continue_session: Option<&str>,
         ephemeral: bool,
+        several_agents: bool,
     ) -> Result<HarnessInvocation, String> {
         let active_profile =
             profile_id.filter(|p| !p.is_empty() && *p != "default" && profile_id_re().is_match(p));
@@ -1362,8 +1366,17 @@ impl HarnessRegistry {
                     v.push("--ephemeral".into());
                 }
                 v.push("--skip-git-repo-check".into());
-                if continue_session.is_none() && permission_mode != "full-access" {
-                    v.push("--no-subagents".into());
+                if continue_session.is_none() {
+                    // `codex exec resume` refuses both flags, so a resumed session keeps the
+                    // choice it was created with and a changed switch starts a fresh one.
+                    v.push(
+                        if several_agents {
+                            "--subagents"
+                        } else {
+                            "--no-subagents"
+                        }
+                        .into(),
+                    );
                 }
                 if model_id != "default" {
                     v.extend(["-m".into(), model_id.into()]);
@@ -1516,6 +1529,7 @@ mod tests {
                     permission_mode,
                     raw,
                     None,
+                    false,
                 )
                 .expect(harness_id);
             let delivered = stdin.as_ref().unwrap_or(argv.last().unwrap());

@@ -60,6 +60,9 @@ pub struct ThreadRecord {
     pub model_id: Option<String>,
     pub effort_id: Option<String>,
     pub permission_mode: Option<String>,
+    /// "Several agents": the agent splits the message between helpers.
+    #[serde(default)]
+    pub several_agents: bool,
     pub pr_url: Option<String>,
     pub messages: Vec<ThreadMessage>,
     pub created_at_ms: i64,
@@ -168,6 +171,7 @@ impl ThreadAndQueueStore {
             model_id: text_field(payload, "model_id"),
             effort_id: text_field(payload, "effort_id"),
             permission_mode: text_field(payload, "permission_mode"),
+            several_agents: payload["several_agents"].as_bool().unwrap_or(false),
             pr_url: text_field(payload, "pr_url"),
             messages: Vec::new(),
             created_at_ms: now,
@@ -200,6 +204,7 @@ impl ThreadAndQueueStore {
             "model_id": t.model_id,
             "effort_id": t.effort_id,
             "permission_mode": t.permission_mode,
+            "several_agents": t.several_agents,
             "pr_url": t.pr_url,
             "message_count": t.messages.len(),
             "pending_queue_count": pending_queue_count,
@@ -312,6 +317,9 @@ impl ThreadAndQueueStore {
         }
         if let Some(draft) = patch["draft"].as_bool() {
             t.draft = draft;
+        }
+        if let Some(several) = patch["several_agents"].as_bool() {
+            t.several_agents = several;
         }
         for (name, field) in [
             ("project", &mut t.project),

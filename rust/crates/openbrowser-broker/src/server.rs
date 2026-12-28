@@ -2202,6 +2202,8 @@ struct RunStartSpec {
     /// Set when a resumed run ended without an answer: the same message starts again
     /// without a session, so the earlier messages go before the new text.
     retry_of_run_id: Option<String>,
+    /// The thread's "Several agents" switch, when the page sends it with the request.
+    several_agents: Option<bool>,
 }
 
 /// The agents named in a request, or nothing for all of them. A wrong list must not mean all.
@@ -3247,6 +3249,19 @@ fn thread_session_to_continue(
         .map(|(_, session)| session)
 }
 
+/// What the agent is told when the Several agents switch is on for a fresh session.
+const SEVERAL_AGENTS_INSTRUCTION: &str = "Split this task into parts that can be done at the same time. Start one subagent for each part, at most 4. When all parts are finished, join the results and give one answer.";
+
+/// Whether the run that created this session had the Several agents switch on.
+fn session_several_agents(runs: &BTreeMap<String, Value>, thread_id: &str, session: &str) -> bool {
+    runs.values()
+        .filter(|run| run.get("thread_id").and_then(Value::as_str) == Some(thread_id))
+        .filter(|run| run.get("harness_session_id").and_then(Value::as_str) == Some(session))
+        .filter(|run| run.get("resumed_session_id").is_none_or(Value::is_null))
+        .find_map(|run| run.get("several_agents").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
 /// The most of the earlier conversation a fresh start carries.
 const MAX_REMEMBERED_CHARS: usize = 16_384;
 
@@ -3354,6 +3369,7 @@ fn spawn_thread_run(
             account_home,
             account_data_dir,
             continue_session,
+            several_agents,
         ) = {
             let s = state.lock().await;
             if !s.threads.threads.contains_key(&tid) {
@@ -3411,14 +3427,37 @@ fn spawn_thread_run(
             .map_err(map_err)?;
             let profile_env_key = switched.profile.as_ref().and_then(|p| p.env_key.clone());
             let sel = switched.selection;
+            let supports_subagents = harnesses.iter().any(|item| {
+                item.id == sel.harness_id
+                    && item.supports.get("subagents").copied().unwrap_or(false)
+            });
+            let several_agents = !side
+                && supports_subagents
+                && spec
+                    .several_agents
+                    .or_else(|| {
+                        s.threads
+                            .threads
+                            .get(&tid)
+                            .map(|thread| thread.several_agents)
+                    })
+                    .unwrap_or(false);
             // A thread message continues the agent's own session of this thread, so the
             // agent remembers the earlier messages. A side chat or a helper never joins it.
-            let continue_session = if side || retry {
+            let mut continue_session = if side || retry {
                 None
             } else {
                 thread_session_to_continue(&s.domain.runs, &tid, &sel.harness_id)
             };
-            let turn_prompt = if continue_session.is_some() || side {
+            if let Some(session) = continue_session.as_deref() {
+                // Codex refuses `--subagents` and `--no-subagents` on resume, so a changed
+                // switch starts a fresh session with the earlier messages, like a changed
+                // agent does.
+                if session_several_agents(&s.domain.runs, &tid, session) != several_agents {
+                    continue_session = None;
+                }
+            }
+            let mut turn_prompt = if continue_session.is_some() || side {
                 prompt.clone()
             } else {
                 let messages = s
@@ -3434,6 +3473,10 @@ fn spawn_thread_run(
                 };
                 prompt_with_earlier_messages(messages, &prompt, skip)
             };
+            if several_agents && continue_session.is_none() {
+                turn_prompt.push_str("\n\n");
+                turn_prompt.push_str(SEVERAL_AGENTS_INSTRUCTION);
+            }
             let invocation = s
                 .registry
                 .build_run_argv_with_profile(
@@ -3444,6 +3487,7 @@ fn spawn_thread_run(
                     &sel.permission_mode,
                     &turn_prompt,
                     continue_session.as_deref(),
+                    several_agents,
                 )
                 .map_err(map_err)?;
             let cwd = run_folder(&s, &tid, spec.cwd.clone())?;
@@ -3458,6 +3502,7 @@ fn spawn_thread_run(
                 s.registry.home.clone(),
                 s.config.data_dir.clone(),
                 continue_session,
+                several_agents,
             )
         };
 
@@ -3626,6 +3671,7 @@ fn spawn_thread_run(
                 obj.insert("resumed_session_id".into(), json!(continue_session));
                 obj.insert("session_retry".into(), json!(retry));
                 obj.insert("retry_of_run_id".into(), json!(retry_of_run_id));
+                obj.insert("several_agents".into(), json!(several_agents));
             }
             s.domain.runs.insert(run_id.clone(), run_rec.clone());
             let forgotten = forget_old_runs(&mut s.domain.runs);
@@ -3665,6 +3711,9 @@ fn spawn_thread_run(
             if !side {
                 if let Some(thread) = s.threads.threads.get_mut(&tid) {
                     thread.status = "working".into();
+                    if let Some(flag) = spec.several_agents {
+                        thread.several_agents = flag;
+                    }
                     thread.harness_id = Some(sel_harness.clone());
                     thread.profile_id = sel_profile.clone();
                     thread.model_id = Some(sel_model.clone());
@@ -3999,6 +4048,9 @@ fn spawn_thread_run(
                                 surface: None,
                                 provenance: prior.get("provenance").cloned(),
                                 retry_of_run_id: Some(r2.clone()),
+                                several_agents: prior
+                                    .get("several_agents")
+                                    .and_then(Value::as_bool),
                             });
                         }
                         s.domain.runs.insert(r2.clone(), final_rec.clone());
@@ -4139,6 +4191,7 @@ fn spawn_thread_run(
                                 surface: None,
                                 provenance: None,
                                 retry_of_run_id: None,
+                                several_agents: None,
                             },
                         )
                         .await;
@@ -4941,6 +4994,7 @@ async fn start_orchestrator(
                 surface: None,
                 provenance: None,
                 retry_of_run_id: None,
+                several_agents: None,
             },
         )
         .await;
@@ -6531,6 +6585,7 @@ async fn dispatch_rpc(
                     surface: None,
                     provenance: None,
                     retry_of_run_id: None,
+                    several_agents: None,
                 },
             )
             .await?;
@@ -6602,6 +6657,7 @@ async fn dispatch_rpc(
                     surface: Some("side".to_string()),
                     provenance: None,
                     retry_of_run_id: None,
+                    several_agents: None,
                 },
             )
             .await
@@ -6627,6 +6683,7 @@ async fn dispatch_rpc(
                     surface: None,
                     provenance: payload.get("provenance").cloned(),
                     retry_of_run_id: None,
+                    several_agents: optional_bool(&payload, "several_agents")?,
                 },
             )
             .await

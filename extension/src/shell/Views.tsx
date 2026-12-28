@@ -416,6 +416,7 @@ export function ThreadsView({
     [profileModels, selectedHarness, selection],
   );
   const canRun = Boolean(selectedHarness?.supports.agent_run);
+  const severalAgents = Boolean(thread?.several_agents);
   const subagentSurface = store.preferences.subagent_surface === "inline" ? "inline" : "side-panel";
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -997,6 +998,15 @@ export function ThreadsView({
     await applySelection({ ...selection, model_id: model.id, effort_id: nextEffort, provider_id: model.provider });
   };
 
+  const toggleSeveralAgents = async () => {
+    if (!thread) return;
+    try {
+      await update({ several_agents: !thread.several_agents });
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not change the Several agents switch"));
+    }
+  };
+
   const submit = async () => {
     if (onNeedsSetup?.()) return;
     if (!thread || !draft.trim() || sending || activeRun || queuePausedWithPending) return;
@@ -1009,6 +1019,7 @@ export function ThreadsView({
           thread_id: thread.thread_id,
           prompt,
           ...selection,
+          several_agents: Boolean(thread.several_agents),
           timeout_seconds: 0,
           provenance: {
             kind: "user",
@@ -1529,6 +1540,7 @@ export function ThreadsView({
               }}
             />
             <Button
+              id="at"
               className="composer-attach"
               size="icon"
               variant="ghost"
@@ -1571,6 +1583,22 @@ export function ThreadsView({
                   {selectedHarness?.permission_modes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
                 </Select>
               </>
+            ) : null}
+            {selectedHarness?.supports?.subagents ? (
+              <Button
+                id="many"
+                type="button"
+                size="sm"
+                variant={severalAgents ? "secondary" : "ghost"}
+                className="composer-several-agents"
+                data-testid="thread-several-agents"
+                aria-pressed={severalAgents}
+                title="Let the agent split this message between helpers"
+                onClick={() => void toggleSeveralAgents()}
+              >
+                <Users size={14} aria-hidden="true" />
+                Several agents
+              </Button>
             ) : null}
           </div>
           <div className="composer-submit">

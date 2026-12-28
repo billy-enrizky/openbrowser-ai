@@ -10,6 +10,7 @@ export interface Thread {
   model_id: string;
   effort_id: string;
   permission_mode: string;
+  several_agents?: boolean;
   status: "active" | "working" | "settled" | "snoozed" | "archived";
   pinned: boolean;
   snoozed_until_ms: number | null;
