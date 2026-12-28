@@ -3,7 +3,7 @@ use crate::connectors::{self, ConfigureRequest, ConnectorStore, KeyCheck};
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
 use crate::platform;
-use crate::projects::{ProjectManager, MAX_SNAPSHOTS_PER_PROJECT};
+use crate::projects::{ProjectManager, FOLDER_MISSING, MAX_SNAPSHOTS_PER_PROJECT};
 use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, RemoteRequestFailure};
 use crate::secrets::{default_secret_store, SecretStore};
 use crate::skills::{pinned_digest, SkillInstaller};
@@ -1814,11 +1814,11 @@ async fn request_browser_rpc(
 }
 
 fn map_err(err: String) -> (String, String) {
-    if err.starts_with("permission_denied:") {
-        ("permission_denied".into(), err)
-    } else {
-        ("invalid_request".into(), err)
-    }
+    let code = ["permission_denied", "folder_missing"]
+        .into_iter()
+        .find(|code| err.starts_with(&format!("{code}:")))
+        .unwrap_or("invalid_request");
+    (code.into(), err)
 }
 
 /// EX40: A run is active while its terminal process may still exist or be stopping.
@@ -2168,6 +2168,34 @@ fn optional_text(payload: &Value, key: &str) -> Result<Option<String>, (String, 
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
         Some(_) => Err(map_err(format!("{key} must be a non-empty text"))),
+    }
+}
+
+/// The folder for a run: the requested one, the worktree of the thread, or its project. A run
+/// never starts in another folder because the project was moved or deleted.
+fn run_folder(
+    s: &BrokerState,
+    thread_id: &str,
+    requested: Option<String>,
+) -> Result<String, (String, String)> {
+    let exists = |path: &String| Path::new(path).is_dir();
+    let thread = s.threads.threads.get(thread_id);
+    let worktree = thread.and_then(|thread| thread.worktree.clone());
+    if let Some(folder) = requested.filter(exists).or(worktree.filter(exists)) {
+        return Ok(folder);
+    }
+    let named = thread.and_then(|thread| thread.project.as_deref());
+    let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
+        return Ok(s.projects.default_root.to_string_lossy().into_owned());
+    };
+    let folder = match s.projects.resolve_project(Some(named)) {
+        Ok(project) => project.path.clone(),
+        Err(_) if Path::new(named).is_absolute() => named.to_string(),
+        Err(_) => s.projects.default_root.to_string_lossy().into_owned(),
+    };
+    match exists(&folder) {
+        true => Ok(folder),
+        false => Err(map_err(FOLDER_MISSING.into())),
     }
 }
 
@@ -3194,34 +3222,7 @@ fn spawn_thread_run(
                     &prompt,
                 )
                 .map_err(map_err)?;
-            let cwd = spec
-                .cwd
-                .clone()
-                .filter(|path| std::path::Path::new(path).is_dir())
-                .or_else(|| {
-                    s.threads
-                        .threads
-                        .get(&tid)
-                        .and_then(|t| t.worktree.clone())
-                        .filter(|path| std::path::Path::new(path).is_dir())
-                })
-                .or_else(|| {
-                    s.threads.threads.get(&tid).and_then(|t| {
-                        let proj = t.project.as_deref()?.trim();
-                        if proj.is_empty() {
-                            return None;
-                        }
-                        if std::path::Path::new(proj).is_dir() {
-                            return Some(proj.to_string());
-                        }
-                        s.projects
-                            .resolve_project(Some(proj))
-                            .ok()
-                            .filter(|rec| std::path::Path::new(&rec.path).is_dir())
-                            .map(|rec| rec.path.clone())
-                    })
-                })
-                .unwrap_or_else(|| s.projects.default_root.to_string_lossy().into_owned());
+            let cwd = run_folder(&s, &tid, spec.cwd.clone())?;
             (invocation, sel, profile_env_key, cwd, new_id(), new_id())
         };
 

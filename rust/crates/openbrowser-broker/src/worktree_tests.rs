@@ -437,3 +437,28 @@ fn changed_files_are_listed_by_their_real_names() {
     let names = repo.manager.list_files(None, 100).unwrap();
     assert_eq!(names, ["my café/menu.txt", "new name.txt"]);
 }
+
+#[test]
+fn a_project_folder_that_was_moved_is_named_as_the_problem() {
+    let mut repo = Repo::new();
+    fs::rename(repo.root(), repo.dir.path().join("elsewhere")).unwrap();
+    let manager = &mut repo.manager;
+    let answers = [
+        ("files", manager.list_files_entries(None, None, "").err()),
+        ("read", manager.read_file(None, None, "README.md").err()),
+        ("diff", manager.diff(None, None).err()),
+        (
+            "worktree",
+            manager.create_worktree(None, "next", None, None).err(),
+        ),
+        (
+            "write",
+            manager
+                .write_file(None, None, "README.md", "new\n", "", true)
+                .err(),
+        ),
+    ];
+    for (request, answer) in answers {
+        assert_eq!(answer.as_deref(), Some(FOLDER_MISSING), "{request}");
+    }
+}

@@ -524,6 +524,7 @@ async fn a_run_works_in_the_chosen_folder_then_the_worktree_then_the_project() {
         (None, Some(&worktree), Some(&project), Some(&worktree)),
         (None, Some(&missing), Some(&project), Some(&project)),
         (None, None, Some(&missing), None),
+        (None, Some(&missing), Some(&missing), None),
     ] {
         let thread = json!({"title": "Folder", "worktree": tree, "project": root});
         let thread = ok(&mut ws, "thread.create", thread).await["thread_id"].clone();
@@ -531,12 +532,14 @@ async fn a_run_works_in_the_chosen_folder_then_the_worktree_then_the_project() {
         if let Some(cwd) = cwd {
             request["cwd"] = json!(cwd);
         }
+        let Some(expected) = expected else {
+            let refused = rpc(&mut ws, "run.start", request).await;
+            assert_eq!(refused["code"], "folder_missing");
+            continue;
+        };
         let run_id = ok(&mut ws, "run.start", request).await["run_id"].clone();
         let run = end(&mut ws, &run_id).await;
-        match expected {
-            Some(expected) => assert_eq!(run["cwd"], json!(expected)),
-            None => assert!(Path::new(run["cwd"].as_str().unwrap()).is_dir()),
-        }
+        assert_eq!(run["cwd"], json!(expected));
     }
 }
 

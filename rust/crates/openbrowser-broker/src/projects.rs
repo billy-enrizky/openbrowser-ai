@@ -176,6 +176,16 @@ fn askpass_false_path() -> &'static str {
     }
 }
 
+/// The answer when the folder of a project or worktree is gone.
+pub const FOLDER_MISSING: &str = "folder_missing: It was moved, renamed or deleted.";
+
+fn existing_folder(path: &str) -> Result<PathBuf, String> {
+    let folder = Path::new(path).real_path().ok();
+    folder
+        .filter(|folder| folder.is_dir())
+        .ok_or_else(|| FOLDER_MISSING.into())
+}
+
 /// Reads from git with a time limit and settings under which git never asks a question.
 fn git_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
     git_read(cwd, args, outside_autocrlf()).map(git_text)
@@ -807,15 +817,16 @@ impl ProjectManager {
         worktree_id: Option<&str>,
     ) -> Result<PathBuf, String> {
         let project = self.resolve_project(project_id)?;
-        match worktree_id.filter(|value| !value.trim().is_empty()) {
+        let path = match worktree_id.filter(|value| !value.trim().is_empty()) {
             Some(wid) => project
                 .worktrees
                 .iter()
                 .find(|w| w.id == wid)
-                .map(|w| PathBuf::from(&w.path))
-                .ok_or_else(|| format!("unknown worktree: {wid}")),
-            None => Ok(PathBuf::from(&project.path)),
-        }
+                .map(|w| &w.path)
+                .ok_or_else(|| format!("unknown worktree: {wid}"))?,
+            None => &project.path,
+        };
+        existing_folder(path)
     }
 
     /// T3-GAP-03: Environment popover metadata (project, host, branch, worktree, editors).
@@ -1740,8 +1751,7 @@ impl ProjectManager {
         relative: &str,
     ) -> Result<Value, String> {
         let project = self.resolve_project(project_id)?;
-        let target_root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let root = target_root.real_path().map_err(|e| e.to_string())?;
+        let root = self.resolve_target_cwd(project_id, worktree_id)?;
         let clean = if relative.trim().is_empty() {
             String::new()
         } else {
@@ -1830,8 +1840,7 @@ impl ProjectManager {
                 "permission_denied: secret-named files are excluded from editor read".into(),
             );
         }
-        let target_root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let root = target_root.real_path().map_err(|e| e.to_string())?;
+        let root = self.resolve_target_cwd(project_id, worktree_id)?;
         let target = root
             .join(&clean_rel)
             .real_path()
@@ -1877,8 +1886,7 @@ impl ProjectManager {
         if is_secret_filename(&clean_rel) {
             return Err("permission_denied: refusing to write secret-named file via editor".into());
         }
-        let target_root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let root = target_root.real_path().map_err(|e| e.to_string())?;
+        let root = self.resolve_target_cwd(project_id, worktree_id)?;
         let target = root.join(&clean_rel);
         let escapes = target
             .parent()
@@ -1927,6 +1935,9 @@ impl ProjectManager {
             }
             None => (PathBuf::from(&project.path), project.branch.clone(), None),
         };
+        if !cwd.is_dir() {
+            return Err(FOLDER_MISSING.into());
+        }
         let mut args: Vec<String> = vec![
             "diff".into(),
             "HEAD".into(),
@@ -2007,9 +2018,7 @@ impl ProjectManager {
     ) -> Result<WorktreeRecord, String> {
         let project = self.resolve_project(project_id)?.clone();
         let slug = safe_slug(name)?;
-        let root = Path::new(&project.path)
-            .real_path()
-            .map_err(|e| e.to_string())?;
+        let root = existing_folder(&project.path)?;
         let wt_dir = root.join(".worktrees");
         if wt_dir.is_symlink() {
             return Err("symlink_parent_escape: .worktrees cannot be a symlink".into());
@@ -2094,9 +2103,7 @@ impl ProjectManager {
         active_terminal: bool,
     ) -> Result<Value, String> {
         let project = self.resolve_project(project_id)?.clone();
-        let root = Path::new(&project.path)
-            .real_path()
-            .map_err(|e| e.to_string())?;
+        let root = existing_folder(&project.path)?;
         let worktrees_root = root.join(".worktrees");
         if worktrees_root.is_symlink() {
             return Err("symlink_parent_escape: .worktrees cannot be a symlink".into());
@@ -2839,9 +2846,7 @@ impl ProjectManager {
         }
         let (project_id, project_path) = {
             let project = self.resolve_project(project_id)?;
-            let root = PathBuf::from(&project.path)
-                .real_path()
-                .map_err(|e| e.to_string())?;
+            let root = existing_folder(&project.path)?;
             (project.id.clone(), root)
         };
         let label = label.trim();
@@ -3008,9 +3013,7 @@ impl ProjectManager {
             );
         }
         let project = self.resolve_project(Some(&snap.project_id))?;
-        let root = Path::new(&project.path)
-            .real_path()
-            .map_err(|e| e.to_string())?;
+        let root = existing_folder(&project.path)?;
         let mut planned: Vec<(PathBuf, &str)> = Vec::new();
         for (rel, content) in &snap.files {
             let clean = validate_contained_relative_path(rel)?;
